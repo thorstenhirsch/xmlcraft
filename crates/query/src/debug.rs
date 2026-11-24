@@ -17,6 +17,16 @@
 //! - Variables are shown from their first read (the engine's code does not name the slots of its variables): a `for`, `some` or
 //!   `every` variable from its first item.
 //! - On the web there are no threads: [`Debugger::start`] says so.
+//!
+//! **XSLT** ([`Debugger::start_xslt`]): a stylesheet applied in the same way. The parts are those of the stylesheet's expressions
+//! (`select`, `test`, `match`, …) and the spans are places in the stylesheet's text (see [`crate::xslt_map`]); a template rule being
+//! applied is an event too (*enter*, at its start tag, one level above its expressions, so that stepping over it skips its body and
+//! the rules it applies). A stop also says which rules are running and on which node ([`DebugState::templates`]); the context is the
+//! node of the innermost rule (or the item of a loop in its frame), the variables are the global parameters with the values they run
+//! with and the variables read so far, and the output so far is the nodes the run has built and holds. A breakpoint is a place in
+//! the stylesheet: in an expression its part there, in an instruction outside its expressions the instruction's first expression,
+//! elsewhere in a template the template's start. An instruction without an expression (a literal result element, `xsl:text`) is not
+//! a place of its own; `xsl:message` and `xsl:call-template` are not implemented by the engine.
 #![cfg_attr(target_arch = "wasm32", allow(dead_code))]
 
 use std::collections::{HashSet, VecDeque};
@@ -32,6 +42,8 @@ use xee_interpreter::stack;
 
 use crate::probe::{Event, Nodes, Op, Tracker, excerpt};
 use crate::profile::stopped_error;
+use crate::xslt::{Param, ParamValue};
+use crate::xslt_map::{Activation, Activations, Sheet, Target, TemplateInfo};
 use crate::{Evaluated, Limits, Options, Phase, Prepared, QueryError, ResultItem, SourceMap};
 
 /// The most events kept (the most recent).
@@ -135,6 +147,19 @@ pub struct CallFrame {
     pub at: Option<Range<usize>>,
 }
 
+/// An XSLT template rule being applied at a stop.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TemplateCall {
+    /// `match="item"` (or `built-in rule for text()`).
+    pub label: String,
+    /// Its start tag in the stylesheet (none for a built-in rule).
+    pub span: Option<Range<usize>>,
+    /// The node (or item) it was applied to, with its position and the size of the sequence it is in.
+    pub node: Option<ResultItem>,
+    pub position: Option<u64>,
+    pub last: Option<u64>,
+}
+
 /// What a session shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DebugState {
@@ -156,6 +181,8 @@ pub struct DebugState {
     pub instructions: u64,
     /// The spans the breakpoints resolved to.
     pub breakpoints: Vec<Range<usize>>,
+    /// XSLT: the template rules being applied, the innermost first.
+    pub templates: Vec<TemplateCall>,
     /// What the run returned, once it ended.
     pub result: Option<Result<Evaluated, QueryError>>,
 }
@@ -174,6 +201,7 @@ impl Default for DebugState {
             stops: 0,
             instructions: 0,
             breakpoints: Vec::new(),
+            templates: Vec::new(),
             result: None,
         }
     }
@@ -182,7 +210,7 @@ impl Default for DebugState {
 /// How a session starts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
-    /// Places in the expression (byte offsets) to stop at.
+    /// Places in the expression (byte offsets; for XSLT in the stylesheet) to stop at.
     pub breakpoints: Vec<usize>,
     /// Stop at the first event (else run to the first breakpoint).
     pub stop_at_start: bool,
@@ -191,7 +219,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { breakpoints: Vec::new(), stop_at_start: true, limits: Limits { max_instructions: 2_000_000_000 } }
+        Self { breakpoints: Vec::new(), stop_at_start: true, limits: Limits { max_instructions: 2_000_000_000, max_millis: None } }
     }
 }
 
@@ -250,7 +278,54 @@ impl Debugger {
             let (xml, expression, options) = (xml.to_owned(), expression.to_owned(), options.clone());
             let handle = std::thread::Builder::new()
                 .name("xpath debugger".into())
-                .spawn(move || work(&worker, &xml, &expression, &options, &settings))
+                .spawn(move || work_with(&worker, || run(&worker, &xml, &expression, &options, &settings)))
+                .map_err(|e| QueryError {
+                    phase: Phase::Run,
+                    code: String::new(),
+                    message: format!("the debugger could not start: {e}"),
+                    span: None,
+                })?;
+            Ok(Session { shared, handle: Some(handle) })
+        }
+    }
+}
+
+impl Debugger {
+    /// Start debugging the stylesheet `xslt` applied to the document `xml`, with values for its global parameters (see
+    /// [`crate::transform_with`]). A stylesheet that cannot be read or compiled (or a parameter it does not declare) is an error at
+    /// once; anything else ends the session with that result. The breakpoints are places in the stylesheet's text.
+    pub fn start_xslt(xml: &str, xslt: &str, params: &[Param], settings: Settings) -> Result<Session, QueryError> {
+        let compile_error = |message: String| QueryError { phase: Phase::Compile, code: String::new(), message, span: None };
+        // (The engine can panic on input it does not expect: that is an error, not a crash.)
+        let checked = std::panic::catch_unwind(|| {
+            let sheet = Sheet::new(xslt, params)?;
+            crate::xslt::compile(&sheet.engine).map(|_| ())
+        });
+        match checked {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => return Err(compile_error(e.message)),
+            Err(_) => return Err(compile_error("the XSLT engine stopped on this stylesheet (it does not implement everything of XSLT)".to_owned())),
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (xml, settings);
+            Err(QueryError {
+                phase: Phase::Run,
+                code: String::new(),
+                message: "the debugger needs a thread to run on, and the web version has none".to_owned(),
+                span: None,
+            })
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let shared = Arc::new(Shared::default());
+            let worker = shared.clone();
+            let (xml, xslt, params) = (xml.to_owned(), xslt.to_owned(), params.to_vec());
+            let handle = std::thread::Builder::new()
+                .name("xslt debugger".into())
+                // (A rule that applies itself runs the engine's loop inside itself on this stack, up to the engine's bound.)
+                .stack_size(16 * 1024 * 1024)
+                .spawn(move || work_with(&worker, || run_xslt(&worker, &xml, &xslt, &params, &settings)))
                 .map_err(|e| QueryError {
                     phase: Phase::Run,
                     code: String::new(),
@@ -342,8 +417,8 @@ impl Drop for Session {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn work(shared: &Arc<Shared>, xml: &str, expression: &str, options: &Options, settings: &Settings) {
-    let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(shared, xml, expression, options, settings)));
+fn work_with(shared: &Arc<Shared>, run: impl FnOnce()) {
+    let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
     let mut inner = shared.lock();
     if run.is_err() {
         inner.state.status = Status::Finished;
@@ -359,8 +434,9 @@ fn work(shared: &Arc<Shared>, xml: &str, expression: &str, options: &Options, se
     shared.changed.notify_all();
 }
 
-fn run(shared: &Arc<Shared>, xml: &str, expression: &str, options: &Options, settings: &Settings) {
-    let finish = |result: Result<Evaluated, QueryError>, stepper: Option<&Stepper<'_>>| {
+/// The run ended: say so, with what it returned (or why it was stopped).
+fn finish(shared: &Shared, settings: &Settings, result: Result<Evaluated, QueryError>, stepper: Option<&Stepper<'_>>) {
+    {
         let mut inner = shared.lock();
         let stopped = shared.stop.load(Ordering::SeqCst) || stepper.is_some_and(|s| s.over_limit);
         inner.state.status = if stopped { Status::Stopped } else { Status::Finished };
@@ -382,9 +458,12 @@ fn run(shared: &Arc<Shared>, xml: &str, expression: &str, options: &Options, set
         } else {
             result
         });
-        drop(inner);
-        shared.changed.notify_all();
-    };
+    }
+    shared.changed.notify_all();
+}
+
+fn run(shared: &Arc<Shared>, xml: &str, expression: &str, options: &Options, settings: &Settings) {
+    let finish = |result: Result<Evaluated, QueryError>, stepper: Option<&Stepper<'_>>| finish(shared, settings, result, stepper);
     let mut prepared = match Prepared::new(xml) {
         Ok(p) => p,
         Err(e) => return finish(Err(e), None),
@@ -409,6 +488,7 @@ fn run(shared: &Arc<Shared>, xml: &str, expression: &str, options: &Options, set
             expression,
             options: debug_options,
             nodes,
+            xslt: None,
         };
         stepper.set_breakpoints(&settings.breakpoints);
         stepper
@@ -417,6 +497,54 @@ fn run(shared: &Arc<Shared>, xml: &str, expression: &str, options: &Options, set
         Ok((result, stepper)) => finish(result, Some(&stepper)),
         Err(e) => finish(Err(e), None),
     }
+}
+
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+fn run_xslt(shared: &Arc<Shared>, xml: &str, xslt: &str, params: &[Param], settings: &Settings) {
+    let fail = |phase: Phase, message: String| finish(shared, settings, Err(QueryError { phase, code: String::new(), message, span: None }), None);
+    let sheet = match Sheet::new(xslt, params) {
+        Ok(sheet) => sheet,
+        Err(e) => return fail(Phase::Compile, e.message),
+    };
+    let program = match crate::xslt::compile(&sheet.engine) {
+        Ok(program) => program,
+        Err(e) => return fail(Phase::Compile, e.message),
+    };
+    let mut xot = xot::Xot::new();
+    let root = match crate::xslt::read_document(&mut xot, xml) {
+        Ok(root) => root,
+        Err(e) => return fail(Phase::Document, e.message),
+    };
+    let map = SourceMap::of(xml);
+    let (rules, infos) = sheet.rules(&program);
+    let nodes = Nodes::of_within(&program, &sheet.virtual_source, |s| sheet.is_mapped(s));
+    let options = Options { max_text: MAX_TEXT, max_items: MAX_SHOWN, ..Options::default() };
+    let mut stepper = Stepper {
+        tracker: Tracker::default(),
+        events: Vec::new(),
+        mode: if settings.stop_at_start { Mode::Into } else { Mode::Continue },
+        breakpoints: HashSet::new(),
+        ring: VecDeque::new(),
+        loops: Vec::new(),
+        reads: Vec::new(),
+        stops: 0,
+        over_limit: false,
+        limit: settings.limits.max_instructions,
+        shared: shared.clone(),
+        map: &map,
+        source: xml,
+        expression: &sheet.virtual_source,
+        options,
+        nodes,
+        xslt: Some(XsltSide { sheet: &sheet, infos, activations: Activations::new(rules), root, rule_breakpoints: HashSet::new() }),
+    };
+    stepper.set_breakpoints(&settings.breakpoints);
+    let outcome = crate::xslt::execute(&mut xot, root, &program, Some(&mut stepper));
+    let result = match outcome {
+        Ok(sequence) => Ok(crate::describe_items(&sequence, &xot, Some((&map, xml, root)), &Options::default())),
+        Err(e) => Err(QueryError { phase: Phase::Run, code: String::new(), message: e.message, span: None }),
+    };
+    finish(shared, settings, result, Some(&stepper));
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -462,6 +590,31 @@ struct Stepper<'p> {
     source: &'p str,
     expression: &'p str,
     options: Options,
+    /// What an XSLT run has besides (none for an XPath expression).
+    xslt: Option<XsltSide<'p>>,
+}
+
+/// The template rules of an XSLT run and where the stylesheet's places are.
+struct XsltSide<'p> {
+    sheet: &'p Sheet,
+    /// The rules (the built-in ones, then the stylesheet's templates).
+    infos: Vec<TemplateInfo>,
+    activations: Activations,
+    /// The document the stylesheet is applied to (its nodes have places in its text; the others were built by the run).
+    root: xot::Node,
+    /// The rules a breakpoint stops at the start of.
+    rule_breakpoints: HashSet<usize>,
+}
+
+/// A parameter's value as an item is shown.
+fn param_item(value: &ParamValue) -> ResultItem {
+    let (kind, text) = match value {
+        ParamValue::String(s) => ("xs:string", format!("\"{}\"", s.replace('"', "\"\""))),
+        ParamValue::Number(n) if n.trim().parse::<i64>().is_ok() => ("xs:integer", n.trim().to_owned()),
+        ParamValue::Number(n) => ("xs:double", n.trim().to_owned()),
+        ParamValue::Boolean(b) => ("xs:boolean", format!("{b}()")),
+    };
+    ResultItem { kind: kind.to_owned(), name: String::new(), path: None, span: None, text, unmapped: false, cut: false }
 }
 
 /// The names a `for`, `some` or `every` binds, in order (`$a` and `$b` of `for $a in …, $b in …`), at the outermost level of its text.
@@ -504,7 +657,50 @@ fn number(item: Option<Item>) -> Option<u64> {
 
 impl Stepper<'_> {
     fn set_breakpoints(&mut self, offsets: &[usize]) {
-        self.breakpoints = offsets.iter().filter_map(|&o| self.nodes.at_offset(o)).collect();
+        let Some(x) = self.xslt.as_mut() else {
+            self.breakpoints = offsets.iter().filter_map(|&o| self.nodes.at_offset(o)).collect();
+            return;
+        };
+        self.breakpoints.clear();
+        x.rule_breakpoints.clear();
+        let builtins = x.infos.iter().filter(|i| i.builtin).count();
+        for &offset in offsets {
+            match x.sheet.resolve(offset) {
+                Some(Target::Template(t)) if builtins > 0 => {
+                    x.rule_breakpoints.insert(builtins.saturating_add(t));
+                }
+                Some(Target::At(v)) => {
+                    if let Some(n) = self.nodes.at_offset(v) {
+                        self.breakpoints.insert(n);
+                    }
+                }
+                Some(Target::Expression(k)) => {
+                    // The outermost part of the expression (the first, in the order of the text).
+                    let window = x.sheet.expressions.get(k).and_then(|e| e.window.clone());
+                    let outer = window.and_then(|w| {
+                        self.nodes
+                            .nodes
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, n)| w.start <= n.span.start && n.span.end <= w.end)
+                            .min_by_key(|(_, n)| (n.depth, n.span.start))
+                            .map(|(i, _)| i)
+                    });
+                    if let Some(n) = outer {
+                        self.breakpoints.insert(n);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// A span of the run as it is shown: for XSLT its place in the stylesheet.
+    fn shown_span(&self, span: &Range<usize>) -> Option<Range<usize>> {
+        match &self.xslt {
+            Some(x) => x.sheet.place(span),
+            None => Some(span.clone()),
+        }
     }
 
     fn record(&self, event: &Event) -> Option<EventRecord> {
@@ -515,18 +711,73 @@ impl Stepper<'_> {
             Event::Stepped { .. } => return None,
         };
         let n = self.nodes.node(node)?;
+        let (span, text, depth) = match &self.xslt {
+            // (One level below the template rule the part is in.)
+            Some(x) => (x.sheet.place(&n.span)?, x.sheet.text(&n.span), n.depth.saturating_add(1)),
+            None => (n.span.clone(), self.expression.get(n.span.clone()).unwrap_or_default(), n.depth),
+        };
+        Some(EventRecord { kind, span, text: excerpt(text, 80), frame, depth, items })
+    }
+
+    /// The event of a template rule starting.
+    fn rule_record(&self, rule: usize, frame: usize) -> Option<EventRecord> {
+        let x = self.xslt.as_ref()?;
+        let info = x.infos.get(rule)?;
         Some(EventRecord {
-            kind,
-            span: n.span.clone(),
-            text: excerpt(self.expression.get(n.span.clone()).unwrap_or_default(), 80),
+            kind: EventKind::Enter,
+            span: info.span.clone().unwrap_or(0..0),
+            text: format!("template {}", info.label),
             frame,
-            depth: n.depth,
-            items,
+            depth: 0,
+            items: None,
         })
     }
 
+    /// The template rules running, the innermost first.
+    fn template_calls(&self, at: &At<'_, '_>) -> Vec<TemplateCall> {
+        let Some(x) = &self.xslt else { return Vec::new() };
+        x.activations
+            .stack
+            .iter()
+            .rev()
+            .map(|a: &Activation| {
+                let info = x.infos.get(a.rule);
+                TemplateCall {
+                    label: info.map_or_else(String::new, |i| i.label.clone()),
+                    span: info.and_then(|i| i.span.clone()),
+                    node: a.item.as_ref().map(|item| self.describe(at, item)),
+                    position: a.position,
+                    last: a.last,
+                }
+            })
+            .collect()
+    }
+
     fn describe(&self, at: &At<'_, '_>, item: &Item) -> ResultItem {
-        crate::describe(item, at.xot(), self.map, &self.options, self.source, Some(at.dynamic_context()), crate::Owner::All)
+        let owner = match &self.xslt {
+            Some(x) => crate::Owner::Tree(x.root),
+            None => crate::Owner::All,
+        };
+        crate::describe(item, at.xot(), self.map, &self.options, self.source, Some(at.dynamic_context()), owner)
+    }
+
+    /// XSLT: the nodes the run has built and holds (on the stack), outermost first, each once.
+    fn built(&self, at: &At<'_, '_>) -> (Vec<ResultItem>, usize) {
+        let Some(x) = &self.xslt else { return (Vec::new(), 0) };
+        let xot = at.xot();
+        let mut seen: Vec<xot::Node> = Vec::new();
+        for value in at.stack() {
+            let stack::Value::Sequence(s) = value else { continue };
+            for item in s.iter().take(MAX_SHOWN.saturating_mul(4)) {
+                let Item::Node(node) = item else { continue };
+                let top = xot.root(node);
+                if top != x.root && !seen.contains(&top) {
+                    seen.push(top);
+                }
+            }
+        }
+        let count = seen.len();
+        (seen.into_iter().take(MAX_SHOWN).map(|n| self.describe(at, &Item::Node(n))).collect(), count)
     }
 
     fn value(&self, at: &At<'_, '_>, value: Option<&stack::Value>) -> (Vec<ResultItem>, usize) {
@@ -550,13 +801,25 @@ impl Stepper<'_> {
     fn snapshot(&self, at: &At<'_, '_>, event: EventRecord) -> DebugState {
         let depth = at.depth();
         let stack = at.stack();
+        let innermost_rule = self.xslt.as_ref().and_then(|x| x.activations.stack.last().map(|a| (x, a)));
         let context = match self.loops.iter().rev().find(|l| l.frame == depth && l.variable.is_none()) {
             Some(l) => Some(Context {
                 item: self.describe(at, &l.item),
                 position: l.position,
                 last: l.last,
-                from: self.nodes.node(l.node).map(|n| n.span.clone()),
+                // (In XSLT the engine gives a loop no place of its own, so its part is not known.)
+                from: if self.xslt.is_some() { None } else { self.nodes.node(l.node).map(|n| n.span.clone()) },
             }),
+            // XSLT: the node the innermost rule was applied to.
+            None if innermost_rule.is_some() => innermost_rule.and_then(|(x, a)| {
+                Some(Context {
+                    item: self.describe(at, a.item.as_ref()?),
+                    position: a.position,
+                    last: a.last,
+                    from: x.infos.get(a.rule).and_then(|i| i.span.clone()),
+                })
+            }),
+            None if self.xslt.is_some() => None,
             // The expression starts with the document as its context: the bottom of the stack.
             None if depth == 1 => match stack.first() {
                 Some(stack::Value::Sequence(s)) => {
@@ -573,6 +836,11 @@ impl Stepper<'_> {
                 variables.push(Variable { name, items, count });
             }
         };
+        if let Some(x) = &self.xslt {
+            for (name, value) in &x.sheet.params {
+                add(format!("${name}"), vec![param_item(value)], 1);
+            }
+        }
         for l in self.loops.iter().filter(|l| l.frame == depth) {
             if let Some(name) = &l.variable {
                 add(name.clone(), vec![self.describe(at, &l.item)], 1);
@@ -592,6 +860,65 @@ impl Stepper<'_> {
                 _ => {}
             }
         }
+        let span_of = |node: Option<usize>| node.and_then(|n| self.nodes.node(n)).and_then(|n| self.shown_span(&n.span));
+        let templates = self.template_calls(at);
+        let call_stack: Vec<CallFrame> = if let Some(x) = &self.xslt {
+            // The rules running, innermost first, then the transformation itself.
+            let mut out: Vec<CallFrame> = x
+                .activations
+                .stack
+                .iter()
+                .rev()
+                .zip(&templates)
+                .map(|(a, t)| CallFrame {
+                    function: match &t.node {
+                        Some(node) => format!("template {} on {}", t.label, node.path.clone().unwrap_or_else(|| node.kind.clone())),
+                        None => format!("template {}", t.label),
+                    },
+                    definition: t.span.clone(),
+                    call: None,
+                    at: span_of(self.tracker.frames().get(a.frame.saturating_sub(1)).copied().flatten()),
+                })
+                .collect();
+            out.push(CallFrame { function: "the transformation".to_owned(), definition: None, call: None, at: None });
+            out
+        } else {
+            self.xpath_call_stack(at)
+        };
+        let (partial, partial_count) = if self.xslt.is_some() {
+            self.built(at)
+        } else {
+            let builds = at.builds();
+            match builds.last() {
+                Some(items) => (items.iter().take(MAX_SHOWN).map(|i| self.describe(at, i)).collect(), items.len()),
+                None => (Vec::new(), 0),
+            }
+        };
+        let mut breakpoints: Vec<Range<usize>> =
+            self.breakpoints.iter().filter_map(|&n| self.nodes.node(n)).filter_map(|n| self.shown_span(&n.span)).collect();
+        if let Some(x) = &self.xslt {
+            breakpoints.extend(x.rule_breakpoints.iter().filter_map(|&r| x.infos.get(r)).filter_map(|i| i.span.clone()));
+        }
+        breakpoints.sort_by_key(|r| (r.start, r.end));
+        DebugState {
+            status: Status::Paused,
+            at: Some(event),
+            context,
+            variables,
+            call_stack,
+            partial,
+            partial_count,
+            events: self.ring.iter().cloned().collect(),
+            stops: self.stops,
+            instructions: self.tracker.instructions,
+            breakpoints,
+            templates,
+            result: None,
+        }
+    }
+
+    /// The XPath call stack: the expression and the inline functions called from it, innermost first.
+    fn xpath_call_stack(&self, at: &At<'_, '_>) -> Vec<CallFrame> {
         let frames = at.frames();
         let span_of = |node: Option<usize>| node.and_then(|n| self.nodes.node(n)).map(|n| n.span.clone());
         let mut call_stack: Vec<CallFrame> = frames
@@ -613,25 +940,7 @@ impl Stepper<'_> {
             })
             .collect();
         call_stack.reverse();
-        let builds = at.builds();
-        let (partial, partial_count) = match builds.last() {
-            Some(items) => (items.iter().take(MAX_SHOWN).map(|i| self.describe(at, i)).collect(), items.len()),
-            None => (Vec::new(), 0),
-        };
-        DebugState {
-            status: Status::Paused,
-            at: Some(event),
-            context,
-            variables,
-            call_stack,
-            partial,
-            partial_count,
-            events: self.ring.iter().cloned().collect(),
-            stops: self.stops,
-            instructions: self.tracker.instructions,
-            breakpoints: self.breakpoints.iter().filter_map(|&n| self.nodes.node(n)).map(|n| n.span.clone()).collect(),
-            result: None,
-        }
+        call_stack
     }
 
     fn wants_stop(&self, event: &Event, record: &EventRecord) -> bool {
@@ -646,6 +955,11 @@ impl Stepper<'_> {
                 EventKind::Enter => !is_loop,
                 EventKind::Exit => false,
             };
+        self.stops_for(breakpoint, record)
+    }
+
+    /// Whether the run stops at an event: at a breakpoint, when the step asks for it, or when it was paused.
+    fn stops_for(&self, breakpoint: bool, record: &EventRecord) -> bool {
         let level = (record.frame, record.depth);
         let stepping = match self.mode {
             Mode::Into => record.kind != EventKind::Exit,
@@ -707,6 +1021,25 @@ impl Hook for Stepper<'_> {
         let code = self.tracker.observe(&self.nodes, at, &mut events);
         self.prune(at);
         let depth = at.depth();
+        let mut started = None;
+        if let Some(x) = self.xslt.as_mut() {
+            x.activations.end(at, |_, _| {});
+            started = x.activations.start(at, self.tracker.instructions, 0).map(|rule| (rule, x.rule_breakpoints.contains(&rule)));
+        }
+        if let Some((rule, breakpoint)) = started
+            && let Some(record) = self.rule_record(rule, depth)
+        {
+            if self.ring.len() >= MAX_EVENTS {
+                self.ring.pop_front();
+            }
+            self.ring.push_back(record.clone());
+            if self.stops_for(breakpoint, &record)
+                && let Err(e) = self.stop_here(at, record)
+            {
+                self.events = events;
+                return Err(e);
+            }
+        }
         match code.op {
             Op::Var(slot, name) => {
                 let slot = at.base().saturating_add(usize::from(slot));
@@ -740,6 +1073,11 @@ impl Hook for Stepper<'_> {
                     };
                     self.loops.retain(|l| !(l.frame == frame && l.last_slot == last_slot));
                     self.loops.push(Loop { frame, last_slot, node, item, position: number(get(2)), last: number(get(3)), variable });
+                }
+                // XSLT: a loop the engine gives no place (`xsl:for-each`) takes the place of the part run last; it is followed for the
+                // context, not shown as that part's.
+                if self.xslt.is_some() && !self.nodes.node(node).is_some_and(|n| n.is_loop) {
+                    continue;
                 }
             }
             let Some(record) = self.record(event) else { continue };

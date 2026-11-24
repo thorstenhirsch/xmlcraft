@@ -8,7 +8,8 @@
 //! - **Items**: the items the node's evaluations produced in all; for an axis step also the nodes it selected before its predicates.
 //!
 //! A profiled run is slower than a normal one (the engine stops before each instruction); a normal evaluation is not slowed (one check
-//! per instruction). The run is bounded by [`Limits::max_instructions`]: a run over it stops and says so.
+//! per instruction). The run is bounded by [`Limits::max_instructions`] and, natively, by [`Limits::max_millis`]: a run over either
+//! stops and says so.
 
 use std::ops::Range;
 
@@ -26,13 +27,20 @@ const TEXT_CHARS: usize = 80;
 pub struct Limits {
     /// The most instructions the engine runs before the run is stopped.
     pub max_instructions: u64,
+    /// The most time a profiled run takes, in milliseconds (none: no time limit). The debugger does not use it (a run waits at its
+    /// stops), and on the web, where there is no clock, it is not checked. A built-in function's work is one instruction, so the run
+    /// stops when it returns.
+    pub max_millis: Option<u64>,
 }
 
 impl Default for Limits {
     fn default() -> Self {
-        Self { max_instructions: 50_000_000 }
+        Self { max_instructions: 50_000_000, max_millis: None }
     }
 }
+
+/// How often (in instructions) the time limit is checked.
+const CLOCK_EVERY: u64 = 1024;
 
 /// One node of the expression and what its evaluations cost.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -84,7 +92,7 @@ pub struct Profile {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-mod clock {
+pub(crate) mod clock {
     pub(crate) const TIMED: bool = true;
     pub(crate) struct Clock(std::time::Instant);
     impl Clock {
@@ -98,7 +106,7 @@ mod clock {
 }
 
 #[cfg(target_arch = "wasm32")]
-mod clock {
+pub(crate) mod clock {
     pub(crate) const TIMED: bool = false;
     pub(crate) struct Clock;
     impl Clock {
@@ -127,9 +135,10 @@ struct Counts {
     nanos: u64,
 }
 
-struct Profiler {
-    nodes: Nodes,
-    tracker: Tracker,
+/// The profiler's hook: it counts the nodes, and charges each instruction and its time to the node it belongs to.
+pub(crate) struct Profiler {
+    pub(crate) nodes: Nodes,
+    pub(crate) tracker: Tracker,
     counts: Vec<Counts>,
     events: Vec<Event>,
     clock: clock::Clock,
@@ -137,10 +146,56 @@ struct Profiler {
     /// The node the last instruction belonged to.
     last_node: Option<usize>,
     limit: u64,
-    stopped: bool,
+    /// The time limit, in nanoseconds of [`Profiler::clock`].
+    deadline: Option<u64>,
+    pub(crate) stopped: bool,
+    /// The run was stopped by the time limit (else by the instruction limit).
+    pub(crate) out_of_time: bool,
 }
 
 impl Profiler {
+    pub(crate) fn new(nodes: Nodes, limits: &Limits) -> Profiler {
+        Profiler {
+            counts: vec![Counts::default(); nodes.nodes.len()],
+            nodes,
+            tracker: Tracker::default(),
+            events: Vec::new(),
+            clock: clock::Clock::start(),
+            last: 0,
+            last_node: None,
+            limit: limits.max_instructions,
+            deadline: if clock::TIMED { limits.max_millis.map(|ms| ms.saturating_mul(1_000_000)) } else { None },
+            stopped: false,
+            out_of_time: false,
+        }
+    }
+
+    /// The run ended with a value of `items` items: the last instruction is charged and the nodes still entered are left.
+    pub(crate) fn finish(&mut self, items: usize) {
+        // (A run the hook stopped did not run the instruction it was stopped before; the one before it was charged then.)
+        if !self.stopped {
+            self.charge();
+        }
+        let mut events = Vec::new();
+        self.tracker.finish(&self.nodes, items, &mut events);
+        self.events = events;
+        self.count();
+    }
+
+    /// Why the run was stopped, for a result.
+    pub(crate) fn stopped_message(&self, limits: &Limits) -> String {
+        if self.out_of_time {
+            format!("the profiled run was stopped after {} ms (the limit)", limits.max_millis.unwrap_or_default())
+        } else {
+            format!("the profiled run was stopped after {} instructions (the limit)", limits.max_instructions)
+        }
+    }
+
+    /// What the run cost, as a profile of the nodes of `source`.
+    pub(crate) fn profile(&self, result: Result<Evaluated, QueryError>, nanos: u64, source: &str) -> Profile {
+        build(result, &self.nodes, &self.counts, self.tracker.instructions, nanos, self.stopped, source)
+    }
+
     fn count(&mut self) {
         for event in &self.events {
             match *event {
@@ -189,6 +244,14 @@ impl Hook for Profiler {
             self.stopped = true;
             return Err(stopped_error("the profiled run was stopped: it ran more instructions than its limit"));
         }
+        if let Some(deadline) = self.deadline
+            && self.tracker.instructions.is_multiple_of(CLOCK_EVERY)
+            && self.clock.nanos() > deadline
+        {
+            self.stopped = true;
+            self.out_of_time = true;
+            return Err(stopped_error("the profiled run was stopped: it took longer than its limit"));
+        }
         let mut events = std::mem::take(&mut self.events);
         self.tracker.observe(&self.nodes, at, &mut events);
         self.events = events;
@@ -211,20 +274,7 @@ impl Prepared {
     pub fn profile(&mut self, expression: &str, options: &Options, limits: &Limits) -> Profile {
         let started = clock::Clock::start();
         // (The nodes are found from the compiled program, before the run.)
-        let outcome = self.run_hooked(expression, options, |program, _, _| {
-            let nodes = Nodes::of(program, expression);
-            Profiler {
-                counts: vec![Counts::default(); nodes.nodes.len()],
-                nodes,
-                tracker: Tracker::default(),
-                events: Vec::new(),
-                clock: clock::Clock::start(),
-                last: 0,
-                last_node: None,
-                limit: limits.max_instructions,
-                stopped: false,
-            }
-        });
+        let outcome = self.run_hooked(expression, options, |program, _, _| Profiler::new(Nodes::of(program, expression), limits));
         let nanos = started.nanos();
         let (result, mut profiler) = match outcome {
             Ok(done) => done,
@@ -232,24 +282,13 @@ impl Prepared {
                 return Profile { result: Err(e), nodes: Vec::new(), hot: Vec::new(), instructions: 0, nanos, timed: clock::TIMED, stopped: false };
             }
         };
-        profiler.charge();
-        let items = result.as_ref().map_or(0, |r| r.count);
-        let mut events = Vec::new();
-        profiler.tracker.finish(&profiler.nodes, items, &mut events);
-        profiler.events = events;
-        profiler.count();
-        let stopped = profiler.stopped;
-        let result = if stopped {
-            Err(QueryError {
-                phase: Phase::Run,
-                code: String::new(),
-                message: format!("the profiled run was stopped after {} instructions (the limit)", limits.max_instructions),
-                span: None,
-            })
+        profiler.finish(result.as_ref().map_or(0, |r| r.count));
+        let result = if profiler.stopped {
+            Err(QueryError { phase: Phase::Run, code: String::new(), message: profiler.stopped_message(limits), span: None })
         } else {
             result
         };
-        build(result, &profiler.nodes, &profiler.counts, profiler.tracker.instructions, nanos, stopped, expression)
+        profiler.profile(result, nanos, expression)
     }
 }
 

@@ -232,7 +232,7 @@ fn xpath_profile(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
             .filter(|n| (1..=MAX_INSTRUCTIONS).contains(n))
             .ok_or_else(|| ToolError::InvalidArgs(format!("max_instructions is a whole number from 1 to {MAX_INSTRUCTIONS}")))?,
     };
-    let p = xmlcraft_query::profile(&text, &expression, &options, &Limits { max_instructions });
+    let p = xmlcraft_query::profile(&text, &expression, &options, &Limits { max_instructions, ..Limits::default() });
     let mut answer = json!({
         "instructions": p.instructions,
         "stopped": p.stopped,

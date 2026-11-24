@@ -187,7 +187,11 @@ fn dropping_a_paused_session_ends_it_and_errors_come_back() {
     assert_eq!(state.result.expect("ended").expect_err("fails").code, "FOAR0001");
     let session = start(
         "count((1 to 100000) ! .)",
-        Settings { stop_at_start: false, limits: xmlcraft_query::Limits { max_instructions: 1000 }, ..Settings::default() },
+        Settings {
+            stop_at_start: false,
+            limits: xmlcraft_query::Limits { max_instructions: 1000, ..xmlcraft_query::Limits::default() },
+            ..Settings::default()
+        },
     );
     let state = session.wait(WAIT);
     assert_eq!(state.status, Status::Stopped);

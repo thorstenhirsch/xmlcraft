@@ -97,7 +97,7 @@ fn a_for_counts_its_iterations_and_a_function_its_calls() {
 
 #[test]
 fn a_run_over_its_limit_is_stopped_and_says_so() {
-    let p = profile("<r/>", "count((1 to 1000000) ! (. * 2))", &Options::default(), &Limits { max_instructions: 10_000 });
+    let p = profile("<r/>", "count((1 to 1000000) ! (. * 2))", &Options::default(), &Limits { max_instructions: 10_000, ..Limits::default() });
     assert!(p.stopped);
     let error = p.result.as_ref().expect_err("stopped");
     assert!(error.message.contains("stopped"), "{error}");
@@ -156,7 +156,7 @@ proptest! {
     #![proptest_config(ProptestConfig { cases: 200, ..ProptestConfig::default() })]
     #[test]
     fn any_expression_is_profiled_without_a_panic(xml in ".{0,40}", expression in ".{0,40}") {
-        let p = profile(&xml, &expression, &Options::default(), &Limits { max_instructions: 100_000 });
+        let p = profile(&xml, &expression, &Options::default(), &Limits { max_instructions: 100_000, ..Limits::default() });
         prop_assert!(p.instructions <= 100_001);
         for n in &p.nodes {
             prop_assert!(n.total_instructions >= n.self_instructions);
@@ -166,7 +166,7 @@ proptest! {
 
     #[test]
     fn any_expression_on_a_document_is_profiled_without_a_panic(expression in "[a-z/\\[\\]()@*.,=<> 0-9$!|+-]{0,30}") {
-        let _ = profile(&shop(3), &expression, &Options::default(), &Limits { max_instructions: 100_000 });
+        let _ = profile(&shop(3), &expression, &Options::default(), &Limits { max_instructions: 100_000, ..Limits::default() });
     }
 }
 
