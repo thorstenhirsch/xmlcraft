@@ -1,4 +1,5 @@
-//! `xslt_transform`: a stylesheet applied to a document (XSLT on the `xee` engine).
+//! `xslt_transform`: a stylesheet applied to a document (XSLT on the `xee` engine). `xslt_profile`: the same, profiled (what each
+//! template rule and each part of the stylesheet's expressions ran for and what it cost).
 //!
 //! The document is an open document (`id`), a file (`path`, through the root confinement) or `text`. The stylesheet is `stylesheet` (an
 //! object with an `id`, a `path` or `text`); without it the one the document names with `<?xml-stylesheet href=…?>` is read, relative
@@ -8,16 +9,25 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use xmlcraft_engine::xslt::stylesheet_of;
-use xmlcraft_query::{Param, ParamValue, declared_params, transform_with};
+use xmlcraft_query::{Limits, Param, ParamValue, XsltProfile, declared_params, transform_with, xslt_profile};
+use xmlcraft_text::Buffer;
 
-use crate::documents::{fail, json_result, source, source_properties};
+use crate::documents::{fail, json_result, position_json, source, source_properties};
 use crate::tools::ToolDef;
 use crate::{Automation, Content, Result, ToolError};
 
 /// The most text one answer returns (the length is always the real one).
 const MAX_ANSWER_BYTES: usize = 4 * 1024 * 1024;
 
-pub(crate) fn tools() -> Vec<ToolDef> {
+/// The most hot spots and parts a profile lists.
+const MAX_TOP: usize = 500;
+/// The most instructions a profiled run may take.
+const MAX_INSTRUCTIONS: u64 = 1_000_000_000;
+/// The longest a profiled run may take (milliseconds).
+const MAX_MS: u64 = 600_000;
+
+/// The properties of the XSLT tools: the document, `params` and `stylesheet`.
+pub(crate) fn xslt_properties() -> Value {
     let mut properties = source_properties();
     if let Some(map) = properties.as_object_mut() {
         map.insert(
@@ -40,20 +50,55 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             }),
         );
     }
-    vec![ToolDef {
-        name: "xslt_transform",
-        title: "Transform a document with XSLT",
-        description: "Apply an XSLT stylesheet to an XML document and return the result as `text` (the length is `bytes`; `truncated` says if the answer was cut). The engine is `xee`, \
-                      which implements part of XSLT 3.0 (templates and apply-templates, for-each, value-of, literal result elements, …): what it does not implement \
-                      (a top-level xsl:variable and more, as of this version) is an error that says so. Global `xsl:param`s are supported (`params`: the engine has no xsl:param, so each value is written into the expressions of a copy of the stylesheet that use it; defaults must be literals, see there), and `declared_params` in the answer lists the top-level `xsl:param`s of the stylesheet with their `select`, never a crash. Nothing is changed.",
-        input_schema: json!({ "type": "object", "properties": properties, "additionalProperties": false }),
-        read_only: true,
-        destructive: false,
-        handler: xslt_transform,
-    }]
+    properties
 }
 
-fn stylesheet_text(a: &Automation, args: &Value, doc_text: &str, doc_path: Option<&Path>) -> Result<String> {
+pub(crate) fn tools() -> Vec<ToolDef> {
+    let properties = xslt_properties();
+    let mut profiled = xslt_properties();
+    if let Some(map) = profiled.as_object_mut() {
+        map.insert(
+            "top".into(),
+            json!({ "type": "integer", "minimum": 1, "maximum": MAX_TOP, "description": "The most hot spots listed (default 20)" }),
+        );
+        map.insert(
+            "max_instructions".into(),
+            json!({ "type": "integer", "minimum": 1, "maximum": MAX_INSTRUCTIONS, "description": "Stop the run after this many engine instructions (default 50 000 000)" }),
+        );
+        map.insert("max_ms".into(), json!({ "type": "integer", "minimum": 1, "maximum": MAX_MS, "description": "Stop the run after this many milliseconds (default 60 000)" }));
+    }
+    vec![
+        ToolDef {
+            name: "xslt_profile",
+            title: "Profile an XSLT transformation",
+            description: "Apply an XSLT stylesheet to a document once with the profiler. `templates`: each template rule of the stylesheet (in the order of its text; \
+                      then the engine's built-in rules that ran) with its `match`, its `span` and `line` in the stylesheet, `hits` (the times it was applied), \
+                      the engine instructions and time while it was the innermost rule (`self_instructions`, `self_ms`: its own work, its expressions and \
+                      finding the rules for what it applies templates to) and from its start to its end (`total_…`, with the rules it applied; a rule \
+                      inside itself counted once); `outside_instructions` is the rest, so the self counts add up to `instructions`. `hot` and `tree`: the \
+                      parts of the stylesheet's expressions (select, test, match, …; a path is its steps) as xpath_profile lists them, with `span`, `line` \
+                      and `column` in the stylesheet. An instruction without an expression is not a part. Returns the result `text` too (cut at 4 MB). A run \
+                      over `max_instructions` or `max_ms` is stopped and says so (`stopped`); a rule that applies itself too deeply is an error. Nothing is changed.",
+            input_schema: json!({ "type": "object", "properties": profiled, "additionalProperties": false }),
+            read_only: true,
+            destructive: false,
+            handler: xslt_profile_tool,
+        },
+        ToolDef {
+            name: "xslt_transform",
+            title: "Transform a document with XSLT",
+            description: "Apply an XSLT stylesheet to an XML document and return the result as `text` (the length is `bytes`; `truncated` says if the answer was cut). The engine is `xee`, \
+                      which implements part of XSLT 3.0 (templates and apply-templates, for-each, value-of, literal result elements, …): what it does not implement \
+                      (a top-level xsl:variable and more, as of this version) is an error that says so. Global `xsl:param`s are supported (`params`: the engine has no xsl:param, so each value is written into the expressions of a copy of the stylesheet that use it; defaults must be literals, see there), and `declared_params` in the answer lists the top-level `xsl:param`s of the stylesheet with their `select`, never a crash. Nothing is changed.",
+            input_schema: json!({ "type": "object", "properties": properties, "additionalProperties": false }),
+            read_only: true,
+            destructive: false,
+            handler: xslt_transform,
+        },
+    ]
+}
+
+pub(crate) fn stylesheet_text(a: &Automation, args: &Value, doc_text: &str, doc_path: Option<&Path>) -> Result<String> {
     if let Some(sheet) = args.get("stylesheet") {
         if !sheet.is_object() {
             return Err(ToolError::InvalidArgs("stylesheet is an object with an id, a path or text".into()));
@@ -93,8 +138,110 @@ fn xslt_transform(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
     }
 }
 
+fn millis(nanos: u64) -> f64 {
+    (nanos as f64 / 1_000.0).round() / 1_000.0
+}
+
+fn whole(args: &Value, name: &str, default: u64, max: u64) -> Result<u64> {
+    match args.get(name) {
+        None => Ok(default),
+        Some(v) => {
+            v.as_u64().filter(|n| (1..=max).contains(n)).ok_or_else(|| ToolError::InvalidArgs(format!("{name} is a whole number from 1 to {max}")))
+        }
+    }
+}
+
+fn place_json(span: &std::ops::Range<usize>, sheet: &Buffer) -> Value {
+    let (line, column) = position_json(sheet, span.start.min(sheet.len()));
+    json!({ "span": [span.start, span.end], "line": line, "column": column })
+}
+
+fn part_json(p: &XsltProfile, index: usize, sheet: &Buffer) -> Value {
+    let Some(n) = p.profile.nodes.get(index) else { return Value::Null };
+    let mut v = place_json(&n.span, sheet);
+    v["index"] = json!(index);
+    v["text"] = json!(n.text);
+    v["depth"] = json!(n.depth);
+    v["parent"] = json!(n.parent);
+    v["hits"] = json!(n.hits);
+    v["items"] = json!(n.items);
+    v["self_instructions"] = json!(n.self_instructions);
+    v["total_instructions"] = json!(n.total_instructions);
+    if p.profile.timed {
+        v["self_ms"] = json!(millis(n.self_nanos));
+        v["total_ms"] = json!(millis(n.total_nanos));
+    }
+    v
+}
+
+fn xslt_profile_tool(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
+    let document = source(a, args)?;
+    if !document.language.is_xml() {
+        return fail("xslt_profile reads XML documents");
+    }
+    let sheet = stylesheet_text(a, args, &document.text, document.path.as_deref())?;
+    let params = params_arg(args)?;
+    let top = usize::try_from(whole(args, "top", 20, MAX_TOP as u64)?).unwrap_or(20);
+    let limits = Limits {
+        max_instructions: whole(args, "max_instructions", Limits::default().max_instructions, MAX_INSTRUCTIONS)?,
+        max_millis: Some(whole(args, "max_ms", 60_000, MAX_MS)?),
+    };
+    let p = xslt_profile(&document.text, &sheet, &params, &limits);
+    let buffer = Buffer::from_text(&sheet);
+    let templates: Vec<Value> = p
+        .templates
+        .iter()
+        .map(|t| {
+            let mut v = json!({
+                "label": t.template.label,
+                "match": t.template.pattern,
+                "name": t.template.name,
+                "mode": t.template.mode,
+                "builtin": t.template.builtin,
+                "hits": t.hits,
+                "self_instructions": t.self_instructions,
+                "total_instructions": t.total_instructions,
+            });
+            if let Some(span) = &t.template.span {
+                v["place"] = place_json(span, &buffer);
+            }
+            if p.profile.timed {
+                v["self_ms"] = json!(millis(t.self_nanos));
+                v["total_ms"] = json!(millis(t.total_nanos));
+            }
+            v
+        })
+        .collect();
+    let mut answer = json!({
+        "instructions": p.profile.instructions,
+        "outside_instructions": p.outside_instructions,
+        "stopped": p.profile.stopped,
+        "timed": p.profile.timed,
+        "templates": templates,
+        "templates_placed": p.templates_placed,
+        "hot": p.profile.hot.iter().take(top).map(|&i| part_json(&p, i, &buffer)).collect::<Vec<_>>(),
+        "tree": (0..p.profile.nodes.len().min(MAX_TOP)).map(|i| part_json(&p, i, &buffer)).collect::<Vec<_>>(),
+        "parts": p.profile.nodes.len(),
+        "unmapped_expressions": p.unmapped,
+    });
+    if p.profile.timed {
+        answer["ms"] = json!(millis(p.profile.nanos));
+        answer["outside_ms"] = json!(millis(p.outside_nanos));
+    }
+    match (&p.profile.result, &p.output) {
+        (Ok(_), Some(text)) => {
+            answer["text"] = json!(text);
+            answer["bytes"] = json!(text.len());
+        }
+        (Ok(_), None) => {}
+        (Err(e), _) if p.templates.is_empty() => return fail(crate::xpath::error_text(e)),
+        (Err(e), _) => answer["error"] = json!(crate::xpath::error_text(e)),
+    }
+    json_result(answer)
+}
+
 /// The `params` argument.
-fn params_arg(args: &Value) -> Result<Vec<Param>> {
+pub(crate) fn params_arg(args: &Value) -> Result<Vec<Param>> {
     let bad = |what: String| ToolError::InvalidArgs(format!("params: {what}"));
     let value_of = |name: &str, v: &Value, kind: Option<&str>| -> Result<ParamValue> {
         match (kind, v) {

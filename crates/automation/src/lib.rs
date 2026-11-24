@@ -49,6 +49,7 @@ mod xpath_debug;
 mod xquery;
 mod xslt;
 mod xslt_complete;
+mod xslt_debug;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod control;
@@ -109,6 +110,8 @@ pub struct Automation {
     proxy: Option<xmlcraft_platform::proxy::Debugger>,
     /// The XPath debugging sessions (`xpath_debug_start`), at most four; they end with `xpath_debug_stop` or with the session.
     debug: xpath_debug::Sessions,
+    /// The XSLT debugging sessions (`xslt_debug_start`), at most four; they end with `xslt_debug_stop` or with the session.
+    xslt_debug: xslt_debug::XsltSessions,
 }
 
 impl Default for Automation {
@@ -126,6 +129,7 @@ impl Automation {
             network: Network::none(),
             proxy: None,
             debug: xpath_debug::Sessions::default(),
+            xslt_debug: xslt_debug::XsltSessions::default(),
         }
     }
 
@@ -137,6 +141,7 @@ impl Automation {
             network: Network::none(),
             proxy: None,
             debug: xpath_debug::Sessions::default(),
+            xslt_debug: xslt_debug::XsltSessions::default(),
         })
     }
 
