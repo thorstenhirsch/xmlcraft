@@ -10,7 +10,7 @@ use xee_interpreter::sequence::Item;
 use xee_name::{FN_NAMESPACE, Namespaces};
 use xot::Xot;
 
-const XSLT_NAMESPACE: &str = "http://www.w3.org/1999/XSL/Transform";
+pub(crate) const XSLT_NAMESPACE: &str = "http://www.w3.org/1999/XSL/Transform";
 
 /// The most parameters that are passed.
 pub const MAX_PARAMS: usize = 256;
@@ -40,11 +40,11 @@ pub struct DeclaredParam {
     pub select: Option<String>,
 }
 
-fn is_xslt(xot: &Xot, node: xot::Node, local: &str) -> bool {
+pub(crate) fn is_xslt(xot: &Xot, node: xot::Node, local: &str) -> bool {
     xot.element(node).is_some_and(|e| xot.name_ns_str(e.name()) == (local, XSLT_NAMESPACE))
 }
 
-fn attribute(xot: &Xot, node: xot::Node, name: &str) -> Option<String> {
+pub(crate) fn attribute(xot: &Xot, node: xot::Node, name: &str) -> Option<String> {
     let id = xot.name(name)?;
     xot.attributes(node).get(id).cloned()
 }
@@ -129,11 +129,24 @@ pub fn transform_with(xml: &str, xslt: &str, params: &[Param]) -> Result<Transfo
 }
 
 /// The XPath attributes of an XSLT element in which `$name` is replaced; every other attribute is a value template (`{$name}` only).
-const XPATH_ATTRIBUTES: &[&str] = &["select", "test", "use", "group-by", "group-adjacent", "count", "from", "value"];
+pub(crate) const XPATH_ATTRIBUTES: &[&str] = &["select", "test", "use", "group-by", "group-adjacent", "count", "from", "value"];
+
+/// A reference to a parameter replaced by its literal: at `at` (bytes) of the expression, `old` bytes became `new` bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Edit {
+    pub at: usize,
+    pub old: usize,
+    pub new: usize,
+}
 
 /// `expression` with each reference to a parameter replaced by its value written as an XPath literal in parentheses. Text inside string
 /// literals and comments is left alone, and so is a reference to a prefixed name.
 fn substitute(expression: &str, literals: &[(String, String)]) -> String {
+    substitute_mapped(expression, literals, &mut Vec::new())
+}
+
+/// [`substitute`], saying in `edits` (in the order of the text) what was replaced.
+pub(crate) fn substitute_mapped(expression: &str, literals: &[(String, String)], edits: &mut Vec<Edit>) -> String {
     let mut out = String::with_capacity(expression.len());
     let mut chars = expression.char_indices().peekable();
     let mut quote: Option<char> = None;
@@ -166,6 +179,7 @@ fn substitute(expression: &str, literals: &[(String, String)]) -> String {
                 out.push('(');
                 out.push_str(literal);
                 out.push(')');
+                edits.push(Edit { at, old: len.saturating_add(1), new: literal.len().saturating_add(2) });
                 for _ in 0..name.chars().count() {
                     chars.next();
                 }
@@ -241,13 +255,41 @@ fn with_parameters(xslt: &str, params: &[Param]) -> Result<String, TransformErro
         };
     };
     let Ok(top) = xot.document_element(root) else { return Ok(xslt.to_owned()) };
-    let declared: Vec<xot::Node> = xot.children(top).filter(|c| is_xslt(&xot, *c, "param")).collect();
-    let mut literals: Vec<(String, String)> = Vec::new();
+    let parameters = parameters(&xot, top, params)?;
+    if parameters.declared.is_empty() {
+        return Ok(xslt.to_owned());
+    }
+    write_parameters(&mut xot, top, &parameters)?;
+    xot.to_string(root).map_err(|_| TransformError { message: "the stylesheet cannot be written".to_owned() })
+}
+
+/// The global parameters of a stylesheet and the values they are run with.
+pub(crate) struct Parameters {
+    /// The top-level `xsl:param` elements.
+    pub declared: Vec<xot::Node>,
+    /// Each parameter's name, its value and the value as an XPath literal.
+    pub values: Vec<(String, ParamValue, String)>,
+}
+
+impl Parameters {
+    /// The names and the literals that replace references to them.
+    pub(crate) fn literals(&self) -> Vec<(String, String)> {
+        self.values.iter().map(|(name, _, literal)| (name.clone(), literal.clone())).collect()
+    }
+}
+
+/// The values the top-level `xsl:param`s of the stylesheet under `top` are run with (see [`with_parameters`]).
+pub(crate) fn parameters(xot: &Xot, top: xot::Node, params: &[Param]) -> Result<Parameters, TransformError> {
+    if params.len() > MAX_PARAMS {
+        return fail(format!("at most {MAX_PARAMS} parameters are passed"));
+    }
+    let declared: Vec<xot::Node> = xot.children(top).filter(|c| is_xslt(xot, *c, "param")).collect();
+    let mut values: Vec<(String, ParamValue, String)> = Vec::new();
     for node in &declared {
-        let Some(name) = attribute(&xot, *node, "name") else { continue };
+        let Some(name) = attribute(xot, *node, "name") else { continue };
         let value = match params.iter().find(|p| p.name == name) {
             Some(given) => given.value.clone(),
-            None => match attribute(&xot, *node, "select") {
+            None => match attribute(xot, *node, "select") {
                 Some(select) => literal_default(&select).ok_or_else(|| TransformError {
                     message: format!(
                         "the parameter {name} has the default select=\"{select}\", an expression, which is not evaluated: give it a value"
@@ -256,16 +298,26 @@ fn with_parameters(xslt: &str, params: &[Param]) -> Result<String, TransformErro
                 None => ParamValue::String(String::new()),
             },
         };
-        literals.push((name, literal_of(&value)?));
+        let literal = literal_of(&value)?;
+        values.push((name, value, literal));
     }
-    if let Some(unknown) = params.iter().find(|p| !literals.iter().any(|(n, _)| *n == p.name)) {
+    if let Some(unknown) = params.iter().find(|p| !values.iter().any(|(n, _, _)| *n == p.name)) {
         return fail(format!("the stylesheet declares no top-level xsl:param {}", unknown.name));
     }
-    if declared.is_empty() {
-        return Ok(xslt.to_owned());
-    }
-    for node in declared {
-        xot.remove(node).map_err(|_| TransformError { message: "the stylesheet cannot be changed".to_owned() })?;
+    Ok(Parameters { declared, values })
+}
+
+/// Whether an attribute of an element is one whose value is changed for the parameters, and how: an XPath one (`select`, `test`, …),
+/// a value template (every other attribute), or one that is left alone (`match`, `mode`, …).
+pub(crate) fn is_xpath_attribute(in_xslt: bool, local: &str) -> bool {
+    in_xslt && XPATH_ATTRIBUTES.contains(&local)
+}
+
+/// Take the top-level `xsl:param`s out and write the values into the expressions that use them.
+pub(crate) fn write_parameters(xot: &mut Xot, top: xot::Node, parameters: &Parameters) -> Result<(), TransformError> {
+    let literals = parameters.literals();
+    for node in &parameters.declared {
+        xot.remove(*node).map_err(|_| TransformError { message: "the stylesheet cannot be changed".to_owned() })?;
     }
     let elements: Vec<xot::Node> = xot.descendants(top).filter(|n| xot.element(*n).is_some()).collect();
     for node in elements {
@@ -278,7 +330,7 @@ fn with_parameters(xslt: &str, params: &[Param]) -> Result<String, TransformErro
                 if !namespace.is_empty() || !value.contains('$') && !value.contains('{') {
                     return None;
                 }
-                let changed = if in_xslt && XPATH_ATTRIBUTES.contains(&local) {
+                let changed = if is_xpath_attribute(in_xslt, local) {
                     substitute(value, &literals)
                 } else if in_xslt && matches!(local, "match" | "mode" | "version" | "as" | "priority") {
                     return None;
@@ -292,20 +344,40 @@ fn with_parameters(xslt: &str, params: &[Param]) -> Result<String, TransformErro
             xot.set_attribute(node, name, value);
         }
     }
-    xot.to_string(root).map_err(|_| TransformError { message: "the stylesheet cannot be written".to_owned() })
+    Ok(())
 }
 
 fn run(xml: &str, xslt: &str, params: &[Param]) -> Result<Transformed, TransformError> {
     let xslt = with_parameters(xslt, params)?;
-    let xslt = xslt.as_str();
+    let program = compile(&xslt)?;
     let mut xot = Xot::new();
-    let source = crate::without_doctype(xml);
-    let root = xot.parse(&source).map_err(|e| TransformError { message: format!("the document cannot be read: {e}") })?;
+    let root = read_document(&mut xot, xml)?;
+    let sequence = execute(&mut xot, root, &program, None)?;
+    written(&sequence, &xot)
+}
+
+/// Compile a stylesheet as the engine is given it.
+pub(crate) fn compile(xslt: &str) -> Result<xee_interpreter::interpreter::Program, TransformError> {
     let namespaces = Namespaces::new(Namespaces::default_namespaces(), String::new(), FN_NAMESPACE.to_string());
-    let program = xee_xslt_compiler::parse(StaticContext::from_namespaces(namespaces), xslt).map_err(|e| TransformError {
+    xee_xslt_compiler::parse(StaticContext::from_namespaces(namespaces), xslt).map_err(|e| TransformError {
         message: format!("the stylesheet cannot be used: {} (the engine does not implement all of XSLT)", describe(&e)),
-    })?;
-    // (What the engine's own `evaluate` does after it has parsed: the document is the context node of the program.)
+    })
+}
+
+/// Read the document a stylesheet is applied to (its DOCTYPE blanked, see `Prepared::new`).
+pub(crate) fn read_document(xot: &mut Xot, xml: &str) -> Result<xot::Node, TransformError> {
+    let source = crate::without_doctype(xml);
+    xot.parse(&source).map_err(|e| TransformError { message: format!("the document cannot be read: {e}") })
+}
+
+/// Run a compiled stylesheet with the document `root` as the context node (what the engine's own `evaluate` does after it has
+/// parsed), telling `hook` about each instruction when there is one.
+pub(crate) fn execute(
+    xot: &mut Xot,
+    root: xot::Node,
+    program: &xee_interpreter::interpreter::Program,
+    hook: Option<&mut dyn xee_interpreter::interpreter::hook::Hook>,
+) -> Result<xee_interpreter::sequence::Sequence, TransformError> {
     let mut documents = xee_interpreter::xml::Documents::new();
     let handle = documents.add_root(None, root).map_err(|_| TransformError { message: "the document cannot be used".to_owned() })?;
     let context_node = documents.get_node_by_handle(handle).ok_or_else(|| TransformError { message: "the document cannot be used".to_owned() })?;
@@ -313,8 +385,16 @@ fn run(xml: &str, xslt: &str, params: &[Param]) -> Result<Transformed, Transform
     builder.context_node(context_node);
     builder.documents(documents);
     let context = builder.build();
-    let sequence =
-        program.runnable(&context).many(&mut xot).map_err(|e| TransformError { message: format!("the transformation failed: {}", describe(&e)) })?;
+    let runnable = program.runnable(&context);
+    let outcome = match hook {
+        Some(hook) => runnable.many_with_hook(xot, hook),
+        None => runnable.many(xot),
+    };
+    outcome.map_err(|e| TransformError { message: format!("the transformation failed: {}", describe(&e)) })
+}
+
+/// The result sequence written out: nodes as XML, text and values as their string.
+pub(crate) fn written(sequence: &xee_interpreter::sequence::Sequence, xot: &Xot) -> Result<Transformed, TransformError> {
     let mut text = String::new();
     let mut items = 0usize;
     for item in sequence.iter() {

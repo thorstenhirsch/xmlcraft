@@ -78,6 +78,11 @@ pub(crate) struct Nodes {
 impl Nodes {
     /// The nodes of a compiled expression whose text is `source`.
     pub(crate) fn of(program: &Program, source: &str) -> Nodes {
+        Self::of_within(program, source, |_| true)
+    }
+
+    /// [`Nodes::of`], with only the spans `keep` keeps (the XSLT ones inside an expression of the stylesheet).
+    pub(crate) fn of_within(program: &Program, source: &str, keep: impl Fn(&Range<usize>) -> bool) -> Nodes {
         let mut spans: Vec<Range<usize>> = Vec::new();
         let mut loops: Vec<Range<usize>> = Vec::new();
         let mut code_total = 0usize;
@@ -101,7 +106,7 @@ impl Nodes {
         let user_variable = |span: &Range<usize>| source.get(span.clone()).is_some_and(|t| t.starts_with('$'));
         for list in &decoded {
             for (_, instruction, span) in list {
-                if span.is_empty() || span.end > source.len() {
+                if span.is_empty() || span.end > source.len() || !keep(span) {
                     continue;
                 }
                 let ignored = matches!(instruction, Instruction::Var(_) | Instruction::ClosureVar(_)) && !user_variable(span);
@@ -292,8 +297,11 @@ impl Tracker {
                 _ => {}
             }
         }
-        // A function returned: its frame's nodes are left, with the value it returned.
-        while self.frames.len() > depth {
+        // A function returned: its frame's nodes are left, with the value it returned. A frame at its first instruction is a new one
+        // (the engine's code never jumps back to it), so one that was at its depth returned: a library function or `apply-templates`
+        // calls the next function at once, with no instruction of the caller in between.
+        let fresh = at.ip() == 0;
+        while self.frames.len() > depth || (fresh && depth > 0 && self.frames.len() >= depth) {
             let frame = self.frames.len();
             if let Some(Some(inner)) = self.frames.pop() {
                 let mut at_node = Some(inner);

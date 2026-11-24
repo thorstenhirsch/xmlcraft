@@ -50,3 +50,19 @@ impl<V: Clone> ModeLookup<V> {
         pattern_lookup.add_rules(rules);
     }
 }
+
+impl ModeLookup<function::InlineFunctionId> {
+    /// XmlCraft patch: the functions the template rules of every mode run (each a template's body), each once and in ascending
+    /// order, as indexes into `Program::functions`. Read-only, for XmlCraft's XSLT profiler and debugger, which tell a template's
+    /// frame from the others by it.
+    pub fn rule_functions(&self) -> Vec<usize> {
+        let mut functions: Vec<usize> = self
+            .modes
+            .values()
+            .flat_map(|lookup| lookup.patterns.iter().map(|(_, function)| function.0))
+            .collect();
+        functions.sort_unstable();
+        functions.dedup();
+        functions
+    }
+}
