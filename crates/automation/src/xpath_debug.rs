@@ -20,11 +20,11 @@ pub(crate) const MAX_SESSIONS: usize = 4;
 const WAIT_MS: u64 = 5_000;
 const MAX_WAIT_MS: u64 = 60_000;
 
-/// The debugging sessions of an automation session, by id.
+/// The debugging sessions of an automation session, by id, each with the text of its document (and, for XSLT, its stylesheet).
 #[derive(Default)]
 pub(crate) struct Sessions {
-    next: u64,
-    held: Vec<(u64, Session, String)>,
+    pub(crate) next: u64,
+    pub(crate) held: Vec<(u64, Session, String)>,
 }
 
 pub(crate) fn tools() -> Vec<ToolDef> {
@@ -93,11 +93,11 @@ pub(crate) fn tools() -> Vec<ToolDef> {
     ]
 }
 
-fn wait_property() -> Value {
+pub(crate) fn wait_property() -> Value {
     json!({ "type": "integer", "minimum": 0, "maximum": MAX_WAIT_MS, "description": "How long to wait for the run to stop, in milliseconds (default 5000)" })
 }
 
-fn wait_arg(args: &Value) -> Result<Duration> {
+pub(crate) fn wait_arg(args: &Value) -> Result<Duration> {
     match args.get("wait_ms") {
         None => Ok(Duration::from_millis(WAIT_MS)),
         Some(v) => v
@@ -108,7 +108,7 @@ fn wait_arg(args: &Value) -> Result<Duration> {
     }
 }
 
-fn breakpoints_arg(args: &Value) -> Result<Option<Vec<usize>>> {
+pub(crate) fn breakpoints_arg(args: &Value) -> Result<Option<Vec<usize>>> {
     match args.get("breakpoints") {
         None => Ok(None),
         Some(Value::Array(list)) => list
@@ -120,11 +120,11 @@ fn breakpoints_arg(args: &Value) -> Result<Option<Vec<usize>>> {
     }
 }
 
-fn session_arg(args: &Value) -> Result<u64> {
+pub(crate) fn session_arg(args: &Value) -> Result<u64> {
     args.get("session").and_then(Value::as_u64).ok_or_else(|| ToolError::InvalidArgs("`session` is required (from xpath_debug_start)".into()))
 }
 
-fn status_name(status: &Status) -> &'static str {
+pub(crate) fn status_name(status: &Status) -> &'static str {
     match status {
         Status::Running => "running",
         Status::Paused => "paused",
@@ -146,7 +146,7 @@ fn event_json(e: &EventRecord) -> Value {
     v
 }
 
-fn span_json(span: Option<&std::ops::Range<usize>>) -> Value {
+pub(crate) fn span_json(span: Option<&std::ops::Range<usize>>) -> Value {
     span.map_or(Value::Null, |s| json!([s.start, s.end]))
 }
 
@@ -154,7 +154,7 @@ fn frame_json(f: &CallFrame) -> Value {
     json!({ "function": f.function, "definition": span_json(f.definition.as_ref()), "call": span_json(f.call.as_ref()), "at": span_json(f.at.as_ref()) })
 }
 
-fn state_json(id: u64, state: &DebugState, text: &str) -> Value {
+pub(crate) fn state_json(id: u64, state: &DebugState, text: &str) -> Value {
     let buffer = Buffer::from_text(text);
     let items = |list: &[ResultItem]| list.iter().map(|i| item_json(i, &buffer)).collect::<Vec<_>>();
     let mut v = json!({
@@ -184,7 +184,51 @@ fn state_json(id: u64, state: &DebugState, text: &str) -> Value {
 }
 
 impl Sessions {
-    fn get(&self, id: u64) -> Result<&(u64, Session, String)> {
+    /// An ended session gives way to a new one; four that are still running or paused do not.
+    pub(crate) fn make_room(&mut self, stop_tool: &str) -> Result<()> {
+        if self.held.len() < MAX_SESSIONS {
+            return Ok(());
+        }
+        match self.held.iter().position(|(_, s, _)| matches!(s.state().status, Status::Finished | Status::Stopped)) {
+            Some(i) => {
+                self.held.remove(i);
+                Ok(())
+            }
+            None => fail(format!("{MAX_SESSIONS} debugging sessions are open: stop one first ({stop_tool})")),
+        }
+    }
+
+    /// Step a session (`pause` when `action` is none) and wait for its next stop.
+    pub(crate) fn step(&self, id: u64, action: Option<Action>, breakpoints: Option<Vec<usize>>, wait: Duration) -> Result<(DebugState, &str)> {
+        let (_, session, text) = self.get(id)?;
+        if let Some(offsets) = breakpoints {
+            session.set_breakpoints(offsets);
+        }
+        match action {
+            Some(action) => {
+                if !session.step(action) {
+                    let state = session.state();
+                    return fail(format!("the session is {}, not paused: nothing to step", status_name(&state.status)));
+                }
+            }
+            None => session.pause(),
+        }
+        Ok((session.wait(wait), text))
+    }
+
+    /// End a session and forget it.
+    pub(crate) fn stop(&mut self, id: u64) -> Result<()> {
+        self.get(id)?;
+        self.held.retain(|(i, session, _)| {
+            if *i == id {
+                session.stop();
+            }
+            *i != id
+        });
+        Ok(())
+    }
+
+    pub(crate) fn get(&self, id: u64) -> Result<&(u64, Session, String)> {
         self.held
             .iter()
             .find(|(i, _, _)| *i == id)
@@ -201,15 +245,7 @@ fn xpath_debug_start(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
         Some(_) => return Err(ToolError::InvalidArgs("stop_at_start is true or false".into())),
     };
     let breakpoints = breakpoints_arg(args)?.unwrap_or_default();
-    // An ended session gives way to a new one; four that are still running or paused do not.
-    if a.debug.held.len() >= MAX_SESSIONS {
-        match a.debug.held.iter().position(|(_, s, _)| matches!(s.state().status, Status::Finished | Status::Stopped)) {
-            Some(i) => {
-                a.debug.held.remove(i);
-            }
-            None => return fail(format!("{MAX_SESSIONS} debugging sessions are open: stop one first (xpath_debug_stop)")),
-        }
-    }
+    a.debug.make_room("xpath_debug_stop")?;
     let settings = Settings { breakpoints, stop_at_start, ..Settings::default() };
     let session = Debugger::start(&text, &expression, &options, settings).map_err(|e| ToolError::Failed(error_text(&e)))?;
     let state = session.wait(wait);
@@ -224,29 +260,21 @@ fn xpath_debug_step(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
     let id = session_arg(args)?;
     let wait = wait_arg(args)?;
     let breakpoints = breakpoints_arg(args)?;
-    let action = match args.get("action").and_then(Value::as_str) {
+    let action = action_arg(args)?;
+    let (state, text) = a.debug.step(id, action, breakpoints, wait)?;
+    json_result(state_json(id, &state, text))
+}
+
+/// The `action` of a step: none for `pause`.
+pub(crate) fn action_arg(args: &Value) -> Result<Option<Action>> {
+    Ok(match args.get("action").and_then(Value::as_str) {
         Some("into") => Some(Action::Into),
         Some("over") => Some(Action::Over),
         Some("out") => Some(Action::Out),
         Some("continue") => Some(Action::Continue),
         Some("pause") => None,
         _ => return Err(ToolError::InvalidArgs("action is into, over, out, continue or pause".into())),
-    };
-    let (_, session, text) = a.debug.get(id)?;
-    if let Some(offsets) = breakpoints {
-        session.set_breakpoints(offsets);
-    }
-    match action {
-        Some(action) => {
-            if !session.step(action) {
-                let state = session.state();
-                return fail(format!("the session is {}, not paused: nothing to step", status_name(&state.status)));
-            }
-        }
-        None => session.pause(),
-    }
-    let state = session.wait(wait);
-    json_result(state_json(id, &state, text))
+    })
 }
 
 fn xpath_debug_state(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
@@ -257,12 +285,6 @@ fn xpath_debug_state(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
 
 fn xpath_debug_stop(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
     let id = session_arg(args)?;
-    a.debug.get(id)?;
-    a.debug.held.retain(|(i, session, _)| {
-        if *i == id {
-            session.stop();
-        }
-        *i != id
-    });
+    a.debug.stop(id)?;
     json_result(json!({ "session": id, "stopped": true }))
 }
