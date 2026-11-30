@@ -13,7 +13,7 @@ workspace = true
 [dependencies]
 xmlcraft-syntax = { workspace = true }
 xmlcraft-json-syntax = { workspace = true }
-saphyr-parser = "0.3"
+saphyr-parser = "0.4"
 
 [dev-dependencies]
 proptest = { workspace = true }
