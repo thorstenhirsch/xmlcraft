@@ -16,6 +16,9 @@ updates:
     ignore:
       - dependency-name: "winit"
       - dependency-name: "egui-wgpu"
+      # 0.4 changes what the YAML formatter and the grid read (block scalars are refused: four tests fail); the move is its own task.
+      - dependency-name: "saphyr-parser"
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
 
   - package-ecosystem: github-actions
     directory: "/"
