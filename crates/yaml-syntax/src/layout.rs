@@ -79,7 +79,10 @@ impl<'input> SpannedEventReceiver<'input> for Collector<'_> {
     fn on_event(&mut self, event: Event<'input>, span: YamlSpan) {
         // (Writing into a hasher cannot fail.)
         let _ = write!(HashWriter(&mut self.hasher), "{event:?};");
-        let range = self.offsets.span(span);
+        let range = match &event {
+            Event::Scalar(text, style, ..) => self.offsets.scalar_span(span, *style, text),
+            _ => self.offsets.span(span),
+        };
         match &event {
             Event::Scalar(_, style, _, _) => match style {
                 ScalarStyle::Literal | ScalarStyle::Folded => self.blocks.push(range),

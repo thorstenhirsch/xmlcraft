@@ -133,6 +133,58 @@ impl<'a> Offsets<'a> {
         let (start, end) = (self.byte(span.start), self.byte(span.end));
         start..end.max(start)
     }
+
+    /// The range of a scalar: its span, except that a block scalar (`|`, `>`) with content is the content, from its first character
+    /// (after the indentation) to the next token, and the header before it is not part of it. (The parser has reported a block scalar
+    /// from its `|` or `>` since 0.4, and from its first content character before; everything here is built on the second.) A block
+    /// scalar with no content is from its header on.
+    pub(crate) fn scalar_span(&self, span: YamlSpan, style: ScalarStyle, value: &str) -> Range<usize> {
+        let range = self.span(span);
+        if !matches!(style, ScalarStyle::Literal | ScalarStyle::Folded) {
+            return range;
+        }
+        let start = block_content_start(self.text, &range, value).unwrap_or(range.start);
+        start..range.end.max(start)
+    }
+}
+
+/// The byte offset of the first content character of the block scalar that is `range` of `text` and whose value is `value`: `None` when
+/// the range has no header or the block has no content. (The range starts at the first of the scalar's tag, anchor and header, which
+/// may be on lines of their own.)
+fn block_content_start(text: &str, range: &Range<usize>, value: &str) -> Option<usize> {
+    let body = text.get(range.clone())?;
+    // The end of the line with the header (a word that starts with `|` or `>`, before any comment).
+    let mut header_end = 0usize;
+    loop {
+        let rest = body.get(header_end..)?;
+        let line = rest.split(['\n', '\r']).next().unwrap_or_default();
+        let found = line.split_whitespace().take_while(|w| !w.starts_with('#')).any(|w| w.starts_with(['|', '>']));
+        header_end += line.len();
+        if found {
+            break;
+        }
+        // The next line (a break of one or two characters).
+        let bytes = body.as_bytes();
+        header_end += if bytes.get(header_end) == Some(&b'\r') && bytes.get(header_end + 1) == Some(&b'\n') { 2 } else { 1 };
+        if header_end >= body.len() {
+            return None;
+        }
+    }
+    // The leading empty lines of the content are line breaks at the start of the value; a value of nothing but breaks has no content line.
+    let leading = value.bytes().take_while(|b| *b == b'\n').count();
+    let first_line = value.get(leading..)?;
+    if first_line.is_empty() {
+        return None;
+    }
+    let mut at = header_end;
+    let bytes = body.as_bytes();
+    for _ in 0..=leading {
+        at += if bytes.get(at) == Some(&b'\r') && bytes.get(at + 1) == Some(&b'\n') { 2 } else { 1 };
+    }
+    let spaces = |s: &str| s.bytes().take_while(|b| *b == b' ').count();
+    // The line is the indentation and then the value's line (which may start with spaces of its own).
+    let indent = spaces(body.get(at..)?).checked_sub(spaces(first_line))?;
+    Some(range.start + at + indent)
 }
 
 enum Frame {
@@ -360,7 +412,10 @@ impl<'a> Builder<'a> {
 
 impl<'input> SpannedEventReceiver<'input> for Builder<'_> {
     fn on_event(&mut self, event: Event<'input>, span: YamlSpan) {
-        let range = self.offsets.span(span);
+        let range = match &event {
+            Event::Scalar(text, style, ..) => self.offsets.scalar_span(span, *style, text),
+            _ => self.offsets.span(span),
+        };
         match event {
             Event::Scalar(text, style, anchor, tag) => self.scalar(&text, style, anchor, tag.as_deref(), range),
             Event::SequenceStart(anchor, _) => self.start_container(false, range, anchor),

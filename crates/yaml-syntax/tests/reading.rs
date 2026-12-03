@@ -205,3 +205,33 @@ fn nesting_that_would_overflow_the_reader_is_refused_before_it_is_read() {
     let wide: String = (0..5000).map(|i| format!("k{i}: [1, 2]\n")).collect();
     assert!(xmlcraft_yaml_syntax::layout(&wide).is_ok());
 }
+
+/// saphyr-parser 0.4 reports a block scalar from its `|` or `>`; every consumer (the grid, the formatter) is built on the span being the
+/// content, so the reader keeps it that way.
+#[test]
+fn a_block_scalar_is_its_content_not_its_header() {
+    let value_at = |text: &str, pointer: &str| {
+        let read = parse(text, &Options::default());
+        assert!(read.diagnostics.is_empty(), "{:?}", read.diagnostics);
+        let root = read.documents.into_iter().next().expect("a document");
+        text[root.pointer(pointer).expect("a value").span.clone()].to_owned()
+    };
+    assert_eq!(value_at("a: |\n  one\n  two\nb: 1\n", "/a"), "one\n  two\n");
+    assert_eq!(value_at("a: >-\n  one\n  two\n", "/a"), "one\n  two\n");
+    // Empty lines first, a comment on the header, an explicit indentation, a tag, windows line breaks.
+    assert_eq!(value_at("a: |  # note\n\n  one\n", "/a"), "one\n");
+    assert_eq!(value_at("a: |2\n    one\n", "/a"), "  one\n");
+    assert_eq!(value_at("a: !!str |\n  one\n", "/a"), "one\n");
+    assert_eq!(value_at("a:\r\n  b: |\r\n    x\r\n      y\r\n  c: 1\r\n", "/a/b"), "x\r\n      y\r\n  ");
+    assert_eq!(value_at("- |\n x\n- 1\n", "/0"), "x\n");
+    // No content: the header.
+    assert_eq!(value_at("a: |\nb: 1\n", "/a"), "|\n");
+}
+
+#[test]
+fn the_layout_places_block_scalars_at_their_content() {
+    let text = "a:\n  b: |\n    x\n\n      y\n  c: 1\n";
+    let found = xmlcraft_yaml_syntax::layout(text).expect("a layout");
+    assert_eq!(found.blocks.len(), 1);
+    assert!(text[found.blocks[0].clone()].starts_with("x\n"), "{:?}", &text[found.blocks[0].clone()]);
+}
