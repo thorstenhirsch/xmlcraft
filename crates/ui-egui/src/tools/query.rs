@@ -7,6 +7,11 @@
 //! document. The roles follow the document: when it is a stylesheet it is the stylesheet and the source is chosen (from the open XML
 //! documents or a file); otherwise it is the source and the stylesheet is chosen (the one it names, another open document or a file).
 //! The documents themselves are never changed.
+//!
+//! The XSLT tab has the XPath tab's modes: **Result** transforms; **Profile** runs the transformation with the profiler
+//! (`xmlcraft_query::xslt_profile`, on the XSLT worker) and lists the template rules (hits, total and own time) and the hot parts of
+//! the stylesheet's expressions; **Debug** runs it in the debugger (`Debugger::start_xslt`) with the XPath tab's controls and panes.
+//! A row or a stop is selected in the stylesheet when the stylesheet is the document shown; a breakpoint is set at the caret in it.
 
 use std::ops::Range;
 use std::path::PathBuf;
@@ -110,8 +115,39 @@ struct ParamRow {
     declared: bool,
 }
 
+/// An XSLT profile, and what it was asked on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct XsltProfileAnswer {
+    /// The parts, as the XPath tab lists them: `doc` and `version` are the stylesheet's when it was the document shown (else 0, and
+    /// no place is selected).
+    answer: ProfileAnswer,
+    templates: Vec<xmlcraft_query::TemplateProfile>,
+    outside_nanos: u64,
+    outside_instructions: u64,
+    /// The stylesheet was the document shown.
+    sheet_shown: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Xslt {
+    /// Result, Profile or Debug.
+    mode: Mode,
+    /// The last profile, and how it is listed.
+    profile: Option<XsltProfileAnswer>,
+    profile_view: ProfileView,
+    /// A place chosen in the profile.
+    selected: Option<Range<usize>>,
+    /// The Debug mode; its breakpoints are places in the stylesheet, its `doc` and `version` the shown document's.
+    debug: DebugTool,
+    /// The stylesheet was the document shown when the session started.
+    debug_sheet_shown: bool,
+    /// The stop last selected in the stylesheet.
+    followed: u64,
+    /// The request being waited for is a profile.
+    profiling: bool,
+    /// What the request being waited for was asked on: whether the stylesheet was shown, the shown document and its version, and the
+    /// stylesheet's text.
+    asked_on: (bool, u64, u64, String),
     params: Vec<ParamRow>,
     /// The stylesheet shown, and its version, that the parameters were last read from.
     read_for: Option<(u64, u64)>,
@@ -213,6 +249,8 @@ struct Asked {
     pick_file: bool,
     /// What the Debug mode asked for (its buttons and keys).
     debug: xpath_lab::DebugAsk,
+    /// XSLT: the caret in the stylesheet shown (a breakpoint is toggled there).
+    xslt_caret: Option<usize>,
 }
 
 impl XmlCraftApp {
@@ -300,32 +338,12 @@ impl XmlCraftApp {
     /// Follow the debugging session, whatever else is open: its state, and its end when the panel, the tab or the mode is left.
     /// Called every frame.
     pub(crate) fn pump_xpath_debug(&mut self, ctx: &egui::Context) {
-        let Some(run) = self.query.debug.run.clone() else { return };
-        let shown = self.workbench.is_visible(Panel::Query) && self.query.tab == Tab::XPath && self.query.mode == Mode::Debug;
-        if !shown {
-            run.0.stop();
-            self.query.debug.run = None;
-            if let Some(state) = self.query.debug.state.as_mut() {
-                state.status = xmlcraft_query::debug::Status::Stopped;
-            }
-            return;
-        }
-        let state = run.0.state();
-        let status = state.status.clone();
-        if self.query.debug.state.as_ref() != Some(&state) {
-            self.query.debug.state = Some(state);
-        }
-        match status {
-            xmlcraft_query::debug::Status::Running => ctx.request_repaint_after(std::time::Duration::from_millis(30)),
-            xmlcraft_query::debug::Status::Paused => {}
-            xmlcraft_query::debug::Status::Finished | xmlcraft_query::debug::Status::Stopped => {
-                if run.0.is_done() {
-                    self.query.debug.run = None;
-                } else {
-                    ctx.request_repaint_after(std::time::Duration::from_millis(30));
-                }
-            }
-        }
+        let visible = self.workbench.is_visible(Panel::Query);
+        let xpath_shown = visible && self.query.tab == Tab::XPath && self.query.mode == Mode::Debug;
+        pump_session(&mut self.query.debug, xpath_shown, ctx);
+        // The XSLT tab's session, the same way.
+        let xslt_shown = visible && self.query.tab == Tab::Xslt && self.query.xslt.mode == Mode::Debug;
+        pump_session(&mut self.query.xslt.debug, xslt_shown, ctx);
     }
 
     /// Do what the Debug mode asked for.
@@ -422,40 +440,127 @@ impl XmlCraftApp {
         self.query.xslt.fill_params(&xmlcraft_query::declared_params(&text));
     }
 
-    /// Ask the worker to apply the stylesheet. `sheet_shown`: the document being shown is the stylesheet.
-    fn run_transform(&mut self, sheet_shown: bool) {
-        let Some(doc) = self.session.active_document() else { return };
+    /// The document, the stylesheet, the name of the source and the parameters of a transformation (an error is said in the tab).
+    /// `sheet_shown`: the document being shown is the stylesheet.
+    fn transform_inputs(&mut self, sheet_shown: bool) -> Option<(String, String, String, Vec<xmlcraft_query::Param>)> {
+        let doc = self.session.active_document()?;
         let (shown, shown_name, shown_text) = (doc.id(), doc.name().to_owned(), doc.editor().text());
         let Some(other) = self.query.xslt.other.clone() else {
             self.query.xslt.error = Some(if sheet_shown { tl!("Choose the document to transform.") } else { tl!("Choose a stylesheet.") }.to_owned());
-            return;
+            return None;
         };
         let (other_name, other_text) = match self.other_text(&other, shown) {
             Ok(found) => found,
             Err(why) => {
                 self.query.xslt.error = Some(why);
-                return;
+                return None;
             }
         };
         let (xml, xslt, source_name) = if sheet_shown { (other_text, shown_text, other_name) } else { (shown_text, other_text, shown_name) };
         if xml.len() > MAX_BYTES || xslt.len() > MAX_BYTES {
             let limit = (MAX_BYTES / (1024 * 1024)).to_string();
             self.query.xslt.error = Some(fmt(tl!("A document is larger than {limit} MB."), &[("limit", &limit)]));
-            return;
+            return None;
         }
-        let params = match self.query.xslt.to_params() {
-            Ok(params) => params,
+        match self.query.xslt.to_params() {
+            Ok(params) => Some((xml, xslt, source_name, params)),
             Err(why) => {
                 self.query.xslt.error = Some(why);
-                return;
+                None
             }
-        };
+        }
+    }
+
+    /// Ask the worker to apply the stylesheet (with the profiler in the Profile mode). `sheet_shown`: the document being shown is the
+    /// stylesheet.
+    fn run_transform(&mut self, sheet_shown: bool) {
+        let Some((xml, xslt, source_name, params)) = self.transform_inputs(sheet_shown) else { return };
+        let (shown, version) = self.session.active_document().map_or((0, 0), |d| (d.id(), d.editor().version()));
+        let profile = self.query.xslt.mode == Mode::Profile;
         self.generate_serial += 1;
         let serial = self.generate_serial;
-        self.xslt.submit(XsltJob { serial, xml, xslt, params });
+        self.query.xslt.asked_on = (sheet_shown, shown, version, if profile { xslt.clone() } else { String::new() });
+        self.xslt.submit(XsltJob { serial, xml, xslt, params, profile });
         self.query.xslt.waiting = Some(serial);
+        self.query.xslt.profiling = profile;
         self.query.xslt.result_for = source_name;
         self.query.xslt.error = None;
+        if profile {
+            self.query.xslt.selected = None;
+        }
+    }
+
+    /// Start debugging the transformation (a session already going is ended first).
+    fn start_xslt_debug(&mut self, sheet_shown: bool) {
+        if let Some(run) = self.query.xslt.debug.run.take() {
+            run.0.stop();
+        }
+        self.query.xslt.debug.state = None;
+        self.query.xslt.debug.error = None;
+        let Some((xml, xslt, _, params)) = self.transform_inputs(sheet_shown) else { return };
+        let (shown, version) = self.session.active_document().map_or((0, 0), |d| (d.id(), d.editor().version()));
+        let debug = &mut self.query.xslt.debug;
+        debug.breakpoints.retain(|&b| b < xslt.len());
+        let settings = xmlcraft_query::debug::Settings {
+            breakpoints: debug.breakpoints.clone(),
+            stop_at_start: debug.breakpoints.is_empty(),
+            ..xmlcraft_query::debug::Settings::default()
+        };
+        match xmlcraft_query::debug::Debugger::start_xslt(&xml, &xslt, &params, settings) {
+            Ok(session) => {
+                debug.run = Some(Running(std::sync::Arc::new(session)));
+                (debug.doc, debug.version, debug.expression) = (shown, version, xslt);
+                self.query.xslt.debug_sheet_shown = sheet_shown;
+                self.query.xslt.followed = 0;
+            }
+            Err(e) => debug.error = Some(describe(&e)),
+        }
+    }
+
+    /// Do what the XSLT Debug mode asked for: a breakpoint is toggled at the caret in the stylesheet shown.
+    fn xslt_debug_act(&mut self, ask: xpath_lab::DebugAsk, caret: Option<usize>) {
+        let debug = &mut self.query.xslt.debug;
+        if ask.toggle {
+            match caret {
+                Some(at) => debug.toggle(at),
+                None => self.status = tl!("Show the stylesheet and put the caret where the breakpoint goes.").to_owned(),
+            }
+        }
+        let debug = &mut self.query.xslt.debug;
+        if let Some(run) = debug.run.clone() {
+            if let Some(action) = ask.action {
+                run.0.step(action);
+                if let Some(state) = debug.state.as_mut() {
+                    state.status = xmlcraft_query::debug::Status::Running;
+                }
+            }
+            if ask.pause {
+                run.0.pause();
+            }
+            if ask.stop {
+                run.0.stop();
+            }
+        }
+        if let Some(range) = ask.jump {
+            self.jump_to(range);
+        }
+    }
+
+    /// A new stop of the XSLT debugger is selected in the stylesheet, when it is the document shown as the session started.
+    fn follow_xslt_debug(&mut self, sheet_shown: bool) {
+        let x = &self.query.xslt;
+        let Some(state) = x.debug.state.as_ref().filter(|s| s.status == xmlcraft_query::debug::Status::Paused) else { return };
+        if state.stops == x.followed || !sheet_shown || !x.debug_sheet_shown {
+            return;
+        }
+        let current = self.session.active_document().is_some_and(|d| d.id() == x.debug.doc && d.editor().version() == x.debug.version);
+        let Some(span) = state.at.as_ref().map(|a| a.span.clone()).filter(|s| !s.is_empty() && current) else { return };
+        self.query.xslt.followed = state.stops;
+        // (The keyboard stays in the panel, for the keys of the debugger.)
+        if let Some(doc) = self.session.active_document_mut() {
+            doc.editor_mut().break_undo_group();
+            doc.editor_mut().set_selection(span.start, span.end);
+        }
     }
 
     /// Collect what the XSLT worker finished, whatever else is open: a result opens as a new document, a failure is said in the
@@ -466,6 +571,27 @@ impl XmlCraftApp {
                 continue;
             }
             self.query.xslt.waiting = None;
+            if self.query.xslt.profiling {
+                // A profile is listed, not opened.
+                let (sheet_shown, doc, version, sheet) = std::mem::take(&mut self.query.xslt.asked_on);
+                match done.profile {
+                    Some(p) => {
+                        let p = *p;
+                        let (doc, version) = if sheet_shown { (doc, version) } else { (0, 0) };
+                        self.query.xslt.profile = Some(XsltProfileAnswer {
+                            answer: ProfileAnswer { doc, version, expression: sheet, profile: p.profile },
+                            templates: p.templates,
+                            outside_nanos: p.outside_nanos,
+                            outside_instructions: p.outside_instructions,
+                            sheet_shown,
+                        });
+                        self.query.xslt.error = None;
+                    }
+                    None => self.query.xslt.error = done.result.err().map(|e| e.to_string()),
+                }
+                self.workbench.set_attention(Panel::Query);
+                continue;
+            }
             match done.result {
                 Ok(made) => {
                     let name = result_name(&self.query.xslt.result_for, result_extension(&made.text));
@@ -476,6 +602,35 @@ impl XmlCraftApp {
                     self.query.xslt.error = Some(e.to_string());
                     self.workbench.set_attention(Panel::Query);
                 }
+            }
+        }
+    }
+}
+
+/// Follow a debugging session, whatever else is open: its state, and its end when it is no longer shown (`shown`).
+fn pump_session(debug: &mut DebugTool, shown: bool, ctx: &egui::Context) {
+    let Some(run) = debug.run.clone() else { return };
+    if !shown {
+        run.0.stop();
+        debug.run = None;
+        if let Some(state) = debug.state.as_mut() {
+            state.status = xmlcraft_query::debug::Status::Stopped;
+        }
+        return;
+    }
+    let state = run.0.state();
+    let status = state.status.clone();
+    if debug.state.as_ref() != Some(&state) {
+        debug.state = Some(state);
+    }
+    match status {
+        xmlcraft_query::debug::Status::Running => ctx.request_repaint_after(std::time::Duration::from_millis(30)),
+        xmlcraft_query::debug::Status::Paused => {}
+        xmlcraft_query::debug::Status::Finished | xmlcraft_query::debug::Status::Stopped => {
+            if run.0.is_done() {
+                debug.run = None;
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(30));
             }
         }
     }
@@ -542,12 +697,16 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
             app.query.xquery.can_run(app.session.active_document().is_some_and(|d| d.language().is_xquery())),
             tl!("Type a query first."),
         ),
-        (Tab::Xslt, _) => (
-            tl!("Transform"),
-            "wand-sparkles",
-            usable && app.query.xslt.waiting.is_none() && app.query.xslt.other.is_some(),
-            if sheet_shown { tl!("Choose the document to transform.") } else { tl!("Choose a stylesheet.") },
-        ),
+        (Tab::Xslt, _) => {
+            let ready = usable && app.query.xslt.other.is_some();
+            let why = if sheet_shown { tl!("Choose the document to transform.") } else { tl!("Choose a stylesheet.") };
+            match app.query.xslt.mode {
+                Mode::Evaluate => (tl!("Transform"), "wand-sparkles", ready && app.query.xslt.waiting.is_none(), why),
+                Mode::Profile => (tl!("Profile the transformation"), "clock", ready && app.query.xslt.waiting.is_none(), why),
+                Mode::Debug if app.query.xslt.debug.running() => (tl!("Stop debugging"), "square", true, ""),
+                Mode::Debug => (tl!("Start debugging"), "chevron-right", ready, why),
+            }
+        }
     };
     let mut asked = Asked { run: kit::tool_footer(ui, primary, Some(icon), can, why_not), ..Asked::default() };
     let version = app.session.active_document().map_or(0, |d| d.editor().version());
@@ -579,18 +738,7 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
             Tab::XPath => {
                 // The keys of the Debug mode, while the keyboard is in this panel (F10 is Transform, so it is not one of them).
                 if app.query.mode == Mode::Debug && tools::had_keyboard(ui, Panel::Query) {
-                    let (key, shift) = ui.input(|i| {
-                        let key = [egui::Key::F5, egui::Key::F6, egui::Key::F9, egui::Key::F11].into_iter().find(|k| i.key_pressed(*k));
-                        (key, i.modifiers.shift)
-                    });
-                    match key {
-                        Some(egui::Key::F5) => asked.debug.action = Some(xmlcraft_query::debug::Action::Continue),
-                        Some(egui::Key::F6) => asked.debug.action = Some(xmlcraft_query::debug::Action::Over),
-                        Some(egui::Key::F9) => asked.debug.toggle = true,
-                        Some(egui::Key::F11) if shift => asked.debug.action = Some(xmlcraft_query::debug::Action::Out),
-                        Some(egui::Key::F11) => asked.debug.action = Some(xmlcraft_query::debug::Action::Into),
-                        _ => {}
-                    }
+                    asked.debug = debug_keys(ui);
                 }
                 let (submit, (jump, debug)) = tools::columns(ui, &mut app.query, xpath_form, |ui, tool| xpath_results(ui, tool, bound.id, version));
                 asked.run |= submit && can;
@@ -601,15 +749,48 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
                 }
             }
             Tab::Xslt => {
-                let pick = xslt_form(ui, &mut app.query.xslt, &choices, sheet_shown);
+                let caret = if sheet_shown { app.session.active_document().and_then(|d| primary_caret(d.editor())) } else { None };
+                let sheet_text_len = if sheet_shown { app.session.active_document().map(|d| d.editor().text().len()) } else { None };
+                if app.query.xslt.mode == Mode::Debug && tools::had_keyboard(ui, Panel::Query) {
+                    asked.debug = debug_keys(ui);
+                }
+                let xslt = &mut app.query.xslt;
+                if let Some(len) = sheet_text_len {
+                    xslt.debug.breakpoints.retain(|&b| b < len);
+                }
+                let (pick, (jump, debug)) = if xslt.mode == Mode::Evaluate {
+                    (xslt_form(ui, xslt, &choices, sheet_shown), (None, None))
+                } else if ui.available_width() < tools::TWO_COLUMNS {
+                    // One column: the form and the results are taller than the panel, so they scroll (not under the footer).
+                    egui::ScrollArea::vertical()
+                        .id_salt("xmlcraft-xslt-body")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| (xslt_form(ui, xslt, &choices, sheet_shown), xslt_results(ui, xslt, bound.id, version, sheet_shown)))
+                        .inner
+                } else {
+                    tools::columns(
+                        ui,
+                        xslt,
+                        |ui, x| xslt_form(ui, x, &choices, sheet_shown),
+                        |ui, x| xslt_results(ui, x, bound.id, version, sheet_shown),
+                    )
+                };
                 asked.pick_file = pick;
+                asked.jump = jump;
+                if let Some(debug) = debug {
+                    let keys = std::mem::take(&mut asked.debug);
+                    asked.debug = xpath_lab::DebugAsk { action: debug.action.or(keys.action), toggle: debug.toggle || keys.toggle, ..debug };
+                }
+                asked.xslt_caret = caret;
             }
             // (Drawn before the document checks: a query needs no XML document.)
             Tab::XQuery => {}
         }
     });
     if asked.run && can {
-        match (app.query.tab, app.query.mode) {
+        // Each tab has its own mode: the XSLT tab's is `xslt.mode`.
+        let mode = if app.query.tab == Tab::Xslt { app.query.xslt.mode } else { app.query.mode };
+        match (app.query.tab, mode) {
             (Tab::XPath, Mode::Debug) if debugging => {
                 if let Some(run) = &app.query.debug.run {
                     run.0.stop();
@@ -617,6 +798,12 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
             }
             (Tab::XPath, Mode::Debug) => app.start_xpath_debug(),
             (Tab::XPath, _) => app.run_xpath(),
+            (Tab::Xslt, Mode::Debug) if app.query.xslt.debug.running() => {
+                if let Some(run) = &app.query.xslt.debug.run {
+                    run.0.stop();
+                }
+            }
+            (Tab::Xslt, Mode::Debug) => app.start_xslt_debug(sheet_shown),
             (Tab::Xslt, _) => app.run_transform(sheet_shown),
             (Tab::XQuery, _) => app.run_xquery(),
         }
@@ -632,13 +819,41 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
             app.open_xquery_result();
         }
     }
-    app.debug_act(std::mem::take(&mut asked.debug));
+    if app.query.tab == Tab::Xslt {
+        app.xslt_debug_act(std::mem::take(&mut asked.debug), asked.xslt_caret);
+        app.follow_xslt_debug(sheet_shown);
+    } else {
+        app.debug_act(std::mem::take(&mut asked.debug));
+    }
     if let Some(range) = asked.jump {
         app.jump_to(range);
     }
     if asked.pick_file {
         app.pick_query_file(ui.ctx());
     }
+}
+
+/// The keys of the Debug mode (F10 is Transform, so it is not one of them).
+fn debug_keys(ui: &egui::Ui) -> xpath_lab::DebugAsk {
+    let mut ask = xpath_lab::DebugAsk::default();
+    let (key, shift) = ui.input(|i| {
+        let key = [egui::Key::F5, egui::Key::F6, egui::Key::F9, egui::Key::F11].into_iter().find(|k| i.key_pressed(*k));
+        (key, i.modifiers.shift)
+    });
+    match key {
+        Some(egui::Key::F5) => ask.action = Some(xmlcraft_query::debug::Action::Continue),
+        Some(egui::Key::F6) => ask.action = Some(xmlcraft_query::debug::Action::Over),
+        Some(egui::Key::F9) => ask.toggle = true,
+        Some(egui::Key::F11) if shift => ask.action = Some(xmlcraft_query::debug::Action::Out),
+        Some(egui::Key::F11) => ask.action = Some(xmlcraft_query::debug::Action::Into),
+        _ => {}
+    }
+    ask
+}
+
+/// Where the primary caret of an editor is (a byte offset).
+fn primary_caret(editor: &xmlcraft_editor::Editor) -> Option<usize> {
+    editor.selections().get(editor.primary_index()).map(|s| s.head)
 }
 
 /// The expression and its options. True when Cmd/Ctrl+Enter was pressed in the expression.
@@ -785,7 +1000,12 @@ fn xpath_results(ui: &mut egui::Ui, tool: &mut QueryTool, doc: u64, version: u64
             if tool.debug.doc != doc && tool.debug.state.is_some() {
                 kit::help(ui, tl!("The session runs on another document."));
             }
-            let ask = xpath_lab::debug_view(ui, &tool.debug, current);
+            let ask = xpath_lab::debug_view(
+                ui,
+                &tool.debug,
+                current,
+                tl!("The document changed since the session started: its nodes are not selected in the text."),
+            );
             (None, Some(ask))
         }
     }
@@ -886,6 +1106,8 @@ fn steps(ui: &mut egui::Ui, trace: &xmlcraft_query::Trace) {
 /// The XSLT tab: which document is the stylesheet and which the source. True when "File…" was clicked.
 fn xslt_form(ui: &mut egui::Ui, xslt: &mut Xslt, choices: &[(String, Other)], sheet_shown: bool) -> bool {
     let mut pick = false;
+    kit::segmented(ui, &mut xslt.mode, &[(Mode::Evaluate, tl!("Result")), (Mode::Profile, tl!("Profile")), (Mode::Debug, tl!("Debug"))]);
+    ui.add_space(kit::GAP);
     let (role, what) = if sheet_shown {
         (tl!("This document is the stylesheet"), tl!("Transform this document"))
     } else {
@@ -923,13 +1145,19 @@ fn xslt_form(ui: &mut egui::Ui, xslt: &mut Xslt, choices: &[(String, Other)], sh
         );
     }
     parameters(ui, xslt);
-    ui.add_space(4.0);
-    kit::help(ui, tl!("The engine implements part of XSLT 3.0; what it does not implement is said, and nothing is changed."));
+    // (While a session runs, the help gives its room to what the debugger shows.)
+    if !xslt.debugging() {
+        ui.add_space(4.0);
+        kit::help(ui, tl!("The engine implements part of XSLT 3.0; what it does not implement is said, and nothing is changed."));
+    }
+    if xslt.mode == Mode::Debug {
+        xslt_breakpoints(ui, xslt, sheet_shown);
+    }
     if xslt.waiting.is_some() {
         ui.add_space(kit::GAP);
         ui.horizontal(|ui| {
             ui.spinner();
-            ui.label(tl!("Transforming…"));
+            ui.label(if xslt.profiling { tl!("Profiling…") } else { tl!("Transforming…") });
         });
     }
     if let Some(message) = &xslt.error {
@@ -939,7 +1167,170 @@ fn xslt_form(ui: &mut egui::Ui, xslt: &mut Xslt, choices: &[(String, Other)], sh
     pick
 }
 
+/// The breakpoints of the XSLT debugger: places in the stylesheet, each removable.
+fn xslt_breakpoints(ui: &mut egui::Ui, xslt: &mut Xslt, sheet_shown: bool) {
+    ui.add_space(kit::GAP);
+    if !sheet_shown {
+        kit::help(ui, tl!("Show the stylesheet to set breakpoints at its caret and to follow the run in it."));
+    } else if !xslt.debugging() {
+        kit::help(
+            ui,
+            tl!(
+                "Toggle breakpoint (or F9 here) sets one at the caret in the stylesheet: in an expression, at its part there; elsewhere on a line, at its first expression; elsewhere in a template, at its start."
+            ),
+        );
+    }
+    let mut remove = None;
+    ui.horizontal_wrapped(|ui| {
+        for &b in &xslt.debug.breakpoints {
+            let line = xslt.debug.expression.get(..b).map_or(1, |t| t.matches('\n').count() + 1);
+            let label = fmt(tl!("● line {line} ×"), &[("line", &line.to_string())]);
+            let r = ui.button(&label);
+            widgets::name_for_assistive_technology(ui, &r, &fmt(tl!("Remove the breakpoint on line {line}"), &[("line", &line.to_string())]));
+            if r.clicked() {
+                remove = Some(b);
+            }
+        }
+    });
+    if let Some(b) = remove {
+        xslt.debug.toggle(b);
+    }
+}
+
+/// The results of the XSLT tab's Profile and Debug modes. Returns a place to select (in the stylesheet or the document shown), and
+/// what the debugger asked.
+fn xslt_results(
+    ui: &mut egui::Ui,
+    xslt: &mut Xslt,
+    doc: u64,
+    version: u64,
+    sheet_shown: bool,
+) -> (Option<Range<usize>>, Option<xpath_lab::DebugAsk>) {
+    match xslt.mode {
+        Mode::Evaluate => (None, None),
+        Mode::Profile => {
+            ui.add_space(kit::GAP);
+            let Some(answer) = xslt.profile.as_ref() else {
+                if xslt.waiting.is_none() {
+                    kit::help(
+                        ui,
+                        tl!(
+                            "Press Profile the transformation. Each template rule and each part of the stylesheet's expressions is listed with its hits and its time."
+                        ),
+                    );
+                }
+                return (None, None);
+            };
+            // A place is selected when the stylesheet profiled is the document shown, as it was.
+            let placeable = answer.sheet_shown && sheet_shown && answer.answer.doc == doc && answer.answer.version == version;
+            let mut jump = templates_table(ui, answer, xslt.selected.as_ref());
+            ui.add_space(kit::GAP);
+            if let Some(span) = xpath_lab::profile_view(ui, &answer.answer, &mut xslt.profile_view, xslt.selected.as_ref()) {
+                jump = Some(span);
+            }
+            if let Some(span) = &jump {
+                xslt.selected = Some(span.clone());
+            }
+            if !placeable {
+                kit::help(ui, tl!("Show the stylesheet, as it was profiled, to select the places in it."));
+            }
+            (jump.filter(|_| placeable), None)
+        }
+        Mode::Debug => {
+            ui.add_space(kit::GAP);
+            // The nodes are the source document's: they are selected when it is the document shown, as it was.
+            let current = !xslt.debug_sheet_shown && !sheet_shown && xslt.debug.doc == doc && xslt.debug.version == version;
+            let stale = if sheet_shown {
+                tl!("The stylesheet is shown: the run is followed in it, and the document's nodes are selected when the document is shown.")
+            } else {
+                tl!("The document changed since the session started: its nodes are not selected in the text.")
+            };
+            let ask = xpath_lab::debug_view(ui, &xslt.debug, current, stale);
+            (None, Some(ask))
+        }
+    }
+}
+
+/// The template rules of a profile, the costliest first. Returns the start tag of the one clicked.
+fn templates_table(ui: &mut egui::Ui, answer: &XsltProfileAnswer, selected: Option<&Range<usize>>) -> Option<Range<usize>> {
+    let t = crate::theme::Tokens::get(ui.ctx());
+    let timed = answer.answer.profile.timed;
+    let cost = |own: u64, instructions: u64| if timed { own } else { instructions };
+    let mut order: Vec<&xmlcraft_query::TemplateProfile> = answer.templates.iter().collect();
+    order.sort_by_key(|p| std::cmp::Reverse(cost(p.self_nanos, p.self_instructions)));
+    let ms = |nanos: u64| format!("{:.3}", nanos as f64 / 1_000_000.0);
+    let mut clicked = None;
+    kit::section(ui, tl!("Template rules"), |ui| {
+        let outside = if timed { ms(answer.outside_nanos) } else { answer.outside_instructions.to_string() };
+        let unit = if timed { tl!("ms") } else { tl!("instructions") };
+        kit::help(ui, &fmt(tl!("Outside every rule: {cost} {unit}"), &[("cost", &outside), ("unit", unit)]));
+        let head = egui::FontId::proportional(11.0);
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW), egui::Sense::hover());
+        let (_, edges, _) = xpath_lab::columns(rect);
+        ui.painter().text(rect.left_center() + egui::vec2(6.0, 0.0), egui::Align2::LEFT_CENTER, tl!("Template rule"), head.clone(), t.text_faint);
+        let heads = if timed { [tl!("Hits"), tl!("Total ms"), tl!("Self ms")] } else { [tl!("Hits"), tl!("Total instr."), tl!("Self instr.")] };
+        for (i, h) in heads.iter().enumerate() {
+            ui.painter().text(egui::pos2(edges[i], rect.center().y), egui::Align2::RIGHT_CENTER, h, head.clone(), t.text_faint);
+        }
+        let most = order.iter().map(|p| cost(p.self_nanos, p.self_instructions)).max().unwrap_or(0).max(1);
+        egui::ScrollArea::vertical().id_salt("xmlcraft-xslt-templates").max_height(ROW * 6.0).auto_shrink([false, true]).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for p in order {
+                let (total, own) =
+                    if timed { (ms(p.total_nanos), ms(p.self_nanos)) } else { (p.total_instructions.to_string(), p.self_instructions.to_string()) };
+                let place = p.line.map(|l| format!("{l}: ")).unwrap_or_default();
+                let name = format!("{place}{}", p.template.label);
+                let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW), egui::Sense::click());
+                let (x, edges, bar_area) = xpath_lab::columns(rect);
+                let chosen = p.template.span.is_some() && selected == p.template.span.as_ref();
+                let label = fmt(
+                    tl!("{text}  {hits} hits  total {total}  self {own}"),
+                    &[("text", &name), ("hits", &p.hits.to_string()), ("total", &total), ("own", &own)],
+                );
+                response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, chosen, label.clone()));
+                if chosen {
+                    ui.painter().rect_filled(rect, 4.0, t.accent_soft);
+                } else if response.hovered() {
+                    ui.painter().rect_filled(rect, 4.0, t.hover);
+                }
+                let share = cost(p.self_nanos, p.self_instructions) as f32 / most as f32;
+                let bar =
+                    egui::Rect::from_min_size(egui::pos2(bar_area.left(), rect.center().y - 4.0), egui::vec2(bar_area.width().max(0.0) * share, 8.0));
+                ui.painter().rect_filled(bar, 2.0, t.accent.gamma_multiply(0.7));
+                let color = if p.template.builtin { t.text_muted } else { t.text };
+                let name_rect = egui::Rect::from_min_max(rect.min, egui::pos2(x - 8.0, rect.max.y));
+                ui.painter().with_clip_rect(name_rect).text(
+                    rect.left_center() + egui::vec2(6.0, 0.0),
+                    egui::Align2::LEFT_CENTER,
+                    &name,
+                    egui::FontId::monospace(12.5),
+                    color,
+                );
+                for (k, value) in [p.hits.to_string(), total, own].iter().enumerate() {
+                    ui.painter().text(
+                        egui::pos2(edges[k], rect.center().y),
+                        egui::Align2::RIGHT_CENTER,
+                        value,
+                        egui::FontId::monospace(12.0),
+                        t.text_muted,
+                    );
+                }
+                let response = response.on_hover_text(&label);
+                if crate::theme::hand(response).clicked() {
+                    clicked = p.template.span.clone();
+                }
+            }
+        });
+    });
+    clicked
+}
+
 impl Xslt {
+    /// A debugging session of the Debug mode is going.
+    fn debugging(&self) -> bool {
+        self.mode == Mode::Debug && self.debug.running()
+    }
+
     /// Take the parameters the stylesheet declares into the table: a row that is there keeps what was typed, a new one starts from the
     /// default when that is a literal.
     fn fill_params(&mut self, declared: &[xmlcraft_query::DeclaredParam]) {
@@ -999,7 +1390,9 @@ fn parameters(ui: &mut egui::Ui, xslt: &mut Xslt) {
                     }
                 });
                 let hint = if row.default.is_empty() { String::new() } else { fmt(tl!("default: {select}"), &[("select", &row.default)]) };
-                let value = ui.add(egui::TextEdit::singleline(&mut row.value).desired_width(f32::INFINITY).hint_text(hint));
+                // (Room is left for the remove button, so that it is not pushed out of a narrow panel.)
+                let width = (ui.available_width() - 28.0).max(40.0);
+                let value = ui.add(egui::TextEdit::singleline(&mut row.value).desired_width(width).hint_text(hint));
                 widgets::name_for_assistive_technology(ui, &value, tl!("The parameter's value"));
                 if ui.small_button("×").on_hover_text(tl!("Remove")).clicked() {
                     remove = Some(i);
@@ -1017,7 +1410,9 @@ fn parameters(ui: &mut egui::Ui, xslt: &mut Xslt) {
                 xslt.read_now = true;
             }
         });
-        kit::help(ui, tl!("Global xsl:param values. A parameter whose default is an expression keeps it until its box is ticked."));
+        if !xslt.debugging() {
+            kit::help(ui, tl!("Global xsl:param values. A parameter whose default is an expression keeps it until its box is ticked."));
+        }
     });
 }
 

@@ -70,6 +70,8 @@ pub struct XsltJob {
     pub xslt: String,
     /// Values for the global parameters of the stylesheet.
     pub params: Vec<xmlcraft_query::Param>,
+    /// Profile the transformation (`xmlcraft_query::xslt_profile`) instead of only running it.
+    pub profile: bool,
 }
 
 /// What came of a request.
@@ -77,6 +79,8 @@ pub struct XsltJob {
 pub struct XsltOutcome {
     pub serial: u64,
     pub result: Result<Transformed, TransformError>,
+    /// The profile, when one was asked for.
+    pub profile: Option<Box<xmlcraft_query::XsltProfile>>,
 }
 
 /// Applies stylesheets on a worker thread: what the Transform window waits for.
@@ -84,8 +88,32 @@ pub struct XsltRunner {
     worker: Worker<XsltJob, XsltOutcome>,
 }
 
+/// How long a profiled transformation may take.
+const PROFILE_MS: u64 = 120_000;
+
 fn run(job: XsltJob) -> XsltOutcome {
     let serial = job.serial;
+    if job.profile {
+        let limits = xmlcraft_query::Limits { max_millis: Some(PROFILE_MS), ..xmlcraft_query::Limits::default() };
+        return match crate::guard(|| xmlcraft_query::xslt_profile(&job.xml, &job.xslt, &job.params, &limits)) {
+            Ok(p) => {
+                let result = match (&p.profile.result, &p.output) {
+                    (Ok(_), Some(text)) => Ok(Transformed { text: text.clone(), items: p.profile.result.as_ref().map_or(0, |r| r.count) }),
+                    (Err(e), _) => Err(TransformError { message: e.message.clone() }),
+                    (Ok(_), None) => Err(TransformError { message: "the result has no text".to_owned() }),
+                };
+                XsltOutcome { serial, result, profile: Some(Box::new(p)) }
+            }
+            Err(panic) => {
+                log::error!("a profiled transformation failed: {panic}");
+                XsltOutcome {
+                    serial,
+                    result: Err(TransformError { message: "the profiler failed (a bug); nothing was changed".to_owned() }),
+                    profile: None,
+                }
+            }
+        };
+    }
     let result = match crate::guard(|| xmlcraft_query::transform_with(&job.xml, &job.xslt, &job.params)) {
         Ok(done) => done,
         Err(panic) => {
@@ -93,7 +121,7 @@ fn run(job: XsltJob) -> XsltOutcome {
             Err(TransformError { message: "the transformation failed (a bug); nothing was changed".to_owned() })
         }
     };
-    XsltOutcome { serial, result }
+    XsltOutcome { serial, result, profile: None }
 }
 
 impl XsltRunner {
@@ -133,11 +161,25 @@ mod tests {
     fn a_stylesheet_is_applied_on_a_worker_and_the_outcome_says_which_request_it_is_for() {
         let runner = XsltRunner::inline();
         let xsl = "<xsl:stylesheet version=\"3.0\" xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\"><xsl:template match=\"/\"><n><xsl:value-of select=\"count(//i)\"/></n></xsl:template></xsl:stylesheet>";
-        runner.submit(XsltJob { serial: 4, xml: "<r><i/><i/></r>".to_owned(), xslt: xsl.to_owned(), params: Vec::new() });
-        runner.submit(XsltJob { serial: 5, xml: "<r>".to_owned(), xslt: xsl.to_owned(), params: Vec::new() });
+        runner.submit(XsltJob { serial: 4, xml: "<r><i/><i/></r>".to_owned(), xslt: xsl.to_owned(), params: Vec::new(), profile: false });
+        runner.submit(XsltJob { serial: 5, xml: "<r>".to_owned(), xslt: xsl.to_owned(), params: Vec::new(), profile: false });
         let outcomes = runner.poll();
         assert_eq!(outcomes.iter().map(|o| o.serial).collect::<Vec<_>>(), [4, 5]);
         assert_eq!(outcomes[0].result.as_ref().expect("transforms").text, "<n>2</n>");
+        assert!(outcomes[1].result.is_err());
+        assert!(outcomes.iter().all(|o| o.profile.is_none()));
+    }
+
+    #[test]
+    fn a_profile_is_made_when_asked_for_and_its_output_is_the_result() {
+        let runner = XsltRunner::inline();
+        let xsl = "<xsl:stylesheet version=\"3.0\" xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\"><xsl:template match=\"/\"><n><xsl:value-of select=\"count(//i)\"/></n></xsl:template></xsl:stylesheet>";
+        runner.submit(XsltJob { serial: 6, xml: "<r><i/><i/></r>".to_owned(), xslt: xsl.to_owned(), params: Vec::new(), profile: true });
+        runner.submit(XsltJob { serial: 7, xml: "<r>".to_owned(), xslt: xsl.to_owned(), params: Vec::new(), profile: true });
+        let outcomes = runner.poll();
+        assert_eq!(outcomes[0].result.as_ref().expect("transforms").text, "<n>2</n>");
+        let profile = outcomes[0].profile.as_ref().expect("profiled");
+        assert!(profile.templates.iter().any(|t| t.template.pattern.as_deref() == Some("/") && t.hits == 1));
         assert!(outcomes[1].result.is_err());
     }
 

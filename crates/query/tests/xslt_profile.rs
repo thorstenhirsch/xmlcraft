@@ -52,7 +52,7 @@ fn the_parts_of_the_expressions_are_counted_at_their_places_in_the_stylesheet() 
     // (A path is its steps: the engine gives the whole path no place of its own.)
     let step = find("item[price &gt; $min]");
     assert_eq!(step.depth, 0);
-    assert_eq!(step.text, "3: apply-templates/@select item[price &gt; $min]");
+    assert_eq!(step.text, "3: item[price &gt; $min]  (apply-templates/@select)");
     let predicate = find("price &gt; $min");
     assert_eq!(predicate.hits, 10, "tested on each item");
     assert_eq!(predicate.items, 9);

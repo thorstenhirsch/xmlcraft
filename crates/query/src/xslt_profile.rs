@@ -239,7 +239,8 @@ fn run(xml: &str, xslt: &str, params: &[Param], limits: &Limits) -> XsltProfile 
         let text = excerpt(sheet.original.get(place.clone()).unwrap_or_default(), TEXT_CHARS);
         let label = sheet.expression_at(virtual_span.start).and_then(|k| sheet.expressions.get(k)).map(|e| e.label.as_str());
         node.text = match (node.depth, label) {
-            (0, Some(label)) => format!("{line}: {label} {text}"),
+            // (The text first, so that a narrow list shows it; the instruction and attribute after.)
+            (0, Some(label)) => format!("{line}: {text}  ({label})"),
             _ => format!("{line}: {text}"),
         };
         node.span = place;
