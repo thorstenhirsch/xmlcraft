@@ -232,19 +232,6 @@ pub(crate) fn profile_view(
     let most = order.iter().filter_map(|&i| p.nodes.get(i)).map(cost).max().unwrap_or(0).max(1);
     let mut clicked = None;
     // The header.
-    // The columns from the right: hits, total, self and the bar, each wide enough for its numbers; the text has the rest.
-    let columns = |rect: egui::Rect| {
-        let widths = [52.0f32, 70.0, 70.0, 48.0];
-        let scale = (rect.width() * 0.6 / widths.iter().sum::<f32>()).min(1.0);
-        let mut right = rect.right() - widths[3] * scale;
-        let bar = egui::Rect::from_min_max(egui::pos2(right + 6.0, rect.top()), egui::pos2(rect.right() - 4.0, rect.bottom()));
-        let mut edges = [0.0f32; 3];
-        for k in (0..3).rev() {
-            edges[k] = right - 6.0;
-            right -= widths[k] * scale;
-        }
-        (right, edges, bar)
-    };
     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW), egui::Sense::hover());
     let (_, edges, _) = columns(rect);
     let head = egui::FontId::proportional(11.0);
@@ -306,6 +293,21 @@ pub(crate) fn profile_view(
     clicked
 }
 
+/// The columns of a row of a profile, from the right: hits, total, self and the bar, each wide enough for its numbers; the text has
+/// the rest. Returns where the text ends, the right edges of the three numbers, and the bar's area.
+pub(crate) fn columns(rect: egui::Rect) -> (f32, [f32; 3], egui::Rect) {
+    let widths = [52.0f32, 70.0, 70.0, 48.0];
+    let scale = (rect.width() * 0.6 / widths.iter().sum::<f32>()).min(1.0);
+    let mut right = rect.right() - widths[3] * scale;
+    let bar = egui::Rect::from_min_max(egui::pos2(right + 6.0, rect.top()), egui::pos2(rect.right() - 4.0, rect.bottom()));
+    let mut edges = [0.0f32; 3];
+    for k in (0..3).rev() {
+        edges[k] = right - 6.0;
+        right -= widths[k] * scale;
+    }
+    (right, edges, bar)
+}
+
 /// What the Debug mode asked for in a frame.
 #[derive(Default)]
 pub(crate) struct DebugAsk {
@@ -346,7 +348,8 @@ fn item_line(ui: &mut egui::Ui, item: &ResultItem, prefix: &str, current: bool) 
 }
 
 /// The Debug mode's controls and panes, filling the rest of the panel.
-pub(crate) fn debug_view(ui: &mut egui::Ui, tool: &DebugTool, current_text: bool) -> DebugAsk {
+/// `stale`: what is said when the nodes cannot be selected in the text shown (`current_text` false).
+pub(crate) fn debug_view(ui: &mut egui::Ui, tool: &DebugTool, current_text: bool, stale: &str) -> DebugAsk {
     let mut ask = DebugAsk::default();
     let state = tool.state.as_ref();
     let status = state.map(|s| s.status.clone());
@@ -422,7 +425,7 @@ pub(crate) fn debug_view(ui: &mut egui::Ui, tool: &DebugTool, current_text: bool
         }
     }
     if !current_text {
-        kit::help(ui, tl!("The document changed since the session started: its nodes are not selected in the text."));
+        kit::help(ui, stale);
     }
     let height = (ui.available_height() / 4.0 - 26.0).max(48.0);
     let pane = |ui: &mut egui::Ui, title: &str, salt: &str, add: &mut dyn FnMut(&mut egui::Ui)| {

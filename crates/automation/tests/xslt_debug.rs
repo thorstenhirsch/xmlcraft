@@ -31,7 +31,7 @@ fn a_profile_lists_the_templates_and_parts_with_their_lines() {
     let own: u64 = templates.iter().filter_map(|t| t["self_instructions"].as_u64()).sum::<u64>() + r["outside_instructions"].as_u64().unwrap_or(0);
     assert_eq!(Some(own), r["instructions"].as_u64(), "the self counts add up");
     let tree = r["tree"].as_array().expect("parts");
-    let name = tree.iter().find(|p| p["text"] == "5: value-of/@select name").expect("the value-of");
+    let name = tree.iter().find(|p| p["text"] == "5: name  (value-of/@select)").expect("the value-of");
     assert_eq!((name["line"].as_u64(), name["hits"].as_u64()), (Some(5), Some(1)));
     let r = call(&mut a, "xslt_profile", json!({ "text": SHOP, "stylesheet": { "text": SHEET }, "params": { "min": 1 } })).expect("profiles");
     assert_eq!(r["text"].as_str(), Some("<out><x>a</x><x>b</x></out>"));
