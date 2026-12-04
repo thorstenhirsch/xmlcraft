@@ -209,6 +209,9 @@ pub(crate) fn standing(analysis: Option<&Analysis>, validation: Option<(usize, b
     }
 }
 
+/// The least room (in points) the breadcrumb is drawn in: an ellipsis, a separator and a crumb that can be read.
+const MIN_BREADCRUMB: f32 = 90.0;
+
 /// The header panel for the document being shown. Call after the side panels, so that it spans the width of the text only.
 pub fn show(app: &mut XmlCraftApp, ui: &mut egui::Ui) {
     if !app.session.has_document() || app.session.active().is_none() {
@@ -260,9 +263,14 @@ pub fn show(app: &mut XmlCraftApp, ui: &mut egui::Ui) {
                 }
             });
             let crumbs = egui::Rect::from_min_max(full.min, egui::pos2((chips.response.rect.left() - 14.0).max(full.min.x), full.max.y));
-            ui.scope_builder(egui::UiBuilder::new().max_rect(crumbs).layout(Layout::left_to_right(Align::Center)), |ui| {
-                jump = breadcrumb(ui, &path, crumbs.width());
-            });
+            // A path that has no room (a narrow editor between wide panes) is left out rather than drawn under the chips, and what is
+            // drawn never leaves its room.
+            if crumbs.width() >= MIN_BREADCRUMB {
+                ui.scope_builder(egui::UiBuilder::new().max_rect(crumbs).layout(Layout::left_to_right(Align::Center)), |ui| {
+                    ui.shrink_clip_rect(crumbs);
+                    jump = breadcrumb(ui, &path, crumbs.width());
+                });
+            }
         });
     if let Some(range) = jump {
         app.jump_to(range.start..range.start);
