@@ -85,6 +85,22 @@ fn a_narrow_window_has_the_narrow_rail_and_no_switch_that_would_change_nothing()
 }
 
 #[test]
+fn a_header_with_no_room_for_the_path_leaves_it_out_instead_of_drawing_it_under_the_chips() {
+    let open = |width: f32| {
+        let mut h = Harness::builder().with_size(egui::vec2(width, 800.0)).build_eframe(|cc| XmlCraftApp::new(cc));
+        h.state_mut().session.open(Some("/x/library.xml".into()), b"<library><book/></library>", None).expect("opens");
+        h.state_mut().set_panel_visible(Panel::Outline, true);
+        h.state_mut().set_panel_visible(Panel::Search, true);
+        h.run_steps(8);
+        h
+    };
+    // Plenty of room: the path is there.
+    assert!(open(1400.0).query_by_label_contains("Select element library").is_some());
+    // The editor is a sliver between the panes and the chips take what is left: no path, and nothing drawn over the chips.
+    assert!(open(520.0).query_by_label_contains("Select element library").is_none());
+}
+
+#[test]
 fn the_theme_button_cycles_system_light_dark() {
     let mut h = shell();
     assert_eq!(h.state().theme_preference, ThemePreference::System);
