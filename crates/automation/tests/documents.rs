@@ -932,3 +932,32 @@ fn xinclude_does_not_reach_a_file_outside_the_root() {
     let r = ok(&mut open, "xinclude_expand", json!({ "path": doc }));
     assert!(r["text"].as_str().is_some_and(|t| t.contains("do not read")), "{r}");
 }
+
+#[test]
+fn doc_wrap_cuts_lines_into_rows_as_the_editor_draws_them_and_changes_nothing() {
+    let dir = tempfile::tempdir().expect("dir");
+    let text = "<a>\n    <b>lorem ipsum dolor sit amet, consectetur</b>\n</a>\n";
+    let path = file(dir.path(), "w.xml", text.as_bytes());
+    let mut a = Automation::new();
+    let id = ok(&mut a, "doc_open", json!({ "path": path }))["id"].as_u64().expect("an id");
+    let wrapped = ok(&mut a, "doc_wrap", json!({ "id": id, "width": 20, "from_line": 2, "to_line": 2 }));
+    assert_eq!(wrapped["width"].as_u64(), Some(20));
+    let line = &wrapped["lines"][0];
+    assert_eq!((line["line"].as_u64(), line["indent"].as_u64()), (Some(2), Some(4)));
+    let rows: Vec<(u64, String)> = line["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .map(|r| (r["column"].as_u64().expect("a column"), r["text"].as_str().expect("text").to_owned()))
+        .collect();
+    assert_eq!(
+        rows,
+        [(1, "    <b>lorem ipsum ".to_owned()), (20, "dolor sit amet, ".to_owned()), (36, "consectetur</b>".to_owned())],
+        "rows end after a space or `>`, and one blank hangs"
+    );
+    // The editor never wraps narrower than 16 columns; the text is as it was.
+    assert_eq!(ok(&mut a, "doc_wrap", json!({ "id": id, "width": 3 }))["width"].as_u64(), Some(16));
+    assert_eq!(ok(&mut a, "doc_text", json!({ "id": id }))["text"].as_str(), Some(text));
+    assert!(err(&mut a, "doc_wrap", json!({ "id": id, "width": 20, "from_line": 3, "to_line": 2 })).contains("after"));
+    assert!(err(&mut a, "doc_wrap", json!({ "id": id })).contains("width"));
+}

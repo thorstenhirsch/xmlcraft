@@ -26,7 +26,7 @@ const SAMPLE: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
 
 fn main() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
-    let out = args.next().ok_or("usage: shot <out.png> [--theme light|dark] [--size WxH] [--scale N]")?;
+    let out = args.next().ok_or("usage: shot <out.png> [--theme light|dark] [--size WxH] [--scale N] [--wrap]")?;
     let (mut size, mut scale, mut dark, mut wrap) = (egui::vec2(900.0, 420.0), 2.0f32, false, false);
     while let Some(a) = args.next() {
         match a.as_str() {

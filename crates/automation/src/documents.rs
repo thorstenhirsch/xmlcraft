@@ -144,6 +144,26 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             handler: doc_text,
         },
         ToolDef {
+            name: "doc_wrap",
+            title: "Soft-wrap a document's lines",
+            description: "How View ▸ Soft Wrap cuts lines into rows at `width` display columns (at least 16, as in the editor; a tab goes to its stop and a \
+                          wide character takes two). For the lines from `from_line` to `to_line` (counted from 1, both included; at most 10000 lines and 4 MiB \
+                          of text), each row's text and the column it starts at (in characters, from 1), and the indent the continuation rows are drawn \
+                          with. The text is not changed.",
+            input_schema: object(
+                json!({
+                    "id": id.clone(),
+                    "width": { "type": "integer", "minimum": 1, "description": "The columns a row holds" },
+                    "from_line": position("The first line"),
+                    "to_line": position("The last line"),
+                }),
+                &["id", "width"],
+            ),
+            read_only: true,
+            destructive: false,
+            handler: doc_wrap,
+        },
+        ToolDef {
             name: "doc_edit",
             title: "Edit a document",
             description: "Replace parts of a document's text, as one undoable step. Each edit replaces the text from (line, column) up to (end_line, end_column) \
@@ -837,6 +857,47 @@ fn doc_text(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
     }
     let text = buffer.slice(start..end).map_err(|e| ToolError::Failed(e.to_string()))?;
     json_result(json!({ "id": doc.id(), "text": text, "from_line": from, "to_line": to, "lines": line_count }))
+}
+
+/// The editor never wraps narrower than this (the view's `MIN_WRAP_COLUMNS`).
+const MIN_WRAP_COLUMNS: usize = 16;
+const MAX_WRAP_LINES: usize = 10_000;
+
+fn doc_wrap(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
+    let index = index_of(a, id_arg(args)?)?;
+    let Some(doc) = a.session.document(index) else { return fail("the document disappeared") };
+    let Some(width) = args.get("width").and_then(Value::as_u64) else { return Err(ToolError::InvalidArgs("width: a number of columns".into())) };
+    let width = usize::try_from(width).unwrap_or(usize::MAX).max(MIN_WRAP_COLUMNS);
+    let tab = doc.editor().settings().tab_width;
+    let buffer = doc.editor().buffer();
+    let line_count = buffer.line_count();
+    let from = args.get("from_line").and_then(Value::as_u64).map_or(1, |v| usize::try_from(v).unwrap_or(usize::MAX)).max(1);
+    let to = args.get("to_line").and_then(Value::as_u64).map_or(line_count, |v| usize::try_from(v).unwrap_or(usize::MAX)).min(line_count);
+    if from > to {
+        return fail(format!("from_line {from} is after to_line {to} (the document has {line_count} lines)"));
+    }
+    if to - from >= MAX_WRAP_LINES {
+        return fail(format!("that is {} lines; at most {MAX_WRAP_LINES} are wrapped at once (ask for fewer lines)", to - from + 1));
+    }
+    let start = buffer.line_start(from - 1).unwrap_or(buffer.len());
+    let end = buffer.line_range(to - 1).map_or(buffer.len(), |r| r.end);
+    if end.saturating_sub(start) > MAX_TEXT_BYTES {
+        return fail(format!("that is {} bytes; at most {MAX_TEXT_BYTES} are wrapped at once (ask for fewer lines)", end - start));
+    }
+    let mut lines = Vec::new();
+    for line in from - 1..to {
+        let text = buffer.line_text(line).unwrap_or_default();
+        let wrapped = xmlcraft_editor::wrap::wrap_line(&text, width, tab);
+        let rows: Vec<Value> = (0..wrapped.rows.len())
+            .map(|row| {
+                let range = wrapped.range(row, text.len());
+                let column = text.get(..range.start).map_or(0, |before| before.chars().count()) + 1;
+                json!({ "column": column, "text": text.get(range).unwrap_or_default() })
+            })
+            .collect();
+        lines.push(json!({ "line": line + 1, "indent": wrapped.indent, "rows": rows }));
+    }
+    json_result(json!({ "id": doc.id(), "width": width, "tab_width": tab, "from_line": from, "to_line": to, "lines": lines }))
 }
 
 fn doc_edit(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {

@@ -370,14 +370,20 @@ impl XmlCraftApp {
         let (Some(c), Some(geometry), Some(doc)) = (&self.completion, self.editor_geometry(), self.session.active_document()) else { return };
         let editor = doc.editor();
         let buffer = editor.buffer();
-        let line = buffer.line_of(c.caret);
-        let column = xmlcraft_editor::motion::display_column(buffer, c.caret, editor.settings().tab_width);
-        // Under the caret as it was drawn (right with soft wrap, wide characters and tabs); worked out from the line and column when
-        // the caret was not drawn or is not where the completion is.
-        let drawn = self.views.get(&doc.id()).and_then(|v| v.view.caret_rect()).filter(|_| editor.primary().head() == c.caret);
-        let at = match drawn {
-            Some(rect) => egui::pos2(rect.min.x, rect.max.y + 1.0),
-            None => geometry.point(editor.row_of_line(line) + 1, column),
+        // Under the caret as it was drawn (right with soft wrap, wide characters and tabs); worked out from its row and column (the
+        // wrapped row with soft wrap) when the caret was not drawn or is not where the completion is.
+        let view = self.views.get_mut(&doc.id());
+        let drawn = view.as_ref().and_then(|v| v.view.caret_rect()).filter(|_| editor.primary().head() == c.caret);
+        let at = match (drawn, view) {
+            (Some(rect), _) => egui::pos2(rect.min.x, rect.max.y + 1.0),
+            (None, Some(v)) => {
+                let (row, column) = v.view.row_and_column_of(editor, c.caret);
+                geometry.point(row + 1, column)
+            }
+            (None, None) => {
+                let column = xmlcraft_editor::motion::display_column(buffer, c.caret, editor.settings().tab_width);
+                geometry.point(editor.row_of_line(buffer.line_of(c.caret)) + 1, column)
+            }
         };
         let t = Tokens::get(ctx);
         let shown = c.items.len().min(MAX_ROWS);

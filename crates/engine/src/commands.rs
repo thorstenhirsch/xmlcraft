@@ -145,9 +145,10 @@ impl Shortcut {
         }
     }
 
-    /// Number of modifiers (more specific shortcuts are matched first).
-    pub fn modifier_count(&self) -> usize {
-        usize::from(self.command) + usize::from(self.shift) + usize::from(self.mac_ctrl || self.ctrl_on_mac) + usize::from(self.alt)
+    /// Number of modifiers pressed on that platform (`mac`: macOS), so that more specific shortcuts are matched first.
+    pub fn modifier_count(&self, mac: bool) -> usize {
+        let (ctrl, command, alt, shift) = self.modifiers_on(mac);
+        [ctrl, command, alt, shift].into_iter().filter(|pressed| *pressed).count()
     }
 }
 
@@ -382,15 +383,23 @@ mod tests {
         }
     }
 
+    /// Whether a shortcut is ⌥ and a key, with or without ⇧, and neither ⌃ nor ⌘, on macOS.
+    fn takes_option_alone_on_macos(s: Shortcut) -> bool {
+        let (ctrl, cmd, alt, _) = s.modifiers_on(true);
+        alt && !ctrl && !cmd
+    }
+
     #[test]
-    fn no_shortcut_is_option_and_a_letter_alone_on_macos() {
-        // ⌥ and a letter types a character in many keyboard layouts: a shortcut must not take it away.
+    fn no_shortcut_is_option_and_a_key_alone_on_macos() {
+        // ⌥ (or ⇧⌥) and a key types a character in many keyboard layouts (letters, digits, punctuation): a shortcut must not take it.
         for c in COMMANDS {
             if let Some(s) = c.shortcut {
-                let (ctrl, cmd, alt, _) = s.modifiers_on(true);
-                assert!(!(alt && !ctrl && !cmd && s.key.len() == 1), "{}: {}", c.id, s.label(true));
+                assert!(!takes_option_alone_on_macos(s), "{}: {}", c.id, s.label(true));
             }
         }
+        assert!(takes_option_alone_on_macos(Shortcut { command: false, shift: true, mac_ctrl: false, alt: true, ctrl_on_mac: false, key: "Slash" }));
+        assert!(!takes_option_alone_on_macos(Shortcut::alt_or_mac_ctrl_alt("Z")));
+        assert!(!takes_option_alone_on_macos(Shortcut::cmd_alt("OpenBracket")));
     }
 
     #[test]
@@ -522,10 +531,13 @@ mod tests {
         assert_eq!(Shortcut::cmd("K").label(true), "⌘K");
         assert_eq!(Shortcut::key("F8").label(false), "F8");
         assert_eq!(Shortcut { command: true, shift: false, mac_ctrl: true, alt: false, ctrl_on_mac: false, key: "I" }.label(true), "⌃⌘I");
-        assert_eq!(Shortcut { command: true, shift: true, mac_ctrl: true, alt: false, ctrl_on_mac: false, key: "I" }.modifier_count(), 3);
+        assert_eq!(Shortcut { command: true, shift: true, mac_ctrl: true, alt: false, ctrl_on_mac: false, key: "I" }.modifier_count(true), 3);
+        assert_eq!(Shortcut { command: true, shift: true, mac_ctrl: true, alt: false, ctrl_on_mac: false, key: "I" }.modifier_count(false), 2);
+        assert_eq!(Shortcut::alt_or_mac_ctrl_alt("Z").modifier_count(true), 2, "⌃⌥ on macOS");
+        assert_eq!(Shortcut::alt_or_mac_ctrl_alt("Z").modifier_count(false), 1, "Alt alone elsewhere");
         assert_eq!(Shortcut::cmd_alt("OpenBracket").label(true), "⌥⌘[");
         assert_eq!(Shortcut::cmd_alt("OpenBracket").label(false), "Ctrl+Alt+[");
-        assert_eq!(Shortcut::cmd_alt("OpenBracket").modifier_count(), 2);
+        assert_eq!(Shortcut::cmd_alt("OpenBracket").modifier_count(false), 2);
         assert_eq!(Shortcut::cmd_alt("CloseBracket").label(true), "⌥⌘]");
         assert_eq!(Shortcut::cmd("Slash").label(true), "⌘/");
         assert_eq!(Shortcut::cmd("Equals").label(true), "⌘=");
