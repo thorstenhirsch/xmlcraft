@@ -17,6 +17,20 @@ expression. The decision and the vendored patches it needs are in `docs/architec
   method. External variables come from `Options::variables`, documents `fn:doc` may open from `Options::documents` (nothing is
   read from files or the network). A run is stopped after `Options::max_steps` interpreter steps (`XMLC0001`).
 - `check(query, &Options)` compiles without running.
+- `profile(query, context, &Options, &Limits)` runs a query once on the engine's hook and returns an `XqueryProfile`: the
+  profile of each part of the query (as `xmlcraft_query::profile` gives an XPath expression's), each declared function (calls,
+  self cost while it is the innermost declared function running, total with recursion counted once, and what ran outside every
+  function, so the self counts add up to the run) and each FLWOR clause (`inspect.rs` finds the clauses and their spans; hits are
+  the items, tuples, groups or windows a clause saw, or its evaluations). Runaway recursion ends with the engine's call-depth
+  error, loops at the instruction or time limit; the counts until then are kept.
+- `debug(query, context, &Options, Settings)` starts a debugging session (`xmlcraft_query::debug::Debugger::start_program`, on
+  its own thread; not on the web): stops at the parts of the query, breakpoints at offsets (an automation tool maps lines to
+  them), the call stack of declared functions with their arguments, the variables in scope, the context item and the result so
+  far.
+
+The compiler gives every expression the span of its text and gives the engine's own lookups (`$env`, the function table) none, so
+the profiler and the debugger see the query as written: a global variable is bound again where it is read, so it is counted and
+shown there.
 - `highlight::highlight_line(line, mode)` colours a line of a query (keywords, strings, comments, variables, numbers, the tags of
   direct constructors), carrying comments, strings and tags over to the next line: what the editor colours `.xq` documents with.
 - `prelude.rs` holds helper functions in XQuery (keys, sort passes, grouping, windows, constructor checks) compiled with every
@@ -24,4 +38,4 @@ expression. The decision and the vendored patches it needs are in `docs/architec
 
 `evaluate_and_check(query, context, &Options, &[Check])` runs a query and judges its result by expressions over `$result` or by its XML serialization (what `cargo xtask conformance xquery` runs QT3 with).
 
-Tests: `tests/eval.rs` (the prolog, recursion and its bound, external variables, `order by` with every modifier and stability, `group by`, `count`, positions and `allowing empty`, tumbling and sliding windows, `switch`, `typeswitch`, `try`/`catch` with the error variables and the uncatchable step budget, string constructors, unsupported features refused with their codes, `fn:doc` from the options only, results with paths and places, serialization, the step budget, run errors with places; the deepest accepted queries on a 2 MB stack; property: no mutated query panics), `tests/constructors.rs` (direct and computed constructors, boundary whitespace, namespaces and prefixes, copied content, document children and flattened arrays, the content and name errors), Tests: `tests/parse.rs` (every construct of the grammar, written from the specification's prose; static errors with their codes; places and expected tokens of syntax errors; spans nested in their parents and parsing again; the limits; properties: no input and no mutation of a valid query panics), `tests/slice.rs` (XPath through XQuery, a FLWOR, a direct constructor, error codes and places).
+Tests: `tests/eval.rs` (the prolog, recursion and its bound, external variables, `order by` with every modifier and stability, `group by`, `count`, positions and `allowing empty`, tumbling and sliding windows, `switch`, `typeswitch`, `try`/`catch` with the error variables and the uncatchable step budget, string constructors, unsupported features refused with their codes, `fn:doc` from the options only, results with paths and places, serialization, the step budget, run errors with places; the deepest accepted queries on a 2 MB stack; property: no mutated query panics), `tests/constructors.rs` (direct and computed constructors, boundary whitespace, namespaces and prefixes, copied content, document children and flattened arrays, the content and name errors), Tests: `tests/parse.rs` (every construct of the grammar, written from the specification's prose; static errors with their codes; places and expected tokens of syntax errors; spans nested in their parents and parsing again; the limits; properties: no input and no mutation of a valid query panics), `tests/slice.rs` (XPath through XQuery, a FLWOR, a direct constructor, error codes and places), `tests/profile.rs` (hits and places of clauses and functions, counts that add up, try/catch, windows, groups, constructors, runaway queries, a global variable read where it is read), `tests/debug.rs` (breakpoints in functions with arguments and the call stack, stepping over a call, FLWOR variables and the result so far, line and signature breakpoints, engine helpers left out of the call stack, runaway queries, errors).
