@@ -41,6 +41,10 @@ struct App {
     styled: bool,
     /// The lines whose fold marks were clicked, in order.
     fold_clicks: Vec<usize>,
+    /// Soft wrap is on.
+    wrap: bool,
+    /// The editor's area in the last frame (as wide as the view when nothing scrolls sideways).
+    rect: Option<egui::Rect>,
 }
 
 fn harness(text: &str) -> Harness<'static, App> {
@@ -56,14 +60,19 @@ fn harness_with_step(text: &str, step_dt: f32) -> Harness<'static, App> {
         recorder: Recorder::default(),
         styled: true,
         fold_clicks: Vec::new(),
+        wrap: false,
+        rect: None,
     };
     // The input-method test composes Japanese, which the default fonts cannot draw: a box is what is expected there.
     let mut h = Harness::builder().with_size(egui::vec2(640.0, 360.0)).with_step_dt(step_dt).allow_missing_glyphs().build_ui_state(
         |ui, app: &mut App| {
-            let editor =
-                CodeEditor::new(Id::unique("editor"), &mut app.editor, &mut app.view, EditorColors::light()).blink(false).read_only(app.read_only);
+            let editor = CodeEditor::new(Id::unique("editor"), &mut app.editor, &mut app.view, EditorColors::light())
+                .blink(false)
+                .read_only(app.read_only)
+                .soft_wrap(app.wrap);
             let output = if app.styled { editor.styler(&mut app.recorder).show(ui) } else { editor.show(ui) };
             app.fold_clicks.extend(output.fold_clicked);
+            app.rect = Some(output.response.rect);
         },
         app,
     );
@@ -541,5 +550,163 @@ fn a_line_is_painted_with_a_galley_egui_still_stands_behind() {
     for galley in painted {
         let current = h.ctx.fonts_mut(|fonts| fonts.layout_job(egui::text::LayoutJob::clone(&galley.job)));
         assert!(std::sync::Arc::ptr_eq(&galley, &current), "the galley of {:?} is not the one egui has now", galley.text());
+    }
+}
+
+// --- soft wrap ---
+
+/// A harness with soft wrap on, drawn a few frames so the rows are measured.
+fn wrapping(text: &str) -> Harness<'static, App> {
+    let mut h = harness(text);
+    h.state_mut().wrap = true;
+    h.run_steps(3);
+    h
+}
+
+fn caret_rect(h: &Harness<'_, App>) -> egui::Rect {
+    h.state().view.caret_rect().expect("the caret is drawn")
+}
+
+/// Words, about 1200 columns: far wider than the 640-point view.
+fn long_line() -> String {
+    "lorem ipsum dolor sit amet ".repeat(45)
+}
+
+#[test]
+fn with_soft_wrap_a_long_line_takes_several_rows_and_nothing_scrolls_sideways() {
+    let line = long_line();
+    let mut h = harness(&format!("{line}\nnext"));
+    let wide = h.state().app_rect_width();
+    assert!(wide > 1000.0, "without wrapping the line is scrolled to: the area is {wide} wide");
+    assert!(!h.state().view.is_wrapping());
+    h.state_mut().wrap = true;
+    h.run_steps(3);
+    let App { view, editor, .. } = h.state_mut();
+    assert!(view.is_wrapping());
+    let rows = view.row_count(editor);
+    assert!(rows > 10, "{rows} rows for two lines");
+    assert!(h.state().app_rect_width() <= 640.0, "as wide as the view: no horizontal scroll bar");
+    assert!(h.state().view.laid_out_rows() > h.state().view.laid_out_lines(), "the line is laid out row by row");
+    // The text is what it was: wrapping is only how it is drawn.
+    assert_eq!(text(&h), format!("{line}\nnext"));
+    // Off again: one row per line, and the line scrolls sideways again.
+    h.state_mut().wrap = false;
+    h.run_steps(3);
+    let App { view, editor, .. } = h.state_mut();
+    assert!(!view.is_wrapping());
+    assert_eq!(view.row_count(editor), 2);
+    assert!(h.state().app_rect_width() > 1000.0);
+}
+
+#[test]
+fn down_and_up_go_by_rows_on_the_screen_and_keep_the_column() {
+    let mut h = wrapping(&long_line());
+    h.state_mut().editor.set_selection(10, 10);
+    h.run_steps(2);
+    let before = caret_rect(&h);
+    h.key_press(Key::ArrowDown);
+    h.run_steps(2);
+    let after = caret_rect(&h);
+    let row_h = h.state().view.geometry().expect("drawn").row_height;
+    assert!((after.min.y - before.min.y - row_h).abs() < 0.5, "one row down: {before:?} then {after:?}");
+    assert!((after.min.x - before.min.x).abs() <= h.state().view.geometry().expect("drawn").column_width, "the same column");
+    let head = h.state().editor.primary().head();
+    assert!(head > 10 && head < long_line().len(), "still on the one line: {head}");
+    h.key_press(Key::ArrowUp);
+    h.run_steps(2);
+    assert_eq!(carets(&h), vec![(10, 10)], "and back");
+}
+
+#[test]
+fn end_goes_to_the_end_of_the_row_then_of_the_line_and_home_back() {
+    let line = long_line();
+    let mut h = wrapping(&line);
+    h.state_mut().editor.set_selection(3, 3);
+    h.run_steps(2);
+    let start = caret_rect(&h);
+    h.key_press(Key::End);
+    h.run_steps(2);
+    let row_end = caret_rect(&h);
+    assert!((row_end.min.y - start.min.y).abs() < 0.5, "the same row");
+    assert!(row_end.min.x > start.min.x + 300.0, "at its right end");
+    let end_of_row = h.state().editor.primary().head();
+    assert!(end_of_row < line.len());
+    h.key_press(Key::End);
+    h.run_steps(2);
+    assert_eq!(carets(&h), vec![(line.len(), line.len())], "a second End: the end of the line");
+    h.key_press(Key::Home);
+    h.run_steps(2);
+    let last_row_start = h.state().editor.primary().head();
+    assert!(last_row_start > 0, "Home: the start of the last row");
+    h.key_press(Key::Home);
+    h.run_steps(2);
+    assert_eq!(carets(&h), vec![(0, 0)], "a second Home: the start of the line");
+}
+
+#[test]
+fn a_click_on_a_continuation_row_places_the_caret_on_that_row_and_typing_goes_there() {
+    let line = long_line();
+    let mut h = wrapping(&line);
+    let g = h.state().view.geometry().expect("drawn");
+    // The third row, near its start.
+    let at = egui::pos2(g.text_x + g.column_width * 2.2, g.origin.y + g.row_height * 2.5);
+    click(&mut h, at);
+    let head = h.state().editor.primary().head();
+    assert!(head > 100 && head < line.len(), "on the line, past its first rows: {head}");
+    let rect = caret_rect(&h);
+    assert!((rect.center().y - at.y).abs() < g.row_height / 2.0, "drawn on the clicked row");
+    h.get_by_label("XML editor").type_text("X");
+    h.run_steps(2);
+    let typed = text(&h);
+    assert_eq!(typed.len(), line.len() + 1);
+    assert_eq!(&typed[head..head + 1], "X", "typed where the caret is");
+}
+
+#[test]
+fn a_selection_across_rows_and_a_fold_in_wrapped_text() {
+    let line = long_line();
+    let mut h = wrapping(&format!("{line}\n{line}\nend"));
+    let total = {
+        let App { view, editor, .. } = h.state_mut();
+        view.row_count(editor)
+    };
+    h.state_mut().editor.fold_lines(0, 1);
+    h.run_steps(2);
+    let App { view, editor, .. } = h.state_mut();
+    let folded = view.row_count(editor);
+    assert!(folded < total && folded > 2, "the hidden line's rows are gone: {total} then {folded}");
+    // Select across several rows: Shift+Down twice.
+    h.state_mut().editor.unfold_all();
+    h.state_mut().editor.set_selection(5, 5);
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::SHIFT, Key::ArrowDown);
+    h.key_press_modifiers(Modifiers::SHIFT, Key::ArrowDown);
+    h.run_steps(2);
+    let (anchor, head) = carets(&h)[0];
+    assert_eq!(anchor, 5);
+    assert!(head > 5 && head < line.len(), "two rows down, still on the first line: {head}");
+}
+
+#[test]
+fn a_two_megabyte_line_wraps_without_laying_out_more_than_the_screen() {
+    let line = "<item name=\"x\">value</item>".repeat(80_000);
+    let start = std::time::Instant::now();
+    let mut h = wrapping(&line);
+    h.run_steps(5);
+    let laid_out = h.state().view.laid_out_characters();
+    assert!(laid_out > 0 && laid_out < 20_000, "{laid_out} characters laid out of {}", line.len());
+    // The end is reachable, and typing there works.
+    h.key_press_modifiers(Modifiers::COMMAND, Key::End);
+    h.run_steps(3);
+    assert!(h.state().view.caret_rect().is_some(), "the end of the line is scrolled to and drawn");
+    h.get_by_label("XML editor").type_text("!");
+    h.run_steps(2);
+    assert!(text(&h).ends_with("</item>!"));
+    assert!(start.elapsed() < std::time::Duration::from_secs(60), "{:?}", start.elapsed());
+}
+
+impl App {
+    fn app_rect_width(&self) -> f32 {
+        self.rect.map_or(0.0, |r| r.width())
     }
 }
