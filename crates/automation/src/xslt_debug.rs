@@ -148,6 +148,17 @@ pub(crate) fn lines_arg(args: &Value) -> Result<Vec<usize>> {
     }
 }
 
+/// The breakpoints a session starts with: the offsets of `breakpoints` and those of `lines` of `text`; more than
+/// [`MAX_BREAKPOINTS`] together is refused (none is left out).
+pub(crate) fn start_breakpoints(args: &Value, text: &str) -> Result<Vec<usize>> {
+    let mut breakpoints = breakpoints_arg(args)?.unwrap_or_default();
+    breakpoints.extend(line_offsets(text, &lines_arg(args)?));
+    if breakpoints.len() > MAX_BREAKPOINTS {
+        return Err(ToolError::InvalidArgs(format!("at most {MAX_BREAKPOINTS} breakpoints and lines together")));
+    }
+    Ok(breakpoints)
+}
+
 /// The offset of the first thing written on each of `lines` (1-based) of `text`.
 pub(crate) fn line_offsets(text: &str, lines: &[usize]) -> Vec<usize> {
     let starts: Vec<usize> = std::iter::once(0).chain(text.match_indices('\n').map(|(i, _)| i.saturating_add(1))).collect();
@@ -176,9 +187,7 @@ fn xslt_debug_start(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
         Some(Value::Bool(b)) => *b,
         Some(_) => return Err(ToolError::InvalidArgs("stop_at_start is true or false".into())),
     };
-    let mut breakpoints = breakpoints_arg(args)?.unwrap_or_default();
-    breakpoints.extend(line_offsets(&sheet, &lines_arg(args)?));
-    breakpoints.truncate(MAX_BREAKPOINTS);
+    let breakpoints = start_breakpoints(args, &sheet)?;
     a.xslt_debug.sessions.make_room("xslt_debug_stop")?;
     let settings = Settings { breakpoints, stop_at_start, ..Settings::default() };
     let session = Debugger::start_xslt(&document.text, &sheet, &params, settings).map_err(|e| ToolError::Failed(error_text(&e)))?;

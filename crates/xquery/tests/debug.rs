@@ -216,3 +216,68 @@ fn a_query_that_does_not_compile_is_an_error_at_once_and_a_bad_document_ends_the
     assert_eq!(end.status, Status::Finished);
     assert!(end.result.is_some_and(|r| r.is_err_and(|e| e.phase == xmlcraft_xquery::Phase::Document)));
 }
+
+/// The first stop at `text` (stepping into), with every stop before it.
+fn stop_at(query: &str, text: &str) -> DebugState {
+    let session = start(query, None, Settings::default());
+    let mut state = session.wait(WAIT);
+    let mut steps = 0;
+    while state.status == Status::Paused && at_text(&state) != text {
+        steps += 1;
+        assert!(steps < 2000, "no stop at {text:?}");
+        assert!(session.step(Action::Into));
+        state = session.wait(WAIT);
+    }
+    assert_eq!(state.status, Status::Paused, "a stop at {text:?}: {state:?}");
+    session.stop();
+    state
+}
+
+#[test]
+fn an_outer_let_shadowed_by_an_inner_one_is_shown_again_after_the_inner_scope() {
+    // (Values computed, not constants: a constant is no binding of its own in the engine's code.)
+    let query = "let $a := 0 + 1\nlet $r := (let $a := 1 + 1 return $a * 10)\nreturn ($r + $a)";
+    let inner = stop_at(query, "$a * 10");
+    assert_eq!(variable(&inner, "$a").as_deref(), Some("2"), "the inner one, while it is in scope");
+    // (Stopped before `$a` is read: the value is the binding's.)
+    let after = stop_at(query, "($r + $a)");
+    assert_eq!(variable(&after, "$a").as_deref(), Some("1"), "the outer one again: {:?}", after.variables);
+}
+
+/// (Loops are forgotten when their values leave the stack, which is at the end of their scope: no check of the text is needed.)
+#[test]
+fn a_loop_variable_is_shown_only_in_its_scope() {
+    let query = "for $a in (1, 2)\nreturn ((for $b in (10, 20) return $b), $a * 100)";
+    let inside = stop_at(query, "$b");
+    assert_eq!(variable(&inside, "$b").as_deref(), Some("10"));
+    let after = stop_at(query, "$a * 100");
+    assert_eq!(variable(&after, "$a").as_deref(), Some("1"));
+    assert_eq!(variable(&after, "$b"), None, "the inner for's variable is out of scope: {:?}", after.variables);
+    // A for whose value is a let's: its value is left where the loop's own values were.
+    let query = "let $s := (for $b in (10, 20) return $b * 1)\nreturn count($s)";
+    let after = stop_at(query, "count($s)");
+    assert_eq!(variable(&after, "$b"), None, "the for's variable is out of scope after it: {:?}", after.variables);
+}
+
+#[test]
+fn grouping_and_counting_variables_are_shown_before_they_are_read() {
+    let grouped = stop_at("for $x in (1, 2, 3, 4)\ngroup by $k := $x mod 2\nreturn count($x)", "count($x)");
+    assert_eq!(variable(&grouped, "$k").as_deref(), Some("1"), "the first group's key: {:?}", grouped.variables);
+    assert_eq!(variable(&grouped, "$x").as_deref(), Some("1, 3"), "the group's items");
+    let counted = stop_at("for $x in (5, 6)\nlet $y := $x * 2\ncount $c\nreturn ($x + $y)", "($x + $y)");
+    assert_eq!(variable(&counted, "$c").as_deref(), Some("1"), "{:?}", counted.variables);
+    assert_eq!(variable(&counted, "$x").as_deref(), Some("5"), "bound again after the count");
+    assert_eq!(variable(&counted, "$y").as_deref(), Some("10"));
+    // A typed one is read where it is bound, by its type check: it is shown from there.
+    let typed = stop_at("for $x in (1, 2, 3, 4)\ngroup by $k as xs:integer := $x mod 2\nreturn count($x)", "count($x)");
+    assert_eq!(variable(&typed, "$k").as_deref(), Some("1"), "{:?}", typed.variables);
+    let window = stop_at(
+        "for tumbling window $w as xs:integer+ in (1, 2, 3, 4)\nstart when true() end at $e when $e mod 2 eq 0\nreturn count($w)",
+        "count($w)",
+    );
+    assert_eq!(variable(&window, "$w").as_deref(), Some("1, 2"), "{:?}", window.variables);
+    let some = stop_at("some $q as xs:integer in (5, 6) satisfies $q gt 5", "$q gt 5");
+    assert_eq!(variable(&some, "$q").as_deref(), Some("5"));
+    let ordered = stop_at("for $x in (2, 1)\nlet $y := -$x\norder by $x\nreturn ($x, $y)", "($x, $y)");
+    assert_eq!((variable(&ordered, "$x").as_deref(), variable(&ordered, "$y").as_deref()), (Some("1"), Some("-1")), "{:?}", ordered.variables);
+}

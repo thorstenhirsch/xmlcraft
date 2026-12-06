@@ -74,6 +74,29 @@ fn a_profile_lists_functions_clauses_and_parts_with_their_places() {
     let call = r["tree"].as_array().and_then(|t| t.iter().find(|p| p["text"] == "local:fact($n - 1)").cloned()).expect("the recursive call");
     assert_eq!((call["hits"].as_u64(), call["line"].as_u64(), call["column"].as_u64()), (Some(5), Some(2), Some(33)));
     assert!(r["hot"].as_array().is_some_and(|h| !h.is_empty()));
+    assert_eq!((r["truncated"].as_bool(), r["clauses_truncated"].as_bool(), r["tree_truncated"].as_bool()), (Some(false), Some(false), Some(false)));
+}
+
+#[test]
+fn a_profile_says_when_it_lists_only_some_items_clauses_or_parts() {
+    let mut a = Automation::new();
+    let mut call = |args: Value| {
+        a.call("xquery_profile", &args).map(|c| match c.into_iter().next() {
+            Some(Content::Json(v)) => v,
+            None => Value::Null,
+        })
+    };
+    let r = call(json!({ "query": "1 to 250", "max_items": 10 })).expect("profiles");
+    assert_eq!((r["count"].as_u64(), r["items"].as_array().map(Vec::len), r["truncated"].as_bool()), (Some(250), Some(10), Some(true)), "{r}");
+    // 300 FLWORs of three clauses each: more clauses and parts than are listed.
+    let group = vec!["for $x in 1 let $y := $x return $y"; 60].join(", ");
+    let query = vec![format!("({group})"); 5].join(", ");
+    let r = call(json!({ "query": query })).expect("profiles");
+    assert_eq!(r["count"], 300, "{r}");
+    assert_eq!(r["clauses"].as_array().map(Vec::len), Some(500), "{}", r["clause_count"]);
+    assert_eq!((r["clause_count"].as_u64(), r["clauses_truncated"].as_bool()), (Some(900), Some(true)));
+    assert!(r["parts"].as_u64().is_some_and(|n| n > 500));
+    assert_eq!((r["tree"].as_array().map(Vec::len), r["tree_truncated"].as_bool()), (Some(500), Some(true)));
 }
 
 #[test]

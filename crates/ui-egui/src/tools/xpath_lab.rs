@@ -361,6 +361,7 @@ pub(crate) fn cost_table(ui: &mut egui::Ui, table: &CostTable<'_>, rows: &[CostR
             ui.painter().text(egui::pos2(edges[i], rect.center().y), egui::Align2::RIGHT_CENTER, h, head.clone(), t.text_faint);
         }
         let most = order.iter().map(|p| cost(p.self_nanos, p.self_instructions)).max().unwrap_or(0).max(1);
+        let more = order.len().saturating_sub(ROWS);
         egui::ScrollArea::vertical().id_salt(salt).max_height(ROW * 6.0).auto_shrink([false, true]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             for p in order.into_iter().take(ROWS) {
@@ -410,6 +411,11 @@ pub(crate) fn cost_table(ui: &mut egui::Ui, table: &CostTable<'_>, rows: &[CostR
                 }
             }
         });
+        // (The rest is not drawn: said, never dropped silently.)
+        if more > 0 {
+            let which = if sort { tl!("… {count} more, cheaper ones are not listed.") } else { tl!("… {count} more are not listed.") };
+            kit::help(ui, &fmt(which, &[("count", &more.to_string())]));
+        }
     });
     clicked
 }
@@ -451,6 +457,24 @@ fn item_line(ui: &mut egui::Ui, item: &ResultItem, prefix: &str, current: bool) 
         if clickable { t.text } else { t.text_muted },
     );
     (clickable && crate::theme::hand(response).clicked()).then(|| item.span.clone()).flatten()
+}
+
+/// A frame of the call stack on one line: a declared function with its arguments, `local:fact#1($n = 3)`; an argument of more
+/// than one item shows its first and how many more there are (`$s = 1 …+2`).
+fn frame_text(frame: &xmlcraft_query::debug::CallFrame) -> String {
+    if frame.arguments.is_empty() {
+        return frame.function.clone();
+    }
+    let arguments: Vec<String> = frame
+        .arguments
+        .iter()
+        .map(|a| {
+            let first = a.items.first().map_or("()", |i| i.text.as_str());
+            let more = if a.count > 1 { format!(" …+{}", a.count.saturating_sub(1)) } else { String::new() };
+            format!("{} = {}{more}", a.name, excerpt_line(first))
+        })
+        .collect();
+    format!("{}({})", frame.function, arguments.join(", "))
 }
 
 /// A value's text on one line, cut at 40 characters.
@@ -583,21 +607,7 @@ pub(crate) fn debug_view(ui: &mut egui::Ui, tool: &DebugTool, current_text: bool
     pane(ui, tl!("Call stack"), "xmlcraft-xdebug-stack", &mut |ui| {
         for frame in &state.call_stack {
             // A declared function with its arguments: `local:fact#1($n = 3)`.
-            let text = if frame.arguments.is_empty() {
-                frame.function.clone()
-            } else {
-                let arguments: Vec<String> = frame
-                    .arguments
-                    .iter()
-                    .map(|a| {
-                        let first = a.items.first().map_or("()", |i| i.text.as_str());
-                        let more = if a.count > 1 { format!(" …{}", a.count) } else { String::new() };
-                        format!("{} = {}{more}", a.name, excerpt_line(first))
-                    })
-                    .collect();
-                format!("{}({})", frame.function, arguments.join(", "))
-            };
-            ui.add(egui::Label::new(egui::RichText::new(text).monospace()).truncate());
+            ui.add(egui::Label::new(egui::RichText::new(frame_text(frame)).monospace()).truncate());
         }
     });
     pane(ui, tl!("Output so far"), "xmlcraft-xdebug-output", &mut |ui| {
@@ -633,6 +643,61 @@ mod tests {
         assert_eq!(tool.breakpoints, [2, 7]);
         tool.toggle(7);
         assert_eq!(tool.breakpoints, [2]);
+    }
+
+    #[test]
+    fn a_frame_shows_its_arguments_with_how_many_more_items_each_has() {
+        let item = |text: &str| xmlcraft_query::ResultItem {
+            kind: "xs:integer".into(),
+            name: String::new(),
+            path: None,
+            span: None,
+            text: text.to_owned(),
+            unmapped: false,
+            cut: false,
+        };
+        let variable = |name: &str, items: Vec<xmlcraft_query::ResultItem>, count: usize| xmlcraft_query::debug::Variable {
+            name: name.to_owned(),
+            items,
+            count,
+        };
+        let frame = xmlcraft_query::debug::CallFrame {
+            function: "local:f#3".into(),
+            definition: None,
+            call: None,
+            at: None,
+            arguments: vec![variable("$a", vec![item("3")], 1), variable("$b", vec![item("1"), item("2")], 2), variable("$c", Vec::new(), 0)],
+        };
+        assert_eq!(frame_text(&frame), "local:f#3($a = 3, $b = 1 …+1, $c = ())", "two items: the first and one more");
+    }
+
+    #[test]
+    fn a_table_of_more_rows_than_it_draws_says_how_many_are_left_out() {
+        let rows: Vec<CostRow> = (0..ROWS + 7)
+            .map(|i| CostRow {
+                name: format!("f{i}"),
+                muted: false,
+                span: None,
+                hits: 1,
+                self_instructions: i as u64,
+                total_instructions: i as u64,
+                self_nanos: 0,
+                total_nanos: 0,
+            })
+            .collect();
+        let table = CostTable { title: "Functions", first: "Function", salt: "t", timed: false, sort: true, outside: None };
+        use egui_kittest::kittest::Queryable;
+        // (The first frame installs the fonts, which the frames after it draw with.)
+        let fonts = std::cell::Cell::new(false);
+        let mut harness = egui_kittest::Harness::new_ui(|ui| {
+            if fonts.replace(true) {
+                cost_table(ui, &table, &rows, None);
+            } else {
+                crate::theme::install_fonts(ui.ctx());
+            }
+        });
+        harness.run_steps(3);
+        assert!(harness.query_by_label_contains("7 more, cheaper ones are not listed").is_some());
     }
 
     #[test]

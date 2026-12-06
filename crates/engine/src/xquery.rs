@@ -30,7 +30,9 @@ fn run(job: XQueryJob) -> XQueryOutcome {
     let serial = job.serial;
     if job.profile {
         // (The profiler catches a panic of the engine itself.)
-        let p = xmlcraft_xquery::profile(&job.query, job.context.as_deref(), &job.options, &Limits { max_millis: Some(60_000), ..Limits::default() });
+        // (The job's step budget bounds the profiled run too, within the profiler's own limit.)
+        let limits = Limits { max_instructions: job.options.max_steps.min(Limits::default().max_instructions), max_millis: Some(60_000) };
+        let p = xmlcraft_xquery::profile(&job.query, job.context.as_deref(), &job.options, &limits);
         let result = p.profile.result.clone().map(|result| Outcome { result, serialized: None });
         return XQueryOutcome { serial, result, profile: Some(Box::new(p)) };
     }
@@ -105,5 +107,23 @@ mod tests {
         assert_eq!(outcomes[0].result.as_ref().map(|o| o.result.count), Ok(3), "the profiled run's result");
         assert!(outcomes[1].profile.is_none(), "none unless asked for");
         assert_eq!(outcomes[1].result.as_ref().map(|o| o.result.count), Ok(3));
+    }
+
+    #[test]
+    fn a_profiled_run_keeps_to_the_jobs_step_budget() {
+        let runner = XQueryRunner::inline();
+        let options = Options { max_steps: 10_000, ..Options::default() };
+        runner.submit(XQueryJob {
+            serial: 1,
+            query: "count(for $a in 1 to 1000, $b in 1 to 1000 return $a)".into(),
+            context: None,
+            options,
+            profile: true,
+        });
+        let outcomes = runner.poll();
+        let p = outcomes[0].profile.as_ref().expect("a profile");
+        assert!(p.profile.stopped, "stopped at the job's budget");
+        assert!(p.profile.instructions <= 10_000, "{}", p.profile.instructions);
+        assert!(outcomes[0].result.is_err());
     }
 }

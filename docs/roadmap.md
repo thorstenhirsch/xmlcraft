@@ -50,8 +50,8 @@ Each milestone is a series of one-PR tasks with ids like `M1.4`. A milestone is 
 
 ## Revision history
 
-- 2026-11-23: no offline mode (owner's decision): the M2 row and the M2 exit criteria reworded; the dated lines below are history and stay as they were.
 - 2026-12-06: M7.23 in the M7 row (the XQuery profiler and debugger).
+- 2026-11-23: no offline mode (owner's decision): the M2 row and the M2 exit criteria reworded; the dated lines below are history and stay as they were.
 - 2026-11-23: M7.22 in the M7 row (the XSLT profiler and debugger).
 - 2026-11-19: M7.17–M7.21 in the M7 row (XQuery 3.1: the decision, the parser, evaluation, the tool and UI, the QT3 ratchet); one status line.
 - 2026-10-27: created from the approved implementation plan.
