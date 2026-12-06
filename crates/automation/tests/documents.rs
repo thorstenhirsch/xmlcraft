@@ -961,3 +961,18 @@ fn doc_wrap_cuts_lines_into_rows_as_the_editor_draws_them_and_changes_nothing() 
     assert!(err(&mut a, "doc_wrap", json!({ "id": id, "width": 20, "from_line": 3, "to_line": 2 })).contains("after"));
     assert!(err(&mut a, "doc_wrap", json!({ "id": id })).contains("width"));
 }
+
+#[test]
+fn doc_wrap_answers_at_most_fifty_thousand_rows() {
+    let dir = tempfile::tempdir().expect("dir");
+    // 1 MB of short words: about 65 000 rows of 16 columns, well within the 4 MiB of text a call may read.
+    let text = "ab cd ".repeat(180_000);
+    let path = file(dir.path(), "rows.xml", text.as_bytes());
+    let mut a = Automation::new();
+    let id = ok(&mut a, "doc_open", json!({ "path": path }))["id"].as_u64().expect("an id");
+    let message = err(&mut a, "doc_wrap", json!({ "id": id, "width": 16 }));
+    assert!(message.contains("50000 rows"), "{message}");
+    // Wide enough, the same line is answered.
+    let wrapped = ok(&mut a, "doc_wrap", json!({ "id": id, "width": 400 }));
+    assert!(wrapped["lines"][0]["rows"].as_array().expect("rows").len() < 50_000);
+}

@@ -18,8 +18,7 @@ use xmlcraft_editor::wrap::{Wrapped, row_count, wrap_line};
 use xmlcraft_editor::{Editor, Fold};
 use xmlcraft_text::Buffer;
 
-/// Lines are never wrapped narrower than this many columns, however narrow the view (a row of three characters helps nobody).
-pub(crate) const MIN_WRAP_COLUMNS: usize = 16;
+pub(crate) use xmlcraft_editor::wrap::MIN_WRAP_COLUMNS;
 
 /// How many bytes of text are measured per frame, the lines on screen first. Each line also counts [`LINE_COST`].
 const BUDGET_BYTES: usize = 4 * 1024 * 1024;
