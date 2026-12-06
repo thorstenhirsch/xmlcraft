@@ -149,9 +149,14 @@ impl Walk<'_> {
         if self.info.labels.len() < MAX_ENTRIES {
             self.info.labels.push((e.span.clone(), text_of(self.query, &e.span)));
         }
+        // The variables bound so far, as the compiler binds them again after a clause that needs the whole tuple stream (each
+        // once, in order; see `compile.rs`).
+        let mut bound: Vec<String> = Vec::new();
         for c in clauses {
             let scope = c.span.end..end;
             let text = text_of(self.query, &c.span);
+            self.rebound(c, &bound, &scope);
+            add_bound(&mut bound, &c.value);
             let (kind, label, expression) = match &c.value {
                 Clause::For { var, position, expr, .. } => {
                     if self.info.loops.len() < MAX_ENTRIES {
@@ -174,6 +179,9 @@ impl Walk<'_> {
                 }
                 Clause::Window(w) => {
                     self.hidden_loop(&c.span, &scope);
+                    for v in window_vars(w) {
+                        self.push_read(&v.span, var_name(v));
+                    }
                     let keyword = if w.tumbling { "for tumbling window" } else { "for sliding window" };
                     (ClauseKind::Window, labelled(keyword, text), Some(w.expr.span.clone()))
                 }
@@ -183,12 +191,19 @@ impl Walk<'_> {
                     let keyword = if text.starts_with("stable") { "stable order by" } else { "order by" };
                     (ClauseKind::OrderBy, labelled(keyword, text), None)
                 }
-                Clause::GroupBy(_) => {
+                Clause::GroupBy(specs) => {
                     self.hidden_loop(&c.span, &scope);
+                    // (`group by $k` reads `$k` there for the key, and a typed one is read there by its type check.)
+                    for spec in specs {
+                        self.push_read(&spec.var.span, var_name(&spec.var));
+                    }
                     (ClauseKind::GroupBy, labelled("group by", text), None)
                 }
                 Clause::Count(var) => {
-                    self.hidden_loop(&c.span, &scope);
+                    // (The count is the position in the loop over the tuples.)
+                    if self.info.loops.len() < MAX_ENTRIES {
+                        self.info.loops.push(LoopInfo { span: c.span.clone(), variable: None, position: Some(var_name(var)), scope: scope.clone() });
+                    }
                     self.push_read(&var.span, var_name(var));
                     (ClauseKind::Count, labelled("count", text), None)
                 }
@@ -206,11 +221,56 @@ impl Walk<'_> {
         }
     }
 
+    /// The variables a clause binds again with its own place as their expression's: after `order by`, `group by` and `count` the
+    /// ones bound before (and the grouping variables), in a window the window's and its conditions' variables.
+    fn rebound(&mut self, c: &crate::ast::Spanned<Clause>, bound: &[String], scope: &Range<usize>) {
+        let names: Vec<String> = match &c.value {
+            Clause::OrderBy { .. } | Clause::Count(_) => bound.to_vec(),
+            Clause::GroupBy(specs) => bound.iter().cloned().chain(specs.iter().map(|s| var_name(&s.var))).collect(),
+            Clause::Window(w) => window_vars(w).into_iter().map(var_name).collect(),
+            _ => return,
+        };
+        for name in names {
+            if self.info.lets.len() < MAX_ENTRIES {
+                self.info.lets.push(LetInfo { expression: c.span.clone(), name, scope: scope.clone() });
+            }
+        }
+    }
+
     /// A loop over a stream the compiler made (tuples, windows): neither a variable nor the context item.
     fn hidden_loop(&mut self, span: &Range<usize>, scope: &Range<usize>) {
         if self.info.loops.len() < MAX_ENTRIES {
             self.info.loops.push(LoopInfo { span: span.clone(), variable: None, position: None, scope: scope.clone() });
         }
+    }
+}
+
+/// A window's variables in the order the compiler binds them: the window's, then the start condition's and the end condition's
+/// (current, position, previous, next).
+fn window_vars(w: &crate::ast::Window) -> Vec<&VarBinding> {
+    let conds = std::iter::once(&w.start).chain(w.end.as_ref().map(|(_, e)| e));
+    std::iter::once(&w.var).chain(conds.flat_map(|c| [&c.current, &c.position, &c.previous, &c.next].into_iter().flatten())).collect()
+}
+
+/// Add the variables a clause binds to `bound` (each once), as the compiler lists the variables of the tuples.
+fn add_bound(bound: &mut Vec<String>, clause: &Clause) {
+    let mut add = |name: String| {
+        if !bound.contains(&name) {
+            bound.push(name);
+        }
+    };
+    match clause {
+        Clause::For { var, position, .. } => {
+            add(var_name(var));
+            if let Some(p) = position {
+                add(var_name(p));
+            }
+        }
+        Clause::Let { var, .. } => add(var_name(var)),
+        Clause::Window(w) => window_vars(w).into_iter().for_each(|v| add(var_name(v))),
+        Clause::Count(v) => add(var_name(v)),
+        Clause::GroupBy(specs) => specs.iter().for_each(|s| add(var_name(&s.var))),
+        Clause::Where(_) | Clause::OrderBy { .. } => {}
     }
 }
 

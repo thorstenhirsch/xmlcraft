@@ -248,6 +248,11 @@ impl XmlCraftApp {
     pub(crate) fn run_xquery(&mut self) {
         let tab = &mut self.query.xquery;
         let fail = |tab: &mut XQueryTab, text: String| {
+            // (In the Profile mode a profile of an earlier run is not shown as if it were this one's.)
+            if tab.mode == Mode::Profile {
+                tab.profile = None;
+                tab.selected = None;
+            }
             tab.answer = Some(Answer { context: None, query: String::new(), outcome: Err(Failure { text, span: None }), method: tab.method })
         };
         let variables = match tab.variables() {
@@ -567,6 +572,15 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut XmlCraftApp) -> Asked {
                 ui.spinner();
                 ui.label(tl!("Profiling…"));
             });
+            return asked;
+        }
+        // A run that could not be asked for (a variable that is not valid, a text too large) says why.
+        if tab.profile.is_none()
+            && let Some(Answer { outcome: Err(f), query, .. }) = &tab.answer
+            && query.is_empty()
+            && !f.text.is_empty()
+        {
+            kit::banner(ui, Tone::Bad, &f.text);
             return asked;
         }
         let current_doc = shown.as_ref().map(|s| (s.0, s.1));

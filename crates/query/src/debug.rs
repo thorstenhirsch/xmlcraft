@@ -739,12 +739,19 @@ impl ProgramSide {
         let last = std::mem::replace(&mut self.last_span, span.clone());
         let Some(found) = self.lets.get(&(last.start, last.end)) else { return };
         let inside = !span.is_empty() && last.start <= span.start && span.end <= last.end;
-        let Some(slot) = height.checked_sub(1).filter(|_| !inside && !last.is_empty()) else { return };
-        for &i in found {
+        if inside || last.is_empty() {
+            return;
+        }
+        // (Several variables bound to values of one place, `$t(1)`, `$t(2)` … after an `order by`, are on the top of the stack in
+        // the order they were bound.)
+        let Some(first) = height.checked_sub(found.len()) else { return };
+        for (k, &i) in found.iter().enumerate() {
             let Some(l) = self.info.lets.get(i) else { continue };
-            self.bound.retain(|b| !(b.frame == depth && b.name == l.name));
+            // The same binding again (the next item of a loop) replaces itself; one of the same name further out stays (it is
+            // shadowed while this one is in scope, and shown again after).
+            self.bound.retain(|b| !(b.frame == depth && b.name == l.name && b.scope == l.scope));
             if self.bound.len() < MAX_VARIABLES {
-                self.bound.push(LetSlot { frame: depth, slot, name: l.name.clone(), scope: l.scope.clone() });
+                self.bound.push(LetSlot { frame: depth, slot: first.saturating_add(k), name: l.name.clone(), scope: l.scope.clone() });
             }
         }
     }

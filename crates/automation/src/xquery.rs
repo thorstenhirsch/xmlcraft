@@ -87,6 +87,7 @@ fn profile_tool() -> ToolDef {
             json!({ "type": "integer", "minimum": 1, "maximum": MAX_INSTRUCTIONS, "description": "Stop the run after this many engine instructions (default 50 000 000)" }),
         );
         map.insert("max_ms".into(), json!({ "type": "integer", "minimum": 1, "maximum": MAX_MS, "description": "Stop the run after this many milliseconds (default 60 000)" }));
+        map.insert("max_items".into(), json!({ "type": "integer", "minimum": 1, "maximum": MAX_ITEMS, "description": "The most items of the result listed (default 100; `count` says how many there are)" }));
     }
     ToolDef {
         name: "xquery_profile",
@@ -97,7 +98,9 @@ fn profile_tool() -> ToolDef {
                       `outside_instructions` is the rest, so the self counts add up to `instructions`. `clauses`: each FLWOR clause and \
                       return with its `hits` (a for: items bound; order by, group by, count, window: tuples, groups or windows; let, where, \
                       return: evaluations), `self_instructions` and `total_instructions`. `hot`: the parts with the most own instructions; \
-                      `tree`: every part (expression) with its depth, parent, hits and items. Times (`*_ms`) where a clock is available. \
+                      `tree`: the parts (expressions) with their depth, parent, hits and items. At most 500 clauses and 500 parts are \
+                      listed: `clause_count` and `parts` say how many there are, `clauses_truncated` and `tree_truncated` whether some \
+                      were left out; the result lists at most `max_items` items (`count`, `truncated`). Times (`*_ms`) where a clock is available. \
                       The run stops at `max_instructions` or `max_ms` (`stopped`), and runaway recursion stops with an error; the counts \
                       until then are returned. Nothing is changed.",
         input_schema: json!({ "type": "object", "properties": properties, "required": ["query"], "additionalProperties": false }),
@@ -148,7 +151,8 @@ pub(crate) fn query_arg(args: &Value) -> Result<&str> {
 fn xquery_profile(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
     let query = query_arg(args)?;
     let text = context_text(a, args, "xquery_profile")?;
-    let options = query_options(args)?;
+    let mut options = query_options(args)?;
+    options.max_items = bounded(args, "max_items", 100, MAX_ITEMS)?;
     let top = usize::try_from(whole(args, "top", 20, MAX_TOP as u64)?).unwrap_or(20);
     let limits = Limits {
         max_instructions: whole(args, "max_instructions", Limits::default().max_instructions, MAX_INSTRUCTIONS)?,
@@ -203,6 +207,9 @@ fn xquery_profile(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
         "timed": timed,
         "functions": functions,
         "clauses": clauses,
+        "clause_count": p.clauses.len(),
+        "clauses_truncated": p.clauses.len() > MAX_TOP,
+        "tree_truncated": p.profile.nodes.len() > MAX_TOP,
         "hot": p.profile.hot.iter().take(top).map(|&i| part_json(&p, i, &buffer)).collect::<Vec<_>>(),
         "tree": (0..p.profile.nodes.len().min(MAX_TOP)).map(|i| part_json(&p, i, &buffer)).collect::<Vec<_>>(),
         "parts": p.profile.nodes.len(),
@@ -216,6 +223,7 @@ fn xquery_profile(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
         Ok(done) => {
             let items = items_json(done, text.as_deref().unwrap_or(""));
             answer["count"] = json!(done.count);
+            answer["truncated"] = json!(done.count > items.len());
             answer["items"] = json!(items);
         }
         Err(e) if p.profile.instructions == 0 => return fail(error_text(e).replace("of the expression", "of the query")),

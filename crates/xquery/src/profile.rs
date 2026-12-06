@@ -91,13 +91,15 @@ fn run(query: &str, context: Option<&str>, options: &Options, limits: &Limits) -
     let builder = dynamic_context(&compiled, &documents, root);
     let dynamic = builder.build();
     let profiled = profile_program(&compiled.program, query, &info, limits, |hook| {
-        match compiled.program.runnable(&dynamic).many_with_hook(documents.xot_mut(), hook) {
+        let ran = compiled.program.runnable(&dynamic).many_with_hook(documents.xot_mut(), hook);
+        // (The run ends here: describing its value is not part of it.)
+        hook.ended(ran.as_ref().map_or(0, |s| s.len()));
+        match ran {
             Ok(sequence) => {
                 fix_result_prefixes(&sequence, &mut documents, root);
-                let count = sequence.len();
-                (Ok(describe_result(&sequence, &documents, context, root, options)), count)
+                Ok(describe_result(&sequence, &documents, context, root, options))
             }
-            Err(e) => (Err(run_error(&e)), 0),
+            Err(e) => Err(run_error(&e)),
         }
     });
     let starts = line_starts(query);

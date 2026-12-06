@@ -113,6 +113,40 @@ fn a_profile_of_a_typed_query_on_a_document_counts_the_items() {
 }
 
 #[test]
+fn a_profile_that_cannot_be_asked_for_says_why_and_the_last_profile_is_not_shown() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut h = shell();
+    open(&mut h, &file(dir.path(), "fact.xq", QUERY));
+    assert!(h.state_mut().execute("xml.xquery"));
+    wait_for(&mut h, "2 items.");
+    h.get_by_label("Profile").click();
+    h.run_steps(2);
+    h.get_by_label("Profile the query").click();
+    wait_for(&mut h, "1: local:fact#1  ");
+    // A variable that is not valid: true or false only.
+    h.get_by_label("Add variable").click();
+    h.run_steps(2);
+    h.get_by_label("The variable's name").focus();
+    h.run_steps(1);
+    h.get_by_label("The variable's name").type_text("flag");
+    h.run_steps(1);
+    // (The kind's list is the only one in the Profile mode.)
+    h.get_by_role(egui::accesskit::Role::ComboBox).click();
+    h.run_steps(2);
+    h.get_by_label("boolean").click();
+    h.run_steps(2);
+    h.get_by_label("The variable's value").focus();
+    h.run_steps(1);
+    h.get_by_label("The variable's value").type_text("maybe");
+    h.run_steps(2);
+    let kind = h.get_by_role(egui::accesskit::Role::ComboBox).accesskit_node().value();
+    assert_eq!(kind.as_deref(), Some("boolean"), "the kind chosen");
+    h.get_by_label("Profile the query").click();
+    wait_for(&mut h, "$flag is true or false.");
+    assert!(h.query_by_label_contains("1: local:fact#1  ").is_none(), "the earlier profile is gone");
+}
+
+#[test]
 fn a_debugging_session_stops_at_a_breakpoint_in_a_function_follows_the_run_and_stops() {
     let dir = tempfile::tempdir().expect("dir");
     let mut h = shell();

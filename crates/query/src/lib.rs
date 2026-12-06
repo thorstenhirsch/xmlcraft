@@ -34,7 +34,7 @@ use xee_xpath::{Documents, Item, Itemable, Queries, Query};
 use xot::{Value as XotValue, Xot};
 
 pub use profile::{Limits, Profile, ProfileNode, profile};
-pub use program::{FunctionCost, FunctionInfo, LetInfo, LoopInfo, ProgramInfo, ProgramProfile, failed_profile, profile_program};
+pub use program::{FunctionCost, FunctionInfo, LetInfo, LoopInfo, ProfileHook, ProgramInfo, ProgramProfile, failed_profile, profile_program};
 pub use source_map::SourceMap;
 pub use trace::{Step, Trace, trace};
 pub use xslt::{

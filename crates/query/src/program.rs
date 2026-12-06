@@ -142,30 +142,100 @@ pub fn failed_profile(error: QueryError) -> ProgramProfile {
     }
 }
 
-/// Run a compiled program with the profiler: `run` runs it with the hook it is given (the engine's `many_with_hook`) and returns
-/// what it came to and how many items that has. The program's spans are places in `source`.
+/// The profiler's hook on a program's run: the engine is given it (`many_with_hook`), and [`ProfileHook::ended`] is called as soon
+/// as the engine is done, so that turning its value into a result is not charged to the run.
+pub struct ProfileHook {
+    hook: CallProfiler,
+    started: clock::Clock,
+    /// The run's time and its number of items, once it ended.
+    ended: Option<(u64, usize)>,
+}
+
+impl ProfileHook {
+    /// The engine is done, with a value of `items` items (none when it failed). Only the first call counts.
+    pub fn ended(&mut self, items: usize) {
+        if self.ended.is_some() {
+            return;
+        }
+        let nanos = self.started.nanos();
+        self.hook.end();
+        self.hook.inner.finish(items);
+        self.ended = Some((nanos, items));
+    }
+}
+
+impl Hook for ProfileHook {
+    fn before(&mut self, at: &xee_interpreter::interpreter::hook::At<'_, '_>) -> xee_interpreter::error::Result<()> {
+        self.hook.before(at)
+    }
+}
+
+/// Run a compiled program with the profiler: `run` runs it with the hook it is given (the engine's `many_with_hook`), calls
+/// [`ProfileHook::ended`] as soon as the engine is done, and returns what the run came to. The program's spans are places in
+/// `source`.
 pub fn profile_program(
     program: &Program,
     source: &str,
     info: &ProgramInfo,
     limits: &Limits,
-    run: impl FnOnce(&mut dyn Hook) -> (Result<Evaluated, QueryError>, usize),
+    run: impl FnOnce(&mut ProfileHook) -> Result<Evaluated, QueryError>,
 ) -> ProgramProfile {
     let started = clock::Clock::start();
     let nodes = Nodes::of_program(program, source, &info.read_map());
-    let mut hook = CallProfiler::new(Profiler::new(nodes, limits), Activations::new(info.calls()), info.functions.len());
-    let (result, items) = run(&mut hook);
-    let nanos = started.nanos();
-    hook.end();
-    hook.inner.finish(items);
+    let mut hook = ProfileHook {
+        hook: CallProfiler::new(Profiler::new(nodes, limits), Activations::new(info.calls()), info.functions.len()),
+        started,
+        ended: None,
+    };
+    let result = run(&mut hook);
+    // (A run that did not say it ended ends here, with its result's items.)
+    hook.ended(result.as_ref().map_or(0, |r| r.count));
+    let nanos = hook.ended.map_or(0, |(n, _)| n);
+    let hook = hook.hook;
     let result = if hook.inner.stopped {
         Err(QueryError { phase: Phase::Run, code: String::new(), message: hook.inner.stopped_message(limits), span: None })
     } else {
         result
     };
     let mut profile = hook.inner.profile(result, nanos, source);
+    let labels: HashMap<(usize, usize), &str> = info.labels.iter().map(|(s, l)| ((s.start, s.end), l.as_str())).collect();
     for node in &mut profile.nodes {
-        node.text = info.text(source, &node.span);
+        node.text = match labels.get(&(node.span.start, node.span.end)) {
+            Some(label) => (*label).to_owned(),
+            None => excerpt(source.get(node.span.clone()).unwrap_or_default(), TEXT_CHARS),
+        };
     }
     ProgramProfile { profile, functions: hook.costs.iter().map(FunctionCost::from).collect(), outside: FunctionCost::from(&hook.outside) }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    use xee_xpath::{Documents, Queries, Query};
+
+    #[test]
+    fn what_comes_after_the_engine_ended_is_not_charged_to_the_run() {
+        let source = "for $i in 1 to 50 return $i * 2";
+        let queries = Queries::default();
+        let query = queries.sequence(source).expect("compiles");
+        let mut documents = Documents::new();
+        let builder = query.dynamic_context_builder(&documents);
+        let context = builder.build();
+        let program = query.program();
+        let wait = std::time::Duration::from_millis(200);
+        let p = profile_program(program, source, &ProgramInfo::default(), &Limits::default(), |hook| {
+            let ran = program.runnable(&context).many_with_hook(documents.xot_mut(), hook).map(|s| s.len());
+            hook.ended(*ran.as_ref().unwrap_or(&0));
+            // (What turning the value into a result would take.)
+            std::thread::sleep(wait);
+            Ok(Evaluated { items: Vec::new(), count: ran.unwrap_or(0) })
+        });
+        let limit = u64::try_from(wait.as_nanos()).unwrap_or(u64::MAX);
+        assert!(p.profile.result.is_ok());
+        assert!(p.profile.instructions > 0);
+        assert!(p.profile.nanos < limit, "the run's time {} leaves out what came after it", p.profile.nanos);
+        assert!(p.outside.self_nanos < limit, "and so does the time outside every function: {}", p.outside.self_nanos);
+        let parts = p.profile.nodes.iter().fold(0u64, |t, n| t.saturating_add(n.self_nanos));
+        assert!(parts < limit, "and the parts' time: {parts}");
+    }
 }

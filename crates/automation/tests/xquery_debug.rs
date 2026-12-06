@@ -53,8 +53,15 @@ fn a_session_on_a_document_has_its_context_and_errors_are_said() {
         }
         state = call(&mut a, "xquery_debug_step", json!({ "session": id, "action": "into" })).expect("steps");
     }
+    assert_eq!(state["at"]["text"], "data($i)", "stepping reaches the return: {state}");
     let i = state["variables"].as_array().and_then(|v| v.iter().find(|v| v["name"] == "$i").cloned()).expect("$i");
     assert_eq!((i["items"][0]["path"].as_str(), i["items"][0]["line"].as_u64()), (Some("/r[1]/i[1]"), Some(1)), "{i}");
+    // More breakpoints and lines together than a session holds are refused, not cut.
+    let offsets: Vec<usize> = (0..60).collect();
+    let lines: Vec<usize> = (1..=60).collect();
+    let query = vec!["1"; 60].join(",\n");
+    let e = call(&mut a, "xquery_debug_start", json!({ "query": query, "breakpoints": offsets, "lines": lines })).expect_err("too many");
+    assert!(e.to_string().contains("at most 100"), "{e}");
     let e = call(&mut a, "xquery_debug_start", json!({ "query": "for $x in" })).expect_err("does not compile");
     assert!(e.to_string().contains("XPST0003"), "{e}");
     // At most four sessions are held.

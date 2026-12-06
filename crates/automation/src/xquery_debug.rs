@@ -13,7 +13,7 @@ use crate::tools::ToolDef;
 use crate::xpath::error_text;
 use crate::xpath_debug::{Sessions, action_arg, breakpoints_arg, session_arg, state_json, wait_arg, wait_property};
 use crate::xquery::{context_text, query_arg, query_options, query_properties};
-use crate::xslt_debug::{MAX_BREAKPOINTS, line_offsets, lines_arg, place_json};
+use crate::xslt_debug::{MAX_BREAKPOINTS, place_json, start_breakpoints};
 use crate::{Automation, Content, Result, ToolError};
 
 /// The XQuery debugging sessions, with the text of each one's query.
@@ -38,7 +38,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
         );
         map.insert(
             "lines".into(),
-            json!({ "type": "array", "items": { "type": "integer", "minimum": 1 }, "maxItems": MAX_BREAKPOINTS, "description": "Lines of the query (1-based) to stop at: the first part written on the line" }),
+            json!({ "type": "array", "items": { "type": "integer", "minimum": 1 }, "maxItems": MAX_BREAKPOINTS, "description": "Lines of the query (1-based) to stop at: the first part written on the line (at most 100 with `breakpoints` together)" }),
         );
         map.insert(
             "stop_at_start".into(),
@@ -134,9 +134,7 @@ fn xquery_debug_start(a: &mut Automation, args: &Value) -> Result<Vec<Content>> 
         Some(Value::Bool(b)) => *b,
         Some(_) => return Err(ToolError::InvalidArgs("stop_at_start is true or false".into())),
     };
-    let mut breakpoints = breakpoints_arg(args)?.unwrap_or_default();
-    breakpoints.extend(line_offsets(&query, &lines_arg(args)?));
-    breakpoints.truncate(MAX_BREAKPOINTS);
+    let breakpoints = start_breakpoints(args, &query)?;
     a.xquery_debug.sessions.make_room("xquery_debug_stop")?;
     let settings = Settings { breakpoints, stop_at_start, ..Settings::default() };
     let session = xmlcraft_xquery::debug(&query, text.as_deref(), &options, settings)

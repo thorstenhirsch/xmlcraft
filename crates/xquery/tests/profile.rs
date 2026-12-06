@@ -104,7 +104,7 @@ fn runaway_queries_are_stopped_and_never_hang() {
     let p = run("declare function local:loop($n) { local:loop($n + 1) }; local:loop(0)", None);
     let e = p.profile.result.as_ref().expect_err("stopped");
     assert!(!p.profile.stopped, "an error of the engine, not the limit");
-    assert!(e.code == "StackOverflow" || !e.message.is_empty(), "{e:?}");
+    assert_eq!(e.code, "StackOverflow", "the engine's bound on the depth of calls: {e:?}");
     assert!(p.functions[0].cost.calls >= 1000, "the calls until then are counted: {:?}", p.functions[0]);
     // The time limit (natively).
     let limits = Limits { max_instructions: u64::MAX, max_millis: Some(50) };
