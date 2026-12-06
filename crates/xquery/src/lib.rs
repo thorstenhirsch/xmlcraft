@@ -23,6 +23,7 @@
 
 pub mod ast;
 mod compile;
+mod debug;
 pub mod highlight;
 mod inspect;
 pub mod parse;
@@ -39,6 +40,7 @@ pub use xmlcraft_query::{Evaluated, ParamValue, Phase, QueryError, ResultItem};
 
 pub use ast::Module;
 pub use compile::CompileError;
+pub use debug::debug;
 pub use inspect::{ClauseInfo, ClauseKind};
 pub use parse::ParseError;
 pub use profile::{ClauseProfile, FunctionProfile, XqueryProfile, profile};

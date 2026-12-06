@@ -47,6 +47,7 @@ mod xbrl;
 mod xpath;
 mod xpath_debug;
 mod xquery;
+mod xquery_debug;
 mod xslt;
 mod xslt_complete;
 mod xslt_debug;
@@ -112,6 +113,8 @@ pub struct Automation {
     debug: xpath_debug::Sessions,
     /// The XSLT debugging sessions (`xslt_debug_start`), at most four; they end with `xslt_debug_stop` or with the session.
     xslt_debug: xslt_debug::XsltSessions,
+    /// The XQuery debugging sessions (`xquery_debug_start`), at most four; they end with `xquery_debug_stop` or with the session.
+    xquery_debug: xquery_debug::XquerySessions,
 }
 
 impl Default for Automation {
@@ -130,6 +133,7 @@ impl Automation {
             proxy: None,
             debug: xpath_debug::Sessions::default(),
             xslt_debug: xslt_debug::XsltSessions::default(),
+            xquery_debug: xquery_debug::XquerySessions::default(),
         }
     }
 
@@ -142,6 +146,7 @@ impl Automation {
             proxy: None,
             debug: xpath_debug::Sessions::default(),
             xslt_debug: xslt_debug::XsltSessions::default(),
+            xquery_debug: xquery_debug::XquerySessions::default(),
         })
     }
 

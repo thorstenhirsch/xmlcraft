@@ -27,24 +27,35 @@
 //! the stylesheet: in an expression its part there, in an instruction outside its expressions the instruction's first expression,
 //! elsewhere in a template the template's start. An instruction without an expression (a literal result element, `xsl:text`) is not
 //! a place of its own; `xsl:message` and `xsl:call-template` are not implemented by the engine.
+//!
+//! **A compiled program** ([`Debugger::start_program`], XQuery): a program a language compiled to the engine, with what the language
+//! says about it ([`ProgramInfo`]). The parts are those of the language's text. The call stack lists the declared functions running,
+//! each with its arguments (the engine's own helper functions, which have no place in the text, are left out; at most
+//! [`MAX_FRAMES`] are listed). The variables are those in scope: the parameters of the innermost declared function, the variables of
+//! the loops running (`for $x at $i`, `some`, `every`), each `let` from the end of its expression, and the variables read so far.
+//! The loops over a stream the language made (the tuples after `order by`) are not the context item. The output so far is the
+//! outermost sequence being built. A breakpoint on a line stops at the innermost part covering it when that part is on the line,
+//! else at the first part that starts on the rest of the line; in a function's signature, at the first part of its body.
 #![cfg_attr(target_arch = "wasm32", allow(dead_code))]
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use xee_interpreter::error::Result as EngineResult;
+use xee_interpreter::interpreter::Program;
 use xee_interpreter::interpreter::hook::{At, Hook};
 use xee_interpreter::sequence::Item;
 use xee_interpreter::stack;
 
 use crate::probe::{Event, Nodes, Op, Tracker, excerpt};
 use crate::profile::stopped_error;
+use crate::program::ProgramInfo;
 use crate::xslt::{Param, ParamValue};
 use crate::xslt_map::{Activation, Activations, Sheet, Target, TemplateInfo};
-use crate::{Evaluated, Limits, Options, Phase, Prepared, QueryError, ResultItem, SourceMap};
+use crate::{Evaluated, Limits, Options, Owner, Phase, Prepared, QueryError, ResultItem, SourceMap};
 
 /// The most events kept (the most recent).
 pub const MAX_EVENTS: usize = 200;
@@ -52,6 +63,8 @@ pub const MAX_EVENTS: usize = 200;
 pub const MAX_SHOWN: usize = 20;
 /// The most variables shown.
 const MAX_VARIABLES: usize = 50;
+/// The most frames of a call stack listed (the innermost).
+pub const MAX_FRAMES: usize = 100;
 /// The most characters of an item's text.
 const MAX_TEXT: usize = 400;
 /// How often a paused worker looks whether it was stopped.
@@ -145,6 +158,8 @@ pub struct CallFrame {
     pub call: Option<Range<usize>>,
     /// The node the frame is in.
     pub at: Option<Range<usize>>,
+    /// A declared function's arguments, by the names of its parameters (a compiled program's; else none).
+    pub arguments: Vec<Variable>,
 }
 
 /// An XSLT template rule being applied at a stop.
@@ -337,6 +352,50 @@ impl Debugger {
     }
 }
 
+/// What [`Debugger::start_program`]'s job is given: it runs the program, with the root of the document that is the context (whose
+/// nodes have places in its text), by calling the run it is handed with the debugger's hook.
+pub type ProgramStart<'r> = &'r mut dyn FnMut(&Program, Option<xot::Node>, &mut dyn FnMut(&mut dyn Hook) -> Result<Evaluated, QueryError>);
+
+/// The work of a session on a compiled program: on the worker thread, it prepares the run (compiling, reading the documents) and
+/// starts it once (see [`ProgramStart`]); an error before is the session's result.
+pub type ProgramJob = Box<dyn FnOnce(ProgramStart<'_>) -> Result<(), QueryError> + Send>;
+
+impl Debugger {
+    /// Start debugging a program a language compiled to the engine (see the module): `source` is the text its spans are places in,
+    /// `xml` the document that is its context (if any), and `job` runs it on the session's thread. The breakpoints are places in
+    /// `source`.
+    pub fn start_program(xml: Option<&str>, source: &str, info: ProgramInfo, settings: Settings, job: ProgramJob) -> Result<Session, QueryError> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (xml, source, info, settings, job);
+            Err(QueryError {
+                phase: Phase::Run,
+                code: String::new(),
+                message: "the debugger needs a thread to run on, and the web version has none".to_owned(),
+                span: None,
+            })
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let shared = Arc::new(Shared::default());
+            let worker = shared.clone();
+            let (xml, source) = (xml.map(str::to_owned), source.to_owned());
+            let handle = std::thread::Builder::new()
+                .name("program debugger".into())
+                // (A function that calls itself runs the engine's loop inside itself on this stack, up to the engine's bound.)
+                .stack_size(16 * 1024 * 1024)
+                .spawn(move || work_with(&worker, || run_program(&worker, xml.as_deref(), &source, &info, &settings, job)))
+                .map_err(|e| QueryError {
+                    phase: Phase::Run,
+                    code: String::new(),
+                    message: format!("the debugger could not start: {e}"),
+                    span: None,
+                })?;
+            Ok(Session { shared, handle: Some(handle) })
+        }
+    }
+}
+
 impl Session {
     /// Go on from a stop. False when the session is not paused (running or ended).
     pub fn step(&self, action: Action) -> bool {
@@ -489,6 +548,8 @@ fn run(shared: &Arc<Shared>, xml: &str, expression: &str, options: &Options, set
             options: debug_options,
             nodes,
             xslt: None,
+            program: None,
+            owner: Owner::All,
         };
         stepper.set_breakpoints(&settings.breakpoints);
         stepper
@@ -537,6 +598,8 @@ fn run_xslt(shared: &Arc<Shared>, xml: &str, xslt: &str, params: &[Param], setti
         options,
         nodes,
         xslt: Some(XsltSide { sheet: &sheet, infos, activations: Activations::new(rules), root, rule_breakpoints: HashSet::new() }),
+        program: None,
+        owner: Owner::Tree(root),
     };
     stepper.set_breakpoints(&settings.breakpoints);
     let outcome = crate::xslt::execute(&mut xot, root, &program, Some(&mut stepper));
@@ -545,6 +608,146 @@ fn run_xslt(shared: &Arc<Shared>, xml: &str, xslt: &str, params: &[Param], setti
         Err(e) => Err(QueryError { phase: Phase::Run, code: String::new(), message: e.message, span: None }),
     };
     finish(shared, settings, result, Some(&stepper));
+}
+
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+fn run_program(shared: &Arc<Shared>, xml: Option<&str>, source: &str, info: &ProgramInfo, settings: &Settings, job: ProgramJob) {
+    let map = SourceMap::of(xml.unwrap_or_default());
+    let mut started = false;
+    let outcome = job(&mut |program: &Program, root: Option<xot::Node>, run: &mut dyn FnMut(&mut dyn Hook) -> Result<Evaluated, QueryError>| {
+        if std::mem::replace(&mut started, true) {
+            return;
+        }
+        let nodes = Nodes::of_program(program, source, &info.read_map());
+        let side = ProgramSide::new(info, program, xml.is_some());
+        let mut stepper = Stepper {
+            tracker: Tracker::default(),
+            events: Vec::new(),
+            mode: if settings.stop_at_start { Mode::Into } else { Mode::Continue },
+            breakpoints: HashSet::new(),
+            ring: VecDeque::new(),
+            loops: Vec::new(),
+            reads: Vec::new(),
+            stops: 0,
+            over_limit: false,
+            limit: settings.limits.max_instructions,
+            shared: shared.clone(),
+            map: &map,
+            source: xml.unwrap_or_default(),
+            expression: source,
+            options: Options { max_text: MAX_TEXT, max_items: MAX_SHOWN, ..Options::default() },
+            nodes,
+            xslt: None,
+            program: Some(side),
+            owner: root.map_or(Owner::None, Owner::Tree),
+        };
+        stepper.set_breakpoints(&settings.breakpoints);
+        let result = run(&mut stepper);
+        finish(shared, settings, result, Some(&stepper));
+    });
+    match outcome {
+        Err(e) => finish(shared, settings, Err(e), None),
+        Ok(()) if !started => {
+            let e = QueryError { phase: Phase::Run, code: String::new(), message: "the program was not run".to_owned(), span: None };
+            finish(shared, settings, Err(e), None);
+        }
+        Ok(()) => {}
+    }
+}
+
+/// What a compiled program's run has besides (see [`Debugger::start_program`]).
+struct ProgramSide {
+    info: ProgramInfo,
+    /// The engine functions that are declared functions, and which one each is.
+    calls: HashMap<usize, usize>,
+    /// The loops by their spans (indices into `info.loops`; `some $a in …, $b in …` has one span for both).
+    loops: HashMap<(usize, usize), Vec<usize>>,
+    /// The `let`s by the spans of their expressions (indices into `info.lets`).
+    lets: HashMap<(usize, usize), Vec<usize>>,
+    /// For each engine function, whether it has a place in the text (else it is the engine's or the language's helper).
+    placed: Vec<bool>,
+    /// The values `let` bound so far that are still alive.
+    bound: Vec<LetSlot>,
+    /// The span of the instruction before.
+    last_span: Range<usize>,
+    /// The document is the context item of the program's body.
+    has_context: bool,
+}
+
+/// A variable a `let` bound: where its value is.
+struct LetSlot {
+    frame: usize,
+    slot: usize,
+    name: String,
+    scope: Range<usize>,
+}
+
+impl ProgramSide {
+    fn new(info: &ProgramInfo, program: &Program, has_context: bool) -> Self {
+        let mut loops: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
+        for (i, l) in info.loops.iter().enumerate() {
+            loops.entry((l.span.start, l.span.end)).or_default().push(i);
+        }
+        let mut lets: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
+        for (i, l) in info.lets.iter().enumerate() {
+            lets.entry((l.expression.start, l.expression.end)).or_default().push(i);
+        }
+        ProgramSide {
+            info: info.clone(),
+            calls: info.calls(),
+            loops,
+            lets,
+            placed: program.functions.iter().map(|f| f.spans.iter().any(|s| !s.range().is_empty())).collect(),
+            bound: Vec::new(),
+            last_span: 0..0,
+            has_context,
+        }
+    }
+
+    /// The node a breakpoint at `offset` of `text` stops at (see the module).
+    fn resolve(&self, nodes: &Nodes, text: &str, offset: usize) -> Option<usize> {
+        // In a declared function's signature: the outermost part of its body (the first, in the order of the text).
+        if let Some(f) = self.info.functions.iter().find(|f| f.declaration.start <= offset && offset < f.body.start) {
+            return nodes
+                .nodes
+                .iter()
+                .enumerate()
+                .filter(|(_, n)| f.body.start <= n.span.start && n.span.end <= f.body.end)
+                .min_by_key(|(_, n)| (n.depth, n.span.start))
+                .map(|(i, _)| i);
+        }
+        let line_start = text.get(..offset).and_then(|t| t.rfind('\n')).map_or(0, |i| i.saturating_add(1));
+        let line_end = text.get(offset..).and_then(|t| t.find('\n')).map_or(text.len(), |i| offset.saturating_add(i));
+        let on_line = |r: &Range<usize>| line_start <= r.start && r.start < line_end.max(line_start.saturating_add(1));
+        if let Some(n) = nodes.at_offset(offset).filter(|&n| nodes.node(n).is_some_and(|n| on_line(&n.span))) {
+            return Some(n);
+        }
+        nodes
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| offset <= n.span.start && n.span.start < line_end)
+            .min_by_key(|(_, n)| (n.span.start, n.depth))
+            .map(|(i, _)| i)
+    }
+
+    /// Follow the `let`s: a value is bound when the run leaves its expression (the instruction before was the expression's own).
+    fn follow(&mut self, at: &At<'_, '_>) {
+        let (depth, height) = (at.depth(), at.stack().len());
+        self.bound.retain(|b| b.frame < depth || (b.frame == depth && b.slot < height));
+        let span = at.span().map(|s| s.range()).unwrap_or(0..0);
+        let last = std::mem::replace(&mut self.last_span, span.clone());
+        let Some(found) = self.lets.get(&(last.start, last.end)) else { return };
+        let inside = !span.is_empty() && last.start <= span.start && span.end <= last.end;
+        let Some(slot) = height.checked_sub(1).filter(|_| !inside && !last.is_empty()) else { return };
+        for &i in found {
+            let Some(l) = self.info.lets.get(i) else { continue };
+            self.bound.retain(|b| !(b.frame == depth && b.name == l.name));
+            if self.bound.len() < MAX_VARIABLES {
+                self.bound.push(LetSlot { frame: depth, slot, name: l.name.clone(), scope: l.scope.clone() });
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -565,6 +768,10 @@ struct Loop {
     position: Option<u64>,
     last: Option<u64>,
     variable: Option<String>,
+    /// The name of the variable bound to its position (`$i` of `for $x at $i`).
+    position_name: Option<String>,
+    /// A loop over a stream a language made (tuples, windows): not the context item.
+    hidden: bool,
 }
 
 /// A variable the run read: where it lives.
@@ -592,6 +799,10 @@ struct Stepper<'p> {
     options: Options,
     /// What an XSLT run has besides (none for an XPath expression).
     xslt: Option<XsltSide<'p>>,
+    /// What a compiled program's run has besides.
+    program: Option<ProgramSide>,
+    /// Which nodes have places in `source`.
+    owner: Owner,
 }
 
 /// The template rules of an XSLT run and where the stylesheet's places are.
@@ -648,6 +859,11 @@ fn binding_names(text: &str) -> Vec<String> {
     names
 }
 
+/// A whole number as an item is shown.
+fn integer_item(n: u64) -> ResultItem {
+    ResultItem { kind: "xs:integer".to_owned(), name: String::new(), path: None, span: None, text: n.to_string(), unmapped: false, cut: false }
+}
+
 fn number(item: Option<Item>) -> Option<u64> {
     match item {
         Some(Item::Atomic(a)) => a.xpath_representation().parse().ok(),
@@ -657,6 +873,10 @@ fn number(item: Option<Item>) -> Option<u64> {
 
 impl Stepper<'_> {
     fn set_breakpoints(&mut self, offsets: &[usize]) {
+        if let Some(p) = &self.program {
+            self.breakpoints = offsets.iter().filter_map(|&o| p.resolve(&self.nodes, self.expression, o)).collect();
+            return;
+        }
         let Some(x) = self.xslt.as_mut() else {
             self.breakpoints = offsets.iter().filter_map(|&o| self.nodes.at_offset(o)).collect();
             return;
@@ -713,10 +933,13 @@ impl Stepper<'_> {
         let n = self.nodes.node(node)?;
         let (span, text, depth) = match &self.xslt {
             // (One level below the template rule the part is in.)
-            Some(x) => (x.sheet.place(&n.span)?, x.sheet.text(&n.span), n.depth.saturating_add(1)),
-            None => (n.span.clone(), self.expression.get(n.span.clone()).unwrap_or_default(), n.depth),
+            Some(x) => (x.sheet.place(&n.span)?, excerpt(x.sheet.text(&n.span), 80), n.depth.saturating_add(1)),
+            None => match &self.program {
+                Some(p) => (n.span.clone(), p.info.text(self.expression, &n.span), n.depth),
+                None => (n.span.clone(), excerpt(self.expression.get(n.span.clone()).unwrap_or_default(), 80), n.depth),
+            },
         };
-        Some(EventRecord { kind, span, text: excerpt(text, 80), frame, depth, items })
+        Some(EventRecord { kind, span, text, frame, depth, items })
     }
 
     /// The event of a template rule starting.
@@ -754,11 +977,7 @@ impl Stepper<'_> {
     }
 
     fn describe(&self, at: &At<'_, '_>, item: &Item) -> ResultItem {
-        let owner = match &self.xslt {
-            Some(x) => crate::Owner::Tree(x.root),
-            None => crate::Owner::All,
-        };
-        crate::describe(item, at.xot(), self.map, &self.options, self.source, Some(at.dynamic_context()), owner)
+        crate::describe(item, at.xot(), self.map, &self.options, self.source, Some(at.dynamic_context()), self.owner)
     }
 
     /// XSLT: the nodes the run has built and holds (on the stack), outermost first, each once.
@@ -802,7 +1021,7 @@ impl Stepper<'_> {
         let depth = at.depth();
         let stack = at.stack();
         let innermost_rule = self.xslt.as_ref().and_then(|x| x.activations.stack.last().map(|a| (x, a)));
-        let context = match self.loops.iter().rev().find(|l| l.frame == depth && l.variable.is_none()) {
+        let context = match self.loops.iter().rev().find(|l| l.frame == depth && l.variable.is_none() && !l.hidden) {
             Some(l) => Some(Context {
                 item: self.describe(at, &l.item),
                 position: l.position,
@@ -820,6 +1039,8 @@ impl Stepper<'_> {
                 })
             }),
             None if self.xslt.is_some() => None,
+            // A compiled program: its body's context is the document, when there is one (a function has none).
+            None if self.program.as_ref().is_some_and(|p| !p.has_context) => None,
             // The expression starts with the document as its context: the bottom of the stack.
             None if depth == 1 => match stack.first() {
                 Some(stack::Value::Sequence(s)) => {
@@ -841,9 +1062,30 @@ impl Stepper<'_> {
                 add(format!("${name}"), vec![param_item(value)], 1);
             }
         }
+        if let Some(p) = &self.program {
+            // The parameters of the declared function running in this frame.
+            if let Some(f) = p.calls.get(&at.function()).and_then(|&i| p.info.functions.get(i)) {
+                for (k, name) in f.params.iter().enumerate() {
+                    let (items, count) = self.value(at, stack.get(at.base().saturating_add(f.hidden).saturating_add(k)));
+                    add(name.clone(), items, count);
+                }
+            }
+        }
         for l in self.loops.iter().filter(|l| l.frame == depth) {
             if let Some(name) = &l.variable {
                 add(name.clone(), vec![self.describe(at, &l.item)], 1);
+            }
+            if let (Some(name), Some(position)) = (&l.position_name, l.position) {
+                add(name.clone(), vec![integer_item(position)], 1);
+            }
+        }
+        if let Some(p) = &self.program {
+            let here = self.tracker.current().and_then(|n| self.nodes.node(n)).map(|n| n.span.clone());
+            for b in p.bound.iter().filter(|b| b.frame == depth && b.slot < stack.len()) {
+                if here.as_ref().is_some_and(|h| b.scope.start <= h.start && h.end <= b.scope.end) {
+                    let (items, count) = self.value(at, stack.get(b.slot));
+                    add(b.name.clone(), items, count);
+                }
             }
         }
         for read in &self.reads {
@@ -878,10 +1120,13 @@ impl Stepper<'_> {
                     definition: t.span.clone(),
                     call: None,
                     at: span_of(self.tracker.frames().get(a.frame.saturating_sub(1)).copied().flatten()),
+                    arguments: Vec::new(),
                 })
                 .collect();
-            out.push(CallFrame { function: "the transformation".to_owned(), definition: None, call: None, at: None });
+            out.push(CallFrame { function: "the transformation".to_owned(), definition: None, call: None, at: None, arguments: Vec::new() });
             out
+        } else if self.program.is_some() {
+            self.program_call_stack(at)
         } else {
             self.xpath_call_stack(at)
         };
@@ -889,7 +1134,9 @@ impl Stepper<'_> {
             self.built(at)
         } else {
             let builds = at.builds();
-            match builds.last() {
+            // (A compiled program's result so far is its outermost sequence being built.)
+            let build = if self.program.is_some() { builds.first() } else { builds.last() };
+            match build {
                 Some(items) => (items.iter().take(MAX_SHOWN).map(|i| self.describe(at, i)).collect(), items.len()),
                 None => (Vec::new(), 0),
             }
@@ -936,11 +1183,66 @@ impl Stepper<'_> {
                     .and_then(|caller| at.span_of(caller.function, caller.ip.checked_sub(1)?))
                     .map(|s| s.range())
                     .filter(|s| !s.is_empty());
-                CallFrame { function, definition, call, at: span_of(self.tracker.frames().get(i).copied().flatten()) }
+                CallFrame { function, definition, call, at: span_of(self.tracker.frames().get(i).copied().flatten()), arguments: Vec::new() }
             })
             .collect();
         call_stack.reverse();
         call_stack
+    }
+
+    /// A compiled program's call stack: its body and the functions called from it that have places in its text, innermost first,
+    /// a declared function with its arguments; at most [`MAX_FRAMES`].
+    fn program_call_stack(&self, at: &At<'_, '_>) -> Vec<CallFrame> {
+        let Some(p) = &self.program else { return Vec::new() };
+        let frames = at.frames();
+        let stack = at.stack();
+        let span_of = |node: Option<usize>| node.and_then(|n| self.nodes.node(n)).map(|n| n.span.clone());
+        let shown: Vec<usize> =
+            (0..frames.len()).filter(|&i| i == 0 || frames.get(i).is_some_and(|f| p.placed.get(f.function).copied().unwrap_or(false))).collect();
+        let skipped = shown.len().saturating_sub(MAX_FRAMES);
+        let mut out: Vec<CallFrame> = shown
+            .iter()
+            .rev()
+            .take(MAX_FRAMES)
+            .filter_map(|&i| {
+                let f = frames.get(i)?;
+                let call = i
+                    .checked_sub(1)
+                    .and_then(|below| frames.get(below))
+                    .and_then(|caller| at.span_of(caller.function, caller.ip.checked_sub(1)?))
+                    .map(|s| s.range())
+                    .filter(|s| !s.is_empty());
+                let here = span_of(self.tracker.frames().get(i).copied().flatten());
+                if i == 0 {
+                    return Some(CallFrame { function: "the query".to_owned(), definition: None, call: None, at: here, arguments: Vec::new() });
+                }
+                let (function, definition, arguments) = match p.calls.get(&f.function).and_then(|&k| p.info.functions.get(k)) {
+                    Some(d) => {
+                        let arguments = d
+                            .params
+                            .iter()
+                            .enumerate()
+                            .map(|(k, name)| {
+                                let (items, count) = self.value(at, stack.get(f.base.saturating_add(d.hidden).saturating_add(k)));
+                                Variable { name: name.clone(), items, count }
+                            })
+                            .collect();
+                        (d.name.clone(), Some(d.declaration.clone()), arguments)
+                    }
+                    None => {
+                        let definition = self.nodes.definitions.get(f.function).cloned().flatten();
+                        let text = definition.as_ref().map_or_else(|| "function".to_owned(), |d| p.info.text(self.expression, d));
+                        (text, definition, Vec::new())
+                    }
+                };
+                Some(CallFrame { function, definition, call, at: here, arguments })
+            })
+            .collect();
+        if skipped > 0 {
+            let function = format!("… {skipped} more calls");
+            out.push(CallFrame { function, definition: None, call: None, at: None, arguments: Vec::new() });
+        }
+        out
     }
 
     fn wants_stop(&self, event: &Event, record: &EventRecord) -> bool {
@@ -1020,6 +1322,9 @@ impl Hook for Stepper<'_> {
         let mut events = std::mem::take(&mut self.events);
         let code = self.tracker.observe(&self.nodes, at, &mut events);
         self.prune(at);
+        if let Some(p) = self.program.as_mut() {
+            p.follow(at);
+        }
         let depth = at.depth();
         let mut started = None;
         if let Some(x) = self.xslt.as_mut() {
@@ -1063,16 +1368,27 @@ impl Hook for Stepper<'_> {
                     _ => None,
                 };
                 if let (Some(item), Some(last_slot)) = (get(1), height.checked_sub(3)) {
-                    let text = self.nodes.node(node).and_then(|n| self.expression.get(n.span.clone())).unwrap_or_default();
-                    let names = binding_names(text);
-                    let variable = if names.is_empty() {
-                        None
-                    } else {
-                        let nested = self.loops.iter().filter(|l| l.frame == frame && l.node == node && l.last_slot < last_slot).count();
-                        names.get(nested).or(names.last()).cloned()
+                    let nested = self.loops.iter().filter(|l| l.frame == frame && l.node == node && l.last_slot < last_slot).count();
+                    let span = self.nodes.node(node).map(|n| n.span.clone()).unwrap_or(0..0);
+                    let (variable, position_name, hidden) = match &self.program {
+                        // What the language says the loop binds (for one span, its bindings in order).
+                        Some(p) => match p.loops.get(&(span.start, span.end)) {
+                            Some(found) => {
+                                let info = found.get(nested).or(found.last()).and_then(|&i| p.info.loops.get(i));
+                                let variable = info.and_then(|l| l.variable.clone());
+                                let hidden = info.is_some_and(|l| l.variable.is_none());
+                                (variable, info.and_then(|l| l.position.clone()), hidden)
+                            }
+                            None => (None, None, false),
+                        },
+                        None => {
+                            let names = binding_names(self.expression.get(span).unwrap_or_default());
+                            (names.get(nested).or(names.last()).cloned(), None, false)
+                        }
                     };
                     self.loops.retain(|l| !(l.frame == frame && l.last_slot == last_slot));
-                    self.loops.push(Loop { frame, last_slot, node, item, position: number(get(2)), last: number(get(3)), variable });
+                    let (position, last) = (number(get(2)), number(get(3)));
+                    self.loops.push(Loop { frame, last_slot, node, item, position, last, variable, position_name, hidden });
                 }
                 // XSLT: a loop the engine gives no place (`xsl:for-each`) takes the place of the part run last; it is followed for the
                 // context, not shown as that part's.

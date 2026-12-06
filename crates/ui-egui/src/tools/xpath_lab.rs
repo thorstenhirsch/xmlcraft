@@ -453,6 +453,12 @@ fn item_line(ui: &mut egui::Ui, item: &ResultItem, prefix: &str, current: bool) 
     (clickable && crate::theme::hand(response).clicked()).then(|| item.span.clone()).flatten()
 }
 
+/// A value's text on one line, cut at 40 characters.
+fn excerpt_line(text: &str) -> String {
+    let line = text.lines().next().unwrap_or_default();
+    if line.chars().count() > 40 || line.len() < text.len() { format!("{}…", line.chars().take(40).collect::<String>()) } else { line.to_owned() }
+}
+
 /// The Debug mode's controls and panes, filling the rest of the panel.
 /// `stale`: what is said when the nodes cannot be selected in the text shown (`current_text` false).
 pub(crate) fn debug_view(ui: &mut egui::Ui, tool: &DebugTool, current_text: bool, stale: &str) -> DebugAsk {
@@ -553,7 +559,7 @@ pub(crate) fn debug_view(ui: &mut egui::Ui, tool: &DebugTool, current_text: bool
                 jump = Some(r);
             }
         }
-        None => kit::help(ui, tl!("No context item here (an inline function has none).")),
+        None => kit::help(ui, tl!("No context item here (a function has none).")),
     });
     pane(ui, tl!("Variables"), "xmlcraft-xdebug-variables", &mut |ui| {
         if state.variables.is_empty() {
@@ -576,7 +582,22 @@ pub(crate) fn debug_view(ui: &mut egui::Ui, tool: &DebugTool, current_text: bool
     });
     pane(ui, tl!("Call stack"), "xmlcraft-xdebug-stack", &mut |ui| {
         for frame in &state.call_stack {
-            ui.add(egui::Label::new(egui::RichText::new(&frame.function).monospace()).truncate());
+            // A declared function with its arguments: `local:fact#1($n = 3)`.
+            let text = if frame.arguments.is_empty() {
+                frame.function.clone()
+            } else {
+                let arguments: Vec<String> = frame
+                    .arguments
+                    .iter()
+                    .map(|a| {
+                        let first = a.items.first().map_or("()", |i| i.text.as_str());
+                        let more = if a.count > 1 { format!(" …{}", a.count) } else { String::new() };
+                        format!("{} = {}{more}", a.name, excerpt_line(first))
+                    })
+                    .collect();
+                format!("{}({})", frame.function, arguments.join(", "))
+            };
+            ui.add(egui::Label::new(egui::RichText::new(text).monospace()).truncate());
         }
     });
     pane(ui, tl!("Output so far"), "xmlcraft-xdebug-output", &mut |ui| {
