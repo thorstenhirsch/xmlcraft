@@ -2,19 +2,23 @@
 //! XmlCraft's YAML reader, with the ratchet of `xtask/baselines/yaml.txt`.
 //!
 //! A test case is a folder with `in.yaml`, its name in `===`, the parse events in `test.event`, and either `error` (the text is not
-//! YAML) or, for most valid cases, the data as JSON in `in.json`. Two things are measured with `xmlcraft_yaml_syntax::parse`, the reader
+//! YAML) or, for most valid cases, the data as JSON in `in.json`. Three things are measured with `xmlcraft_yaml_syntax::parse`, the reader
 //! behind the editor's problems, outline, conversion and JSON Schema checks:
 //!
 //! - **the verdict**: a case without `error` must read with no problem of severity error (`accept`), and a case with `error` must give
 //!   one (`reject`);
-//! - **the data**: where the case has `in.json` and its stream is one document (one `+DOC` in `test.event`), the document read must be
-//!   the JSON's value (`json`): the same kinds, strings, numbers by value, and mappings with the same keys and values (in any order).
+//! - **the data**: where the case has `in.json`, the documents read must be its values: the same kinds, strings, numbers by value, and
+//!   mappings with the same keys and values (in any order). A stream of one document (one `+DOC` in `test.event`) is the check `json`;
+//!   any other stream (several documents, or none) is `stream`, with one JSON value per document;
+//! - **the places** (`spans`): every value, key and problem the reader gives, for every case, is a range of the text from one character
+//!   boundary to another (what the outline, the underlines and the quick fixes slice the text with).
 //!
 //! The event stream itself (`test.event`) is not compared: the reader keeps no events, only the value tree. A panic while reading one
 //! case is that case's failure.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 
@@ -65,10 +69,12 @@ fn read_text(path: &Path) -> Option<String> {
     fs::read(path).ok().map(|b| String::from_utf8_lossy(&b).into_owned())
 }
 
-/// What one case gives: whether the reader found an error (and the first one), and the documents it read.
+/// What one case gives: whether the reader found an error (and the first one), the documents it read, and the first place (of a value,
+/// a key or a problem) that is not a range of the text between characters.
 struct Read {
     error: Option<String>,
     documents: Vec<Value>,
+    bad_span: Option<String>,
 }
 
 fn read_yaml(text: &str) -> Read {
@@ -77,7 +83,26 @@ fn read_yaml(text: &str) -> Read {
         let message = d.message();
         format!("{} at {}..{}: {}", d.code.key(), d.span.start, d.span.end, message.lines().next().unwrap_or_default())
     });
-    Read { error, documents: read.documents }
+    let mut spans: Vec<(&str, &Range<usize>)> = read.diagnostics.iter().map(|d| ("a problem", &d.span)).collect();
+    let mut stack: Vec<&Value> = read.documents.iter().collect();
+    while let Some(value) = stack.pop() {
+        spans.push(("a value", &value.span));
+        match &value.data {
+            Data::Array(items) => stack.extend(items),
+            Data::Object(members) => {
+                for member in members {
+                    spans.push(("a key", &member.key_span));
+                    stack.push(&member.value);
+                }
+            }
+            _ => {}
+        }
+    }
+    let bad_span = spans
+        .into_iter()
+        .find(|(_, span)| span.start > span.end || !text.is_char_boundary(span.start) || !text.is_char_boundary(span.end))
+        .map(|(what, span)| format!("{what} at {}..{} of {} bytes", span.start, span.end, text.len()));
+    Read { error, documents: read.documents, bad_span }
 }
 
 /// The value of a JSON text, when it is one value and has no error.
@@ -86,8 +111,25 @@ fn read_json(text: &str) -> Option<Value> {
     read.root.filter(|_| read.diagnostics.iter().all(|d| d.severity() != xmlcraft_json_syntax::Severity::Error))
 }
 
+/// The values of an `in.json` of a stream of several documents: the suite writes one value after the other, each starting in the first
+/// column and its inner lines indented (a line in the first column that is not a closing `}` or `]` starts the next value). `None` when
+/// a part is not one JSON value.
+fn read_json_values(text: &str) -> Option<Vec<Value>> {
+    let mut parts: Vec<String> = Vec::new();
+    for line in text.split_inclusive('\n') {
+        let starts = line.starts_with(|c: char| !c.is_whitespace() && c != '}' && c != ']');
+        match parts.last_mut() {
+            Some(part) if !starts => part.push_str(line),
+            _ if !starts && line.trim().is_empty() => {}
+            _ => parts.push(line.to_owned()),
+        }
+    }
+    parts.iter().map(|part| read_json(part)).collect()
+}
+
 /// Where two values first differ (`None` when they are the same data). Numbers are compared by value; mappings by key, in any order.
 fn difference(ours: &Data, expected: &Data, at: &str) -> Option<String> {
+    let place = if at.is_empty() { "/" } else { at };
     let same = match (ours, expected) {
         (Data::Null, Data::Null) => true,
         (Data::Bool(a), Data::Bool(b)) => a == b,
@@ -95,7 +137,7 @@ fn difference(ours: &Data, expected: &Data, at: &str) -> Option<String> {
         (Data::Number(a), Data::Number(b)) => a == b || matches!((a.parse::<f64>(), b.parse::<f64>()), (Ok(x), Ok(y)) if x == y),
         (Data::Array(a), Data::Array(b)) => {
             if a.len() != b.len() {
-                return Some(format!("{at}: {} items, expected {}", a.len(), b.len()));
+                return Some(format!("{place}: {} items, expected {}", a.len(), b.len()));
             }
             return a.iter().zip(b).enumerate().find_map(|(i, (x, y))| difference(&x.data, &y.data, &format!("{at}/{i}")));
         }
@@ -103,7 +145,7 @@ fn difference(ours: &Data, expected: &Data, at: &str) -> Option<String> {
             let keys = |members: &[xmlcraft_json_syntax::Member]| members.iter().map(|m| m.key.clone()).collect::<BTreeSet<_>>();
             let (ka, kb) = (keys(a), keys(b));
             if ka != kb || a.len() != b.len() {
-                return Some(format!("{at}: keys {ka:?}, expected {kb:?}"));
+                return Some(format!("{place}: keys {ka:?}, expected {kb:?}"));
             }
             return b.iter().find_map(|expected| {
                 let mine = a.iter().find(|m| m.key == expected.key)?;
@@ -112,7 +154,7 @@ fn difference(ours: &Data, expected: &Data, at: &str) -> Option<String> {
         }
         _ => false,
     };
-    (!same).then(|| format!("{at}: {} , expected {}", shown(ours), shown(expected)))
+    (!same).then(|| format!("{place}: {}, expected {}", shown(ours), shown(expected)))
 }
 
 fn shown(data: &Data) -> String {
@@ -127,8 +169,13 @@ fn shown(data: &Data) -> String {
 }
 
 /// The checks of the run, in the order they are printed.
-const CHECKS: &[(&str, &str)] =
-    &[("accept", "valid YAML read with no error"), ("reject", "invalid YAML reported as an error"), ("json", "one-document data equal to in.json")];
+const CHECKS: &[(&str, &str)] = &[
+    ("accept", "valid YAML read with no error"),
+    ("reject", "invalid YAML reported as an error"),
+    ("json", "data of a one-document stream equal to in.json"),
+    ("stream", "data of each document of any other stream equal to in.json"),
+    ("spans", "every value, key and problem placed between characters of the text"),
+];
 
 pub fn run(fetch: bool, write: bool, verbose: bool) -> Result<()> {
     let dir = suite_dir();
@@ -170,8 +217,7 @@ pub fn run(fetch: bool, write: bool, verbose: bool) -> Result<()> {
             Err(_) => {
                 fail(check, "PANIC".to_owned());
                 if !invalid && case.dir.join("in.json").exists() {
-                    tallies.entry("json").or_default().run += 1;
-                    fail("json", "PANIC".to_owned());
+                    *not_measured.entry("the reader panicked").or_default() += 1;
                 }
                 continue;
             }
@@ -180,6 +226,12 @@ pub fn run(fetch: bool, write: bool, verbose: bool) -> Result<()> {
             (None, false) | (Some(_), true) => tally.passed += 1,
             (Some(error), false) => fail(check, format!("expected no error, got {error}")),
             (None, true) => fail(check, "expected an error, got none".to_owned()),
+        }
+        let tally = tallies.entry("spans").or_default();
+        tally.run += 1;
+        match &read.bad_span {
+            None => tally.passed += 1,
+            Some(bad) => fail("spans", bad.clone()),
         }
 
         if invalid {
@@ -190,24 +242,27 @@ pub fn run(fetch: bool, write: bool, verbose: bool) -> Result<()> {
             continue;
         };
         let documents = read_text(&case.dir.join("test.event")).map_or(0, |events| events.lines().filter(|l| l.starts_with("+DOC")).count());
-        if documents != 1 {
-            *not_measured.entry("not one document").or_default() += 1;
-            continue;
-        }
-        let Some(expected) = read_json(&json) else {
-            *not_measured.entry("in.json not one JSON value").or_default() += 1;
+        let (check, expected) =
+            if documents == 1 { ("json", read_json(&json).map(|value| vec![value])) } else { ("stream", read_json_values(&json)) };
+        let Some(expected) = expected.filter(|values| values.len() == documents) else {
+            *not_measured.entry("in.json not one JSON value per document").or_default() += 1;
             continue;
         };
-        let tally = tallies.entry("json").or_default();
+        let tally = tallies.entry(check).or_default();
         tally.run += 1;
-        let compared = catch_unwind(AssertUnwindSafe(|| match read.documents.as_slice() {
-            [document] => difference(&document.data, &expected.data, ""),
-            other => Some(format!("{} documents read, expected 1", other.len())),
+        let compared = catch_unwind(AssertUnwindSafe(|| {
+            if read.documents.len() != expected.len() {
+                return Some(format!("{} documents read, expected {}", read.documents.len(), expected.len()));
+            }
+            read.documents.iter().zip(&expected).enumerate().find_map(|(i, (ours, theirs))| {
+                let at = if documents == 1 { String::new() } else { format!("document {}", i + 1) };
+                difference(&ours.data, &theirs.data, &at).map(|d| format!("differs at {d}"))
+            })
         }));
         match compared {
             Ok(None) => tally.passed += 1,
-            Ok(Some(difference)) => fail("json", format!("differs at {difference}")),
-            Err(_) => fail("json", "PANIC".to_owned()),
+            Ok(Some(difference)) => fail(check, difference),
+            Err(_) => fail(check, "PANIC".to_owned()),
         }
     }
 
@@ -266,11 +321,21 @@ mod tests {
     }
 
     #[test]
+    fn the_values_of_a_stream_are_read_one_per_document() {
+        let values = read_json_values("{\n  \"a\": [\n    1\n  ]\n}\n\"b\"\nnull\n[\n]\n").unwrap();
+        let kinds: Vec<String> = values.iter().map(|v| shown(&v.data)).collect();
+        assert_eq!(kinds, ["a mapping", "\"b\"", "null", "a list"]);
+        assert_eq!(read_json_values("").unwrap().len(), 0);
+        assert!(read_json_values("{\n\"a\": 1\n}\n").is_none(), "a member in the first column is not a value of its own");
+    }
+
+    #[test]
     fn the_verdict_is_the_readers_errors() {
         assert!(read_yaml("a: 1\n").error.is_none());
         assert!(read_yaml("a: [1\n").error.is_some());
         // A repeated key is a warning in the editor, not an error.
         assert!(read_yaml("a: 1\na: 2\n").error.is_none());
+        assert!(read_yaml("é: [ü, *x]\n- ö\n").bad_span.is_none());
     }
 
     #[test]
