@@ -36,6 +36,13 @@ fn has_glyph(h: &Harness<'static, XmlCraftApp>, family: FontFamily, c: char) -> 
     h.ctx.fonts_mut(|f| f.has_glyph(&FontId::new(14.0, family), c))
 }
 
+/// The face that draws `c` in `family` now: the first face of the family's chain that has it, without asking the fallback. One
+/// installed face may cover several scripts (DejaVu Sans or Segoe UI have Arabic and Hebrew): then the face found for the first
+/// of them draws the others too, and no face of their own is looked for.
+fn drawing_face(h: &Harness<'static, XmlCraftApp>, family: &FontFamily, c: char) -> Option<String> {
+    h.ctx.fonts_mut(|f| f.characters(family).get(&c).and_then(|faces| faces.first().cloned()))
+}
+
 #[test]
 fn drawing_the_document_finds_an_installed_face_for_each_script_and_both_families_then_have_its_letters() {
     if !system_fonts::allowed() {
@@ -43,29 +50,33 @@ fn drawing_the_document_finds_an_installed_face_for_each_script_and_both_familie
         return;
     }
     let h = shell();
-    // What the frames drew asked for the faces: read before anything below asks egui itself.
+    // What the frames drew asked for: read before anything below asks egui itself.
     let found = discovered(&h);
-    for script in SCRIPTS {
-        let Some(family) = installed(script) else {
-            eprintln!("no installed font for {script:?} on this machine: skipped");
-            continue;
-        };
-        // The editor draws in the code family (`:mono`), the Outline in the text family. Kana may come from the face found for Han
-        // first (a Chinese face with kana): then no face of its own was needed.
-        for name in [format!("system:{script:?}:mono"), format!("system:{script:?}")] {
-            assert!(
-                found.contains(&name) || (script == Script::Kana && found.iter().any(|f| f.starts_with("system:Han"))),
-                "{script:?} has {family} here, so drawing its text must have asked for {name}: {found:?}"
-            );
+    // The editor draws in the code family, the Outline in the text family.
+    for family in [FontFamily::Monospace, FontFamily::Proportional] {
+        for script in SCRIPTS {
+            let probe = script.probe();
+            match drawing_face(&h, &family, probe) {
+                Some(face) if face.starts_with("system:") => {
+                    assert!(found.contains(&face), "{family:?} {script:?}: {face} draws {probe:?}, so drawing found it: {found:?}");
+                    assert!(has_glyph(&h, family.clone(), probe), "{family:?} {script:?}: {face} has {probe:?}");
+                }
+                Some(face) => eprintln!("{family:?} {script:?}: the app's own {face} draws {probe:?}"),
+                None => {
+                    let installed = installed(script);
+                    assert!(
+                        installed.is_none(),
+                        "{family:?} {script:?}: {installed:?} is installed here, yet after drawing the document no face draws {probe:?}: {found:?}"
+                    );
+                    eprintln!("no installed font for {script:?} on this machine: skipped");
+                }
+            }
         }
-        let probe = script.probe();
-        assert!(has_glyph(&h, FontFamily::Monospace, probe), "{script:?}: the editor's family draws {probe:?} with {family}");
-        assert!(has_glyph(&h, FontFamily::Proportional, probe), "{script:?}: the interface's family draws {probe:?} with {family}");
     }
 }
 
-/// A row holding fallback letters is as tall as one without, and the letters (as painted: their glyph position plus the face's
-/// offset) sit on the Latin baseline, in both families: lines in the editor do not jump.
+/// A row holding fallback letters is as tall as one without, and the letters (as painted: their glyph position plus the offset
+/// of the face that draws them) sit on the Latin baseline, in both families: lines in the editor do not jump.
 #[test]
 fn fallback_letters_sit_on_the_latin_baseline_and_keep_the_row_height() {
     if !system_fonts::allowed() {
@@ -77,25 +88,22 @@ fn fallback_letters_sit_on_the_latin_baseline_and_keep_the_row_height() {
         let font = FontId::new(20.0, family.clone());
         let plain = h.ctx.fonts_mut(|f| f.layout_no_wrap("Hx".to_owned(), font.clone(), egui::Color32::WHITE));
         for script in SCRIPTS {
-            if installed(script).is_none() {
-                eprintln!("no installed font for {script:?} on this machine: skipped");
-                continue;
-            }
             let text = format!("H{}x", script.probe());
             let galley = h.ctx.fonts_mut(|f| f.layout_no_wrap(text.clone(), font.clone(), egui::Color32::WHITE));
+            let Some(face) = drawing_face(&h, &family, script.probe()).filter(|f| f.starts_with("system:")) else {
+                eprintln!("{family:?} {script:?}: no installed font draws it on this machine: skipped");
+                continue;
+            };
             let offsets: Vec<(String, f32)> =
                 h.ctx.fonts(|f| f.discovered_fonts().iter().map(|i| (i.name.clone(), i.data.tweak.y_offset_factor * font.size)).collect());
-            let suffix = if family == FontFamily::Monospace { ":mono" } else { "" };
-            let own = format!("system:{script:?}{suffix}");
-            let han = format!("system:Han{suffix}");
-            let offset = offsets.iter().find(|(n, _)| *n == own || (script == Script::Kana && *n == han)).map(|(_, o)| *o);
-            let offset = offset.unwrap_or_else(|| panic!("{own} was discovered: {offsets:?}"));
+            let offset = offsets.iter().find(|(n, _)| *n == face).map(|(_, o)| *o);
+            let offset = offset.unwrap_or_else(|| panic!("{face} draws {script:?} but was not discovered: {offsets:?}"));
             let row = &galley.rows[0];
             let latin = row.glyphs.iter().find(|g| g.chr == 'H').map(|g| g.pos.y).expect("H");
             let other = row.glyphs.iter().find(|g| g.chr == script.probe()).map(|g| g.pos.y).expect("the letter");
             assert!(
                 (other + offset - latin).abs() <= 1.0,
-                "{family:?} {script:?}: the letter's baseline {other} + {offset} is not the Latin one {latin}"
+                "{family:?} {script:?} ({face}): the letter's baseline {other} + {offset} is not the Latin one {latin}"
             );
             assert_eq!(galley.size().y, plain.size().y, "{family:?} {script:?}: the row keeps its height");
         }
@@ -109,7 +117,9 @@ fn turning_the_fallback_off_in_preferences_leaves_the_letters_without_a_face_and
         return;
     }
     let mut h = shell();
-    let Some(script) = SCRIPTS.into_iter().find(|s| installed(*s).is_some() || has_glyph(&h, FontFamily::Monospace, s.probe())) else {
+    // A script that an installed face draws here (not one the app's own faces have).
+    let Some(script) = SCRIPTS.into_iter().find(|s| drawing_face(&h, &FontFamily::Monospace, s.probe()).is_some_and(|f| f.starts_with("system:")))
+    else {
         eprintln!("no installed font for any of the scripts on this machine: skipped");
         return;
     };
