@@ -7595,6 +7595,7 @@ dependencies = [
  "rfd",
  "serde",
  "serde_json",
+ "skrifa 0.50.0",
  "tempfile",
  "wry",
  "xmlcraft-bson",

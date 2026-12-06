@@ -1,5 +1,5 @@
 //! Preferences: the settings the app keeps between runs, in one window. Theme, the size of the editor's text, validating while typing,
-//! what Entry Helpers insert, the cache of downloaded schemas, and the catalogs the person named. Everything here takes
+//! installed fonts for other scripts, what Entry Helpers insert, the cache of downloaded schemas, and the catalogs the person named. Everything here takes
 //! effect at once; there is nothing to apply or cancel.
 
 use crate::XmlCraftApp;
@@ -24,6 +24,20 @@ impl XmlCraftApp {
         if index < self.user_catalogs.len() {
             self.user_catalogs.remove(index);
             self.catalogs_changed();
+        }
+    }
+
+    /// Whether characters the app's fonts lack are drawn with a font installed on this computer (Preferences ▸ Appearance).
+    pub fn system_fonts(&self) -> bool {
+        self.system_fonts
+    }
+
+    /// Turn the installed-font fallback on or off; it takes effect at the next frame (and stays off with
+    /// `XMLCRAFT_SYSTEM_FONTS=0`).
+    pub fn set_system_fonts(&mut self, on: bool) {
+        self.system_fonts = on;
+        if let Some(ctx) = &self.ctx {
+            crate::system_fonts::install(ctx, on);
         }
     }
 
@@ -85,6 +99,33 @@ impl XmlCraftApp {
                     }
                 });
             });
+            kit::row(
+                ui,
+                tl!("Other scripts"),
+                tl!(
+                    "Chinese, Japanese, Korean, Arabic, Hebrew, Indic and other text the app's fonts lack is drawn with a font installed on this computer."
+                ),
+                |ui| {
+                    let mut on = self.system_fonts;
+                    ui.add_enabled_ui(crate::system_fonts::allowed(), |ui| {
+                        ui.add(widgets::checkbox(&mut on, tl!("Use installed fonts")));
+                    });
+                    if on != self.system_fonts {
+                        self.set_system_fonts(on);
+                    }
+                    if !crate::system_fonts::allowed() {
+                        ui.label(tl!("Turned off by XMLCRAFT_SYSTEM_FONTS=0."));
+                    } else if self.system_fonts {
+                        let mut names: Vec<String> =
+                            crate::system_fonts::in_use().into_iter().filter_map(|(_, face)| face.map(|(family, _)| family)).collect();
+                        names.sort();
+                        names.dedup();
+                        if !names.is_empty() {
+                            ui.label(fmt(tl!("In use: {fonts}"), &[("fonts", &names.join(", "))]));
+                        }
+                    }
+                },
+            );
         });
         kit::section(ui, tl!("Editing"), |ui| {
             kit::row(ui, tl!("Validation"), tl!("A document that names a grammar is checked in the background after you stop typing."), |ui| {
