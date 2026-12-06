@@ -69,6 +69,7 @@ impl XmlCraftApp {
             "view.messages" => Some(self.panel_visible(Panel::Problems)),
             "view.search" => Some(self.panel_visible(Panel::Search)),
             "view.rail_labels" => Some(self.rail_labels),
+            "view.soft_wrap" => Some(self.soft_wrap),
             _ if Panel::of_command(id).is_some() => Panel::of_command(id).map(|panel| self.panel_visible(panel)),
             "xml.validate_typing" => Some(self.validate_typing),
             "view.theme.system" => Some(self.theme_preference == ThemePreference::System),
@@ -266,6 +267,7 @@ impl XmlCraftApp {
             "view.messages" => self.set_panel_visible(Panel::Problems, !self.panel_visible(Panel::Problems)),
             "view.search" => self.set_panel_visible(Panel::Search, !self.panel_visible(Panel::Search)),
             "view.rail_labels" => self.rail_labels = !self.rail_labels,
+            "view.soft_wrap" => self.soft_wrap = !self.soft_wrap,
             "view.reset_layout" => {
                 self.workbench.reset();
                 self.status = tl!("The panels are back in their default places").to_owned();
@@ -295,6 +297,11 @@ impl XmlCraftApp {
             if (typing && !spec.in_text) || !ctx.input_mut(|i| i.consume_shortcut(&shortcut)) {
                 continue;
             }
+            if spec.shortcut.is_some_and(|s| s.alt && !s.command && !s.mac_ctrl) {
+                // On macOS ⌥ and a letter also types a character (⌥Z is Ω in many layouts): the shortcut took the key, so the character
+                // it typed in this frame is dropped before the editor sees it.
+                drop_typed_character(ctx);
+            }
             self.execute(spec.id);
             return;
         }
@@ -304,6 +311,18 @@ impl XmlCraftApp {
     pub fn command_label(spec: &CommandSpec) -> &'static str {
         crate::i18n::t(spec.label)
     }
+}
+
+/// Drop the text a key typed in this frame: one character, as a text event or as an input method's commit (a longer commit is the
+/// input method's word, not this key's character).
+fn drop_typed_character(ctx: &egui::Context) {
+    ctx.input_mut(|i| {
+        i.events.retain(|event| match event {
+            egui::Event::Text(text) => text.chars().count() != 1,
+            egui::Event::Ime(egui::ImeEvent::Commit(text)) => text.chars().count() != 1,
+            _ => true,
+        })
+    });
 }
 
 /// The items of one menu, straight from the registry: actions, check boxes for toggles, radio buttons for choices.

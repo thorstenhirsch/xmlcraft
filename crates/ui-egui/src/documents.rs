@@ -560,6 +560,13 @@ impl XmlCraftApp {
         self.views.get(&id)?.view.geometry()
     }
 
+    /// Whether the editor of the document being shown wrapped long lines in its last frame, and how many rows its text took (for tests
+    /// and the control channel).
+    pub fn editor_rows(&self) -> Option<(bool, usize)> {
+        let id = self.session.active_document()?.id();
+        self.views.get(&id).map(|v| (v.view.is_wrapping(), v.view.rows()))
+    }
+
     /// The names of the two tags the editor of the document being shown highlights now (the caret is in or next to one of them).
     pub fn highlighted_tag_names(&self) -> Option<[std::ops::Range<usize>; 2]> {
         let id = self.session.active_document()?.id();
@@ -822,6 +829,7 @@ impl XmlCraftApp {
         let tokens = Tokens::get(ui.ctx());
         let colors = editor_colors(&tokens);
         let zoom = self.editor_zoom;
+        let soft_wrap = self.soft_wrap;
         // A document shown as a grid has no editor: the grid is the view of its text.
         if self.views.get(&self.session.document(index).map_or(0, |d| d.id())).is_some_and(|v| v.grid.is_some()) {
             self.show_grid(ui, index);
@@ -854,7 +862,11 @@ impl XmlCraftApp {
             let widget = ui.make_persistent_id(salt);
             ui.memory_mut(|m| m.request_focus(widget));
         }
-        let output = CodeEditor::new(salt, doc.editor_mut(), &mut view.view, colors).font(theme::mono(13.0 * zoom)).styler(&mut view.styler).show(ui);
+        let output = CodeEditor::new(salt, doc.editor_mut(), &mut view.view, colors)
+            .font(theme::mono(13.0 * zoom))
+            .soft_wrap(soft_wrap)
+            .styler(&mut view.styler)
+            .show(ui);
         // The mark of something that can be folded was clicked: fold it, knowing how far it goes from the analysis of the text as it is.
         if let Some(line) = output.fold_clicked {
             self.when_analysed(Then::FoldLine(line));

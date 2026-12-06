@@ -372,7 +372,13 @@ impl XmlCraftApp {
         let buffer = editor.buffer();
         let line = buffer.line_of(c.caret);
         let column = xmlcraft_editor::motion::display_column(buffer, c.caret, editor.settings().tab_width);
-        let at = geometry.point(editor.row_of_line(line) + 1, column);
+        // Under the caret as it was drawn (right with soft wrap, wide characters and tabs); worked out from the line and column when
+        // the caret was not drawn or is not where the completion is.
+        let drawn = self.views.get(&doc.id()).and_then(|v| v.view.caret_rect()).filter(|_| editor.primary().head() == c.caret);
+        let at = match drawn {
+            Some(rect) => egui::pos2(rect.min.x, rect.max.y + 1.0),
+            None => geometry.point(editor.row_of_line(line) + 1, column),
+        };
         let t = Tokens::get(ctx);
         let shown = c.items.len().min(MAX_ROWS);
         let first = c.selected.saturating_sub(MAX_ROWS - 1).min(c.items.len().saturating_sub(shown));

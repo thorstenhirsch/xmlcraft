@@ -114,6 +114,9 @@ struct Prefs {
     rail_labels: bool,
     /// Characters the app's fonts lack are drawn with a font installed on this computer (Preferences ▸ Appearance).
     system_fonts: bool,
+    /// Long lines wrap in the editor (View ▸ Soft Wrap). Off unless the person turns it on: XML, JSON and YAML are read by their lines
+    /// and their indentation, a file opens as it always has, and a file saved before the switch says nothing about it.
+    soft_wrap: bool,
 }
 
 impl Default for Prefs {
@@ -129,6 +132,7 @@ impl Default for Prefs {
             compare_side_by_side: true,
             rail_labels: true,
             system_fonts: true,
+            soft_wrap: false,
         }
     }
 }
@@ -150,6 +154,8 @@ pub struct XmlCraftApp {
     rail_labels: bool,
     /// Draw what the app's fonts lack with a font installed on this computer (a saved preference; see [`system_fonts`]).
     system_fonts: bool,
+    /// Long lines wrap in the editor (View ▸ Soft Wrap, a saved preference). Only the drawing changes, never the text.
+    soft_wrap: bool,
     pub mode: Mode,
     /// The editor and the panels around it: where each is, and which are shown.
     workbench: Workbench,
@@ -424,6 +430,7 @@ impl XmlCraftApp {
             compare: tools::compare::CompareTool::new(prefs.compare_side_by_side),
             rail_labels: prefs.rail_labels,
             system_fonts: prefs.system_fonts,
+            soft_wrap: prefs.soft_wrap,
             transform: tools::transform::TransformTool::default(),
             http_tool: tools::http::HttpTool::default(),
             soap_tool: tools::soap::SoapTool::default(),
@@ -492,6 +499,7 @@ impl XmlCraftApp {
             compare_side_by_side: self.compare.side_by_side(),
             rail_labels: self.rail_labels,
             system_fonts: self.system_fonts,
+            soft_wrap: self.soft_wrap,
         }
     }
 
@@ -888,6 +896,22 @@ mod tests {
         assert_eq!(app.command_checked("view.rail_labels"), Some(false));
         assert!(!app.prefs().rail_labels, "it is what the app saves, too");
         assert!(chrome::rail_width(true) > chrome::rail_width(false) + 100.0, "the labelled rail has room for the names");
+    }
+
+    #[test]
+    fn soft_wrap_is_off_unless_the_person_turned_it_on_and_that_is_saved() {
+        assert!(!Prefs::default().soft_wrap);
+        assert!(!Prefs::load(Some(r#"{"rail_labels": false}"#)).soft_wrap, "a file from before the switch keeps lines as they were");
+        assert!(!Prefs::load(Some("not json")).soft_wrap);
+        let on = Prefs { soft_wrap: true, ..Prefs::default() };
+        let again = Prefs::load(serde_json::to_string(&on).ok().as_deref());
+        assert!(again.soft_wrap);
+        let mut app = XmlCraftApp::with_prefs(again);
+        assert_eq!(app.command_checked("view.soft_wrap"), Some(true));
+        assert!(app.prefs().soft_wrap, "it is what the app saves, too");
+        app.soft_wrap = false;
+        assert_eq!(app.command_checked("view.soft_wrap"), Some(false));
+        assert!(!app.prefs().soft_wrap);
     }
 
     #[test]
