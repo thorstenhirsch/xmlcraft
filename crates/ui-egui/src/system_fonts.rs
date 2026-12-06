@@ -592,6 +592,7 @@ mod tests {
     use super::*;
 
     const INTER: &[u8] = include_bytes!("../../../assets/fonts/Inter-Regular.ttf");
+    #[cfg(not(target_arch = "wasm32"))]
     const JETBRAINS: &[u8] = include_bytes!("../../../assets/fonts/JetBrainsMono-Regular.ttf");
 
     /// Every code point: no panic, and a script only for the blocks it was given. Latin, Greek, Cyrillic, ASCII and the private use
@@ -638,11 +639,16 @@ mod tests {
         }
     }
 
-    /// Candidates are absolute font files on every platform, for every script, and never come from anything but the fixed lists.
+    /// Candidates are absolute font files on every native platform, for every script, and never come from anything but the fixed
+    /// lists; the web has none (it reads no installed fonts), and the fallback is never allowed there.
     #[test]
     fn every_script_has_absolute_font_file_candidates() {
         for script in Script::ALL {
             let list = candidates(script);
+            if cfg!(target_arch = "wasm32") {
+                assert!(list.is_empty() && !allowed(), "{script:?}");
+                continue;
+            }
             assert!(!list.is_empty(), "{script:?}");
             for path in list {
                 assert!(path.is_absolute(), "{}", path.display());
@@ -687,6 +693,7 @@ mod tests {
         assert!(switch_allows(None));
     }
 
+    #[cfg(not(target_arch = "wasm32"))] // reads files and font tables, which the web build does not
     #[test]
     fn a_file_over_the_cap_is_not_read() {
         let inter = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts/Inter-Regular.ttf"));
@@ -694,6 +701,7 @@ mod tests {
         assert!(read_file(inter, 1024).is_none());
     }
 
+    #[cfg(not(target_arch = "wasm32"))] // reads files and font tables, which the web build does not
     #[test]
     fn one_installed_file_is_read_once_and_shared() {
         let inter = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts/Inter-Regular.ttf"));
@@ -705,6 +713,7 @@ mod tests {
     }
 
     /// A Latin face is refused for every script even though it parses: coverage, not parsing, decides.
+    #[cfg(not(target_arch = "wasm32"))] // reads files and font tables, which the web build does not
     #[test]
     fn a_latin_face_is_refused_for_every_script() {
         for script in Script::ALL {
@@ -715,6 +724,7 @@ mod tests {
 
     /// The face goes last in the family that asked, centred and moved onto that family's primary baseline, under one name per
     /// script and primary face; the file's bytes are shared, not copied.
+    #[cfg(not(target_arch = "wasm32"))] // reads files and font tables, which the web build does not
     #[test]
     fn the_face_is_the_last_fallback_of_the_family_on_its_primary_baseline() {
         let face = Face { path: PathBuf::from("/x.ttf"), index: 0, family: "X".into(), bytes: Arc::new(JETBRAINS.to_vec()) };
@@ -749,7 +759,8 @@ mod tests {
         assert_eq!(baseline_offset((1.0, f32::INFINITY), (1.0, 1.0)), 0.0);
         assert_eq!(baseline_offset((100.0, 1.0), (0.0, 1.0)), 1.0, "clamped");
         assert!(em_metrics(b"junk", 0).is_none());
-        assert!(em_metrics(INTER, 0).is_some_and(|(a, h)| a > 0.5 && h > a));
+        // The web build reads no font tables.
+        assert_eq!(em_metrics(INTER, 0).is_some_and(|(a, h)| a > 0.5 && h > a), !cfg!(target_arch = "wasm32"));
     }
 
     /// On this machine, where a candidate exists, the face found maps the script's letters; where none does, nothing is claimed.

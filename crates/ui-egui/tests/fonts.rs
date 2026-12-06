@@ -19,6 +19,14 @@ fn shell() -> Harness<'static, XmlCraftApp> {
     h.run_steps(4);
     h.state_mut().session.open(Some("/x/scripts.xml".into()), DOCUMENT.as_bytes(), None).expect("opens");
     h.run_steps(6);
+    // The Outline (the text family) is drawn once the analysis, on a worker, has answered: wait for its rows, then draw them.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while h.state().outline_rows().is_empty() {
+        assert!(std::time::Instant::now() < deadline, "the Outline was not filled within 10 s");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        h.run_steps(1);
+    }
+    h.run_steps(3);
     h
 }
 

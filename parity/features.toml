@@ -426,6 +426,18 @@ evidence = ["crates/ui-egui/tests/zoom.rs::zooming_in_and_out_changes_the_size_o
 notes = "View ▸ Zoom In (⌘=), Zoom Out (⌘-) and Actual Size (⌘0) change the size of the editor's text in steps of 10% from 50% to 300%; the status bar says the new size and it is kept with the preferences. The gutter and the rows follow the text. Missing: zooming with Ctrl and the mouse wheel or a pinch, a zoom per document, the size of the interface around the editor, and a headless tool (zoom is a setting of the window's view, which a headless session does not have)."
 
 [[feature]]
+id = "editor.fonts-other-scripts"
+title = "Text in other scripts (CJK, Arabic, Hebrew, Indic…) drawn with an installed font"
+area = "A"
+tier = "P1"
+milestone = "M10"
+status = "partial"
+commands = []
+tools = []
+evidence = ["crates/ui-egui/tests/fonts.rs::drawing_the_document_finds_an_installed_face_for_each_script_and_both_families_then_have_its_letters", "crates/ui-egui/tests/fonts.rs::fallback_letters_sit_on_the_latin_baseline_and_keep_the_row_height", "crates/ui-egui/tests/fonts.rs::turning_the_fallback_off_in_preferences_leaves_the_letters_without_a_face_and_on_brings_them_back", "crates/ui-egui/tests/fonts.rs::the_switch_in_preferences_turns_the_fallback_off_and_on", "crates/ui-egui/src/system_fonts.rs::every_code_point_has_at_most_one_script_and_the_covered_ones_none", "crates/ui-egui/src/system_fonts.rs::broken_missing_and_special_files_are_skipped", "crates/ui-egui/src/system_fonts.rs::the_offset_lands_the_centred_face_on_the_primary_baseline"]
+notes = "M10.9: characters the embedded faces (Inter, JetBrains Mono, egui's own) lack are drawn with a font already installed on the machine, read at run time and never shipped (AGENTS.md §1.4; `crates/ui-egui/src/system_fonts.rs`). egui asks for a face only for a character it lays out (at most once per family and character); 22 scripts (Han, kana, Hangul, Arabic, Hebrew, ten Indic scripts with Sinhala, Thai, Lao, Khmer, Myanmar, Armenian, Georgian, Ethiopic) each have fixed file lists for macOS, Windows and Linux; a file is read once, shared and capped at 96 MiB; the face is moved onto Inter's or JetBrains Mono's baseline and rows keep their height. One installed face may cover several scripts (DejaVu Sans, Segoe UI). Preferences ▸ Appearance ▸ Other scripts and `XMLCRAFT_SYSTEM_FONTS=0` turn it off; never on the web. No headless tool: this is how the window draws text, which a headless session does not do. Missing: the order of right-to-left text in a mixed line is not checked against a bidi reference, and caret and selection follow the logical order; Han characters take the first CJK face found, so Japanese text may get Chinese glyph forms; scripts outside the list (Syriac, Thaana, Tibetan, Mongolian, historic scripts) still show boxes; per-user fonts and fontconfig are not consulted; the Windows and Linux lists are tested only by CI's installed set; the first use of a script reads its file on the interface thread; one face per script may mean several installed fonts are read (the owner's reading of §1.4 is pending)."
+
+[[feature]]
 id = "editor.recent-files"
 title = "Recent files"
 area = "A"
