@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 4a0dd846df9a34ba4cf6b2dda6f79cd35dc8e2dc2f8243728ff8838e1259e916 # shrinks to text = "", steps = [(0, 0, "x", false)]
+cc 2e8be9403db743fd7fb277b5d7c1d207947a0c483fe5259c3084405cee230d71 # shrinks to text = "\na", steps = [(0, 2, "\n\n", false), (0, 0, "", true)]

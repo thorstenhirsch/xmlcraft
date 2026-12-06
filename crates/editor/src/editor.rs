@@ -144,7 +144,8 @@ pub struct Editor {
     time: f64,
     reveal: bool,
     /// For recent versions, the first line whose text changed (lines before it are as they were).
-    changes: std::collections::VecDeque<(u64, usize)>,
+    /// and how many lines at its end it left as they were.
+    changes: std::collections::VecDeque<(u64, usize, usize)>,
 }
 
 impl Default for Editor {
@@ -281,16 +282,45 @@ impl Editor {
         if version >= self.version {
             return None;
         }
-        let oldest = self.changes.front().map_or(self.version, |(v, _)| *v);
+        let oldest = self.changes.front().map_or(self.version, |(v, _, _)| *v);
         if oldest > version + 1 {
             return Some(0);
         }
-        self.changes.iter().filter(|(v, _)| *v > version).map(|(_, line)| *line).min().or(Some(0))
+        self.changes.iter().filter(|(v, _, _)| *v > version).map(|(_, line, _)| *line).min().or(Some(0))
+    }
+
+    /// Which lines changed since `version`: the first line whose text changed (0-based) and how many lines at the end of the text are
+    /// as they were (only moved), or `None` if nothing changed. Lines before the first and the unchanged ones at the end keep whatever
+    /// was derived from their text (how a view wraps them); only the lines between are new. After more changes than the editor
+    /// remembers, or a load, everything counts as changed: `(0, 0)`.
+    pub fn changed_lines_since(&self, version: u64) -> Option<(usize, usize)> {
+        if version >= self.version {
+            return None;
+        }
+        let oldest = self.changes.front().map_or(self.version, |(v, _, _)| *v);
+        if oldest > version + 1 {
+            return Some((0, 0));
+        }
+        let since = self.changes.iter().filter(|(v, _, _)| *v > version);
+        let first = since.clone().map(|(_, line, _)| *line).min().unwrap_or(0);
+        let tail = since.map(|(_, _, tail)| *tail).min().unwrap_or(0);
+        Some((first, tail))
+    }
+
+    /// The lines at the end of the text that the last change did not touch, when its edits left `tail_bytes` bytes at the end as they
+    /// were.
+    fn unchanged_tail_lines(&self, tail_bytes: usize) -> usize {
+        let last_changed = self.buffer.line_of(self.buffer.len().saturating_sub(tail_bytes));
+        self.buffer.line_count().saturating_sub(1).saturating_sub(last_changed)
     }
 
     fn log_change(&mut self, first_line: usize) {
+        self.log_change_with_tail(first_line, 0);
+    }
+
+    fn log_change_with_tail(&mut self, first_line: usize, tail_lines: usize) {
         self.lexer.invalidate_from(first_line);
-        self.changes.push_back((self.version, first_line));
+        self.changes.push_back((self.version, first_line, tail_lines));
         while self.changes.len() > CHANGE_LOG {
             self.changes.pop_front();
         }
@@ -430,6 +460,23 @@ impl Editor {
         self.set_carets_raw(carets, self.primary);
     }
 
+    /// Move every caret where `to` says: the view's own movements, which know how lines are drawn (by row when long lines wrap).
+    /// `to` gets each caret and returns its new head and the column a following vertical move aims for (`None` forgets it). As with
+    /// [`Editor::move_carets`], `extend` keeps each anchor, and a head that lands in a fold goes past it or back to its line.
+    pub fn move_carets_to(&mut self, extend: bool, mut to: impl FnMut(&Self, &Caret) -> (usize, Option<usize>)) {
+        let carets: Vec<Caret> = self
+            .carets
+            .iter()
+            .map(|c| {
+                let (head, goal) = to(self, c);
+                let head = self.out_of_folds(clamp(&self.buffer, head), head >= c.head());
+                let anchor = if extend { c.sel.anchor } else { head };
+                Caret { sel: Selection { anchor, head }, goal }
+            })
+            .collect();
+        self.set_carets_raw(carets, self.primary);
+    }
+
     fn moved(&self, caret: Caret, motion: Motion, extend: bool) -> Caret {
         let buf = &self.buffer;
         let tab = self.settings.tab_width;
@@ -482,6 +529,8 @@ impl Editor {
         let crate::linked::LinkedStep { edits, carets, names } = self.step_linked(edits, carets, kind);
         let before = self.selections_for_history();
         let first_changed = edits.iter().map(|e| e.range.start).min().unwrap_or(0);
+        // The bytes after the last edit are only moved.
+        let tail_bytes = self.buffer.len().saturating_sub(edits.iter().map(|e| e.range.end).max().unwrap_or(0));
         // Last first: the offsets of the edits that come earlier in the text stay valid while the later ones are applied.
         let ordered: Vec<Edit> = edits.into_iter().rev().collect();
         let Ok(inverse) = self.buffer.apply_all(&ordered) else { return false };
@@ -494,7 +543,8 @@ impl Editor {
         self.history.record(ordered, inverse, before, after, kind, self.time);
         self.version += 1;
         // The text before the first edit is unchanged, so that offset is on the same line as before.
-        self.log_change(self.buffer.line_of(first_changed.min(self.buffer.len())));
+        let tail_lines = self.unchanged_tail_lines(tail_bytes);
+        self.log_change_with_tail(self.buffer.line_of(first_changed.min(self.buffer.len())), tail_lines);
         true
     }
 
@@ -853,8 +903,17 @@ impl Editor {
                 // The names of a pair of tags stay linked through an undo or a redo that changed them alike.
                 let linked = self.linked.take();
                 self.linked = linked.and_then(|names| self.linked_after_history(&names, &applied.edits));
-                // Which lines an undo touched is not known here: everything counts as changed.
-                self.log_change(0);
+                // Which lines an undo touched first is not worked out here: everything from the top counts as changed. The bytes at the
+                // end that none of its edits reached are known (each edit is in the coordinates of the text just before it).
+                let delta: isize = applied.edits.iter().map(|e| e.delta()).sum();
+                let mut len = self.buffer.len().saturating_add_signed(delta.saturating_neg());
+                let mut tail_bytes = len;
+                for edit in &applied.edits {
+                    tail_bytes = tail_bytes.min(len.saturating_sub(edit.range.end));
+                    len = len.saturating_add_signed(edit.delta());
+                }
+                let tail_lines = self.unchanged_tail_lines(tail_bytes);
+                self.log_change_with_tail(0, tail_lines);
                 self.remap_folds(&applied.edits);
                 // New line breaks are written as the text has most of them: after an undo (or a redo) of an edit that wrote line breaks,
                 // such as converting them, that is what the text is now.
@@ -1263,6 +1322,74 @@ mod tests {
         }
         assert_eq!(e.first_changed_line_since(start), Some(0));
         assert_eq!(e.first_changed_line_since(e.version()), None);
+    }
+
+    #[test]
+    fn the_unchanged_lines_at_the_end_are_remembered_too() {
+        let mut e = Editor::new("a\nb\nc\nd\ne");
+        let v0 = e.version();
+        assert_eq!(e.changed_lines_since(v0), None);
+        e.set_selection(4, 4); // the start of `c`
+        e.type_text("x");
+        assert_eq!(e.changed_lines_since(v0), Some((2, 2)), "`d` and `e` are only moved");
+        let v1 = e.version();
+        e.set_selection(0, 0);
+        e.type_text("1\n2\n");
+        assert_eq!(e.changed_lines_since(v1), Some((0, 4)), "two new lines at the top; `b` to `e` are as they were");
+        assert_eq!(e.changed_lines_since(v0), Some((0, 2)), "the least of both");
+        let v2 = e.version();
+        e.undo();
+        assert_eq!(e.changed_lines_since(v2), Some((0, 4)), "an undo knows the end it did not reach");
+        let v3 = e.version();
+        e.set_selection(e.buffer().len(), e.buffer().len());
+        e.type_text("z");
+        assert_eq!(e.changed_lines_since(v3), Some((4, 0)), "the last line changed");
+        let v4 = e.version();
+        e.load("new");
+        assert_eq!(e.changed_lines_since(v4), Some((0, 0)));
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn lines_said_to_be_unchanged_are(
+            text in "[ab\n]{0,30}",
+            steps in proptest::collection::vec((0usize..40, 0usize..4, "[xy\n]{0,4}", proptest::bool::ANY), 1..6),
+        ) {
+            let mut e = Editor::new(&text);
+            for (at, len, insert, undo) in steps {
+                let before = e.text();
+                let version = e.version();
+                if undo && e.can_undo() {
+                    e.undo();
+                } else {
+                    let start = at.min(e.buffer().len());
+                    let end = (start + len).min(e.buffer().len());
+                    e.apply_edits(&[Edit::replace(start..end, insert.as_str())]);
+                }
+                let after = e.text();
+                let Some((first, tail)) = e.changed_lines_since(version) else {
+                    proptest::prop_assert_eq!(before, after);
+                    continue;
+                };
+                let old: Vec<&str> = before.split('\n').collect();
+                let new: Vec<&str> = after.split('\n').collect();
+                proptest::prop_assert!(tail <= new.len() && tail <= old.len());
+                proptest::prop_assert_eq!(&old[old.len() - tail..], &new[new.len() - tail..], "the unchanged end");
+                proptest::prop_assert_eq!(&old[..first.min(old.len())], &new[..first.min(new.len())], "the unchanged start");
+            }
+        }
+    }
+
+    #[test]
+    fn the_view_can_move_carets_and_keep_a_goal() {
+        let mut e = Editor::new("abc\ndef");
+        e.set_selection(1, 1);
+        e.move_carets_to(false, |_, c| (c.head() + 4, Some(7)));
+        assert_eq!(at(&e).1, vec![(5, 5)]);
+        assert_eq!(e.carets()[0].goal, Some(7), "the goal the view gave");
+        e.move_carets_to(true, |_, _| (99, None));
+        assert_eq!(at(&e).1, vec![(5, 7)], "extending keeps the anchor; past the end clamps");
+        assert_eq!(e.carets()[0].goal, None);
     }
 
     #[test]

@@ -15,6 +15,8 @@
 //! - [`Editor::link_names`] keeps the names of a start tag and its end tag in step: typing in one is written into the other.
 //! - [`Editor::select_columns`] selects a rectangle of text, a selection on each line; typing then edits every line at once.
 //! - [`motion`] has the pure movement functions: by character cluster, by word, by line, by display column.
+//! - [`wrap`] cuts a line into rows that fit a width (soft wrap, a view of the text); [`Editor::move_carets_to`] lets the view move carets
+//!   by those rows, and [`Editor::changed_lines_since`] tells it which lines to cut again.
 //!
 //! The view (`xmlcraft-code-editor`) turns key presses and mouse gestures into calls on the editor and draws what it holds.
 
@@ -28,6 +30,7 @@ mod linked;
 pub mod motion;
 mod structure;
 mod typing;
+pub mod wrap;
 
 pub use caret::Caret;
 pub use columns::MAX_COLUMN_LINES;

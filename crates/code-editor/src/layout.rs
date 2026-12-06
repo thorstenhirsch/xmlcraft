@@ -101,12 +101,40 @@ impl LineLayout {
     /// Lay out `text` (a line without its break), or the characters `window` of it.
     pub fn new(painter: &Painter, text: &str, window: Range<usize>, params: &LayoutParams<'_>) -> Self {
         let tab = params.tab_width.max(1);
-        // The column the window starts at, so that tabs in it stop where they would in the whole line.
+        // The column the window starts at, so that tabs in it stop where they would in the whole line, and the bytes it covers.
         let mut column = 0usize;
-        for c in text.chars().take(window.start) {
-            column += char_width(c, column, tab);
+        let mut start_byte = text.len();
+        let mut end_byte = text.len();
+        for (index, (byte, c)) in text.char_indices().enumerate() {
+            if index == window.start {
+                start_byte = byte;
+            }
+            if index >= window.end.max(window.start) {
+                end_byte = byte;
+                break;
+            }
+            if index < window.start {
+                column = column.saturating_add(char_width(c, column, tab));
+            }
         }
+        let mut layout = Self::build(painter, text, start_byte..end_byte, column, params);
+        layout.first_char = window.start;
+        layout
+    }
+
+    /// Lay out the bytes `bytes` of `text` (a row of a wrapped line: they are on character boundaries), which start at display column
+    /// `column` of the line. Its [`Self::first_char`] is 0: a row is found by its bytes.
+    pub fn row(painter: &Painter, text: &str, bytes: Range<usize>, column: usize, params: &LayoutParams<'_>) -> Self {
+        Self::build(painter, text, bytes, column, params)
+    }
+
+    fn build(painter: &Painter, text: &str, bytes: Range<usize>, start_column: usize, params: &LayoutParams<'_>) -> Self {
+        let tab = params.tab_width.max(1);
+        let mut column = start_column;
         let x_origin = column as f32 * params.column_width;
+        // Bytes off a character boundary (not expected) lay out nothing rather than panic.
+        let base = bytes.start;
+        let slice = text.get(bytes).unwrap_or_default();
 
         let mut job = LayoutJob::default();
         job.wrap.max_width = f32::INFINITY;
@@ -123,13 +151,9 @@ impl LineLayout {
         let mut previous: Option<char> = None;
         let mut laid_out_chars = 0u32;
         let mut spans = params.spans.iter().peekable();
-        let width = window.end.saturating_sub(window.start);
-        let mut end_byte = text.len();
-        for (taken, (byte, c)) in text.char_indices().skip(window.start).enumerate() {
-            if taken == width {
-                end_byte = byte;
-                break;
-            }
+        let end_byte = base.saturating_add(slice.len());
+        for (byte, c) in slice.char_indices() {
+            let byte = base.saturating_add(byte);
             laid_out_index.push(laid_out_chars);
             byte_of_char.push(byte as u32);
             while spans.peek().is_some_and(|s| s.range.end <= byte) {
@@ -169,7 +193,7 @@ impl LineLayout {
         laid_out_index.push(laid_out_chars);
         byte_of_char.push(end_byte as u32);
         let galley = painter.layout_job(job);
-        Self { galley, first_char: window.start, laid_out_index, byte_of_char, x_origin }
+        Self { galley, first_char: 0, laid_out_index, byte_of_char, x_origin }
     }
 
     pub fn galley(&self) -> &Arc<Galley> {
