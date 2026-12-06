@@ -1,4 +1,4 @@
-//! `cargo xtask conformance <suite>`: run a conformance suite (W3C, OASIS, JSON Schema) against XmlCraft and hold the line.
+//! `cargo xtask conformance <suite>`: run a conformance suite (W3C, OASIS, JSON Schema, YAML) against XmlCraft and hold the line.
 //!
 //! The suites are fetched into the gitignored `conformance/` directory, pinned by URL and SHA-256. A run compares the failures with
 //! the list in `xtask/baselines/<suite>.txt`: a test that fails and is not listed fails the run (a regression); a listed test that
@@ -38,8 +38,9 @@ pub fn run(args: &[String]) -> Result<()> {
         Some("xsdtests") => crate::xsdtests::run(fetch, write, verbose),
         Some("jsonschema") => crate::jsonschema::run(fetch, write, verbose),
         Some("xquery") => crate::qt3::run(fetch, write, verbose),
-        Some(other) => bail!("unknown suite `{other}` (available: xmlconf, xsdtests, jsonschema, xquery)"),
-        None => bail!("usage: cargo xtask conformance <xmlconf|xsdtests|jsonschema|xquery> [--fetch] [--write] [--verbose]"),
+        Some("yaml") => crate::yaml::run(fetch, write, verbose),
+        Some(other) => bail!("unknown suite `{other}` (available: xmlconf, xsdtests, jsonschema, xquery, yaml)"),
+        None => bail!("usage: cargo xtask conformance <xmlconf|xsdtests|jsonschema|xquery|yaml> [--fetch] [--write] [--verbose]"),
     }
 }
 

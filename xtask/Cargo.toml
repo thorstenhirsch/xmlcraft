@@ -32,6 +32,7 @@ xmlcraft-invoice-pdf = { workspace = true }
 xmlcraft-format = { workspace = true }
 xmlcraft-syntax = { workspace = true }
 xmlcraft-text = { workspace = true }
+xmlcraft-yaml-syntax = { workspace = true }
 
 [dev-dependencies]
 tempfile = "3"
