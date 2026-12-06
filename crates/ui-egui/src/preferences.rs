@@ -114,7 +114,12 @@ impl XmlCraftApp {
                         self.set_system_fonts(on);
                     }
                     if !crate::system_fonts::allowed() {
-                        ui.label(tl!("Turned off by XMLCRAFT_SYSTEM_FONTS=0."));
+                        // The web build reads no installed fonts; elsewhere only the environment switch turns them off.
+                        ui.label(if cfg!(target_arch = "wasm32") {
+                            tl!("Not available in the browser: it has no installed fonts to read.")
+                        } else {
+                            tl!("Turned off by XMLCRAFT_SYSTEM_FONTS=0.")
+                        });
                     } else if self.system_fonts {
                         let mut names: Vec<String> =
                             crate::system_fonts::in_use().into_iter().filter_map(|(_, face)| face.map(|(family, _)| family)).collect();
