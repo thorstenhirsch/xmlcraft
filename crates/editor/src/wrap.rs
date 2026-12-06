@@ -9,7 +9,9 @@
 //!   character one.
 //! - A row ends at a word boundary when one is in the row (after a space, after `>` or `,` or `;`, before `<`, beside a wide
 //!   character), else in the middle of a word, and never inside a character cluster (a letter and its accents, an emoji sequence).
-//! - One space or tab may hang past the width at the end of a row, so a row does not start with the space between two words.
+//! - The spaces and tabs between two words hang past the width at the end of a row, so the next row starts with the next word and
+//!   not with a blank; a run of blanks hangs as long as it reaches at most one more row's width past the edge (a longer run, which
+//!   shows nothing, is cut like a word).
 //! - Continuation rows are indented like the line's own first character (a view-only indent) when that indent is at most half of the
 //!   width.
 
@@ -80,7 +82,7 @@ fn is_blank(c: char) -> bool {
     c == ' ' || c == '\t'
 }
 
-/// Whether a row may end between a cluster ending in `before` and one starting with `after`.
+/// Whether a row may end between a cluster whose base (first) character is `before` and one starting with `after`.
 fn may_break_between(before: char, after: char) -> bool {
     if is_blank(after) {
         return false;
@@ -121,7 +123,11 @@ fn for_each_break(text: &str, width: usize, tab_width: usize, mut row: impl FnMu
     let mut column = 0usize;
     // The last place in the current row where it may end (after its first cluster).
     let mut last_break: Option<WrapRow> = None;
+    // The base character of the cluster before (its first: an accent, a variation selector or a joiner after it does not change
+    // where a row may end).
     let mut before: Option<char> = None;
+    // Where the current run of blanks started: its byte and column (`None` after anything else).
+    let mut blank_run: Option<(usize, usize)> = None;
     let mut at = 0usize;
     while at < text.len() {
         let end = cluster_end(text, at);
@@ -131,15 +137,20 @@ fn for_each_break(text: &str, width: usize, tab_width: usize, mut row: impl FnMu
             cluster_width = cluster_width.saturating_add(char_width(c, column.saturating_add(cluster_width), tab));
         }
         let first = cluster.chars().next().unwrap_or(' ');
+        let run = if is_blank(first) { *blank_run.get_or_insert((at, column)) } else { (at, column) };
+        blank_run = is_blank(first).then_some(run);
         if at > row_start.start && before.is_some_and(|b| may_break_between(b, first)) {
             last_break = Some(WrapRow { start: at, column });
         }
         let used = column.saturating_sub(row_start.column);
         let overflows = used.saturating_add(cluster_width) > available;
-        // One blank may hang past the edge (the row's text before it fits), so the next row starts with the next word.
-        let hangs = is_blank(first) && used <= available;
+        let continuation = width.saturating_sub(indent).max(1);
+        // The blanks between two words hang past the edge (when the row's text before them fits), so the next row starts with the
+        // next word: the first always, the rest while they reach at most `continuation` columns past the edge.
+        let hangs = is_blank(first)
+            && run.1.saturating_sub(row_start.column) <= available
+            && (run.0 == at || used.saturating_add(cluster_width) <= available.saturating_add(continuation));
         if overflows && at > row_start.start && !hangs {
-            let continuation = width.saturating_sub(indent).max(1);
             // At the last word boundary, unless what moves down with it would not fit the next row either.
             let next = match last_break {
                 Some(b) if column.saturating_sub(b.column).saturating_add(cluster_width) <= continuation => b,
@@ -153,7 +164,7 @@ fn for_each_break(text: &str, width: usize, tab_width: usize, mut row: impl FnMu
             last_break = None;
         }
         column = column.saturating_add(cluster_width);
-        before = cluster.chars().last().or(before);
+        before = Some(first);
         at = end;
     }
     indent
@@ -237,6 +248,23 @@ mod tests {
         assert_eq!(rows("hello world again", 8), ["hello ", "world ", "again"]);
         assert_eq!(rows("aa bb cc dd", 5), ["aa bb ", "cc dd"]);
         assert_eq!(row_count("aa bb cc dd", 5, 4), 2);
+    }
+
+    #[test]
+    fn the_blanks_between_two_words_hang_and_the_next_row_starts_with_the_word() {
+        assert_eq!(rows("a   b", 2), ["a   ", "b"]);
+        assert_eq!(rows("aaa  bbb  ccc", 4), ["aaa  ", "bbb  ", "ccc"]);
+        assert_eq!(rows("ab 	 cd", 3), ["ab 	 ", "cd"]);
+        // A run longer than one more row past the edge shows nothing: it is cut like a word.
+        assert_eq!(rows("a          b", 4), ["a       ", "   b"]);
+    }
+
+    #[test]
+    fn an_accent_or_a_selector_after_a_character_keeps_its_break() {
+        // `>` with a combining mark is still a place to break after.
+        assert_eq!(rows("ab>\u{301}cdef", 4), ["ab>\u{301}", "cdef"]);
+        // A wide character with a variation selector still breaks before the text after it.
+        assert_eq!(rows("x日\u{FE0F}abc", 4), ["x日\u{FE0F}", "abc"]);
     }
 
     #[test]
@@ -338,6 +366,21 @@ mod tests {
         column - from
     }
 
+    /// Where the blanks at the end of `text` start (`text.len()` when it ends with something else).
+    fn trailing_blanks_start(text: &str) -> usize {
+        let mut kept = text.len();
+        let mut at = 0;
+        while at < text.len() {
+            if text[at..].starts_with([' ', '\t']) {
+                kept = kept.min(at);
+            } else {
+                kept = text.len();
+            }
+            at = cluster_end(text, at);
+        }
+        kept
+    }
+
     fn clusters(text: &str) -> usize {
         let mut n = 0;
         let mut at = 0;
@@ -374,18 +417,28 @@ mod tests {
                 rebuilt.push_str(piece);
                 let available = if i == 0 { width.max(1) } else { width.max(1) - wrapped.indent };
                 let drawn = width_of(piece, row.column);
-                if drawn > available {
-                    // Only one cluster that does not fit anywhere, or a row whose last cluster is one hanging space or tab.
-                    let mut last_start = 0;
-                    while cluster_end(piece, last_start) < piece.len() {
-                        last_start = cluster_end(piece, last_start);
-                    }
-                    let last = piece[last_start..].chars().next().unwrap_or(' ');
-                    let without_last = &piece[..last_start];
-                    prop_assert!(
-                        clusters(piece) == 1 || ((last == ' ' || last == '\t') && width_of(without_last, row.column) <= available),
-                        "row {:?} is {} columns of {}", piece, drawn, available
-                    );
+                // The row without the blanks that hang at its end.
+                let kept = trailing_blanks_start(piece);
+                let text_part = &piece[..kept];
+                let continuation = (width.max(1) - wrapped.indent).max(1);
+                // The text fits, or it is one cluster that fits nowhere.
+                prop_assert!(
+                    width_of(text_part, row.column) <= available || clusters(text_part) <= 1,
+                    "row {:?} is {} columns of {}", piece, width_of(text_part, row.column), available
+                );
+                // The blanks after it reach at most one more row past the edge (the first of them always hangs).
+                if clusters(&piece[kept..]) > 1 {
+                    prop_assert!(drawn <= available + continuation, "row {:?} hangs {} columns past {}", piece, drawn, available);
+                }
+                // A row starts with a blank only where the row before could take no more: a run of blanks too long to hang, or one
+                // cluster wider than the row.
+                if i > 0 && piece.starts_with([' ', '\t']) {
+                    let prev = &text[wrapped.range(i - 1, text.len())];
+                    let prev_row = wrapped.rows[i - 1];
+                    let prev_available = if i == 1 { width.max(1) } else { width.max(1) - wrapped.indent };
+                    // The blank that did not hang would have reached past `continuation` (a tab is up to 4 columns).
+                    let full = width_of(prev, prev_row.column) + 4 > prev_available + continuation;
+                    prop_assert!(full || clusters(prev) == 1, "row {:?} starts with a blank after {:?}", piece, prev);
                 }
             }
             prop_assert_eq!(rebuilt, text);

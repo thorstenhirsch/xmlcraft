@@ -110,7 +110,8 @@ pub struct Geometry {
 impl Geometry {
     /// The screen position of the left end of the top of row `row` (counting from the first row of the view: with folds, the lines that
     /// are hidden have no row; with soft wrap, a long line has several) at display column `column`. Exact for text without wide
-    /// characters, and for the first row of a line. [`ViewState::caret_rect`] is where the caret was really drawn.
+    /// characters. [`ViewState::row_and_column_of`] gives the row and column of an offset, and [`ViewState::caret_rect`] is where the
+    /// caret was really drawn.
     pub fn point(&self, row: usize, column: usize) -> Pos2 {
         pos2(self.text_x + column as f32 * self.column_width, self.origin.y + row as f32 * self.row_height)
     }
@@ -198,6 +199,31 @@ impl ViewState {
         match self.wrap.as_mut() {
             Some(index) => index.total_rows(editor),
             None => editor.visible_rows(),
+        }
+    }
+
+    /// The row of the document `offset` is drawn on (counting every row from the top, as [`Self::row_count`] does) and its display
+    /// column from the left edge of the text (with soft wrap: of its row, with the continuation indent).
+    pub fn row_and_column_of(&mut self, editor: &Editor, offset: usize) -> (usize, usize) {
+        let buffer = editor.buffer();
+        let tab = editor.settings().tab_width;
+        let line = buffer.line_of(offset);
+        match self.wrap.as_mut().filter(|index| index.is_ready()) {
+            Some(index) => {
+                index.resync(editor);
+                let line_start = buffer.line_start(line).unwrap_or(0);
+                let byte = offset.saturating_sub(line_start);
+                let wrapped = index.wrapped(buffer, line);
+                let sub = wrapped.row_of(byte);
+                let text = buffer.line_text(line).unwrap_or_default();
+                let range = wrapped.range(sub, text.len());
+                let start_column = wrapped.rows.get(sub).map_or(0, |r| r.column);
+                let row_text = text.get(range.clone()).unwrap_or_default();
+                let column = xmlcraft_editor::wrap::column_in_row(row_text, start_column, byte.saturating_sub(range.start), tab);
+                let indent = if sub > 0 { wrapped.indent } else { 0 };
+                (index.first_row(editor, line).saturating_add(sub), column.saturating_add(indent))
+            }
+            None => (editor.row_of_line(line), xmlcraft_editor::motion::display_column(buffer, offset, tab)),
         }
     }
 
@@ -397,13 +423,32 @@ impl<'a> CodeEditor<'a> {
         if soft_wrap {
             scroll = scroll.horizontal_scroll_offset(0.0);
         }
-        if let Some(line) = view.scroll_to_line.take() {
+        // The line scrolled to with wrapping and the row it was taken to be on, checked again once the index has this frame's width.
+        let mut scrolled_to: Option<(usize, usize)> = None;
+        if let Some(line) = view.scroll_to_line {
             let line = line.min(line_count.saturating_sub(1));
             let row = match view.wrap.as_mut() {
-                Some(index) => index.first_row(editor, line),
-                None => editor.row_of_line(line),
+                Some(index) => {
+                    // The rows before the line must be counted at the current text first. Until every line before it has been
+                    // measured (the first frame with wrapping has no width yet), the line is scrolled to again on the next frame.
+                    index.resync(editor);
+                    if !(index.is_ready() && index.measured_before(line)) {
+                        ui.ctx().request_repaint();
+                    } else {
+                        view.scroll_to_line = None;
+                    }
+                    let row = index.is_ready().then(|| index.first_row(editor, line));
+                    scrolled_to = row.map(|row| (line, row));
+                    row
+                }
+                None => {
+                    view.scroll_to_line = None;
+                    Some(editor.row_of_line(line))
+                }
             };
-            scroll = scroll.vertical_scroll_offset(row as f32 * row_h);
+            if let Some(row) = row {
+                scroll = scroll.vertical_scroll_offset(row as f32 * row_h);
+            }
         }
         let reveal = editor.take_reveal();
         let mut response_slot: Option<Response> = None;
@@ -420,11 +465,7 @@ impl<'a> CodeEditor<'a> {
             });
             if let (Some(columns), Some(index)) = (wrap_columns, view.wrap.as_mut()) {
                 index.sync(editor, columns, tab_width);
-                if index.measure_some(editor.buffer()) {
-                    // Lines that are still estimates are measured over the next frames.
-                    ui.ctx().request_repaint();
-                }
-                // The lines on screen are measured now, so their rows are exact before anything is drawn.
+                // The lines on screen are measured first, so their rows are exact before anything is drawn.
                 let first_row = (viewport.min.y / row_h).floor().max(0.0) as usize;
                 let wanted = (viewport.height() / row_h).ceil().max(0.0) as usize + 2;
                 let (mut line, sub) = index.locate(editor, first_row);
@@ -436,6 +477,17 @@ impl<'a> CodeEditor<'a> {
                         break;
                     }
                     line = next;
+                }
+                // Then lines that are still estimates, with what is left of the frame's share; the rest over the next frames.
+                if index.measure_some(editor.buffer()) {
+                    ui.ctx().request_repaint();
+                }
+                // A line scrolled to before the width changed is on another row now: scroll to it again on the next frame.
+                if let Some((line, row)) = scrolled_to
+                    && index.first_row(editor, line) != row
+                {
+                    view.scroll_to_line = Some(line);
+                    ui.ctx().request_repaint();
                 }
             }
             let rows = view.row_count(editor);
@@ -462,10 +514,12 @@ impl<'a> CodeEditor<'a> {
                     None => (row, editor.line_of_row(row), 0),
                 })
                 .collect();
-            // When the way lines are cut into rows changes (wrapping on or off, another width), the line that was at the top stays there.
+            // When the way lines are cut into rows changes (wrapping on or off, another width), the line that was at the top stays there
+            // (unless a line is still to be scrolled to).
             let top_line = shown.first().map(|(_, line, _)| *line).unwrap_or(0);
             if let Some((line, cut)) = view.top_line
                 && cut != wrap_columns
+                && view.scroll_to_line.is_none()
             {
                 view.scroll_to_line = Some(line);
                 ui.ctx().request_repaint();
@@ -598,7 +652,11 @@ impl<'a> CodeEditor<'a> {
                 let is_primary = index == primary_index;
                 let Some(row) = row_views.iter().find(|r| r.line == line && r.sub == sub) else { continue };
                 let line_start = editor.buffer().line_start(line).unwrap_or(0);
-                let x = row.x_of(caret.head().saturating_sub(line_start));
+                let mut x = row.x_of(caret.head().saturating_sub(line_start));
+                if soft_wrap {
+                    // In the blanks that hang past the edge of a row the caret stays at the edge, where it can be seen.
+                    x = x.min(text_clip.max.x - 2.0);
+                }
                 let y = rect.min.y + row.row as f32 * row_h;
                 let caret_rect = Rect::from_min_max(pos2(x, y + 1.0), pos2(x + 2.0, y + row_h - 1.0));
                 if is_primary {

@@ -19,7 +19,12 @@ fn shell(text: &str) -> Harness<'static, XmlCraftApp> {
 }
 
 fn shell_on(text: &str, os: egui::os::OperatingSystem) -> Harness<'static, XmlCraftApp> {
-    let mut h = Harness::builder().with_size(egui::vec2(1280.0, 800.0)).with_os(os).build_eframe(|cc| XmlCraftApp::new(cc));
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1280.0, 800.0))
+        .with_os(os)
+        // The document has CJK, which the default fonts cannot draw (a box is fine here; the app uses one too).
+        .allow_missing_glyphs()
+        .build_eframe(|cc| XmlCraftApp::new(cc));
     h.run_steps(4);
     h.state_mut().session.open(Some("/x/wrap.xml".into()), text.as_bytes(), None).expect("opens");
     h.run_steps(4);

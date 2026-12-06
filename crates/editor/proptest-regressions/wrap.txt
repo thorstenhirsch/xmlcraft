@@ -5,3 +5,5 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 4aec0facb3746b93b16d55df8b72259e3af0bdc61d7c1eeea11de3d97e434b51 # shrinks to text = "x \u{200d}", width = 0
+cc 552effaef929289d6d18b692ed02f9be9c7891d2118c9c76820c55bcc1d3281d # shrinks to text = "a, <, \t\t", width = 4
+cc 3ff2fa42a2f9ba5be2a823aaf4a7a18c2e57e1d02161ac75d17236ec15cbc098 # shrinks to text = "aaaxx <,ax日>x日xx🇩🇪\t\t", width = 0

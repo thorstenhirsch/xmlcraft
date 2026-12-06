@@ -293,7 +293,7 @@ impl XmlCraftApp {
         let mac = mac_shortcuts(ctx);
         let mut bound: Vec<(&CommandSpec, egui::KeyboardShortcut)> =
             COMMANDS.iter().filter_map(|c| Some((c, egui_shortcut(c.shortcut?, mac)?))).collect();
-        bound.sort_by_key(|(c, _)| std::cmp::Reverse(c.shortcut.map_or(0, |s| s.modifier_count())));
+        bound.sort_by_key(|(c, _)| std::cmp::Reverse(c.shortcut.map_or(0, |s| s.modifier_count(mac))));
         // While a text field has focus, only the commands that say so keep their shortcut (Quit does; ⌘Z, ⌘A would not).
         let typing = ctx.egui_wants_keyboard_input();
         for (spec, shortcut) in bound {

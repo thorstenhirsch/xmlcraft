@@ -6,7 +6,8 @@
 //!
 //! - A line at most `width / tab_width` bytes long fits in one row without being read (no character is wider than a tab).
 //! - Other lines are measured a few megabytes per frame, so a large document (or one line of several megabytes) never freezes a
-//!   frame; until a line is measured it counts as one row. The lines on screen are always measured first.
+//!   frame; until a line is measured it counts as one row. The lines on screen are always measured first, and what they cost comes off
+//!   the frame's share for the others (a line of several megabytes above the screen does not hold up the lines being looked at).
 //! - After an edit only the lines that changed are measured again ([`xmlcraft_editor::Editor::changed_lines_since`]); folds hide the
 //!   rows of the lines they hide.
 
@@ -20,7 +21,7 @@ use xmlcraft_text::Buffer;
 /// Lines are never wrapped narrower than this many columns, however narrow the view (a row of three characters helps nobody).
 pub(crate) const MIN_WRAP_COLUMNS: usize = 16;
 
-/// How many bytes of text are measured per frame outside the lines on screen. Each line also counts [`LINE_COST`].
+/// How many bytes of text are measured per frame, the lines on screen first. Each line also counts [`LINE_COST`].
 const BUDGET_BYTES: usize = 4 * 1024 * 1024;
 const LINE_COST: usize = 64;
 
@@ -52,6 +53,8 @@ pub(crate) struct WrapIndex {
     /// Where the rows start, for the lines that were drawn or moved through lately, with the frame they were last used in.
     wraps: HashMap<usize, (Arc<Wrapped>, u64)>,
     use_count: u64,
+    /// The bytes [`Self::wrapped`] read since the last [`Self::measure_some`]: they come off its share.
+    read_since_measure: usize,
 }
 
 fn as_rows(n: usize) -> u32 {
@@ -159,11 +162,20 @@ impl WrapIndex {
         as_rows(row_count(text, width, tab))
     }
 
-    /// Measure lines that are still estimates, from the top, until about [`BUDGET_BYTES`] have been read. Returns whether some are
-    /// left (the caller asks for another frame).
+    /// Whether every line before `line` has been measured (the first row of `line` is exact).
+    pub(crate) fn measured_before(&self, line: usize) -> bool {
+        self.pending_from >= line.min(self.rows.len())
+    }
+
+    /// Measure lines that are still estimates, from the top, until about [`BUDGET_BYTES`] have been read, less what the lines on screen
+    /// read through [`Self::wrapped`] since the last call (measure those first). Returns whether some are left (the caller asks for
+    /// another frame).
     pub(crate) fn measure_some(&mut self, buffer: &Buffer) -> bool {
         let (width, tab) = (self.width(), self.tab_width());
-        let mut budget = BUDGET_BYTES;
+        let mut budget = BUDGET_BYTES.saturating_sub(std::mem::take(&mut self.read_since_measure));
+        if budget == 0 {
+            return self.pending_from < self.rows.len();
+        }
         while self.pending_from < self.rows.len() {
             let line = self.pending_from;
             if !self.measured.get(line).copied().unwrap_or(true) {
@@ -172,7 +184,7 @@ impl WrapIndex {
                     1
                 } else {
                     // A line longer than what is left is still measured whole (it is never split), but only at the start of a frame's
-                    // share, so one frame reads at most one such line.
+                    // share that the lines on screen did not touch, so one frame reads at most one such line.
                     if len > budget && budget < BUDGET_BYTES {
                         return true;
                     }
@@ -211,6 +223,7 @@ impl WrapIndex {
             return wrap.clone();
         }
         let text = buffer.line_text(line).unwrap_or_default();
+        self.read_since_measure = self.read_since_measure.saturating_add(text.len()).saturating_add(LINE_COST);
         let wrap = Arc::new(wrap_line(&text, self.width(), self.tab_width()));
         self.set_rows(line, as_rows(wrap.rows.len()));
         if self.wraps.len() >= KEEP_WRAPS {
@@ -326,6 +339,25 @@ mod tests {
         while index.measure_some(editor.buffer()) {}
         assert_eq!(index.rows.len(), 4);
         assert_eq!(index.total_rows(&editor), 9, "21 letters (2 rows) became 4 (1 row) and 17 (2 rows)");
+    }
+
+    #[test]
+    fn the_lines_on_screen_are_measured_first_and_the_rest_waits_for_what_is_left() {
+        // A line of 1 MB above the screen, and one of nearly 4 MB on it.
+        let above = "word ".repeat(200_000);
+        let shown = "word ".repeat(780_000);
+        let editor = Editor::new(&format!("{above}\n{shown}"));
+        let mut index = WrapIndex::default();
+        index.sync(&editor, 80, 4);
+        // The view measures the line on screen, then gives the rest of the frame's share to the others: not enough for the line above.
+        assert!(index.wrapped(editor.buffer(), 1).rows.len() > 1);
+        assert!(index.measure_some(editor.buffer()), "more to measure");
+        assert_eq!(index.measured, [false, true], "the line above waits for the next frame");
+        // A frame that only draws lines already measured has its whole share for it.
+        index.wrapped(editor.buffer(), 1);
+        assert!(!index.measure_some(editor.buffer()));
+        assert_eq!(index.measured, [true, true]);
+        assert!(index.measured_before(1));
     }
 
     #[test]

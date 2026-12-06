@@ -14,7 +14,12 @@ struct Recorder {
     styled: std::collections::BTreeSet<usize>,
     /// The lines that can be folded: (the line, the last line it would hide).
     foldable: Vec<(usize, usize)>,
+    /// A background and a wavy underline under these bytes of line 0.
+    marked: Option<std::ops::Range<usize>>,
 }
+
+const HIGHLIGHT: egui::Color32 = egui::Color32::from_rgb(1, 200, 3);
+const MARK: egui::Color32 = egui::Color32::from_rgb(4, 5, 220);
 
 impl LineStyler for Recorder {
     fn text_changed(&mut self, first_line: usize) {
@@ -25,6 +30,14 @@ impl LineStyler for Recorder {
     fn style_line(&mut self, _buffer: &xmlcraft_text::Buffer, line: usize, text: &str) -> Vec<StyleSpan> {
         self.styled.insert(line);
         if text.is_empty() { Vec::new() } else { vec![StyleSpan { range: 0..1, color: egui::Color32::RED }] }
+    }
+
+    fn highlights(&mut self, _buffer: &xmlcraft_text::Buffer, line: usize) -> Vec<xmlcraft_code_editor::Highlight> {
+        self.marked.iter().filter(|_| line == 0).map(|range| xmlcraft_code_editor::Highlight { range: range.clone(), color: HIGHLIGHT }).collect()
+    }
+
+    fn marks(&mut self, _buffer: &xmlcraft_text::Buffer, line: usize) -> Vec<xmlcraft_code_editor::Mark> {
+        self.marked.iter().filter(|_| line == 0).map(|range| xmlcraft_code_editor::Mark { range: range.clone(), color: MARK }).collect()
     }
 
     fn fold_at(&mut self, _buffer: &xmlcraft_text::Buffer, line: usize) -> Option<FoldRegion> {
@@ -708,5 +721,131 @@ fn a_two_megabyte_line_wraps_without_laying_out_more_than_the_screen() {
 impl App {
     fn app_rect_width(&self) -> f32 {
         self.rect.map_or(0.0, |r| r.width())
+    }
+}
+
+/// The filled rectangles and lines of the last frame: (rectangle, fill) and (points, stroke colour).
+type Filled = Vec<(egui::Rect, egui::Color32)>;
+type Stroked = Vec<(Vec<egui::Pos2>, egui::Color32)>;
+
+fn painted_shapes(h: &Harness<'_, App>) -> (Filled, Stroked) {
+    fn collect(shape: &egui::Shape, rects: &mut Filled, paths: &mut Stroked) {
+        match shape {
+            egui::Shape::Rect(r) => rects.push((r.rect, r.fill)),
+            egui::Shape::Path(p) => {
+                if let egui::epaint::ColorMode::Solid(color) = p.stroke.color {
+                    paths.push((p.points.clone(), color));
+                }
+            }
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, rects, paths)),
+            _ => {}
+        }
+    }
+    let (mut rects, mut paths) = (Vec::new(), Vec::new());
+    h.output().shapes.iter().for_each(|clipped| collect(&clipped.shape, &mut rects, &mut paths));
+    (rects, paths)
+}
+
+#[test]
+fn backgrounds_underlines_and_the_current_line_are_drawn_on_the_rows_they_wrap_to() {
+    let line = "lorem ipsum dolor sit amet ".repeat(10);
+    let mut h = wrapping(&format!("{line}\nnext"));
+    // A search match (or a matching tag name: both are backgrounds the host asks for) and a problem, well into the line.
+    let word = line.match_indices("dolor").map(|(at, _)| at).find(|at| *at > 200).expect("a word past the first rows");
+    h.state_mut().recorder.marked = Some(word..word + 5);
+    h.state_mut().editor.set_selection(0, 0);
+    h.run_steps(2);
+    let g = h.state().view.geometry().expect("drawn");
+    let (row, column) = {
+        let App { view, editor, .. } = h.state_mut();
+        view.row_and_column_of(editor, word)
+    };
+    assert!(row >= 2, "the word is on a continuation row: {row}");
+    let at = g.point(row, column);
+    let (rects, paths) = painted_shapes(&h);
+    let highlight = rects.iter().find(|(_, fill)| *fill == HIGHLIGHT).map(|(r, _)| *r).expect("the background is drawn");
+    assert!(highlight.min.y >= at.y && highlight.max.y <= at.y + g.row_height, "on the word's row: {highlight:?} at {at:?}");
+    assert!((highlight.min.x - at.x).abs() < g.column_width, "from the word's column: {highlight:?} at {at:?}");
+    let mark = paths.iter().find(|(_, color)| *color == MARK).map(|(p, _)| p.clone()).expect("the underline is drawn");
+    assert!(mark.iter().all(|p| p.y > at.y && p.y < at.y + g.row_height + 1.0), "under the word's row: {mark:?} at {at:?}");
+    assert!((mark[0].x - at.x).abs() < g.column_width, "from the word's column");
+    // The caret's line is lit on every row it wraps to, and the next line is not.
+    let rows = {
+        let App { view, editor, .. } = h.state_mut();
+        view.row_count(editor) - 1
+    };
+    assert!(rows >= 3);
+    let lit: Vec<f32> = rects.iter().filter(|(_, fill)| *fill == EditorColors::light().current_line).map(|(r, _)| r.min.y).collect();
+    assert_eq!(lit.len(), rows, "one band per row of the line: {lit:?}");
+    assert!(lit.iter().all(|y| *y < g.origin.y + rows as f32 * g.row_height), "not the next line");
+}
+
+#[test]
+fn the_row_and_column_of_an_offset_are_where_its_caret_is_drawn() {
+    let line = format!("    {}", "lorem ipsum dolor sit amet ".repeat(10));
+    let mut h = wrapping(&line);
+    for at in [0, 7, 150, line.len() - 3] {
+        h.state_mut().editor.set_selection(at, at);
+        h.run_steps(2);
+        let g = h.state().view.geometry().expect("drawn");
+        let drawn = caret_rect(&h);
+        let (row, column) = {
+            let App { view, editor, .. } = h.state_mut();
+            view.row_and_column_of(editor, at)
+        };
+        let point = g.point(row, column);
+        assert!((point.y - drawn.min.y).abs() <= 1.5 && (point.x - drawn.min.x).abs() < 1.0, "{at}: {point:?} and {drawn:?}");
+    }
+}
+
+#[test]
+fn going_to_a_line_waits_until_the_rows_before_it_are_counted() {
+    // Over 4 MB of long lines before the one gone to (line 40 of 51): counting their rows takes more than one frame.
+    let long = "lorem ipsum dolor sit amet ".repeat(4_000);
+    let text = format!("{}target", format!("{long}\n").repeat(50));
+    let mut h = wrapping("short");
+    let top = h.state().view.geometry().expect("drawn").origin.y;
+    // A document loaded again and a line gone to at once (as a reload or Go to Line does).
+    {
+        let app = h.state_mut();
+        app.editor = Editor::new(&text);
+        app.view.reset();
+        app.view.scroll_to_line(40);
+    }
+    h.run_steps(6);
+    let App { view, editor, .. } = h.state_mut();
+    let line_start = editor.buffer().line_start(40).expect("line 40");
+    let first_row = view.row_and_column_of(editor, line_start).0;
+    assert!(first_row > 5_000, "the rows before the line: {first_row}");
+    let g = view.geometry().expect("drawn");
+    let scrolled = top - g.origin.y;
+    assert!((scrolled - first_row as f32 * g.row_height).abs() < 1.0, "the line is at the top: {scrolled} for row {first_row}");
+}
+
+#[test]
+fn a_caret_in_blanks_that_hang_past_the_edge_stays_in_view() {
+    let mut h = wrapping("x");
+    let g = h.state().view.geometry().expect("drawn");
+    let edge = h.state().rect.expect("drawn").max.x;
+    // A word that nearly fills the first row, then 40 blanks: they hang past the edge, and the next row starts with the word after.
+    let columns = ((edge - g.text_x) / g.column_width) as usize;
+    let line = format!("{}{}word", "x".repeat(columns.saturating_sub(4)), " ".repeat(40));
+    {
+        let app = h.state_mut();
+        app.editor = Editor::new(&line);
+        app.view.reset();
+    }
+    h.run_steps(3);
+    let word = line.find("word").expect("the word");
+    let rows = {
+        let App { view, editor, .. } = h.state_mut();
+        (view.row_and_column_of(editor, word - 1).0, view.row_and_column_of(editor, word).0)
+    };
+    assert_eq!(rows, (0, 1), "the blanks hang on the first row");
+    for at in word - 40..word {
+        h.state_mut().editor.set_selection(at, at);
+        h.run_steps(1);
+        let drawn = caret_rect(&h);
+        assert!(drawn.max.x <= edge + 0.5, "{at}: the caret is drawn inside the view: {drawn:?}, edge {edge}");
     }
 }
