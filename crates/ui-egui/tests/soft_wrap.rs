@@ -15,7 +15,11 @@ fn document() -> String {
 }
 
 fn shell(text: &str) -> Harness<'static, XmlCraftApp> {
-    let mut h = Harness::builder().with_size(egui::vec2(1280.0, 800.0)).build_eframe(|cc| XmlCraftApp::new(cc));
+    shell_on(text, egui::os::OperatingSystem::Mac)
+}
+
+fn shell_on(text: &str, os: egui::os::OperatingSystem) -> Harness<'static, XmlCraftApp> {
+    let mut h = Harness::builder().with_size(egui::vec2(1280.0, 800.0)).with_os(os).build_eframe(|cc| XmlCraftApp::new(cc));
     h.run_steps(4);
     h.state_mut().session.open(Some("/x/wrap.xml".into()), text.as_bytes(), None).expect("opens");
     h.run_steps(4);
@@ -85,21 +89,48 @@ fn the_command_wraps_long_lines_keys_go_by_rows_and_switching_it_off_restores_th
     assert!(origin_x(&h) < unscrolled, "the caret at the end of the long line is scrolled to");
 }
 
-#[test]
-fn alt_z_switches_soft_wrap_and_types_nothing() {
-    let doc = document();
-    let mut h = shell(&doc);
-    h.get_by_label("XML editor").focus();
-    h.run_steps(2);
-    // On macOS ⌥Z also types Ω in the same frame: the shortcut takes both. (Queued events would each get a frame of their own.)
-    h.input_mut().events.push(Event::ModifiersChanged(Modifiers::ALT));
-    h.input_mut().events.push(Event::Key { key: Key::Z, physical_key: Some(Key::Z), pressed: true, repeat: false, modifiers: Modifiers::ALT });
-    h.input_mut().events.push(Event::Text("Ω".to_owned()));
+/// A key with `modifiers` and the text it types (if any), in one frame as a platform sends them, then the release.
+fn press(h: &mut Harness<'static, XmlCraftApp>, modifiers: Modifiers, typed: Option<&str>) {
+    h.input_mut().events.push(Event::ModifiersChanged(modifiers));
+    h.input_mut().events.push(Event::Key { key: Key::Z, physical_key: Some(Key::Z), pressed: true, repeat: false, modifiers });
+    if let Some(typed) = typed {
+        h.input_mut().events.push(Event::Text(typed.to_owned()));
+    }
     h.step();
-    h.input_mut().events.push(Event::Key { key: Key::Z, physical_key: Some(Key::Z), pressed: false, repeat: false, modifiers: Modifiers::ALT });
+    h.input_mut().events.push(Event::Key { key: Key::Z, physical_key: Some(Key::Z), pressed: false, repeat: false, modifiers });
     h.input_mut().events.push(Event::ModifiersChanged(Modifiers::NONE));
     h.run_steps(3);
+}
+
+#[test]
+fn on_macos_option_z_keeps_typing_its_character_and_control_option_z_switches_soft_wrap() {
+    let doc = document();
+    let mut h = shell_on(&doc, egui::os::OperatingSystem::Mac);
+    h.get_by_label("XML editor").focus();
+    h.run_steps(2);
+    // ⌥Z types a letter in many layouts (ż in Polish, Ω in US English): it is the person's text, not a shortcut.
+    press(&mut h, Modifiers::ALT, Some("ż"));
+    assert_eq!(h.state().command_checked("view.soft_wrap"), Some(false), "⌥Z is not Soft Wrap on macOS");
+    assert_eq!(text(&h), format!("ż{doc}"), "the letter is typed");
+    // ⌃⌥Z types nothing and switches soft wrap.
+    press(&mut h, Modifiers::CTRL | Modifiers::ALT, None);
     assert_eq!(h.state().command_checked("view.soft_wrap"), Some(true));
     assert!(rows(&h).0);
-    assert_eq!(text(&h), doc, "no Ω in the document");
+    assert_eq!(text(&h), format!("ż{doc}"));
+}
+
+#[test]
+fn on_windows_and_linux_alt_z_switches_soft_wrap() {
+    let doc = document();
+    let mut h = shell_on(&doc, egui::os::OperatingSystem::Windows);
+    h.get_by_label("XML editor").focus();
+    h.run_steps(2);
+    press(&mut h, Modifiers::ALT, None);
+    assert_eq!(h.state().command_checked("view.soft_wrap"), Some(true));
+    assert!(rows(&h).0);
+    assert_eq!(text(&h), doc);
+    // AltGr (Ctrl+Alt on Windows) and Z types a letter in some layouts (ż in Polish): not the shortcut.
+    press(&mut h, Modifiers::CTRL | Modifiers::ALT | Modifiers::COMMAND, Some("ż"));
+    assert_eq!(h.state().command_checked("view.soft_wrap"), Some(true), "still on");
+    assert_eq!(text(&h), format!("ż{doc}"));
 }

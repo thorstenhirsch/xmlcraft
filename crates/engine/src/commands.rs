@@ -41,6 +41,9 @@ pub struct Shortcut {
     pub mac_ctrl: bool,
     /// ⌥ on macOS, Alt elsewhere.
     pub alt: bool,
+    /// ⌃ on macOS only, nothing elsewhere: with `alt`, a shortcut that is ⌃⌥ on macOS (where ⌥ and a letter types a character in
+    /// many keyboard layouts, and ⌃⌥ and a letter types none) and Alt elsewhere.
+    pub ctrl_on_mac: bool,
     /// Key name: a letter, a digit, punctuation such as `,`, or a name such as `F8` or `Delete`.
     pub key: &'static str,
 }
@@ -48,38 +51,47 @@ pub struct Shortcut {
 impl Shortcut {
     /// ⌘ (Ctrl elsewhere) and `key`.
     pub const fn cmd(key: &'static str) -> Self {
-        Self { command: true, shift: false, mac_ctrl: false, alt: false, key }
+        Self { command: true, shift: false, mac_ctrl: false, alt: false, ctrl_on_mac: false, key }
     }
 
     /// ⌥⌘ (Ctrl+Alt elsewhere) and `key`.
     pub const fn cmd_alt(key: &'static str) -> Self {
-        Self { command: true, shift: false, mac_ctrl: false, alt: true, key }
+        Self { command: true, shift: false, mac_ctrl: false, alt: true, ctrl_on_mac: false, key }
     }
 
     /// ⇧⌘ (Ctrl+Shift elsewhere) and `key`.
     pub const fn cmd_shift(key: &'static str) -> Self {
-        Self { command: true, shift: true, mac_ctrl: false, alt: false, key }
+        Self { command: true, shift: true, mac_ctrl: false, alt: false, ctrl_on_mac: false, key }
     }
 
     /// ⌃⇧ on macOS and Ctrl+Shift elsewhere, with `key`: the shortcuts that browsers and editors give to moving a tab.
     pub const fn ctrl_shift(key: &'static str) -> Self {
-        Self { command: false, shift: true, mac_ctrl: true, alt: false, key }
+        Self { command: false, shift: true, mac_ctrl: true, alt: false, ctrl_on_mac: false, key }
     }
 
-    /// ⌥ (Alt elsewhere) and `key`: Alt+Z for Soft Wrap, as common editors have it. On macOS ⌥ and a letter also types a character
-    /// in many keyboard layouts; the frontend drops that character when the shortcut runs.
-    pub const fn alt(key: &'static str) -> Self {
-        Self { command: false, shift: false, mac_ctrl: false, alt: true, key }
+    /// Alt and `key` on Windows and Linux, ⌃⌥ and `key` on macOS: Alt+Z for Soft Wrap, as common editors have it. On macOS ⌥ and a
+    /// letter types a character in many keyboard layouts (⌥Z is ż in Polish), so the shortcut does not take ⌥ alone there.
+    pub const fn alt_or_mac_ctrl_alt(key: &'static str) -> Self {
+        Self { command: false, shift: false, mac_ctrl: false, alt: true, ctrl_on_mac: true, key }
+    }
+
+    /// The modifiers pressed on that platform: (Ctrl or ⌃, ⌘, Alt or ⌥, Shift). On Windows and Linux `command` is Ctrl.
+    pub fn modifiers_on(&self, mac: bool) -> (bool, bool, bool, bool) {
+        if mac {
+            (self.mac_ctrl || self.ctrl_on_mac, self.command, self.alt, self.shift)
+        } else {
+            (self.command || self.mac_ctrl, false, self.alt, self.shift)
+        }
     }
 
     /// `key` on its own (function keys).
     pub const fn key(key: &'static str) -> Self {
-        Self { command: false, shift: false, mac_ctrl: false, alt: false, key }
+        Self { command: false, shift: false, mac_ctrl: false, alt: false, ctrl_on_mac: false, key }
     }
 
     /// ⇧ and `key` (Shift+F3).
     pub const fn shift_key(key: &'static str) -> Self {
-        Self { command: false, shift: true, mac_ctrl: false, alt: false, key }
+        Self { command: false, shift: true, mac_ctrl: false, alt: false, ctrl_on_mac: false, key }
     }
 
     /// The key as it is written in a menu: a name such as `OpenBracket` (what egui calls it) is the character.
@@ -103,7 +115,7 @@ impl Shortcut {
     pub fn label(&self, mac: bool) -> String {
         if mac {
             let mut s = String::new();
-            if self.mac_ctrl {
+            if self.mac_ctrl || self.ctrl_on_mac {
                 s.push('⌃');
             }
             if self.alt {
@@ -135,7 +147,7 @@ impl Shortcut {
 
     /// Number of modifiers (more specific shortcuts are matched first).
     pub fn modifier_count(&self) -> usize {
-        usize::from(self.command) + usize::from(self.shift) + usize::from(self.mac_ctrl) + usize::from(self.alt)
+        usize::from(self.command) + usize::from(self.shift) + usize::from(self.mac_ctrl || self.ctrl_on_mac) + usize::from(self.alt)
     }
 }
 
@@ -281,7 +293,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("view.entry_helpers", "Entry Helpers", VIEW, None, Nothing, "braces").toggle(),
     c("view.focus_entry_helpers", "Go to Entry Helpers", VIEW, Some(Shortcut::cmd_shift("E")), Needs::Document, "braces"),
     c("view.messages", "Problems", VIEW, None, Nothing, "panel-bottom").toggle(),
-    c("view.soft_wrap", "Soft Wrap", VIEW, Some(Shortcut::alt("Z")), Nothing, "align-left").toggle(),
+    c("view.soft_wrap", "Soft Wrap", VIEW, Some(Shortcut::alt_or_mac_ctrl_alt("Z")), Nothing, "align-left").toggle(),
     c("view.zoom_in", "Zoom In", VIEW, Some(Shortcut::cmd("Equals")), Nothing, "plus").sep(),
     c("view.zoom_out", "Zoom Out", VIEW, Some(Shortcut::cmd("Minus")), Nothing, "minus"),
     c("view.zoom_reset", "Actual Size", VIEW, Some(Shortcut::cmd("0")), Nothing, "search"),
@@ -354,6 +366,29 @@ mod tests {
         for c in COMMANDS {
             if let Some(s) = c.shortcut {
                 assert!(seen.insert(s), "{} reuses a shortcut: {}", c.id, s.label(true));
+            }
+        }
+    }
+
+    #[test]
+    fn no_two_commands_share_a_shortcut_on_either_platform() {
+        for mac in [true, false] {
+            let mut seen = HashSet::new();
+            for c in COMMANDS {
+                if let Some(s) = c.shortcut {
+                    assert!(seen.insert((s.modifiers_on(mac), s.key)), "{} reuses {} (mac: {mac})", c.id, s.label(mac));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn no_shortcut_is_option_and_a_letter_alone_on_macos() {
+        // ⌥ and a letter types a character in many keyboard layouts: a shortcut must not take it away.
+        for c in COMMANDS {
+            if let Some(s) = c.shortcut {
+                let (ctrl, cmd, alt, _) = s.modifiers_on(true);
+                assert!(!(alt && !ctrl && !cmd && s.key.len() == 1), "{}: {}", c.id, s.label(true));
             }
         }
     }
@@ -486,8 +521,8 @@ mod tests {
         assert_eq!(save.label(false), "Ctrl+Shift+S");
         assert_eq!(Shortcut::cmd("K").label(true), "⌘K");
         assert_eq!(Shortcut::key("F8").label(false), "F8");
-        assert_eq!(Shortcut { command: true, shift: false, mac_ctrl: true, alt: false, key: "I" }.label(true), "⌃⌘I");
-        assert_eq!(Shortcut { command: true, shift: true, mac_ctrl: true, alt: false, key: "I" }.modifier_count(), 3);
+        assert_eq!(Shortcut { command: true, shift: false, mac_ctrl: true, alt: false, ctrl_on_mac: false, key: "I" }.label(true), "⌃⌘I");
+        assert_eq!(Shortcut { command: true, shift: true, mac_ctrl: true, alt: false, ctrl_on_mac: false, key: "I" }.modifier_count(), 3);
         assert_eq!(Shortcut::cmd_alt("OpenBracket").label(true), "⌥⌘[");
         assert_eq!(Shortcut::cmd_alt("OpenBracket").label(false), "Ctrl+Alt+[");
         assert_eq!(Shortcut::cmd_alt("OpenBracket").modifier_count(), 2);
@@ -502,6 +537,10 @@ mod tests {
         assert_eq!(Shortcut::cmd_shift("Backslash").label(false), "Ctrl+Shift+\\");
         assert_eq!(Shortcut::ctrl_shift("PageUp").label(true), "⌃⇧PageUp");
         assert_eq!(Shortcut::ctrl_shift("PageUp").label(false), "Ctrl+Shift+PageUp");
+        // Soft Wrap: Alt+Z on Windows and Linux, ⌃⌥Z on macOS (⌥Z types a letter there in many layouts).
+        assert_eq!(Shortcut::alt_or_mac_ctrl_alt("Z").label(false), "Alt+Z");
+        assert_eq!(Shortcut::alt_or_mac_ctrl_alt("Z").label(true), "⌃⌥Z");
+        assert_eq!(command("view.soft_wrap").and_then(|c| c.shortcut).map(|s| s.label(true)).as_deref(), Some("⌃⌥Z"));
         // No menu shows the name egui gives a key.
         for c in COMMANDS {
             if let Some(s) = c.shortcut {
