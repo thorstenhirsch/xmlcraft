@@ -1,5 +1,6 @@
-//! The Profile mode of the Query tool's XQuery tab in the real shell: the declared functions, the FLWOR clauses and the parts of a
-//! query listed with their counts, and a row selected in the query (the `.xq` document shown, or the query field).
+//! The Profile and Debug modes of the Query tool's XQuery tab in the real shell: the declared functions, the FLWOR clauses and the
+//! parts of a query listed with their counts and a row selected in the query (the `.xq` document shown, or the query field); a
+//! debugging session stopped at a breakpoint set at the caret, its call stack with the arguments, followed in the query and stopped.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -109,4 +110,67 @@ fn a_profile_of_a_typed_query_on_a_document_counts_the_items() {
     h.get_by_label_contains("@n > 0  2 hits").click();
     h.run_steps(3);
     assert!(selected(&h).is_empty(), "the place is marked in the query field, not selected in the document");
+}
+
+#[test]
+fn a_debugging_session_stops_at_a_breakpoint_in_a_function_follows_the_run_and_stops() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut h = shell();
+    open(&mut h, &file(dir.path(), "fact.xq", QUERY));
+    assert!(h.state_mut().execute("xml.xquery"));
+    wait_for(&mut h, "2 items.");
+    h.get_by_label("Debug").click();
+    h.run_steps(2);
+    // A breakpoint at the caret: the start of line 2, in the function's body.
+    let line2 = QUERY.find("  if").expect("line 2");
+    h.state_mut().session.active_document_mut().expect("shown").editor_mut().set_selection(line2, line2);
+    h.run_steps(1);
+    h.get_by_label("Toggle breakpoint (F9)").click();
+    wait_for(&mut h, "Remove the breakpoint on line 2");
+    h.get_by_label("Start debugging").click();
+    wait_for(&mut h, "Paused, evaluating");
+    assert!(h.query_by_label_contains("local:fact#1($n = 3)").is_some(), "the function with its argument in the call stack");
+    assert!(h.query_by_label("the query").is_some(), "the query's own frame");
+    assert!(selected(&h).starts_with("if ($n le 1)"), "the stop is selected in the query: {:?}", selected(&h));
+    // Continue: the next call, one deeper.
+    h.get_by_label("Continue (F5)").click();
+    wait_for(&mut h, "local:fact#1($n = 2)");
+    h.get_by_label("Stop").click();
+    wait_for(&mut h, "Stopped.");
+    assert!(h.query_by_label("Start debugging").is_some(), "a new session can be started");
+    assert_eq!(h.state().session.documents().len(), 1, "nothing was opened");
+}
+
+#[test]
+fn a_typed_query_is_debugged_on_the_document_with_the_stop_marked_and_the_variables_shown() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut h = shell();
+    open(&mut h, &file(dir.path(), "shop.xml", "<shop><item n=\"2\">Pear</item><item n=\"1\">Apple</item></shop>"));
+    assert!(h.state_mut().execute("xml.xquery"));
+    h.run_steps(3);
+    h.get_by_label("Debug").click();
+    h.run_steps(2);
+    h.get_by_label("The XQuery query").focus();
+    h.run_steps(1);
+    h.get_by_label("The XQuery query").type_text("for $i in //item let $n := $i/@n return string($i)");
+    h.run_steps(2);
+    h.get_by_label("Start debugging").click();
+    wait_for(&mut h, "Paused, evaluating");
+    let started = Instant::now();
+    while h.query_by_label_contains("Paused, evaluating string($i)").is_none() {
+        assert!(started.elapsed() < Duration::from_secs(20), "stepping to the return");
+        h.get_by_label("Step into (F11)").click();
+        let waited = Instant::now();
+        loop {
+            h.run_steps(1);
+            std::thread::sleep(Duration::from_millis(5));
+            if h.query_by_label_contains("Paused,").is_some() || waited.elapsed() > Duration::from_secs(5) {
+                break;
+            }
+        }
+    }
+    assert!(h.query_by_label_contains("$i = element item").is_some(), "the for's variable, a node of the document");
+    assert!(h.query_by_label_contains("$n = attribute n").is_some(), "the let's variable");
+    h.get_by_label("Stop").click();
+    wait_for(&mut h, "Stopped.");
 }

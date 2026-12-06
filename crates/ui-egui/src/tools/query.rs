@@ -344,6 +344,9 @@ impl XmlCraftApp {
         // The XSLT tab's session, the same way.
         let xslt_shown = visible && self.query.tab == Tab::Xslt && self.query.xslt.mode == Mode::Debug;
         pump_session(&mut self.query.xslt.debug, xslt_shown, ctx);
+        // And the XQuery tab's.
+        let xquery_shown = visible && self.query.tab == Tab::XQuery && self.query.xquery.mode == Mode::Debug;
+        pump_session(&mut self.query.xquery.debug, xquery_shown, ctx);
     }
 
     /// Do what the Debug mode asked for.
@@ -608,7 +611,7 @@ impl XmlCraftApp {
 }
 
 /// Follow a debugging session, whatever else is open: its state, and its end when it is no longer shown (`shown`).
-fn pump_session(debug: &mut DebugTool, shown: bool, ctx: &egui::Context) {
+pub(crate) fn pump_session(debug: &mut DebugTool, shown: bool, ctx: &egui::Context) {
     let Some(run) = debug.run.clone() else { return };
     if !shown {
         run.0.stop();
@@ -691,6 +694,13 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
         }
         (Tab::XPath, Mode::Debug) if debugging => (tl!("Stop debugging"), "square", true, ""),
         (Tab::XPath, Mode::Debug) => (tl!("Start debugging"), "chevron-right", usable && typed, tl!("Type an expression first.")),
+        (Tab::XQuery, _) if app.query.xquery.mode == Mode::Debug && app.query.xquery.debug.running() => (tl!("Stop debugging"), "square", true, ""),
+        (Tab::XQuery, _) if app.query.xquery.mode == Mode::Debug => (
+            tl!("Start debugging"),
+            "chevron-right",
+            app.query.xquery.can_run(app.session.active_document().is_some_and(|d| d.language().is_xquery())),
+            tl!("Type a query first."),
+        ),
         (Tab::XQuery, _) if app.query.xquery.mode == Mode::Profile => (
             tl!("Profile the query"),
             "clock",
@@ -727,7 +737,16 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
         kit::segmented(ui, &mut app.query.tab, &[(Tab::XPath, tl!("XPath")), (Tab::Xslt, tl!("XSLT")), (Tab::XQuery, tl!("XQuery"))]);
         ui.add_space(kit::GAP);
         if app.query.tab == Tab::XQuery {
-            xquery_asked = Some(crate::tools::xquery_tab::show(ui, app));
+            // The keys of the Debug mode, while the keyboard is in this panel.
+            let keys = if app.query.xquery.mode == Mode::Debug && tools::had_keyboard(ui, Panel::Query) {
+                debug_keys(ui)
+            } else {
+                xpath_lab::DebugAsk::default()
+            };
+            let mut x = crate::tools::xquery_tab::show(ui, app);
+            let shown = std::mem::take(&mut x.debug);
+            x.debug = xpath_lab::DebugAsk { action: shown.action.or(keys.action), toggle: shown.toggle || keys.toggle, ..shown };
+            xquery_asked = Some(x);
             return;
         }
         let Some(bound) = &bound else {
@@ -811,13 +830,17 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
             }
             (Tab::Xslt, Mode::Debug) => app.start_xslt_debug(sheet_shown),
             (Tab::Xslt, _) => app.run_transform(sheet_shown),
-            (Tab::XQuery, _) => app.run_xquery(),
+            (Tab::XQuery, _) => app.xquery_primary(),
         }
     }
     if let Some(x) = xquery_asked {
-        if x.run && app.query.xquery.can_run(app.session.active_document().is_some_and(|d| d.language().is_xquery())) {
-            app.run_xquery();
+        // (Unless the footer's button did it this frame.)
+        let pressed = asked.run && can;
+        if x.run && !pressed && app.query.xquery.can_run(app.session.active_document().is_some_and(|d| d.language().is_xquery())) {
+            app.xquery_primary();
         }
+        app.xquery_debug_act(x.debug, x.caret);
+        app.follow_xquery_debug();
         if let Some(range) = x.jump {
             app.jump_to(range);
         }
@@ -828,7 +851,7 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
     if app.query.tab == Tab::Xslt {
         app.xslt_debug_act(std::mem::take(&mut asked.debug), asked.xslt_caret);
         app.follow_xslt_debug(sheet_shown);
-    } else {
+    } else if app.query.tab == Tab::XPath {
         app.debug_act(std::mem::take(&mut asked.debug));
     }
     if let Some(range) = asked.jump {
@@ -840,7 +863,7 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
 }
 
 /// The keys of the Debug mode (F10 is Transform, so it is not one of them).
-fn debug_keys(ui: &egui::Ui) -> xpath_lab::DebugAsk {
+pub(crate) fn debug_keys(ui: &egui::Ui) -> xpath_lab::DebugAsk {
     let mut ask = xpath_lab::DebugAsk::default();
     let (key, shift) = ui.input(|i| {
         let key = [egui::Key::F5, egui::Key::F6, egui::Key::F9, egui::Key::F11].into_iter().find(|k| i.key_pressed(*k));
@@ -858,7 +881,7 @@ fn debug_keys(ui: &egui::Ui) -> xpath_lab::DebugAsk {
 }
 
 /// Where the primary caret of an editor is (a byte offset).
-fn primary_caret(editor: &xmlcraft_editor::Editor) -> Option<usize> {
+pub(crate) fn primary_caret(editor: &xmlcraft_editor::Editor) -> Option<usize> {
     editor.selections().get(editor.primary_index()).map(|s| s.head)
 }
 

@@ -7,6 +7,11 @@
 //! (calls, total and own cost), its FLWOR clauses (hits, total and own cost) and its parts (as the XPath tab lists them: hot spots or
 //! the tree) are listed. A click on a row selects its place: in the query field (where the costly parts are tinted), or in the
 //! editor when the shown document is the query, as it was profiled.
+//!
+//! **Debug**: the query runs in the debugger (`xmlcraft_xquery::debug`, on its own thread), with the XPath tab's controls, keys and
+//! panes; the call stack lists the declared functions with their arguments. Each stop is followed in the query: selected in the
+//! editor when the shown document is the query, marked in the query field otherwise. A breakpoint is toggled at the caret (the
+//! editor's, or the field's), underlined in the field and listed by its line.
 
 use std::ops::Range;
 
@@ -16,7 +21,7 @@ use xmlcraft_xquery::{ClauseProfile, Evaluated, FunctionCost, FunctionProfile, O
 use crate::i18n::{fmt, tl};
 use crate::kit::{self, Tone};
 use crate::tools::query::line;
-use crate::tools::xpath_lab::{self, CostRow, CostTable, Marks, Mode, ProfileAnswer, ProfileView};
+use crate::tools::xpath_lab::{self, CostRow, CostTable, DebugAsk, DebugTool, Marks, Mode, ProfileAnswer, ProfileView, Running};
 use crate::{Panel, XmlCraftApp, widgets};
 
 /// The most bytes of a document or query the tab works on.
@@ -129,6 +134,15 @@ pub(crate) struct XQueryTab {
     selected: Option<Range<usize>>,
     /// What the request being waited for was asked on, when it is a profile: the query document (or none) and its version.
     profiling: Option<(Option<u64>, u64)>,
+    /// The Debug mode: its `doc` and `version` are the context document's (its nodes are selected when it is shown), its
+    /// `expression` the query, its breakpoints places in the query.
+    pub(crate) debug: DebugTool,
+    /// The query document and its version, when the session runs the document shown.
+    debug_doc: Option<(u64, u64)>,
+    /// The stop last selected in the query document.
+    followed: u64,
+    /// Where the caret was in the query field (a byte offset), for a breakpoint.
+    caret: Option<usize>,
     /// Give the keyboard to the query field at the next frame.
     pub(crate) focus: bool,
     /// Run as soon as the tab is drawn (the command bar's Run on an XQuery document).
@@ -141,6 +155,10 @@ pub(crate) struct Asked {
     pub(crate) run: bool,
     pub(crate) jump: Option<Range<usize>>,
     pub(crate) open_result: bool,
+    /// What the Debug mode asked for (its buttons; the keys are added by the panel).
+    pub(crate) debug: DebugAsk,
+    /// Where a breakpoint is toggled: the caret in the query (the editor's or the field's).
+    pub(crate) caret: Option<usize>,
 }
 
 fn describe(e: &QueryError) -> String {
@@ -266,6 +284,113 @@ impl XmlCraftApp {
         self.xquery.submit(XQueryJob { serial, query, context, options, profile });
     }
 
+    /// The footer's button of the XQuery tab: run or profile, or start or stop debugging.
+    pub(crate) fn xquery_primary(&mut self) {
+        if self.query.xquery.mode != Mode::Debug {
+            return self.run_xquery();
+        }
+        if self.query.xquery.debug.running() {
+            if let Some(run) = &self.query.xquery.debug.run {
+                run.0.stop();
+            }
+            return;
+        }
+        self.start_xquery_debug();
+    }
+
+    /// Start debugging the query (the shown XQuery document, or the tab's query on the shown document); a session going is ended.
+    fn start_xquery_debug(&mut self) {
+        let tab = &mut self.query.xquery;
+        if let Some(run) = tab.debug.run.take() {
+            run.0.stop();
+        }
+        tab.debug.state = None;
+        tab.debug.error = None;
+        let variables = match tab.variables() {
+            Ok(v) => v,
+            Err(why) => {
+                tab.debug.error = Some(why);
+                return;
+            }
+        };
+        let doc = self.session.active_document();
+        let (query, context, context_id, query_doc) = match doc {
+            Some(d) if d.language().is_xquery() => (d.editor().text(), None, (0, 0), Some((d.id(), d.editor().version()))),
+            Some(d) if d.language().is_xml() => (tab.query.clone(), Some(d.editor().text()), (d.id(), d.editor().version()), None),
+            _ => (tab.query.clone(), None, (0, 0), None),
+        };
+        if query.len() > MAX_BYTES || context.as_ref().is_some_and(|c| c.len() > MAX_BYTES) {
+            let limit = (MAX_BYTES / (1024 * 1024)).to_string();
+            tab.debug.error = Some(fmt(tl!("The query or the document is larger than {limit} MB."), &[("limit", &limit)]));
+            return;
+        }
+        let namespaces = context.as_deref().map(xmlcraft_engine::xpath::root_namespaces).unwrap_or_default();
+        let options = Options { namespaces, variables, ..Options::default() };
+        tab.debug.breakpoints.retain(|&b| b < query.len());
+        let settings = xmlcraft_query::debug::Settings {
+            breakpoints: tab.debug.breakpoints.clone(),
+            stop_at_start: tab.debug.breakpoints.is_empty(),
+            ..xmlcraft_query::debug::Settings::default()
+        };
+        match xmlcraft_xquery::debug(&query, context.as_deref(), &options, settings) {
+            Ok(session) => {
+                tab.debug.run = Some(Running(std::sync::Arc::new(session)));
+                (tab.debug.doc, tab.debug.version) = context_id;
+                tab.debug.expression = query;
+                tab.debug_doc = query_doc;
+                tab.followed = 0;
+            }
+            Err(e) => tab.debug.error = Some(describe(&e)),
+        }
+    }
+
+    /// Do what the Debug mode asked for: a breakpoint is toggled at the caret in the query.
+    pub(crate) fn xquery_debug_act(&mut self, ask: DebugAsk, caret: Option<usize>) {
+        let debug = &mut self.query.xquery.debug;
+        if ask.toggle {
+            match caret {
+                Some(at) => debug.toggle(at),
+                None => self.status = tl!("Put the caret in the query where the breakpoint goes.").to_owned(),
+            }
+        }
+        let debug = &mut self.query.xquery.debug;
+        if let Some(run) = debug.run.clone() {
+            if let Some(action) = ask.action {
+                run.0.step(action);
+                if let Some(state) = debug.state.as_mut() {
+                    state.status = xmlcraft_query::debug::Status::Running;
+                }
+            }
+            if ask.pause {
+                run.0.pause();
+            }
+            if ask.stop {
+                run.0.stop();
+            }
+        }
+        if let Some(range) = ask.jump {
+            self.jump_to(range);
+        }
+    }
+
+    /// A new stop of the XQuery debugger is selected in the query document, when it is shown as the session started.
+    pub(crate) fn follow_xquery_debug(&mut self) {
+        let tab = &self.query.xquery;
+        let Some(state) = tab.debug.state.as_ref().filter(|s| s.status == xmlcraft_query::debug::Status::Paused) else { return };
+        let Some(query_doc) = tab.debug_doc else { return };
+        if state.stops == tab.followed || tab.mode != Mode::Debug {
+            return;
+        }
+        let current = self.session.active_document().is_some_and(|d| (d.id(), d.editor().version()) == query_doc);
+        let Some(span) = state.at.as_ref().map(|a| a.span.clone()).filter(|s| !s.is_empty() && current) else { return };
+        self.query.xquery.followed = state.stops;
+        // (The keyboard stays in the panel, for the keys of the debugger.)
+        if let Some(doc) = self.session.active_document_mut() {
+            doc.editor_mut().break_undo_group();
+            doc.editor_mut().set_selection(span.start, span.end);
+        }
+    }
+
     /// Collect what the worker finished. Called every frame.
     pub(crate) fn pump_xquery(&mut self) {
         for done in self.xquery.poll() {
@@ -310,12 +435,14 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut XmlCraftApp) -> Asked {
     let mut asked = Asked { run: std::mem::take(&mut app.query.xquery.run_now), ..Asked::default() };
     let shown = app.session.active_document().map(|d| (d.id(), d.editor().version(), d.language(), d.name().to_owned()));
     let shown_query = shown.as_ref().is_some_and(|s| s.2.is_xquery());
+    if shown_query {
+        asked.caret = app.session.active_document().and_then(|d| crate::tools::query::primary_caret(d.editor()));
+        let length = query_text_len(app);
+        app.query.xquery.debug.breakpoints.retain(|&b| b < length);
+    }
     let query_text = if shown_query { app.session.active_document().map(|d| d.editor().text()).unwrap_or_default() } else { String::new() };
     let tab = &mut app.query.xquery;
-    kit::segmented(ui, &mut tab.mode, &[(Mode::Evaluate, tl!("Result")), (Mode::Profile, tl!("Profile"))]);
-    if tab.mode == Mode::Debug {
-        tab.mode = Mode::Evaluate;
-    }
+    kit::segmented(ui, &mut tab.mode, &[(Mode::Evaluate, tl!("Result")), (Mode::Profile, tl!("Profile")), (Mode::Debug, tl!("Debug"))]);
     ui.add_space(kit::GAP);
     match &shown {
         Some((_, _, language, name)) if language.is_xquery() => {
@@ -329,8 +456,20 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut XmlCraftApp) -> Asked {
     }
     ui.add_space(kit::GAP);
     if !shown_query {
+        let debugged = tab.mode == Mode::Debug && tab.debug_doc.is_none() && tab.debug.expression == tab.query;
         let marks = match tab.profile.as_ref().filter(|p| tab.mode == Mode::Profile && !p.from_doc && p.answer.expression == tab.query) {
             Some(p) => Marks { selected: tab.selected.clone(), heat: xpath_lab::heat(&p.answer.profile), ..Marks::default() },
+            None if tab.mode == Mode::Debug => Marks {
+                current: tab
+                    .debug
+                    .state
+                    .as_ref()
+                    .filter(|s| debugged && s.status == xmlcraft_query::debug::Status::Paused)
+                    .and_then(|s| s.at.as_ref())
+                    .map(|a| a.span.clone()),
+                breakpoints: tab.debug.breakpoints.clone(),
+                ..Marks::default()
+            },
             None => Marks {
                 selected: tab
                     .answer
@@ -354,6 +493,18 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut XmlCraftApp) -> Asked {
             .show(ui);
         let response = output.response.clone();
         widgets::name_for_assistive_technology(ui, &response, tl!("The XQuery query"));
+        if let Some(range) = output.cursor_range {
+            let index = range.primary.index.0;
+            tab.caret = Some(tab.query.char_indices().nth(index).map_or(tab.query.len(), |(b, _)| b));
+        }
+        asked.caret = tab.caret;
+        // Ctrl/⌘+B in the query: a breakpoint at the caret.
+        if tab.mode == Mode::Debug && response.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::B)) {
+            asked.debug.toggle = true;
+        }
+        // A breakpoint past the end of a query made shorter is gone.
+        let length = tab.query.len();
+        tab.debug.breakpoints.retain(|&b| b < length);
         if std::mem::take(&mut tab.focus) {
             response.request_focus();
         }
@@ -394,6 +545,22 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut XmlCraftApp) -> Asked {
         });
     });
     ui.add_space(kit::GAP);
+    if tab.mode == Mode::Debug {
+        let text = if shown_query { query_text.clone() } else { tab.query.clone() };
+        breakpoint_chips(ui, tab, shown_query, &text);
+        // The nodes are the context document's: they are selected when it is shown, as it was.
+        // (Without a document no item has a place, so there is nothing to say about selecting one.)
+        let current = tab.debug.doc == 0 || shown.as_ref().is_some_and(|s| (s.0, s.1) == (tab.debug.doc, tab.debug.version));
+        let stale = tl!("The document changed or is not shown: its nodes are not selected in the text.");
+        let ask = egui::ScrollArea::vertical()
+            .id_salt("xmlcraft-xquery-debug-body")
+            .auto_shrink([false, false])
+            .show(ui, |ui| xpath_lab::debug_view(ui, &tab.debug, current, stale))
+            .inner;
+        asked.jump = ask.jump.clone();
+        asked.debug = DebugAsk { toggle: ask.toggle || asked.debug.toggle, ..ask };
+        return asked;
+    }
     if tab.mode == Mode::Profile {
         if tab.waiting.is_some() {
             ui.horizontal(|ui| {
@@ -493,6 +660,43 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut XmlCraftApp) -> Asked {
         }
     });
     asked
+}
+
+/// The length of the shown document's text.
+fn query_text_len(app: &XmlCraftApp) -> usize {
+    app.session.active_document().map_or(0, |d| d.editor().text().len())
+}
+
+/// The breakpoints of the Debug mode: places in the query, each listed by its line and removable.
+fn breakpoint_chips(ui: &mut egui::Ui, tab: &mut XQueryTab, shown_query: bool, text: &str) {
+    if tab.debug.breakpoints.is_empty() {
+        if !tab.debug.running() {
+            let help = if shown_query {
+                tl!(
+                    "Toggle breakpoint (or F9) sets one at the caret in the query: on a line, at its first part; in a function's signature, at its body."
+                )
+            } else {
+                tl!("Ctrl/⌘+B (or F9) in the query sets a breakpoint at the caret; breakpoints are underlined.")
+            };
+            kit::help(ui, help);
+        }
+        return;
+    }
+    let mut remove = None;
+    ui.horizontal_wrapped(|ui| {
+        for &b in &tab.debug.breakpoints {
+            let line = text.get(..b).map_or(1, |t| t.matches('\n').count() + 1);
+            let label = fmt(tl!("● line {line} ×"), &[("line", &line.to_string())]);
+            let r = ui.button(&label);
+            widgets::name_for_assistive_technology(ui, &r, &fmt(tl!("Remove the breakpoint on line {line}"), &[("line", &line.to_string())]));
+            if r.clicked() {
+                remove = Some(b);
+            }
+        }
+    });
+    if let Some(b) = remove {
+        tab.debug.toggle(b);
+    }
 }
 
 /// The Profile mode's results: the functions, the clauses and the parts. Returns a place to select in the editor (the query document

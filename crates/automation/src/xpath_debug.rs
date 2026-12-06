@@ -150,8 +150,13 @@ pub(crate) fn span_json(span: Option<&std::ops::Range<usize>>) -> Value {
     span.map_or(Value::Null, |s| json!([s.start, s.end]))
 }
 
-fn frame_json(f: &CallFrame) -> Value {
-    json!({ "function": f.function, "definition": span_json(f.definition.as_ref()), "call": span_json(f.call.as_ref()), "at": span_json(f.at.as_ref()) })
+fn frame_json(f: &CallFrame, buffer: &Buffer) -> Value {
+    let mut v = json!({ "function": f.function, "definition": span_json(f.definition.as_ref()), "call": span_json(f.call.as_ref()), "at": span_json(f.at.as_ref()) });
+    if !f.arguments.is_empty() {
+        let items = |list: &[ResultItem]| list.iter().map(|i| item_json(i, buffer)).collect::<Vec<_>>();
+        v["arguments"] = json!(f.arguments.iter().map(|a| json!({ "name": a.name, "count": a.count, "items": items(&a.items) })).collect::<Vec<_>>());
+    }
+    v
 }
 
 pub(crate) fn state_json(id: u64, state: &DebugState, text: &str) -> Value {
@@ -168,7 +173,7 @@ pub(crate) fn state_json(id: u64, state: &DebugState, text: &str) -> Value {
             "from": span_json(c.from.as_ref()),
         })),
         "variables": state.variables.iter().map(|v| json!({ "name": v.name, "count": v.count, "items": items(&v.items) })).collect::<Vec<_>>(),
-        "call_stack": state.call_stack.iter().map(frame_json).collect::<Vec<_>>(),
+        "call_stack": state.call_stack.iter().map(|f| frame_json(f, &buffer)).collect::<Vec<_>>(),
         "partial": { "count": state.partial_count, "items": items(&state.partial) },
         "events": state.events.iter().map(event_json).collect::<Vec<_>>(),
         "stops": state.stops,

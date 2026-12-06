@@ -23,7 +23,7 @@ pub(crate) struct XsltSessions {
 }
 
 /// The most line breakpoints.
-const MAX_BREAKPOINTS: usize = 100;
+pub(crate) const MAX_BREAKPOINTS: usize = 100;
 
 pub(crate) fn tools() -> Vec<ToolDef> {
     let mut start = xslt_properties();
@@ -97,7 +97,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
     ]
 }
 
-fn place_json(span: &std::ops::Range<usize>, sheet: &Buffer) -> Value {
+pub(crate) fn place_json(span: &std::ops::Range<usize>, sheet: &Buffer) -> Value {
     let (line, column) = position_json(sheet, span.start.min(sheet.len()));
     json!({ "span": [span.start, span.end], "line": line, "column": column })
 }
@@ -131,8 +131,25 @@ fn xslt_state_json(id: u64, state: &DebugState, xml: &str, sheet: &str) -> Value
     v
 }
 
+/// The `lines` argument: line numbers (1-based).
+pub(crate) fn lines_arg(args: &Value) -> Result<Vec<usize>> {
+    match args.get("lines") {
+        None => Ok(Vec::new()),
+        Some(Value::Array(list)) => list
+            .iter()
+            .map(|v| {
+                v.as_u64()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .filter(|n| *n >= 1)
+                    .ok_or_else(|| ToolError::InvalidArgs("a line is a whole number from 1".into()))
+            })
+            .collect(),
+        Some(_) => Err(ToolError::InvalidArgs("lines is a list of line numbers".into())),
+    }
+}
+
 /// The offset of the first thing written on each of `lines` (1-based) of `text`.
-fn line_offsets(text: &str, lines: &[usize]) -> Vec<usize> {
+pub(crate) fn line_offsets(text: &str, lines: &[usize]) -> Vec<usize> {
     let starts: Vec<usize> = std::iter::once(0).chain(text.match_indices('\n').map(|(i, _)| i.saturating_add(1))).collect();
     lines
         .iter()
@@ -160,22 +177,7 @@ fn xslt_debug_start(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
         Some(_) => return Err(ToolError::InvalidArgs("stop_at_start is true or false".into())),
     };
     let mut breakpoints = breakpoints_arg(args)?.unwrap_or_default();
-    match args.get("lines") {
-        None => {}
-        Some(Value::Array(list)) => {
-            let lines = list
-                .iter()
-                .map(|v| {
-                    v.as_u64()
-                        .and_then(|n| usize::try_from(n).ok())
-                        .filter(|n| *n >= 1)
-                        .ok_or_else(|| ToolError::InvalidArgs("a line is a whole number from 1".into()))
-                })
-                .collect::<Result<Vec<_>>>()?;
-            breakpoints.extend(line_offsets(&sheet, &lines));
-        }
-        Some(_) => return Err(ToolError::InvalidArgs("lines is a list of line numbers".into())),
-    }
+    breakpoints.extend(line_offsets(&sheet, &lines_arg(args)?));
     breakpoints.truncate(MAX_BREAKPOINTS);
     a.xslt_debug.sessions.make_room("xslt_debug_stop")?;
     let settings = Settings { breakpoints, stop_at_start, ..Settings::default() };
