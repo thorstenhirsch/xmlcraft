@@ -10,6 +10,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use xmlcraft_ui_egui::{Panel, XmlCraftApp};
 
 const UBL: &str = include_str!("../../einvoice/tests/fixtures/xrechnung-ubl.xml");
+const CII: &str = include_str!("../../einvoice/tests/fixtures/xrechnung-cii.xml");
 
 fn shell() -> Harness<'static, XmlCraftApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1440.0, 900.0)).build_eframe(|cc| XmlCraftApp::new(cc));
@@ -183,4 +184,128 @@ fn a_hybrid_pdf_carries_the_xml_byte_for_byte_and_an_existing_file_is_not_replac
     h.get_by_label("Replace").click();
     wait_for(&mut h, 60, "the second PDF", |_| std::fs::read(&out).is_ok_and(|b| b.starts_with(b"%PDF")));
     assert!(!before.is_empty());
+}
+
+/// The CII fixture with the grand total and the amount due one euro short: BR-CO-15 is broken.
+fn broken_cii_total() -> String {
+    let text = CII
+        .replace("<ram:GrandTotalAmount>119.00</ram:GrandTotalAmount>", "<ram:GrandTotalAmount>118.00</ram:GrandTotalAmount>")
+        .replace("<ram:DuePayableAmount>119.00</ram:DuePayableAmount>", "<ram:DuePayableAmount>118.00</ram:DuePayableAmount>");
+    assert_ne!(text, CII, "the fixture has the totals this test alters");
+    text
+}
+
+#[test]
+fn a_cii_invoice_lights_the_rail_icon_and_its_overview_reads_cii_and_a_click_selects_the_value() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut h = shell();
+    open(&mut h, &file(dir.path(), "cii.xml", CII));
+    assert!(h.state_mut().panel_relevant(Panel::EInvoice), "a CII invoice: the rail icon is lit");
+    assert!(h.query_by_label("Validate invoice").is_some(), "the command bar offers the invoice's actions");
+    assert!(h.state_mut().execute("xml.einvoice"));
+    wait_for(&mut h, 30, "the overview", |h| h.query_all_by_label("119.00 EUR").next().is_some());
+    assert!(h.query_by_label("→ cii.xml").is_some(), "it says which document it works on");
+    assert!(h.query_all_by_label("RE-2026-0001").next().is_some(), "the invoice number, read from the CII");
+    assert!(h.query_all_by_label_contains("XRechnung 3.0").next().is_some(), "the standard");
+    h.query_all_by_label("RE-2026-0001").next().expect("the number").hover();
+    h.run_steps(2);
+    h.query_all_by_label("RE-2026-0001").next().expect("the number").click();
+    h.run_steps(3);
+    assert_eq!(selected(&h), "RE-2026-0001", "the number is selected in the CII text");
+    // The amount due: its text in the CII is `119.00`, and the click selects that text.
+    h.query_all_by_label("119.00 EUR").next().expect("the amount due").hover();
+    h.run_steps(2);
+    h.query_all_by_label("119.00 EUR").next().expect("the amount due").click();
+    h.run_steps(3);
+    assert_eq!(selected(&h), "119.00", "the amount due is selected in the CII text");
+}
+
+#[test]
+fn the_validate_tab_of_a_cii_invoice_shows_the_stages_and_the_finding_and_a_click_selects_its_element() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut h = shell();
+    open(&mut h, &file(dir.path(), "broken-cii.xml", &broken_cii_total()));
+    assert!(h.state_mut().execute("xml.validate_invoice"), "the Validate tab is shown and the validation started");
+    wait_for(&mut h, 120, "the report", |h| h.query_by_label("Copy report").is_some());
+    h.run_steps(3);
+    assert!(h.query_all_by_label("1 failed").next().is_some(), "the EN 16931 stage failed one check");
+    assert!(h.query_all_by_label("passed").count() >= 3, "well-formed, detection, XSD and the CIUS passed");
+    let in_the_tool = |n: &egui_kittest::Node<'_>| !n.accesskit_node().label().unwrap_or_default().contains("EN 16931 · Ln");
+    assert_eq!(h.query_all_by_label_contains("BR-CO-15: ").filter(|n| in_the_tool(n)).count(), 1, "one row in the tool");
+    h.query_all_by_label_contains("BR-CO-15: ").find(|n| in_the_tool(n)).expect("the row").hover();
+    h.run_steps(2);
+    h.query_all_by_label_contains("BR-CO-15: ").find(|n| in_the_tool(n)).expect("the row").click();
+    h.run_steps(3);
+    assert!(selected(&h).starts_with("<rsm:CrossIndustryInvoice"), "the rule is about the invoice element: {}", selected(&h));
+}
+
+/// The hybrid PDF XmlCraft makes of `xml`, as a file in `dir`.
+fn hybrid(dir: &Path, name: &str, xml: &str) -> PathBuf {
+    // 2026-11-12 00:00:00 UTC.
+    let options = xmlcraft_invoice_pdf::Options { template: xmlcraft_invoice_pdf::TemplateSource::De, time: 1_794_441_600, icc_profile: None };
+    let made = xmlcraft_invoice_pdf::render(xml, xml.as_bytes(), &options).expect("renders");
+    let path = dir.join(name);
+    std::fs::write(&path, made.bytes).expect("writes");
+    path
+}
+
+#[test]
+fn a_pdf_document_is_its_embedded_invoice_and_the_pdf_tab_names_the_embedded_file_and_saves_the_xml() {
+    let dir = tempfile::tempdir().expect("dir");
+    let pdf_path = hybrid(dir.path(), "rechnung.pdf", CII);
+    let pdf_len = std::fs::metadata(&pdf_path).expect("the PDF").len();
+    let mut h = shell();
+    open(&mut h, &pdf_path);
+    {
+        let doc = h.state().session.active_document().expect("shown");
+        assert_eq!(doc.name(), "rechnung.pdf", "the tab is the PDF's");
+        assert_eq!(doc.editor().text(), CII, "the document in front is the embedded XML");
+        assert_eq!(doc.pdf_embedded_name(), Some("xrechnung.xml"));
+    }
+    assert!(h.query_all_by_label_contains("rechnung.pdf").next().is_some(), "the tab shows the PDF's name");
+    assert!(h.state_mut().panel_relevant(Panel::EInvoice), "the rail icon is lit for the XML of a PDF");
+    // The Overview works on the projected XML.
+    assert!(h.state_mut().execute("xml.einvoice"));
+    wait_for(&mut h, 30, "the overview", |h| h.query_all_by_label("119.00 EUR").next().is_some());
+    assert!(h.query_all_by_label("RE-2026-0001").next().is_some(), "the invoice number");
+    h.query_all_by_label("RE-2026-0001").next().expect("the number").hover();
+    h.run_steps(2);
+    h.query_all_by_label("RE-2026-0001").next().expect("the number").click();
+    h.run_steps(3);
+    assert_eq!(selected(&h), "RE-2026-0001", "a value selects its text in the embedded XML");
+    // The PDF tab: the embedded file, its relationship and size, and Save XML as.
+    h.get_by_label("PDF").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("THIS INVOICE IS INSIDE A PDF").is_some());
+    assert!(h.query_by_label(&format!("rechnung.pdf ({pdf_len} bytes)")).is_some(), "the PDF and its size");
+    assert!(h.query_by_label(&format!("xrechnung.xml ({} bytes)", CII.len())).is_some(), "the embedded file and its size");
+    assert!(h.query_by_label("Alternative").is_some(), "its relationship");
+    assert!(h.query_by_label("Save XML as…").is_some(), "Save XML as is offered");
+    // Save XML as: the embedded XML, byte for byte, as a file of its own.
+    let out = dir.path().join("extracted.xml");
+    h.state_mut().pick_override = Some(vec![out.clone()]);
+    h.get_by_label("Save XML as…").click();
+    wait_for(&mut h, 20, "the XML file", |_| out.exists());
+    assert_eq!(std::fs::read(&out).expect("read"), CII.as_bytes(), "the XML is written unchanged");
+    // The PDF itself is untouched.
+    assert_eq!(std::fs::metadata(&pdf_path).expect("the PDF").len(), pdf_len);
+}
+
+#[test]
+fn a_pdf_document_validates_its_embedded_invoice_and_a_plain_xml_document_has_no_pdf_facts() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut h = shell();
+    open(&mut h, &file(dir.path(), "plain.xml", CII));
+    assert!(h.state_mut().execute("xml.einvoice"));
+    h.run_steps(2);
+    h.get_by_label("PDF").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("THIS INVOICE IS INSIDE A PDF").is_none(), "an XML file is not inside a PDF");
+    assert!(h.query_by_label("Save XML as…").is_none());
+    // A PDF made of the broken CII: the Validate tab finds the rule in the embedded XML.
+    open(&mut h, &hybrid(dir.path(), "broken.pdf", &broken_cii_total()));
+    assert!(h.state_mut().execute("xml.validate_invoice"));
+    wait_for(&mut h, 120, "the report", |h| h.query_by_label("Copy report").is_some());
+    h.run_steps(3);
+    assert!(h.query_all_by_label_contains("BR-CO-15: ").next().is_some(), "the finding of the embedded invoice");
 }
