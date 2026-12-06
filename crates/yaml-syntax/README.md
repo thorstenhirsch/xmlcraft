@@ -9,4 +9,6 @@ The YAML syntax layer (layer L1, no UI, no I/O, compiles for the web): a toleran
 - **Limits:** nesting (`max_depth`), values made by aliases (`max_nodes`) and the number of problems (`max_diagnostics`) are capped, each with a problem that says so; repeated keys are a warning.
 - **Colouring** (`highlight_line`): classes per line (`JsonClass`: key, string, number, keyword for null/booleans/anchors/aliases/tags, comment, punctuation) with the `Mode` that carries an open block scalar or an unfinished quoted scalar to the next line.
 
+Measured by `cargo xtask conformance yaml` (the YAML Test Suite, data release 2022-01-17, fetched, never committed): all 308 valid cases read with no error, all 94 invalid ones give one, the data of all 279 cases with an `in.json` is that JSON (one-document and multi-document streams), and every place of every case is between characters; the baseline `xtask/baselines/yaml.txt` is empty. The event stream (`test.event`) is not compared.
+
 Tests: `tests/reading.rs` (places, scalars, aliases, merges, errors, streams, the caps; random text and text made of YAML pieces never panic and keep places inside the text), `tests/highlighting.rs`.
