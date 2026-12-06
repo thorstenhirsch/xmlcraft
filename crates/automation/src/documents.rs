@@ -148,8 +148,8 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             title: "Soft-wrap a document's lines",
             description: "How View ▸ Soft Wrap cuts lines into rows at `width` display columns (at least 16, as in the editor; a tab goes to its stop and a \
                           wide character takes two). For the lines from `from_line` to `to_line` (counted from 1, both included; at most 10000 lines and 4 MiB \
-                          of text), each row's text and the column it starts at (in characters, from 1), and the indent the continuation rows are drawn \
-                          with. The text is not changed.",
+                          of text, and at most 50000 rows in the answer), each row's text and the column it starts at (in characters, from 1), and the \
+                          indent the continuation rows are drawn with. The text is not changed.",
             input_schema: object(
                 json!({
                     "id": id.clone(),
@@ -859,9 +859,12 @@ fn doc_text(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
     json_result(json!({ "id": doc.id(), "text": text, "from_line": from, "to_line": to, "lines": line_count }))
 }
 
-/// The editor never wraps narrower than this (the view's `MIN_WRAP_COLUMNS`).
-const MIN_WRAP_COLUMNS: usize = 16;
+use xmlcraft_editor::wrap::MIN_WRAP_COLUMNS;
+
 const MAX_WRAP_LINES: usize = 10_000;
+/// At most this many rows are returned at once: a few megabytes of text at 16 columns would otherwise be hundreds of thousands of
+/// JSON objects.
+const MAX_WRAP_ROWS: usize = 50_000;
 
 fn doc_wrap(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
     let index = index_of(a, id_arg(args)?)?;
@@ -885,8 +888,17 @@ fn doc_wrap(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
         return fail(format!("that is {} bytes; at most {MAX_TEXT_BYTES} are wrapped at once (ask for fewer lines)", end - start));
     }
     let mut lines = Vec::new();
+    let mut row_total = 0usize;
     for line in from - 1..to {
         let text = buffer.line_text(line).unwrap_or_default();
+        // Counted before the rows are built, so a request over the cap costs no more than counting.
+        row_total = row_total.saturating_add(xmlcraft_editor::wrap::row_count(&text, width, tab));
+        if row_total > MAX_WRAP_ROWS {
+            return fail(format!(
+                "lines {from} to {} already make more than {MAX_WRAP_ROWS} rows at {width} columns; at most {MAX_WRAP_ROWS} are returned at once (ask for fewer lines or a wider width)",
+                line + 1
+            ));
+        }
         let wrapped = xmlcraft_editor::wrap::wrap_line(&text, width, tab);
         let rows: Vec<Value> = (0..wrapped.rows.len())
             .map(|row| {

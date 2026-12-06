@@ -19,6 +19,10 @@ use unicode_segmentation::GraphemeCursor;
 
 use crate::motion::char_width;
 
+/// The editor never wraps lines narrower than this many columns, however narrow the view (a row of three characters helps nobody).
+/// The view and the `doc_wrap` tool both use it.
+pub const MIN_WRAP_COLUMNS: usize = 16;
+
 /// Where a row starts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WrapRow {
