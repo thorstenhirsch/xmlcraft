@@ -13,6 +13,13 @@
 //!
 //! Variable reads are left out of the nodes the run is in, except a read of a variable the expression names (`$x`): the engine gives
 //! an internal variable the span of where it was made, not of where it is read.
+//!
+//! A language that compiles to the engine itself (XQuery, see [`crate::program`]) says which places are references to its variables
+//! ([`Nodes::of_program`]). What the compiler made around a reference (the atomizing of `{$x}`) can read variables of its own at the
+//! reference's place; those were made after the variable was bound, so the variable's read is the last one of the lowest slot of the
+//! frame there (or of the closure, for a variable an inline function closed over). The instructions that only close a part
+//! after what follows it ran (the end of a `let`, the jump past an `else`, the end of a loop's turn) are *tails*: they are charged to
+//! their part but do not move the run into it, since in a FLWOR expression what follows a clause in the text runs inside it.
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -54,6 +61,8 @@ pub(crate) enum Op {
     Var(u16, u32),
     /// A read of a variable an inline function closed over: its index and the name's index.
     ClosureVar(u16, u32),
+    /// An instruction that closes its part after what follows it ran (see the module): charged to its node, the run does not move.
+    Tail,
 }
 
 /// An instruction: the node it belongs to and what it is.
@@ -62,6 +71,9 @@ pub(crate) struct Code {
     pub node: Option<u32>,
     pub op: Op,
 }
+
+/// A read of a variable: the instruction's offset, whether it reads from the closure, and the slot.
+type VarRead = (usize, bool, u16);
 
 /// The nodes of an expression and, for each instruction of each function, its node.
 #[derive(Debug, Default)]
@@ -73,6 +85,9 @@ pub(crate) struct Nodes {
     pub names: Vec<String>,
     /// For each function, the span of its definition (the span of its last instruction), when it has one.
     pub definitions: Vec<Option<Range<usize>>>,
+    /// A frame goes into the nodes inside its function's definition only (a program a language compiled, see the module): the body
+    /// of a `try` or a window's condition, each a function of its own, does not go into the nodes around it again.
+    pub bounded: bool,
 }
 
 impl Nodes {
@@ -83,6 +98,54 @@ impl Nodes {
 
     /// [`Nodes::of`], with only the spans `keep` keeps (the XSLT ones inside an expression of the stylesheet).
     pub(crate) fn of_within(program: &Program, source: &str, keep: impl Fn(&Range<usize>) -> bool) -> Nodes {
+        Self::build(program, source, keep, None)
+    }
+
+    /// The nodes of a program a language compiled itself (see the module): `reads` are the places of the references to its
+    /// variables, with their names (`$x`).
+    pub(crate) fn of_program(program: &Program, source: &str, reads: &HashMap<(usize, usize), String>) -> Nodes {
+        Self::build(program, source, |_| true, Some(reads))
+    }
+
+    /// Which variable reads are the program's own reads of its variables (see the module): by function, the instruction offsets.
+    fn true_reads(decoded: &[Vec<(usize, Instruction, Range<usize>)>], reads: &HashMap<(usize, usize), String>) -> Vec<HashSet<usize>> {
+        decoded
+            .iter()
+            .map(|list| {
+                // The reads at each reference's place: (offset, closed over, slot).
+                let mut at: HashMap<(usize, usize), Vec<VarRead>> = HashMap::new();
+                for (ip, instruction, span) in list {
+                    let key = (span.start, span.end);
+                    let read = match instruction {
+                        Instruction::Var(slot) => (*ip, false, *slot),
+                        Instruction::ClosureVar(index) => (*ip, true, *index),
+                        _ => continue,
+                    };
+                    if !span.is_empty() && reads.contains_key(&key) {
+                        at.entry(key).or_default().push(read);
+                    }
+                }
+                let mut found = HashSet::new();
+                for list in at.values() {
+                    // A variable closed over is read from the closure (what the language made at the place is the frame's own).
+                    // Otherwise the variable was bound before what was made at its place, so it is lower on the stack.
+                    // Of the reads of that slot, the last is the one where the value is used (a value the compiler fetched earlier,
+                    // such as a global variable's, is first moved into the slot at the place).
+                    let closed = list.iter().any(|(_, closure, _)| *closure);
+                    let lowest = list.iter().filter(|(_, closure, _)| !closure).map(|(_, _, slot)| *slot).min();
+                    let last = list
+                        .iter()
+                        .filter(|&&(_, closure, slot)| if closed { closure } else { !closure && Some(slot) == lowest })
+                        .map(|&(ip, _, _)| ip)
+                        .max();
+                    found.extend(last);
+                }
+                found
+            })
+            .collect()
+    }
+
+    fn build(program: &Program, source: &str, keep: impl Fn(&Range<usize>) -> bool, reads: Option<&HashMap<(usize, usize), String>>) -> Nodes {
         let mut spans: Vec<Range<usize>> = Vec::new();
         let mut loops: Vec<Range<usize>> = Vec::new();
         let mut code_total = 0usize;
@@ -103,13 +166,17 @@ impl Nodes {
             }
             decoded.push(list);
         }
-        let user_variable = |span: &Range<usize>| source.get(span.clone()).is_some_and(|t| t.starts_with('$'));
-        for list in &decoded {
-            for (_, instruction, span) in list {
+        let true_reads = reads.map(|r| Self::true_reads(&decoded, r));
+        let is_read = |function: usize, ip: usize, span: &Range<usize>| match &true_reads {
+            Some(found) => found.get(function).is_some_and(|f| f.contains(&ip)),
+            None => source.get(span.clone()).is_some_and(|t| t.starts_with('$')),
+        };
+        for (f, list) in decoded.iter().enumerate() {
+            for (ip, instruction, span) in list {
                 if span.is_empty() || span.end > source.len() || !keep(span) {
                     continue;
                 }
-                let ignored = matches!(instruction, Instruction::Var(_) | Instruction::ClosureVar(_)) && !user_variable(span);
+                let ignored = matches!(instruction, Instruction::Var(_) | Instruction::ClosureVar(_)) && !is_read(f, *ip, span);
                 if ignored {
                     continue;
                 }
@@ -150,11 +217,15 @@ impl Nodes {
         };
         let mut code = Vec::with_capacity(decoded.len());
         let mut definitions = Vec::with_capacity(decoded.len());
-        for (list, function) in decoded.iter().zip(&program.functions) {
+        for (f, (list, function)) in decoded.iter().zip(&program.functions).enumerate() {
             let mut table = vec![Code::default(); function.chunk.len().min(MAX_CODE)];
             for (ip, instruction, span) in list {
                 let node = index.get(&(span.start, span.end)).copied();
-                let named = source.get(span.clone()).filter(|t| t.starts_with('$')).map(&mut name_of);
+                let named = match (reads, matches!(instruction, Instruction::Var(_) | Instruction::ClosureVar(_)) && is_read(f, *ip, span)) {
+                    (_, false) => None,
+                    (Some(r), true) => r.get(&(span.start, span.end)).map(|n| name_of(n)),
+                    (None, true) => source.get(span.clone()).map(&mut name_of),
+                };
                 let op = match (instruction, named) {
                     (Instruction::Var(slot), Some(name)) => Op::Var(*slot, name),
                     (Instruction::ClosureVar(slot), Some(name)) => Op::ClosureVar(*slot, name),
@@ -163,6 +234,15 @@ impl Nodes {
                     (Instruction::Step(_), _) => Op::Step,
                     (Instruction::Call(arity), _) => Op::Call(*arity),
                     _ if node.is_none() => Op::Ignored,
+                    (
+                        Instruction::LetDone
+                        | Instruction::Jump(_)
+                        | Instruction::BuildPush
+                        | Instruction::Pop
+                        | Instruction::BuildComplete
+                        | Instruction::Return,
+                        _,
+                    ) if reads.is_some() => Op::Tail,
                     _ => Op::Other,
                 };
                 if let Some(slot) = table.get_mut(*ip) {
@@ -172,7 +252,7 @@ impl Nodes {
             definitions.push(list.last().map(|(_, _, span)| span.clone()).filter(|s| !s.is_empty()));
             code.push(table);
         }
-        Nodes { nodes, code, names, definitions }
+        Nodes { nodes, code, names, definitions, bounded: reads.is_some() }
     }
 
     /// What the instruction at `ip` of `function` is.
@@ -251,6 +331,8 @@ pub(crate) enum Event {
 pub(crate) struct Tracker {
     /// The innermost node of each frame (the expression's own first).
     frames: Vec<Option<usize>>,
+    /// For each frame, the span its nodes are inside (see [`Nodes::bounded`]), when it has one.
+    bounds: Vec<Option<Range<usize>>>,
     /// The instruction that ran before this one: what it was, and its frame.
     previous: Option<(Op, usize, Option<usize>)>,
     /// How many items the value the last instruction that is not ignored left has.
@@ -303,9 +385,10 @@ impl Tracker {
         let fresh = at.ip() == 0;
         while self.frames.len() > depth || (fresh && depth > 0 && self.frames.len() >= depth) {
             let frame = self.frames.len();
+            let bound = self.bounds.pop().flatten();
             if let Some(Some(inner)) = self.frames.pop() {
                 let mut at_node = Some(inner);
-                while let Some(n) = at_node {
+                while let Some(n) = at_node.filter(|&n| inside(nodes, n, bound.as_ref())) {
                     events.push(Event::Exit { node: n, frame, items: top });
                     at_node = nodes.node(n).and_then(|n| n.parent);
                 }
@@ -315,12 +398,18 @@ impl Tracker {
         // A function was called: a frame with no node yet.
         while self.frames.len() < depth {
             self.frames.push(None);
+            let own = self.frames.len() == depth && depth > 1 && nodes.bounded;
+            self.bounds.push(if own { nodes.definitions.get(at.function()).cloned().flatten() } else { None });
         }
         let code = nodes.code(at.function(), at.ip());
-        if let Some(node) = code.node.map(|n| n as usize) {
+        if let Some(node) = code.node.map(|n| n as usize).filter(|_| code.op != Op::Tail) {
             let from = self.current();
             if from != Some(node) {
                 nodes.path(from, node, &mut self.exits, &mut self.enters);
+                if let Some(bound) = self.bounds.last().cloned().flatten() {
+                    self.exits.retain(|&n| inside(nodes, n, Some(&bound)));
+                    self.enters.retain(|&n| inside(nodes, n, Some(&bound)));
+                }
                 for &n in &self.exits {
                     events.push(Event::Exit { node: n, frame: depth, items: self.last_items });
                 }
@@ -341,12 +430,22 @@ impl Tracker {
         events.clear();
         while let Some(inner) = self.frames.pop() {
             let frame = self.frames.len() + 1;
+            let bound = self.bounds.pop().flatten();
             let mut at_node = inner;
-            while let Some(n) = at_node {
+            while let Some(n) = at_node.filter(|&n| inside(nodes, n, bound.as_ref())) {
                 events.push(Event::Exit { node: n, frame, items });
                 at_node = nodes.node(n).and_then(|n| n.parent);
             }
         }
+    }
+}
+
+/// Whether a node is strictly inside a frame's bound (any node is, without one).
+fn inside(nodes: &Nodes, node: usize, bound: Option<&Range<usize>>) -> bool {
+    match (bound, nodes.node(node)) {
+        (None, _) => true,
+        (Some(b), Some(n)) => b.start <= n.span.start && n.span.end <= b.end && n.span != *b,
+        (Some(_), None) => false,
     }
 }
 

@@ -7,14 +7,18 @@
 //!   path (as `fn:path` writes it) and its place in the text; for a value its type and its XPath representation.
 //! - [`profile`] runs an expression with the engine's hook and says, for each part of the expression, how often it was evaluated, what
 //!   it produced and what it cost; [`debug`] runs one on a worker thread that stops at steps and breakpoints and shows its state.
+//!   [`profile_program`] and [`debug::Debugger::start_program`] do the same for a program another language compiled to the engine
+//!   (XQuery), with what it says about its program ([`ProgramInfo`]).
 //! - The engine is XPath 3.1's. XPath 1.0, 2.0 and 3.0 are subsets of it; an expression of an older version runs under 3.1's rules
 //!   (1.0's compatibility mode, where the results differ, is not implemented).
 //! - Errors carry their W3C code (`XPST0003`, `FOAR0001`), say whether they came from compiling or running, and the place in the
 //!   expression.
 
+mod calls;
 pub mod debug;
 mod probe;
 mod profile;
+mod program;
 mod source_map;
 mod trace;
 mod xslt;
@@ -30,6 +34,7 @@ use xee_xpath::{Documents, Item, Itemable, Queries, Query};
 use xot::{Value as XotValue, Xot};
 
 pub use profile::{Limits, Profile, ProfileNode, profile};
+pub use program::{FunctionCost, FunctionInfo, LetInfo, LoopInfo, ProgramInfo, ProgramProfile, failed_profile, profile_program};
 pub use source_map::SourceMap;
 pub use trace::{Step, Trace, trace};
 pub use xslt::{

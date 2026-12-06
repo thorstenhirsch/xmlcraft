@@ -16,7 +16,7 @@ use std::ops::Range;
 use xee_interpreter::error::{ApplicationError, Error as EngineError, Result as EngineResult};
 use xee_interpreter::interpreter::hook::{At, Hook};
 
-use crate::probe::{Event, Nodes, Tracker, excerpt};
+use crate::probe::{Event, Nodes, Op, Tracker, excerpt};
 use crate::{Evaluated, Options, Phase, Prepared, QueryError};
 
 /// The most characters of a node's text kept.
@@ -253,10 +253,11 @@ impl Hook for Profiler {
             return Err(stopped_error("the profiled run was stopped: it took longer than its limit"));
         }
         let mut events = std::mem::take(&mut self.events);
-        self.tracker.observe(&self.nodes, at, &mut events);
+        let code = self.tracker.observe(&self.nodes, at, &mut events);
         self.events = events;
         self.count();
-        self.last_node = self.tracker.current();
+        // (A tail is charged to its own part, which the run does not move into.)
+        self.last_node = if code.op == Op::Tail { code.node.map(|n| n as usize) } else { self.tracker.current() };
         Ok(())
     }
 }

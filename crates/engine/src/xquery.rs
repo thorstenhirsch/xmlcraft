@@ -1,7 +1,7 @@
 //! Running an XQuery on a worker thread: what the Query tool's XQuery tab waits for, so that a long query never stops the window.
-//! The run itself is [`xmlcraft_xquery::evaluate`].
+//! The run itself is [`xmlcraft_xquery::evaluate`], or [`xmlcraft_xquery::profile`] when a profile is asked for.
 
-use xmlcraft_xquery::{Options, Outcome, QueryError};
+use xmlcraft_xquery::{Limits, Options, Outcome, QueryError, XqueryProfile};
 
 use crate::worker::Worker;
 
@@ -13,6 +13,8 @@ pub struct XQueryJob {
     pub query: String,
     pub context: Option<String>,
     pub options: Options,
+    /// Run the query with the profiler (`xmlcraft_xquery::profile`): the outcome has the profile, and its result is the run's.
+    pub profile: bool,
 }
 
 /// What came of a request.
@@ -20,10 +22,18 @@ pub struct XQueryJob {
 pub struct XQueryOutcome {
     pub serial: u64,
     pub result: Result<Outcome, QueryError>,
+    /// The profile, when one was asked for.
+    pub profile: Option<Box<XqueryProfile>>,
 }
 
 fn run(job: XQueryJob) -> XQueryOutcome {
     let serial = job.serial;
+    if job.profile {
+        // (The profiler catches a panic of the engine itself.)
+        let p = xmlcraft_xquery::profile(&job.query, job.context.as_deref(), &job.options, &Limits { max_millis: Some(60_000), ..Limits::default() });
+        let result = p.profile.result.clone().map(|result| Outcome { result, serialized: None });
+        return XQueryOutcome { serial, result, profile: Some(Box::new(p)) };
+    }
     let result = match crate::guard(|| xmlcraft_xquery::evaluate(&job.query, job.context.as_deref(), &job.options)) {
         Ok(done) => done,
         Err(panic) => {
@@ -36,7 +46,7 @@ fn run(job: XQueryJob) -> XQueryOutcome {
             })
         }
     };
-    XQueryOutcome { serial, result }
+    XQueryOutcome { serial, result, profile: None }
 }
 
 /// Runs queries on a worker thread.
@@ -70,5 +80,30 @@ impl XQueryRunner {
 
     pub fn poll(&self) -> Vec<XQueryOutcome> {
         self.worker.poll().into_iter().map(|(_, outcome)| outcome).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_profile_is_made_when_asked_for_and_its_result_is_the_one_listed() {
+        let runner = XQueryRunner::inline();
+        let job = |serial, profile| XQueryJob {
+            serial,
+            query: "declare function local:twice($x) { $x * 2 }; for $i in 1 to 3 return local:twice($i)".into(),
+            context: None,
+            options: Options::default(),
+            profile,
+        };
+        runner.submit(job(1, true));
+        runner.submit(job(2, false));
+        let outcomes = runner.poll();
+        let p = outcomes[0].profile.as_ref().expect("a profile");
+        assert_eq!(p.functions[0].cost.calls, 3);
+        assert_eq!(outcomes[0].result.as_ref().map(|o| o.result.count), Ok(3), "the profiled run's result");
+        assert!(outcomes[1].profile.is_none(), "none unless asked for");
+        assert_eq!(outcomes[1].result.as_ref().map(|o| o.result.count), Ok(3));
     }
 }

@@ -691,6 +691,12 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
         }
         (Tab::XPath, Mode::Debug) if debugging => (tl!("Stop debugging"), "square", true, ""),
         (Tab::XPath, Mode::Debug) => (tl!("Start debugging"), "chevron-right", usable && typed, tl!("Type an expression first.")),
+        (Tab::XQuery, _) if app.query.xquery.mode == Mode::Profile => (
+            tl!("Profile the query"),
+            "clock",
+            app.query.xquery.can_run(app.session.active_document().is_some_and(|d| d.language().is_xquery())),
+            tl!("Type a query first."),
+        ),
         (Tab::XQuery, _) => (
             tl!("Run"),
             "chevron-right",
@@ -1253,76 +1259,29 @@ fn xslt_results(
 
 /// The template rules of a profile, the costliest first. Returns the start tag of the one clicked.
 fn templates_table(ui: &mut egui::Ui, answer: &XsltProfileAnswer, selected: Option<&Range<usize>>) -> Option<Range<usize>> {
-    let t = crate::theme::Tokens::get(ui.ctx());
-    let timed = answer.answer.profile.timed;
-    let cost = |own: u64, instructions: u64| if timed { own } else { instructions };
-    let mut order: Vec<&xmlcraft_query::TemplateProfile> = answer.templates.iter().collect();
-    order.sort_by_key(|p| std::cmp::Reverse(cost(p.self_nanos, p.self_instructions)));
-    let ms = |nanos: u64| format!("{:.3}", nanos as f64 / 1_000_000.0);
-    let mut clicked = None;
-    kit::section(ui, tl!("Template rules"), |ui| {
-        let outside = if timed { ms(answer.outside_nanos) } else { answer.outside_instructions.to_string() };
-        let unit = if timed { tl!("ms") } else { tl!("instructions") };
-        kit::help(ui, &fmt(tl!("Outside every rule: {cost} {unit}"), &[("cost", &outside), ("unit", unit)]));
-        let head = egui::FontId::proportional(11.0);
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW), egui::Sense::hover());
-        let (_, edges, _) = xpath_lab::columns(rect);
-        ui.painter().text(rect.left_center() + egui::vec2(6.0, 0.0), egui::Align2::LEFT_CENTER, tl!("Template rule"), head.clone(), t.text_faint);
-        let heads = if timed { [tl!("Hits"), tl!("Total ms"), tl!("Self ms")] } else { [tl!("Hits"), tl!("Total instr."), tl!("Self instr.")] };
-        for (i, h) in heads.iter().enumerate() {
-            ui.painter().text(egui::pos2(edges[i], rect.center().y), egui::Align2::RIGHT_CENTER, h, head.clone(), t.text_faint);
-        }
-        let most = order.iter().map(|p| cost(p.self_nanos, p.self_instructions)).max().unwrap_or(0).max(1);
-        egui::ScrollArea::vertical().id_salt("xmlcraft-xslt-templates").max_height(ROW * 6.0).auto_shrink([false, true]).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            for p in order {
-                let (total, own) =
-                    if timed { (ms(p.total_nanos), ms(p.self_nanos)) } else { (p.total_instructions.to_string(), p.self_instructions.to_string()) };
-                let place = p.line.map(|l| format!("{l}: ")).unwrap_or_default();
-                let name = format!("{place}{}", p.template.label);
-                let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW), egui::Sense::click());
-                let (x, edges, bar_area) = xpath_lab::columns(rect);
-                let chosen = p.template.span.is_some() && selected == p.template.span.as_ref();
-                let label = fmt(
-                    tl!("{text}  {hits} hits  total {total}  self {own}"),
-                    &[("text", &name), ("hits", &p.hits.to_string()), ("total", &total), ("own", &own)],
-                );
-                response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, chosen, label.clone()));
-                if chosen {
-                    ui.painter().rect_filled(rect, 4.0, t.accent_soft);
-                } else if response.hovered() {
-                    ui.painter().rect_filled(rect, 4.0, t.hover);
-                }
-                let share = cost(p.self_nanos, p.self_instructions) as f32 / most as f32;
-                let bar =
-                    egui::Rect::from_min_size(egui::pos2(bar_area.left(), rect.center().y - 4.0), egui::vec2(bar_area.width().max(0.0) * share, 8.0));
-                ui.painter().rect_filled(bar, 2.0, t.accent.gamma_multiply(0.7));
-                let color = if p.template.builtin { t.text_muted } else { t.text };
-                let name_rect = egui::Rect::from_min_max(rect.min, egui::pos2(x - 8.0, rect.max.y));
-                ui.painter().with_clip_rect(name_rect).text(
-                    rect.left_center() + egui::vec2(6.0, 0.0),
-                    egui::Align2::LEFT_CENTER,
-                    &name,
-                    egui::FontId::monospace(12.5),
-                    color,
-                );
-                for (k, value) in [p.hits.to_string(), total, own].iter().enumerate() {
-                    ui.painter().text(
-                        egui::pos2(edges[k], rect.center().y),
-                        egui::Align2::RIGHT_CENTER,
-                        value,
-                        egui::FontId::monospace(12.0),
-                        t.text_muted,
-                    );
-                }
-                let response = response.on_hover_text(&label);
-                if crate::theme::hand(response).clicked() {
-                    clicked = p.template.span.clone();
-                }
-            }
-        });
-    });
-    clicked
+    let rows: Vec<xpath_lab::CostRow> = answer
+        .templates
+        .iter()
+        .map(|p| xpath_lab::CostRow {
+            name: format!("{}{}", p.line.map(|l| format!("{l}: ")).unwrap_or_default(), p.template.label),
+            muted: p.template.builtin,
+            span: p.template.span.clone(),
+            hits: p.hits,
+            self_instructions: p.self_instructions,
+            total_instructions: p.total_instructions,
+            self_nanos: p.self_nanos,
+            total_nanos: p.total_nanos,
+        })
+        .collect();
+    let table = xpath_lab::CostTable {
+        title: tl!("Template rules"),
+        first: tl!("Template rule"),
+        salt: "xmlcraft-xslt-templates",
+        timed: answer.answer.profile.timed,
+        sort: true,
+        outside: Some((tl!("Outside every rule: {cost} {unit}"), answer.outside_nanos, answer.outside_instructions)),
+    };
+    xpath_lab::cost_table(ui, &table, &rows, selected)
 }
 
 impl Xslt {

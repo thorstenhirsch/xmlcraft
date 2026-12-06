@@ -285,6 +285,7 @@ pub(crate) fn profile_view(
                     t.text_muted,
                 );
             }
+            let response = response.on_hover_text(&label);
             if crate::theme::hand(response).clicked() {
                 clicked = Some(n.span.clone());
             }
@@ -306,6 +307,111 @@ pub(crate) fn columns(rect: egui::Rect) -> (f32, [f32; 3], egui::Rect) {
         right -= widths[k] * scale;
     }
     (right, edges, bar)
+}
+
+/// One row of a table of costs (template rules, functions, clauses).
+pub(crate) struct CostRow {
+    pub name: String,
+    /// Drawn muted (a built-in rule).
+    pub muted: bool,
+    /// Its place, selected when the row is clicked.
+    pub span: Option<Range<usize>>,
+    pub hits: u64,
+    pub self_instructions: u64,
+    pub total_instructions: u64,
+    pub self_nanos: u64,
+    pub total_nanos: u64,
+}
+
+/// How a table of costs is drawn.
+pub(crate) struct CostTable<'a> {
+    /// The section's title, and the name of the first column.
+    pub title: &'a str,
+    pub first: &'a str,
+    pub salt: &'a str,
+    pub timed: bool,
+    /// The costliest first (else in the order given).
+    pub sort: bool,
+    /// What was outside every row: a template with `{cost}` and `{unit}`, nanoseconds and instructions.
+    pub outside: Option<(&'a str, u64, u64)>,
+}
+
+/// A table of costs in a section, at most six rows high. Returns the place of the row clicked.
+pub(crate) fn cost_table(ui: &mut egui::Ui, table: &CostTable<'_>, rows: &[CostRow], selected: Option<&Range<usize>>) -> Option<Range<usize>> {
+    let CostTable { title, first, salt, timed, sort, outside } = *table;
+    let t = Tokens::get(ui.ctx());
+    let cost = |own: u64, instructions: u64| if timed { own } else { instructions };
+    let mut order: Vec<&CostRow> = rows.iter().collect();
+    if sort {
+        order.sort_by_key(|p| std::cmp::Reverse(cost(p.self_nanos, p.self_instructions)));
+    }
+    let mut clicked = None;
+    kit::section(ui, title, |ui| {
+        if let Some((template, nanos, instructions)) = outside {
+            let outside = if timed { millis(nanos) } else { instructions.to_string() };
+            let unit = if timed { tl!("ms") } else { tl!("instructions") };
+            kit::help(ui, &fmt(template, &[("cost", &outside), ("unit", unit)]));
+        }
+        let head = egui::FontId::proportional(11.0);
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW), egui::Sense::hover());
+        let (_, edges, _) = columns(rect);
+        ui.painter().text(rect.left_center() + egui::vec2(6.0, 0.0), egui::Align2::LEFT_CENTER, first, head.clone(), t.text_faint);
+        let heads = if timed { [tl!("Hits"), tl!("Total ms"), tl!("Self ms")] } else { [tl!("Hits"), tl!("Total instr."), tl!("Self instr.")] };
+        for (i, h) in heads.iter().enumerate() {
+            ui.painter().text(egui::pos2(edges[i], rect.center().y), egui::Align2::RIGHT_CENTER, h, head.clone(), t.text_faint);
+        }
+        let most = order.iter().map(|p| cost(p.self_nanos, p.self_instructions)).max().unwrap_or(0).max(1);
+        egui::ScrollArea::vertical().id_salt(salt).max_height(ROW * 6.0).auto_shrink([false, true]).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for p in order.into_iter().take(ROWS) {
+                let (total, own) = if timed {
+                    (millis(p.total_nanos), millis(p.self_nanos))
+                } else {
+                    (p.total_instructions.to_string(), p.self_instructions.to_string())
+                };
+                let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW), egui::Sense::click());
+                let (x, edges, bar_area) = columns(rect);
+                let chosen = p.span.is_some() && selected == p.span.as_ref();
+                let label = fmt(
+                    tl!("{text}  {hits} hits  total {total}  self {own}"),
+                    &[("text", &p.name), ("hits", &p.hits.to_string()), ("total", &total), ("own", &own)],
+                );
+                response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, chosen, label.clone()));
+                if chosen {
+                    ui.painter().rect_filled(rect, 4.0, t.accent_soft);
+                } else if response.hovered() {
+                    ui.painter().rect_filled(rect, 4.0, t.hover);
+                }
+                let share = cost(p.self_nanos, p.self_instructions) as f32 / most as f32;
+                let bar =
+                    egui::Rect::from_min_size(egui::pos2(bar_area.left(), rect.center().y - 4.0), egui::vec2(bar_area.width().max(0.0) * share, 8.0));
+                ui.painter().rect_filled(bar, 2.0, t.accent.gamma_multiply(0.7));
+                let color = if p.muted { t.text_muted } else { t.text };
+                let name_rect = egui::Rect::from_min_max(rect.min, egui::pos2(x - 8.0, rect.max.y));
+                ui.painter().with_clip_rect(name_rect).text(
+                    rect.left_center() + egui::vec2(6.0, 0.0),
+                    egui::Align2::LEFT_CENTER,
+                    &p.name,
+                    egui::FontId::monospace(12.5),
+                    color,
+                );
+                for (k, value) in [p.hits.to_string(), total, own].iter().enumerate() {
+                    ui.painter().text(
+                        egui::pos2(edges[k], rect.center().y),
+                        egui::Align2::RIGHT_CENTER,
+                        value,
+                        egui::FontId::monospace(12.0),
+                        t.text_muted,
+                    );
+                }
+                let response = response.on_hover_text(&label);
+                if crate::theme::hand(response).clicked() {
+                    clicked = p.span.clone();
+                }
+            }
+        });
+    });
+    clicked
 }
 
 /// What the Debug mode asked for in a frame.

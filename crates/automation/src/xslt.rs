@@ -20,11 +20,11 @@ use crate::{Automation, Content, Result, ToolError};
 const MAX_ANSWER_BYTES: usize = 4 * 1024 * 1024;
 
 /// The most hot spots and parts a profile lists.
-const MAX_TOP: usize = 500;
+pub(crate) const MAX_TOP: usize = 500;
 /// The most instructions a profiled run may take.
-const MAX_INSTRUCTIONS: u64 = 1_000_000_000;
+pub(crate) const MAX_INSTRUCTIONS: u64 = 1_000_000_000;
 /// The longest a profiled run may take (milliseconds).
-const MAX_MS: u64 = 600_000;
+pub(crate) const MAX_MS: u64 = 600_000;
 
 /// The properties of the XSLT tools: the document, `params` and `stylesheet`.
 pub(crate) fn xslt_properties() -> Value {
@@ -138,11 +138,11 @@ fn xslt_transform(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
     }
 }
 
-fn millis(nanos: u64) -> f64 {
+pub(crate) fn millis(nanos: u64) -> f64 {
     (nanos as f64 / 1_000.0).round() / 1_000.0
 }
 
-fn whole(args: &Value, name: &str, default: u64, max: u64) -> Result<u64> {
+pub(crate) fn whole(args: &Value, name: &str, default: u64, max: u64) -> Result<u64> {
     match args.get(name) {
         None => Ok(default),
         Some(v) => {
@@ -151,7 +151,7 @@ fn whole(args: &Value, name: &str, default: u64, max: u64) -> Result<u64> {
     }
 }
 
-fn place_json(span: &std::ops::Range<usize>, sheet: &Buffer) -> Value {
+pub(crate) fn place_json(span: &std::ops::Range<usize>, sheet: &Buffer) -> Value {
     let (line, column) = position_json(sheet, span.start.min(sheet.len()));
     json!({ "span": [span.start, span.end], "line": line, "column": column })
 }

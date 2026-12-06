@@ -226,23 +226,29 @@ impl<'a> Compiler<'a> {
         self.v.var_ref(&self.env, span).map_err(from_xee)
     }
 
-    /// `$env(index)`
+    /// `$env(index)`. Taking the member has no place (it is not the query's: the profiler and the debugger tell the query's own reads
+    /// of its variables by their places, and the member is taken before the operands around the reference are evaluated); the
+    /// reference to the value taken has `span`, so that it is read where the query reads it.
     fn env_member(&mut self, index: usize, span: XSpan) -> C<Bindings> {
-        let mut env = self.env_ref(span)?;
+        let none: XSpan = (0..0).into();
+        let mut env = self.env_ref(none)?;
         let ea = env.atom();
-        let i = self.int(index, span);
-        let call = self.call_atom(ea, vec![i], span);
-        Ok(env.concat(call))
+        let i = self.int(index, none);
+        let mut taken = env.concat(self.call_atom(ea, vec![i], none));
+        let value = taken.atom();
+        Ok(taken.concat(self.bind(ir::Expr::Atom(XSpanned::new(value.value, span)), span)))
     }
 
-    /// Call a declared function (or one of the prelude) by its position, with atoms as arguments.
+    /// Call a declared function (or one of the prelude) by its position, with atoms as arguments. Finding the function has no place
+    /// (see [`Self::env_member`]); the call has `span`.
     fn call_user(&mut self, index: usize, args: Vec<ir::AtomS>, span: XSpan) -> C<Bindings> {
-        let mut fns = self.env_member(1, span)?;
+        let none: XSpan = (0..0).into();
+        let mut fns = self.env_member(1, none)?;
         let fa = fns.atom();
-        let k = self.int(index.saturating_add(1), span);
-        let mut f = self.call_atom(fa, vec![k], span);
+        let k = self.int(index.saturating_add(1), none);
+        let mut f = self.call_atom(fa, vec![k], none);
         let f_atom = f.atom();
-        let mut env = self.env_ref(span)?;
+        let mut env = self.env_ref(none)?;
         let env_atom = env.atom();
         let mut all = vec![env_atom];
         all.extend(args);

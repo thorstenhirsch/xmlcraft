@@ -11,6 +11,10 @@
 //! - [`evaluate`] runs a query with an optional context document and returns the items (as [`xmlcraft_query::ResultItem`]s:
 //!   nodes of the document with their path and place, nodes the query built shown serialized) and, when asked, the result
 //!   serialized as XML, text, JSON or the adaptive method.
+//! - [`profile`] runs a query with the profiler: each part of the query, each FLWOR clause and each declared function with its hits
+//!   and what it cost, with places in the query's text. [`debug`] runs one in the debugger (`xmlcraft_query::debug`): it stops at the
+//!   parts of the query and at breakpoints, and shows the call stack of the declared functions with their arguments, the variables
+//!   in scope, the context item and the result so far.
 //! - Errors carry their W3C code (`XPST0003`, `XPTY0004`, `XQDY0025`, …), say whether they came from compiling or running, and
 //!   the place in the query.
 //! - Not supported (refused with their codes, never silently ignored): schema import and `validate` (XQST0009, XQST0075: the
@@ -20,8 +24,10 @@
 pub mod ast;
 mod compile;
 pub mod highlight;
+mod inspect;
 pub mod parse;
 mod prelude;
+mod profile;
 
 use std::sync::OnceLock;
 
@@ -33,7 +39,10 @@ pub use xmlcraft_query::{Evaluated, ParamValue, Phase, QueryError, ResultItem};
 
 pub use ast::Module;
 pub use compile::CompileError;
+pub use inspect::{ClauseInfo, ClauseKind};
 pub use parse::ParseError;
+pub use profile::{ClauseProfile, FunctionProfile, XqueryProfile, profile};
+pub use xmlcraft_query::{FunctionCost, Limits};
 
 /// The namespace of the errors XmlCraft's limits raise (`try`/`catch` does not catch them).
 pub const LIMIT_NAMESPACE: &str = "http://xmlcraft.org/ns/limit";
@@ -185,6 +194,8 @@ fn module_namespaces(module: &Module, options: &Options) -> Vec<(String, String)
 struct Compiled {
     program: xee_interpreter::interpreter::Program,
     supplied: Vec<(ast::Name, ParamValue)>,
+    /// Its syntax tree (what the profiler and the debugger name the program's parts by).
+    module: Module,
 }
 
 fn compile_query(query: &str, has_context: bool, options: &Options) -> Result<Compiled, QueryError> {
@@ -229,7 +240,7 @@ fn compile_query(query: &str, has_context: bool, options: &Options) -> Result<Co
         q.phase = Phase::Compile;
         q
     })?;
-    Ok(Compiled { program, supplied })
+    Ok(Compiled { program, supplied, module })
 }
 
 /// Compile `query` without running it: whether it reads and compiles (its syntax, its prolog, its functions and variables).
@@ -273,29 +284,12 @@ fn param_sequence(value: &ParamValue) -> xee_interpreter::sequence::Sequence {
 pub fn evaluate(query: &str, context: Option<&str>, options: &Options) -> Result<Outcome, QueryError> {
     let compiled = compile_query(query, context.is_some(), options)?;
     let (mut documents, context_root) = documents_of(context, options)?;
-    let mut builder = compiled.program.dynamic_context_builder();
-    builder.documents(documents.documents().clone());
-    if let Some(root) = context_root {
-        builder.context_node(root);
-    }
-    let mut variables = xee_interpreter::context::Variables::default();
-    for (name, value) in &compiled.supplied {
-        variables.insert(name.clone(), param_sequence(value));
-    }
-    builder.variables(variables);
+    let builder = dynamic_context(&compiled, &documents, context_root);
     let dynamic = builder.build();
     let runnable = compiled.program.runnable(&dynamic);
     let mut budget = Budget { left: options.max_steps };
     let sequence = runnable.many_with_hook(documents.xot_mut(), &mut budget).map_err(|e| run_error(&e))?;
-    // Constructed elements get prefixes for namespaces nothing declared, so that they serialize.
-    let xot = documents.xot_mut();
-    for item in sequence.iter() {
-        if let xee_interpreter::sequence::Item::Node(node) = item
-            && Some(xot.root(node)) != context_root
-        {
-            fix_prefixes(xot, node);
-        }
-    }
+    fix_result_prefixes(&sequence, &mut documents, context_root);
     let serialized = match options.serialize {
         None => None,
         Some(method) => Some(serialize(&sequence, method, documents.xot_mut(), &dynamic, options.max_output).map_err(|e| QueryError {
@@ -305,6 +299,50 @@ pub fn evaluate(query: &str, context: Option<&str>, options: &Options) -> Result
             span: None,
         })?),
     };
+    let result = describe_result(&sequence, &documents, context, context_root, options);
+    Ok(Outcome { result, serialized })
+}
+
+/// The dynamic context of a run of a compiled query (to build): its documents, the context item and the values of the external
+/// variables.
+fn dynamic_context<'p>(
+    compiled: &'p Compiled,
+    documents: &Documents,
+    root: Option<xot::Node>,
+) -> xee_interpreter::context::DynamicContextBuilder<'p> {
+    let mut builder = compiled.program.dynamic_context_builder();
+    builder.documents(documents.documents().clone());
+    if let Some(root) = root {
+        builder.context_node(root);
+    }
+    let mut variables = xee_interpreter::context::Variables::default();
+    for (name, value) in &compiled.supplied {
+        variables.insert(name.clone(), param_sequence(value));
+    }
+    builder.variables(variables);
+    builder
+}
+
+/// Constructed elements of a result get prefixes for namespaces nothing declared, so that they serialize.
+fn fix_result_prefixes(sequence: &xee_interpreter::sequence::Sequence, documents: &mut Documents, context_root: Option<xot::Node>) {
+    let xot = documents.xot_mut();
+    for item in sequence.iter() {
+        if let xee_interpreter::sequence::Item::Node(node) = item
+            && Some(xot.root(node)) != context_root
+        {
+            fix_prefixes(xot, node);
+        }
+    }
+}
+
+/// The items of a result as XPath's are described: nodes of the context document with their path and place in `context`.
+fn describe_result(
+    sequence: &xee_interpreter::sequence::Sequence,
+    documents: &Documents,
+    context: Option<&str>,
+    context_root: Option<xot::Node>,
+    options: &Options,
+) -> Evaluated {
     let query_options = xmlcraft_query::Options {
         namespaces: options.namespaces.clone(),
         max_items: options.max_items,
@@ -312,17 +350,14 @@ pub fn evaluate(query: &str, context: Option<&str>, options: &Options) -> Result
         max_total_text: options.max_total_text,
     };
     let source_map;
-    let readable;
     let document = match (context, context_root) {
         (Some(xml), Some(root)) => {
             source_map = xmlcraft_query::SourceMap::of(xml);
-            readable = xml;
-            Some((&source_map, readable, root))
+            Some((&source_map, xml, root))
         }
         _ => None,
     };
-    let result = xmlcraft_query::describe_items(&sequence, documents.xot(), document, &query_options);
-    Ok(Outcome { result, serialized })
+    xmlcraft_query::describe_items(sequence, documents.xot(), document, &query_options)
 }
 
 fn fix_prefixes(xot: &mut xot::Xot, node: xot::Node) {
