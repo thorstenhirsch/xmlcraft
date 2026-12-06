@@ -42,6 +42,7 @@ mod quick_fix;
 mod recovery;
 mod status_pickers;
 mod structure;
+pub mod system_fonts;
 pub mod theme;
 pub use control::{ControlClient, Reply as ControlReply};
 mod tools;
@@ -111,6 +112,8 @@ struct Prefs {
     compare_side_by_side: bool,
     /// The activity rail shows the name of each tool window beside its icon (View ▸ Rail Labels).
     rail_labels: bool,
+    /// Characters the app's fonts lack are drawn with a font installed on this computer (Preferences ▸ Appearance).
+    system_fonts: bool,
 }
 
 impl Default for Prefs {
@@ -125,6 +128,7 @@ impl Default for Prefs {
             user_catalogs: Vec::new(),
             compare_side_by_side: true,
             rail_labels: true,
+            system_fonts: true,
         }
     }
 }
@@ -144,6 +148,8 @@ pub struct XmlCraftApp {
     pub theme_preference: ThemePreference,
     /// The activity rail shows the name beside each icon (a saved preference).
     rail_labels: bool,
+    /// Draw what the app's fonts lack with a font installed on this computer (a saved preference; see [`system_fonts`]).
+    system_fonts: bool,
     pub mode: Mode,
     /// The editor and the panels around it: where each is, and which are shown.
     workbench: Workbench,
@@ -303,6 +309,9 @@ impl XmlCraftApp {
         egui_extras::install_image_loaders(&cc.egui_ctx);
         theme::install_fonts(&cc.egui_ctx);
         let prefs = Prefs::load(saved);
+        if !prefs.system_fonts {
+            system_fonts::install(&cc.egui_ctx, false);
+        }
         let mut app = Self::with_prefs_and_network(prefs, network);
         app.ctx = Some(cc.egui_ctx.clone());
         let repaint = cc.egui_ctx.clone();
@@ -414,6 +423,7 @@ impl XmlCraftApp {
             query: tools::query::QueryTool::default(),
             compare: tools::compare::CompareTool::new(prefs.compare_side_by_side),
             rail_labels: prefs.rail_labels,
+            system_fonts: prefs.system_fonts,
             transform: tools::transform::TransformTool::default(),
             http_tool: tools::http::HttpTool::default(),
             soap_tool: tools::soap::SoapTool::default(),
@@ -481,6 +491,7 @@ impl XmlCraftApp {
             user_catalogs: self.user_catalogs.clone(),
             compare_side_by_side: self.compare.side_by_side(),
             rail_labels: self.rail_labels,
+            system_fonts: self.system_fonts,
         }
     }
 
@@ -877,5 +888,18 @@ mod tests {
         assert_eq!(app.command_checked("view.rail_labels"), Some(false));
         assert!(!app.prefs().rail_labels, "it is what the app saves, too");
         assert!(chrome::rail_width(true) > chrome::rail_width(false) + 100.0, "the labelled rail has room for the names");
+    }
+
+    #[test]
+    fn installed_fonts_for_other_scripts_are_on_unless_the_person_turned_them_off_and_that_is_saved() {
+        assert!(Prefs::default().system_fonts);
+        assert!(Prefs::load(Some(r#"{"rail_labels": false}"#)).system_fonts, "a file from before the switch keeps them on");
+        let off = Prefs { system_fonts: false, ..Prefs::default() };
+        let again = Prefs::load(serde_json::to_string(&off).ok().as_deref());
+        assert!(!again.system_fonts);
+        let mut app = XmlCraftApp::with_prefs(again);
+        assert!(!app.system_fonts() && !app.prefs().system_fonts);
+        app.set_system_fonts(true);
+        assert!(app.prefs().system_fonts, "what the app saves follows the switch");
     }
 }

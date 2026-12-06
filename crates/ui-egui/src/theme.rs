@@ -201,9 +201,15 @@ const INTER: &str = "Inter";
 const INTER_MEDIUM: &str = "Inter-Medium";
 const INTER_SEMIBOLD: &str = "Inter-SemiBold";
 const JETBRAINS_MONO: &str = "JetBrainsMono";
+/// The files of the primary text and code faces (the installed-font fallback is placed on their baselines).
+pub(crate) const INTER_REGULAR_BYTES: &[u8] = include_bytes!("../../../assets/fonts/Inter-Regular.ttf");
+pub(crate) const JETBRAINS_MONO_BYTES: &[u8] = include_bytes!("../../../assets/fonts/JetBrainsMono-Regular.ttf");
 
+/// Install the interface fonts, with the installed-font fallback for other scripts on (where it is allowed: see
+/// [`crate::system_fonts`]). The app turns the fallback off again when the person did (Preferences).
 pub fn install_fonts(ctx: &egui::Context) {
     ctx.set_fonts(font_definitions());
+    crate::system_fonts::install(ctx, true);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -227,8 +233,8 @@ fn primary_font_tweak(platform: FontPolicyPlatform, name: &str) -> FontTweak {
 }
 
 /// The interface fonts: Inter for text (regular, medium and semibold), JetBrains Mono for code, then egui's defaults as the
-/// fallback in every family. Characters outside those faces (CJK, Arabic, Hebrew, Indic scripts) have no face yet: see
-/// docs/gaps.md.
+/// fallback in every family. Characters outside those faces (CJK, Arabic, Hebrew, Indic scripts) come from a font installed on
+/// the machine, found when they are first drawn ([`crate::system_fonts`]).
 pub fn font_definitions() -> FontDefinitions {
     font_definitions_for_platform(current_font_policy_platform())
 }
@@ -236,10 +242,10 @@ pub fn font_definitions() -> FontDefinitions {
 fn font_definitions_for_platform(platform: FontPolicyPlatform) -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
     let faces: [(&str, &'static [u8]); 4] = [
-        (INTER, include_bytes!("../../../assets/fonts/Inter-Regular.ttf")),
+        (INTER, INTER_REGULAR_BYTES),
         (INTER_MEDIUM, include_bytes!("../../../assets/fonts/Inter-Medium.ttf")),
         (INTER_SEMIBOLD, include_bytes!("../../../assets/fonts/Inter-SemiBold.ttf")),
-        (JETBRAINS_MONO, include_bytes!("../../../assets/fonts/JetBrainsMono-Regular.ttf")),
+        (JETBRAINS_MONO, JETBRAINS_MONO_BYTES),
     ];
     for (name, bytes) in faces {
         fonts.font_data.insert(name.to_owned(), Arc::new(FontData::from_static(bytes).tweak(primary_font_tweak(platform, name))));

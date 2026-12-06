@@ -14,6 +14,8 @@ workspace = true
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 rfd = { workspace = true }
 pollster = { workspace = true }
+# Reads the character map and names of an installed font, to choose the face of the interface's last fallback (`system_fonts.rs`).
+skrifa = { workspace = true }
 
 # The browser view of the Preview tool window: a native child webview (WKWebView, WebView2). Linux and the web have none (WebKitGTK
 # cannot be a child of a Wayland window, and would need GTK at build time); the tool opens the system browser there.
