@@ -2,16 +2,21 @@
 //! its context item when it is XML, or the document's own text as the query when it is an XQuery (`.xq`, `.xquery`, …). The items
 //! of the result are listed (a click on a node of the document selects it in the text); the result serialized can be opened as a
 //! new document. External variables are given in a table like the XSLT parameters. Nothing is changed.
+//!
+//! **Profile**: the query is run once with the profiler (`xmlcraft_xquery::profile`, on the same worker) and its declared functions
+//! (calls, total and own cost), its FLWOR clauses (hits, total and own cost) and its parts (as the XPath tab lists them: hot spots or
+//! the tree) are listed. A click on a row selects its place: in the query field (where the costly parts are tinted), or in the
+//! editor when the shown document is the query, as it was profiled.
 
 use std::ops::Range;
 
 use xmlcraft_engine::xquery::XQueryJob;
-use xmlcraft_xquery::{Evaluated, Options, ParamValue, Phase, QueryError, Serialization, Variable};
+use xmlcraft_xquery::{ClauseProfile, Evaluated, FunctionCost, FunctionProfile, Options, ParamValue, Phase, QueryError, Serialization, Variable};
 
 use crate::i18n::{fmt, tl};
 use crate::kit::{self, Tone};
 use crate::tools::query::line;
-use crate::tools::xpath_lab::{self, Marks};
+use crate::tools::xpath_lab::{self, CostRow, CostTable, Marks, Mode, ProfileAnswer, ProfileView};
 use crate::{Panel, XmlCraftApp, widgets};
 
 /// The most bytes of a document or query the tab works on.
@@ -21,6 +26,8 @@ const LISTED: usize = 500;
 /// The most variables in the table.
 const MAX_VARIABLES: usize = 64;
 const ROW: f32 = 22.0;
+/// The least height of the parts of a profile.
+const PARTS_HEIGHT: f32 = ROW * 12.0 + 90.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum VarKind {
@@ -93,14 +100,35 @@ struct Answer {
     method: Method,
 }
 
+/// A profile of a query, and what it was asked on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Profiled {
+    /// The parts: `doc` and `version` are the query document's when the query was the document shown (else 0), `expression` the
+    /// query.
+    answer: ProfileAnswer,
+    functions: Vec<FunctionProfile>,
+    clauses: Vec<ClauseProfile>,
+    outside: FunctionCost,
+    /// The query was the document shown.
+    from_doc: bool,
+}
+
 /// The XQuery tab's form and its last answer.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct XQueryTab {
     pub(crate) query: String,
+    /// Result or Profile.
+    pub(crate) mode: Mode,
     vars: Vec<VarRow>,
     method: Method,
     waiting: Option<u64>,
     answer: Option<Answer>,
+    /// The last profile, how it is listed, and the place chosen in it.
+    profile: Option<Profiled>,
+    profile_view: ProfileView,
+    selected: Option<Range<usize>>,
+    /// What the request being waited for was asked on, when it is a profile: the query document (or none) and its version.
+    profiling: Option<(Option<u64>, u64)>,
     /// Give the keyboard to the query field at the next frame.
     pub(crate) focus: bool,
     /// Run as soon as the tab is drawn (the command bar's Run on an XQuery document).
@@ -209,6 +237,7 @@ impl XmlCraftApp {
             Err(why) => return fail(tab, why),
         };
         let doc = self.session.active_document();
+        let query_doc = doc.filter(|d| d.language().is_xquery()).map(|d| (d.id(), d.editor().version()));
         let (query, context, context_id) = match doc {
             Some(d) if d.language().is_xquery() => (d.editor().text(), None, None),
             Some(d) if d.language().is_xml() => (tab.query.clone(), Some(d.editor().text()), Some((d.id(), d.editor().version()))),
@@ -224,11 +253,17 @@ impl XmlCraftApp {
         }
         self.generate_serial += 1;
         let serial = self.generate_serial;
-        let options = Options { namespaces, variables, serialize: Some(tab.method.serialization()), ..Options::default() };
+        let profile = tab.mode == Mode::Profile;
+        let serialize = (!profile).then(|| tab.method.serialization());
+        let options = Options { namespaces, variables, serialize, ..Options::default() };
         tab.answer =
             Some(Answer { context: context_id, query: query.clone(), outcome: Err(Failure { text: String::new(), span: None }), method: tab.method });
         tab.waiting = Some(serial);
-        self.xquery.submit(XQueryJob { serial, query, context, options });
+        tab.profiling = profile.then(|| (query_doc.map(|d| d.0), query_doc.map_or(0, |d| d.1)));
+        if profile {
+            tab.selected = None;
+        }
+        self.xquery.submit(XQueryJob { serial, query, context, options, profile });
     }
 
     /// Collect what the worker finished. Called every frame.
@@ -237,8 +272,20 @@ impl XmlCraftApp {
             if self.query.xquery.waiting != Some(done.serial) {
                 continue;
             }
-            self.query.xquery.waiting = None;
-            let Some(answer) = self.query.xquery.answer.as_mut() else { continue };
+            let tab = &mut self.query.xquery;
+            tab.waiting = None;
+            if let (Some((doc, version)), Some(p)) = (tab.profiling.take(), done.profile) {
+                let p = *p;
+                let query = tab.answer.as_ref().map(|a| a.query.clone()).unwrap_or_default();
+                tab.profile = Some(Profiled {
+                    answer: ProfileAnswer { doc: doc.unwrap_or(0), version, expression: query, profile: p.profile },
+                    functions: p.functions,
+                    clauses: p.clauses,
+                    outside: p.outside,
+                    from_doc: doc.is_some(),
+                });
+            }
+            let Some(answer) = tab.answer.as_mut() else { continue };
             answer.outcome = match done.result {
                 Ok(o) => Ok((o.result, o.serialized)),
                 Err(e) => Err(Failure { text: describe(&e), span: e.span.clone() }),
@@ -265,6 +312,11 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut XmlCraftApp) -> Asked {
     let shown_query = shown.as_ref().is_some_and(|s| s.2.is_xquery());
     let query_text = if shown_query { app.session.active_document().map(|d| d.editor().text()).unwrap_or_default() } else { String::new() };
     let tab = &mut app.query.xquery;
+    kit::segmented(ui, &mut tab.mode, &[(Mode::Evaluate, tl!("Result")), (Mode::Profile, tl!("Profile"))]);
+    if tab.mode == Mode::Debug {
+        tab.mode = Mode::Evaluate;
+    }
+    ui.add_space(kit::GAP);
     match &shown {
         Some((_, _, language, name)) if language.is_xquery() => {
             kit::help(ui, &fmt(tl!("Runs {name}, with no context item. Ctrl/⌘+Enter in the editor's command bar: Run."), &[("name", name)]));
@@ -277,9 +329,17 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut XmlCraftApp) -> Asked {
     }
     ui.add_space(kit::GAP);
     if !shown_query {
-        let marks = Marks {
-            selected: tab.answer.as_ref().filter(|a| a.query == tab.query).and_then(|a| a.outcome.as_ref().err()).and_then(|f| f.span.clone()),
-            ..Marks::default()
+        let marks = match tab.profile.as_ref().filter(|p| tab.mode == Mode::Profile && !p.from_doc && p.answer.expression == tab.query) {
+            Some(p) => Marks { selected: tab.selected.clone(), heat: xpath_lab::heat(&p.answer.profile), ..Marks::default() },
+            None => Marks {
+                selected: tab
+                    .answer
+                    .as_ref()
+                    .filter(|a| a.query == tab.query && tab.mode == Mode::Evaluate)
+                    .and_then(|a| a.outcome.as_ref().err())
+                    .and_then(|f| f.span.clone()),
+                ..Marks::default()
+            },
         };
         let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap: f32| {
             let job = xpath_lab::marked(ui, text.as_str(), &marks, wrap);
@@ -334,6 +394,26 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut XmlCraftApp) -> Asked {
         });
     });
     ui.add_space(kit::GAP);
+    if tab.mode == Mode::Profile {
+        if tab.waiting.is_some() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(tl!("Profiling…"));
+            });
+            return asked;
+        }
+        let current_doc = shown.as_ref().map(|s| (s.0, s.1));
+        // (The tables and the parts scroll together: in a short panel the parts would have no room.)
+        let jump = egui::ScrollArea::vertical()
+            .id_salt("xmlcraft-xquery-profile-body")
+            .auto_shrink([false, false])
+            .show(ui, |ui| profile_results(ui, tab, current_doc, shown_query))
+            .inner;
+        if let Some(span) = jump {
+            asked.jump = Some(span);
+        }
+        return asked;
+    }
     ui.horizontal(|ui| {
         ui.label(tl!("Result as"));
         let labels = [(Method::Xml, "XML"), (Method::Json, "JSON"), (Method::Text, tl!("text")), (Method::Adaptive, tl!("adaptive"))];
@@ -413,6 +493,87 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut XmlCraftApp) -> Asked {
         }
     });
     asked
+}
+
+/// The Profile mode's results: the functions, the clauses and the parts. Returns a place to select in the editor (the query document
+/// shown, as it was profiled).
+fn profile_results(ui: &mut egui::Ui, tab: &mut XQueryTab, current_doc: Option<(u64, u64)>, shown_query: bool) -> Option<Range<usize>> {
+    let Some(p) = tab.profile.as_ref() else {
+        kit::help(
+            ui,
+            tl!(
+                "Press Profile the query. Each declared function, each FLWOR clause and each part of the query is listed with its hits and its time; a click selects it in the query."
+            ),
+        );
+        return None;
+    };
+    let timed = p.answer.profile.timed;
+    let mut clicked = None;
+    if !p.functions.is_empty() {
+        let rows: Vec<CostRow> = p
+            .functions
+            .iter()
+            .map(|f| CostRow {
+                name: format!("{}: {}", f.line, f.name),
+                muted: !f.placed,
+                span: Some(f.declaration.clone()),
+                hits: f.cost.calls,
+                self_instructions: f.cost.self_instructions,
+                total_instructions: f.cost.total_instructions,
+                self_nanos: f.cost.self_nanos,
+                total_nanos: f.cost.total_nanos,
+            })
+            .collect();
+        let table = CostTable {
+            title: tl!("Functions"),
+            first: tl!("Function"),
+            salt: "xmlcraft-xquery-functions",
+            timed,
+            sort: true,
+            outside: Some((tl!("Outside every function: {cost} {unit}"), p.outside.self_nanos, p.outside.self_instructions)),
+        };
+        clicked = xpath_lab::cost_table(ui, &table, &rows, tab.selected.as_ref());
+        ui.add_space(kit::GAP);
+    }
+    if !p.clauses.is_empty() {
+        let rows: Vec<CostRow> = p
+            .clauses
+            .iter()
+            .map(|c| CostRow {
+                name: format!("{}: {}", c.line, c.label),
+                muted: false,
+                span: Some(c.span.clone()),
+                hits: c.hits,
+                self_instructions: c.self_instructions,
+                total_instructions: c.total_instructions,
+                self_nanos: c.self_nanos,
+                total_nanos: c.total_nanos,
+            })
+            .collect();
+        let table =
+            CostTable { title: tl!("FLWOR clauses"), first: tl!("Clause"), salt: "xmlcraft-xquery-clauses", timed, sort: false, outside: None };
+        if let Some(span) = xpath_lab::cost_table(ui, &table, &rows, tab.selected.as_ref()) {
+            clicked = Some(span);
+        }
+        ui.add_space(kit::GAP);
+    }
+    // The parts get at least a dozen rows (the area around scrolls).
+    let size = egui::vec2(ui.available_width(), ui.available_height().max(PARTS_HEIGHT));
+    let parts = ui.allocate_ui(size, |ui| xpath_lab::profile_view(ui, &p.answer, &mut tab.profile_view, tab.selected.as_ref())).inner;
+    if let Some(span) = parts {
+        clicked = Some(span);
+    }
+    // A place is selected in the editor when the query profiled is the document shown, as it was; else in the query field, when it
+    // still holds the query profiled.
+    let in_editor = p.from_doc && shown_query && current_doc == Some((p.answer.doc, p.answer.version));
+    let in_field = !p.from_doc && !shown_query && p.answer.expression == tab.query;
+    if !in_editor && !in_field {
+        kit::help(ui, tl!("The query changed since it was profiled: profile it again to select the places in it."));
+    }
+    if let Some(span) = &clicked {
+        tab.selected = Some(span.clone());
+    }
+    clicked.filter(|_| in_editor)
 }
 
 #[cfg(test)]

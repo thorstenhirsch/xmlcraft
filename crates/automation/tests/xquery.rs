@@ -50,3 +50,49 @@ fn errors_have_their_codes_phases_and_places() {
     let e = run(&mut a, json!({ "query": "1", "variables": { "x": [1] } })).expect_err("args");
     assert!(matches!(e, ToolError::InvalidArgs(_)), "{e}");
 }
+
+const FACT: &str =
+    "declare function local:fact($n) {\n  if ($n le 1) then 1 else $n * local:fact($n - 1)\n};\nfor $x in (3, 4)\nreturn local:fact($x)";
+
+#[test]
+fn a_profile_lists_functions_clauses_and_parts_with_their_places() {
+    let mut a = Automation::new();
+    let r = a.call("xquery_profile", &json!({ "query": FACT })).map(|c| match c.into_iter().next() {
+        Some(Content::Json(v)) => v,
+        None => Value::Null,
+    });
+    let r = r.expect("profiles");
+    assert_eq!(r["count"], 2, "{r}");
+    assert_eq!(r["items"][0]["text"], "6");
+    let f = &r["functions"][0];
+    assert_eq!((f["name"].as_str(), f["calls"].as_u64(), f["place"]["line"].as_u64()), (Some("local:fact#1"), Some(7), Some(1)), "{f}");
+    let own = f["self_instructions"].as_u64().unwrap_or(0) + r["outside_instructions"].as_u64().unwrap_or(0);
+    assert_eq!(Some(own), r["instructions"].as_u64(), "the self counts add up");
+    let clauses = r["clauses"].as_array().expect("clauses");
+    assert_eq!((clauses[0]["kind"].as_str(), clauses[0]["hits"].as_u64(), clauses[0]["place"]["line"].as_u64()), (Some("for"), Some(2), Some(4)));
+    assert_eq!((clauses[1]["kind"].as_str(), clauses[1]["label"].as_str()), (Some("return"), Some("return local:fact($x)")));
+    let call = r["tree"].as_array().and_then(|t| t.iter().find(|p| p["text"] == "local:fact($n - 1)").cloned()).expect("the recursive call");
+    assert_eq!((call["hits"].as_u64(), call["line"].as_u64(), call["column"].as_u64()), (Some(5), Some(2), Some(33)));
+    assert!(r["hot"].as_array().is_some_and(|h| !h.is_empty()));
+}
+
+#[test]
+fn a_profile_on_a_document_stops_at_its_limits_and_says_why_it_failed() {
+    let mut a = Automation::new();
+    let mut call = |args: Value| {
+        a.call("xquery_profile", &args).map(|c| match c.into_iter().next() {
+            Some(Content::Json(v)) => v,
+            None => Value::Null,
+        })
+    };
+    let r = call(json!({ "text": "<r><i>1</i><i>2</i></r>", "query": "for $i in //i return $i" })).expect("profiles");
+    assert_eq!(r["items"][1]["path"], "/r[1]/i[2]", "{r}");
+    let r = call(json!({ "query": "for $a in 1 to 1000, $b in 1 to 1000 return $a", "max_instructions": 1000 })).expect("stopped");
+    assert_eq!(r["stopped"], true, "{r}");
+    assert!(r["error"].as_str().is_some_and(|e| e.contains("1000 instructions")), "{r}");
+    let r = call(json!({ "query": "declare function local:f($n) { local:f($n + 1) }; local:f(1)" })).expect("an error with counts");
+    assert!(r["error"].is_string() && r["functions"][0]["calls"].as_u64().is_some_and(|c| c > 100), "{r}");
+    let e = call(json!({ "query": "for $x in" })).expect_err("does not compile");
+    assert!(e.to_string().contains("XPST0003"), "{e}");
+    assert!(matches!(call(json!({ "query": "1", "max_ms": 0 })), Err(ToolError::InvalidArgs(_))));
+}

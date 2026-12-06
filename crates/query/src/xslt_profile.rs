@@ -12,14 +12,13 @@
 //! The run is bounded as the XPath profiler's is ([`Limits`]), and the engine's own bounds stop a rule that applies itself too deeply
 //! (an error, not a crash). See [`crate::xslt_map`] for how the places are found.
 
-use xee_interpreter::error::Result as EngineResult;
-use xee_interpreter::interpreter::hook::{At, Hook};
 use xot::Xot;
 
+use crate::calls::{CallProfiler, Cost};
 use crate::probe::{Nodes, excerpt};
 use crate::profile::{Profiler, clock};
 use crate::xslt::{Param, compile, execute, read_document, written};
-use crate::xslt_map::{Activation, Activations, Sheet, TemplateInfo};
+use crate::xslt_map::{Activations, Sheet, TemplateInfo};
 use crate::{Limits, Options, Phase, Profile, QueryError, SourceMap};
 
 /// The most characters of a part's text.
@@ -59,81 +58,6 @@ pub struct XsltProfile {
     pub unmapped: usize,
     /// The rules were matched to the stylesheet's templates (else they are numbered).
     pub templates_placed: bool,
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-struct Cost {
-    hits: u64,
-    self_instructions: u64,
-    total_instructions: u64,
-    self_nanos: u64,
-    total_nanos: u64,
-}
-
-struct XsltProfiler {
-    inner: Profiler,
-    activations: Activations,
-    costs: Vec<Cost>,
-    outside: Cost,
-    clock: clock::Clock,
-    last: u64,
-}
-
-impl XsltProfiler {
-    /// The instruction before and its time go to the innermost rule running (or to what is outside them).
-    fn charge(&mut self, now: u64) {
-        let spent = now.saturating_sub(self.last);
-        self.last = now;
-        let cost = match self.activations.stack.last() {
-            Some(a) => self.costs.get_mut(a.rule),
-            None => Some(&mut self.outside),
-        };
-        if let Some(c) = cost {
-            c.self_instructions = c.self_instructions.saturating_add(1);
-            c.self_nanos = c.self_nanos.saturating_add(spent);
-        }
-    }
-
-    /// A rule ended: its total, unless it is still running further out (a rule that applies itself is counted once).
-    fn close(costs: &mut [Cost], done: &Activation, running: &[Activation], instructions: u64, now: u64) {
-        if running.iter().any(|a| a.rule == done.rule) {
-            return;
-        }
-        if let Some(c) = costs.get_mut(done.rule) {
-            c.total_instructions = c.total_instructions.saturating_add(instructions.saturating_sub(done.instructions));
-            c.total_nanos = c.total_nanos.saturating_add(now.saturating_sub(done.nanos));
-        }
-    }
-
-    /// The run ended.
-    fn end(&mut self) {
-        let now = self.clock.nanos();
-        if !self.inner.stopped && self.inner.tracker.instructions > 0 {
-            self.charge(now);
-        }
-        let instructions = self.inner.tracker.instructions;
-        let costs = &mut self.costs;
-        self.activations.end_all(|done, running| Self::close(costs, done, running, instructions, now));
-    }
-}
-
-impl Hook for XsltProfiler {
-    fn before(&mut self, at: &At<'_, '_>) -> EngineResult<()> {
-        let now = self.clock.nanos();
-        if self.inner.tracker.instructions > 0 {
-            self.charge(now);
-        }
-        // (The instruction about to run is the one the inner profiler is about to count.)
-        let instructions = self.inner.tracker.instructions;
-        let costs = &mut self.costs;
-        self.activations.end(at, |done, running| Self::close(costs, done, running, instructions, now));
-        if let Some(rule) = self.activations.start(at, instructions, now)
-            && let Some(c) = self.costs.get_mut(rule)
-        {
-            c.hits = c.hits.saturating_add(1);
-        }
-        self.inner.before(at)
-    }
 }
 
 fn failed(phase: Phase, message: String) -> XsltProfile {
@@ -196,14 +120,7 @@ fn run(xml: &str, xslt: &str, params: &[Param], limits: &Limits) -> XsltProfile 
     let (rules, infos) = sheet.rules(&program);
     let placed = infos.iter().any(|t| t.builtin);
     let nodes = Nodes::of_within(&program, &sheet.virtual_source, |s| sheet.is_mapped(s));
-    let mut hook = XsltProfiler {
-        inner: Profiler::new(nodes, limits),
-        activations: Activations::new(rules),
-        costs: vec![Cost::default(); infos.len()],
-        outside: Cost::default(),
-        clock: clock::Clock::start(),
-        last: 0,
-    };
+    let mut hook = CallProfiler::new(Profiler::new(nodes, limits), Activations::new(rules), infos.len());
     let outcome = execute(&mut xot, root, &program, Some(&mut hook));
     let nanos = started.nanos();
     hook.end();

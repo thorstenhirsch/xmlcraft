@@ -1,15 +1,18 @@
-//! `xquery_eval`: an XQuery 3.1 query run with an optional document as the context item.
+//! `xquery_eval`: an XQuery 3.1 query run with an optional document as the context item; `xquery_profile`: the same run with the
+//! profiler.
 //!
 //! The document is an open document (`id`), a file (`path`, through the root confinement) or `text`; without one the query runs
 //! with no context item. External variables come from `variables`, documents `fn:doc` may open from `documents` (nothing else is
 //! read). Nothing is changed.
 
 use serde_json::{Value, json};
-use xmlcraft_xquery::{Options, ParamValue, Serialization, Variable, evaluate};
+use xmlcraft_text::Buffer;
+use xmlcraft_xquery::{Limits, Options, ParamValue, Serialization, Variable, XqueryProfile, evaluate, profile};
 
 use crate::documents::{fail, json_result, source, source_properties};
 use crate::tools::ToolDef;
 use crate::xpath::{bounded, error_text, items_json};
+use crate::xslt::{MAX_INSTRUCTIONS, MAX_MS, MAX_TOP, millis, place_json, whole};
 use crate::{Automation, Content, Result, ToolError};
 
 /// The most items one answer lists.
@@ -19,7 +22,8 @@ const MAX_STEPS: u64 = 1_000_000_000;
 /// The most bytes of serialized output returned.
 const MAX_OUTPUT: usize = 8 * 1024 * 1024;
 
-pub(crate) fn tools() -> Vec<ToolDef> {
+/// The properties of a query's arguments: the document, the query, its namespaces, variables and documents.
+pub(crate) fn query_properties() -> Value {
     let mut properties = source_properties();
     if let Some(map) = properties.as_object_mut() {
         map.insert("query".into(), json!({ "type": "string", "description": "The XQuery 3.1 query (a main module: an optional prolog and a body)" }));
@@ -35,6 +39,13 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             "documents".into(),
             json!({ "type": "object", "additionalProperties": { "type": "string" }, "description": "Documents fn:doc may open: URI to XML text. Nothing else is read (no files, no network)" }),
         );
+    }
+    properties
+}
+
+pub(crate) fn tools() -> Vec<ToolDef> {
+    let mut properties = query_properties();
+    if let Some(map) = properties.as_object_mut() {
         map.insert(
             "serialize".into(),
             json!({ "type": "string", "enum": ["xml", "text", "json", "adaptive"], "description": "Also return the result serialized (`serialized`): the XML, text, JSON or adaptive output method" }),
@@ -45,47 +56,72 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             json!({ "type": "integer", "minimum": 1, "maximum": MAX_STEPS, "description": "Stop the run after this many interpreter steps (default 50 000 000; XMLC0001)" }),
         );
     }
-    vec![ToolDef {
-        name: "xquery_eval",
-        title: "Run an XQuery",
-        description: "Run an XQuery 3.1 query, with the document (if one is given) as the context item. Returns `count` and `items` as xpath_eval \
+    vec![
+        ToolDef {
+            name: "xquery_eval",
+            title: "Run an XQuery",
+            description: "Run an XQuery 3.1 query, with the document (if one is given) as the context item. Returns `count` and `items` as xpath_eval \
                       lists them (a node of the document has its `path`, `line` and `column`; a node the query built has neither and its `text` is \
                       its serialization) and, with `serialize`, `serialized`. Supported: the prolog (namespaces, variables, functions, options), \
                       FLWOR with group by, order by, count and windows, switch, typeswitch, try/catch, direct and computed constructors. Not \
                       supported (refused with their codes): schema import and validate, module import, XQuery Update, Full-Text. An error has \
                       the W3C code, says whether the query did not compile or failed running, and where in the query.",
+            input_schema: json!({ "type": "object", "properties": properties, "required": ["query"], "additionalProperties": false }),
+            read_only: true,
+            destructive: false,
+            handler: xquery_eval,
+        },
+        profile_tool(),
+    ]
+}
+
+fn profile_tool() -> ToolDef {
+    let mut properties = query_properties();
+    if let Some(map) = properties.as_object_mut() {
+        map.insert(
+            "top".into(),
+            json!({ "type": "integer", "minimum": 1, "maximum": MAX_TOP, "description": "The most hot spots listed (default 20)" }),
+        );
+        map.insert(
+            "max_instructions".into(),
+            json!({ "type": "integer", "minimum": 1, "maximum": MAX_INSTRUCTIONS, "description": "Stop the run after this many engine instructions (default 50 000 000)" }),
+        );
+        map.insert("max_ms".into(), json!({ "type": "integer", "minimum": 1, "maximum": MAX_MS, "description": "Stop the run after this many milliseconds (default 60 000)" }));
+    }
+    ToolDef {
+        name: "xquery_profile",
+        title: "Profile an XQuery",
+        description: "Run an XQuery 3.1 query once (arguments as xquery_eval) and say where its time went, with places in the query \
+                      (`span`, `line`, `column`). `functions`: each declared function with its `calls`, `self_instructions` (while it was the \
+                      innermost declared function running) and `total_instructions` (each call to its end, counted once when it recurses); \
+                      `outside_instructions` is the rest, so the self counts add up to `instructions`. `clauses`: each FLWOR clause and \
+                      return with its `hits` (a for: items bound; order by, group by, count, window: tuples, groups or windows; let, where, \
+                      return: evaluations), `self_instructions` and `total_instructions`. `hot`: the parts with the most own instructions; \
+                      `tree`: every part (expression) with its depth, parent, hits and items. Times (`*_ms`) where a clock is available. \
+                      The run stops at `max_instructions` or `max_ms` (`stopped`), and runaway recursion stops with an error; the counts \
+                      until then are returned. Nothing is changed.",
         input_schema: json!({ "type": "object", "properties": properties, "required": ["query"], "additionalProperties": false }),
         read_only: true,
         destructive: false,
-        handler: xquery_eval,
-    }]
-}
-
-fn strings(args: &Value, name: &str) -> Result<Vec<(String, String)>> {
-    match args.get(name) {
-        None => Ok(Vec::new()),
-        Some(Value::Object(map)) => map
-            .iter()
-            .map(|(k, v)| {
-                v.as_str().map(|s| (k.clone(), s.to_owned())).ok_or_else(|| ToolError::InvalidArgs(format!("{name}: the value of {k} is a string")))
-            })
-            .collect(),
-        Some(_) => Err(ToolError::InvalidArgs(format!("{name} is an object"))),
+        handler: xquery_profile,
     }
 }
 
-fn xquery_eval(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
-    let query = args.get("query").and_then(Value::as_str).ok_or_else(|| ToolError::InvalidArgs("`query` is required".into()))?;
+/// The document of a query's arguments (its text), when one is given.
+pub(crate) fn context_text(a: &mut Automation, args: &Value, tool: &str) -> Result<Option<String>> {
     let has_source = args.get("id").is_some() || args.get("path").is_some() || args.get("text").is_some();
-    let text = if has_source {
-        let s = source(a, args)?;
-        if !s.language.is_xml() && args.get("text").is_none() {
-            return fail("xquery_eval reads XML documents (a JSON or YAML document is not XML)");
-        }
-        Some(s.text)
-    } else {
-        None
-    };
+    if !has_source {
+        return Ok(None);
+    }
+    let s = source(a, args)?;
+    if !s.language.is_xml() && args.get("text").is_none() {
+        return fail(format!("{tool} reads XML documents (a JSON or YAML document is not XML)"));
+    }
+    Ok(Some(s.text))
+}
+
+/// The options of a query's arguments: namespaces, variables and documents.
+pub(crate) fn query_options(args: &Value) -> Result<Options> {
     let mut options = Options { namespaces: strings(args, "namespaces")?, documents: strings(args, "documents")?, ..Options::default() };
     match args.get("variables") {
         None => {}
@@ -102,6 +138,127 @@ fn xquery_eval(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
         }
         Some(_) => return Err(ToolError::InvalidArgs("variables is an object of names and values".into())),
     }
+    Ok(options)
+}
+
+pub(crate) fn query_arg(args: &Value) -> Result<&str> {
+    args.get("query").and_then(Value::as_str).ok_or_else(|| ToolError::InvalidArgs("`query` is required".into()))
+}
+
+fn xquery_profile(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
+    let query = query_arg(args)?;
+    let text = context_text(a, args, "xquery_profile")?;
+    let options = query_options(args)?;
+    let top = usize::try_from(whole(args, "top", 20, MAX_TOP as u64)?).unwrap_or(20);
+    let limits = Limits {
+        max_instructions: whole(args, "max_instructions", Limits::default().max_instructions, MAX_INSTRUCTIONS)?,
+        max_millis: Some(whole(args, "max_ms", 60_000, MAX_MS)?),
+    };
+    let p = profile(query, text.as_deref(), &options, &limits);
+    let buffer = Buffer::from_text(query);
+    let timed = p.profile.timed;
+    let functions: Vec<Value> = p
+        .functions
+        .iter()
+        .map(|f| {
+            let mut v = json!({
+                "name": f.name,
+                "place": place_json(&f.declaration, &buffer),
+                "placed": f.placed,
+                "calls": f.cost.calls,
+                "self_instructions": f.cost.self_instructions,
+                "total_instructions": f.cost.total_instructions,
+            });
+            if timed {
+                v["self_ms"] = json!(millis(f.cost.self_nanos));
+                v["total_ms"] = json!(millis(f.cost.total_nanos));
+            }
+            v
+        })
+        .collect();
+    let clauses: Vec<Value> = p
+        .clauses
+        .iter()
+        .take(MAX_TOP)
+        .map(|c| {
+            let mut v = json!({
+                "kind": c.kind.name(),
+                "label": c.label,
+                "place": place_json(&c.span, &buffer),
+                "hits": c.hits,
+                "self_instructions": c.self_instructions,
+                "total_instructions": c.total_instructions,
+            });
+            if timed {
+                v["self_ms"] = json!(millis(c.self_nanos));
+                v["total_ms"] = json!(millis(c.total_nanos));
+            }
+            v
+        })
+        .collect();
+    let mut answer = json!({
+        "instructions": p.profile.instructions,
+        "outside_instructions": p.outside.self_instructions,
+        "stopped": p.profile.stopped,
+        "timed": timed,
+        "functions": functions,
+        "clauses": clauses,
+        "hot": p.profile.hot.iter().take(top).map(|&i| part_json(&p, i, &buffer)).collect::<Vec<_>>(),
+        "tree": (0..p.profile.nodes.len().min(MAX_TOP)).map(|i| part_json(&p, i, &buffer)).collect::<Vec<_>>(),
+        "parts": p.profile.nodes.len(),
+        "engine": "XQuery 3.1",
+    });
+    if timed {
+        answer["ms"] = json!(millis(p.profile.nanos));
+        answer["outside_ms"] = json!(millis(p.outside.self_nanos));
+    }
+    match &p.profile.result {
+        Ok(done) => {
+            let items = items_json(done, text.as_deref().unwrap_or(""));
+            answer["count"] = json!(done.count);
+            answer["items"] = json!(items);
+        }
+        Err(e) if p.profile.instructions == 0 => return fail(error_text(e).replace("of the expression", "of the query")),
+        Err(e) => answer["error"] = json!(error_text(e).replace("of the expression", "of the query")),
+    }
+    json_result(answer)
+}
+
+fn part_json(p: &XqueryProfile, index: usize, query: &Buffer) -> Value {
+    let Some(n) = p.profile.nodes.get(index) else { return Value::Null };
+    let mut v = place_json(&n.span, query);
+    v["index"] = json!(index);
+    v["text"] = json!(n.text);
+    v["depth"] = json!(n.depth);
+    v["parent"] = json!(n.parent);
+    v["hits"] = json!(n.hits);
+    v["items"] = json!(n.items);
+    v["self_instructions"] = json!(n.self_instructions);
+    v["total_instructions"] = json!(n.total_instructions);
+    if p.profile.timed {
+        v["self_ms"] = json!(millis(n.self_nanos));
+        v["total_ms"] = json!(millis(n.total_nanos));
+    }
+    v
+}
+
+fn strings(args: &Value, name: &str) -> Result<Vec<(String, String)>> {
+    match args.get(name) {
+        None => Ok(Vec::new()),
+        Some(Value::Object(map)) => map
+            .iter()
+            .map(|(k, v)| {
+                v.as_str().map(|s| (k.clone(), s.to_owned())).ok_or_else(|| ToolError::InvalidArgs(format!("{name}: the value of {k} is a string")))
+            })
+            .collect(),
+        Some(_) => Err(ToolError::InvalidArgs(format!("{name} is an object"))),
+    }
+}
+
+fn xquery_eval(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
+    let query = query_arg(args)?;
+    let text = context_text(a, args, "xquery_eval")?;
+    let mut options = query_options(args)?;
     options.serialize = match args.get("serialize") {
         None => None,
         Some(Value::String(s)) => {
