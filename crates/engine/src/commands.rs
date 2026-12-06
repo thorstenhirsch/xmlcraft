@@ -66,6 +66,12 @@ impl Shortcut {
         Self { command: false, shift: true, mac_ctrl: true, alt: false, key }
     }
 
+    /// ⌥ (Alt elsewhere) and `key`: Alt+Z for Soft Wrap, as common editors have it. On macOS ⌥ and a letter also types a character
+    /// in many keyboard layouts; the frontend drops that character when the shortcut runs.
+    pub const fn alt(key: &'static str) -> Self {
+        Self { command: false, shift: false, mac_ctrl: false, alt: true, key }
+    }
+
     /// `key` on its own (function keys).
     pub const fn key(key: &'static str) -> Self {
         Self { command: false, shift: false, mac_ctrl: false, alt: false, key }
@@ -275,6 +281,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("view.entry_helpers", "Entry Helpers", VIEW, None, Nothing, "braces").toggle(),
     c("view.focus_entry_helpers", "Go to Entry Helpers", VIEW, Some(Shortcut::cmd_shift("E")), Needs::Document, "braces"),
     c("view.messages", "Problems", VIEW, None, Nothing, "panel-bottom").toggle(),
+    c("view.soft_wrap", "Soft Wrap", VIEW, Some(Shortcut::alt("Z")), Nothing, "align-left").toggle(),
     c("view.zoom_in", "Zoom In", VIEW, Some(Shortcut::cmd("Equals")), Nothing, "plus").sep(),
     c("view.zoom_out", "Zoom Out", VIEW, Some(Shortcut::cmd("Minus")), Nothing, "minus"),
     c("view.zoom_reset", "Actual Size", VIEW, Some(Shortcut::cmd("0")), Nothing, "search"),
