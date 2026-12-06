@@ -120,7 +120,7 @@ The baseline is empty. How the 359 not-well-formed tests that needed the DTD clo
 
 ## Revision history
 
-- 2026-12-06: M10.10: `editor.soft-wrap` planned → shipped (View ▸ Soft Wrap, Alt+Z, a saved preference, off by default; with its Missing list); the P0 row brought up to the count of 63; 23 shipped and 134 partial of 192 counted, 12.0% shipped, 46.9% weighted.
+- 2026-12-06: M10.10: `editor.soft-wrap` planned → shipped (View ▸ Soft Wrap, Alt+Z or ⌃⌥Z on macOS, a saved preference, off by default; with its Missing list); the P0 row brought up to the count of 63; 23 shipped and 134 partial of 192 counted, 12.0% shipped, 46.9% weighted.
 - 2026-11-23: no offline mode (owner's decision): the entry for the switch is deleted (Tools ▸ Work Offline, `XMLCRAFT_OFFLINE` and `--offline` removed), its command gone from `catalog.auto-download`; the notes that named the switch reworded; 22 shipped and 131 partial of 191 counted features (63 P0), 45.8% weighted.
 - 2026-11-19: the QT3 conformance numbers (XQuery 3.1, 90.63% of the cases in scope) and the headline after `query.xquery` became partial (22 shipped, 131 partial, 45.6% weighted); one status line.
 - 2026-10-27: M1.12: documents in the app; 8 shipped, 13 partial (7 shipped and 14 partial once its review had moved the clipboard back to partial).

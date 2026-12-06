@@ -28,8 +28,8 @@ pub(crate) fn command_shortcut_label(ctx: &egui::Context, id: &str) -> String {
     commands::command(id).and_then(|c| c.shortcut).map(|s| shortcut_label(ctx, s)).unwrap_or_default()
 }
 
-/// The egui key and modifiers for a registry shortcut; `None` for a key name egui does not know.
-pub(crate) fn egui_shortcut(s: Shortcut) -> Option<egui::KeyboardShortcut> {
+/// The egui key and modifiers for a registry shortcut on this platform (`mac`: macOS); `None` for a key name egui does not know.
+pub(crate) fn egui_shortcut(s: Shortcut, mac: bool) -> Option<egui::KeyboardShortcut> {
     let key = Key::from_name(s.key)?;
     let mut modifiers = Modifiers::NONE;
     if s.command {
@@ -38,7 +38,8 @@ pub(crate) fn egui_shortcut(s: Shortcut) -> Option<egui::KeyboardShortcut> {
     if s.shift {
         modifiers |= Modifiers::SHIFT;
     }
-    if s.mac_ctrl {
+    // ⌃ on macOS (Ctrl elsewhere); `ctrl_on_mac` only on macOS.
+    if s.mac_ctrl || (mac && s.ctrl_on_mac) {
         modifiers |= Modifiers::CTRL;
     }
     if s.alt {
@@ -289,18 +290,15 @@ impl XmlCraftApp {
 
     /// Run the command whose shortcut was pressed this frame, if any. More specific shortcuts (more modifiers) win.
     pub(crate) fn handle_shortcuts(&mut self, ctx: &egui::Context) {
-        let mut bound: Vec<(&CommandSpec, egui::KeyboardShortcut)> = COMMANDS.iter().filter_map(|c| Some((c, egui_shortcut(c.shortcut?)?))).collect();
+        let mac = mac_shortcuts(ctx);
+        let mut bound: Vec<(&CommandSpec, egui::KeyboardShortcut)> =
+            COMMANDS.iter().filter_map(|c| Some((c, egui_shortcut(c.shortcut?, mac)?))).collect();
         bound.sort_by_key(|(c, _)| std::cmp::Reverse(c.shortcut.map_or(0, |s| s.modifier_count())));
         // While a text field has focus, only the commands that say so keep their shortcut (Quit does; ⌘Z, ⌘A would not).
         let typing = ctx.egui_wants_keyboard_input();
         for (spec, shortcut) in bound {
             if (typing && !spec.in_text) || !ctx.input_mut(|i| i.consume_shortcut(&shortcut)) {
                 continue;
-            }
-            if spec.shortcut.is_some_and(|s| s.alt && !s.command && !s.mac_ctrl) {
-                // On macOS ⌥ and a letter also types a character (⌥Z is Ω in many layouts): the shortcut took the key, so the character
-                // it typed in this frame is dropped before the editor sees it.
-                drop_typed_character(ctx);
             }
             self.execute(spec.id);
             return;
@@ -311,18 +309,6 @@ impl XmlCraftApp {
     pub fn command_label(spec: &CommandSpec) -> &'static str {
         crate::i18n::t(spec.label)
     }
-}
-
-/// Drop the text a key typed in this frame: one character, as a text event or as an input method's commit (a longer commit is the
-/// input method's word, not this key's character).
-fn drop_typed_character(ctx: &egui::Context) {
-    ctx.input_mut(|i| {
-        i.events.retain(|event| match event {
-            egui::Event::Text(text) => text.chars().count() != 1,
-            egui::Event::Ime(egui::ImeEvent::Commit(text)) => text.chars().count() != 1,
-            _ => true,
-        })
-    });
 }
 
 /// The items of one menu, straight from the registry: actions, check boxes for toggles, radio buttons for choices.
@@ -362,19 +348,23 @@ mod tests {
     fn every_registered_shortcut_names_a_key_egui_knows() {
         for c in COMMANDS {
             if let Some(s) = c.shortcut {
-                assert!(egui_shortcut(s).is_some(), "{}: egui has no key named {}", c.id, s.key);
+                assert!(egui_shortcut(s, true).is_some() && egui_shortcut(s, false).is_some(), "{}: egui has no key named {}", c.id, s.key);
             }
         }
     }
 
     #[test]
     fn registry_shortcuts_become_egui_shortcuts() {
-        let k = egui_shortcut(Shortcut::cmd("K")).expect("K is a key");
+        let k = egui_shortcut(Shortcut::cmd("K"), false).expect("K is a key");
         assert_eq!(k.logical_key, Key::K);
         assert!(k.modifiers.command && !k.modifiers.shift);
-        let s = egui_shortcut(Shortcut::cmd_shift("S")).expect("S is a key");
+        let s = egui_shortcut(Shortcut::cmd_shift("S"), false).expect("S is a key");
         assert!(s.modifiers.command && s.modifiers.shift);
-        assert!(egui_shortcut(Shortcut::key("NoSuchKey")).is_none());
-        assert_eq!(egui_shortcut(Shortcut::key("F8")).map(|s| s.logical_key), Some(Key::F8));
+        assert!(egui_shortcut(Shortcut::key("NoSuchKey"), false).is_none());
+        assert_eq!(egui_shortcut(Shortcut::key("F8"), false).map(|s| s.logical_key), Some(Key::F8));
+        // Soft Wrap: ⌃⌥Z on macOS, Alt+Z elsewhere.
+        let wrap = Shortcut::alt_or_mac_ctrl_alt("Z");
+        assert_eq!(egui_shortcut(wrap, true).map(|s| s.modifiers), Some(Modifiers::CTRL | Modifiers::ALT));
+        assert_eq!(egui_shortcut(wrap, false).map(|s| s.modifiers), Some(Modifiers::ALT));
     }
 }
