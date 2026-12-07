@@ -377,21 +377,15 @@ fn apply_steps(xot: &mut Xot, list: &[Primitive]) -> Result<Vec<Node>, Error> {
             touched.push(n);
         }
     };
-    // The tree keeps one attribute per name, so an attribute is inserted only after the one of its name has gone: deletes and
-    // replacements of attributes are made first (nothing else in the list depends on when an attribute leaves its element),
-    // and in step a, renames of attributes before insertions. [`check`] has made sure no two attributes share a name at the end.
-    let early = |p: &&Primitive| matches!(p.kind, Kind::Delete | Kind::ReplaceNode) && xot.is_attribute_node(p.target);
-    let mut first: Vec<&Primitive> = list.iter().filter(early).collect();
-    // (replaceNode before delete, as steps c and e: a replaced attribute that is also deleted is replaced.)
-    first.sort_by_key(|p| p.kind.step());
-    let mut ordered: Vec<&Primitive> = first.clone();
+    // The tree keeps one attribute per name, and the list may free a name for another attribute in any of its steps (a delete,
+    // a replacement or a rename of the attribute that had it). The attributes are unordered and no primitive targets a new one,
+    // so the new attributes (of insertAttributes and of replacements) are added after every step, when the names they take are
+    // free: [`check`] has made sure that no two attributes share a name at the end.
+    let mut ordered: Vec<&Primitive> = Vec::with_capacity(list.len());
     for step in 0..5u8 {
-        let mut in_step: Vec<&Primitive> = list.iter().filter(|p| p.kind.step() == step && !first.iter().any(|f| std::ptr::eq(*f, *p))).collect();
-        if step == 0 {
-            in_step.sort_by_key(|p| !(p.kind == Kind::Rename && xot.is_attribute_node(p.target)));
-        }
-        ordered.extend(in_step);
+        ordered.extend(list.iter().filter(|p| p.kind.step() == step));
     }
+    let mut new_attributes: Vec<(Node, Node)> = Vec::new();
     {
         for p in ordered {
             let t = p.target;
@@ -426,17 +420,7 @@ fn apply_steps(xot: &mut Xot, list: &[Primitive]) -> Result<Vec<Node>, Error> {
                     }
                     touch(xot.parent(t), &mut touched);
                 }
-                Kind::InsertAttributes => {
-                    for &a in &p.nodes {
-                        let c = content_copy(xot, a);
-                        if let Some((_, ns)) = node_name(xot, a)
-                            && let Some(prefix) = attribute_prefix(xot, a, &ns)
-                        {
-                            ensure_prefix(xot, t, &prefix, &ns);
-                        }
-                        xot.append_attribute_node(t, c).map_err(xot_error)?;
-                    }
-                }
+                Kind::InsertAttributes => new_attributes.extend(p.nodes.iter().map(|&a| (t, a))),
                 Kind::ReplaceValue => {
                     if xot.is_attribute_node(t) {
                         if let Some(a) = xot.attribute_node_mut(t) {
@@ -479,15 +463,7 @@ fn apply_steps(xot: &mut Xot, list: &[Primitive]) -> Result<Vec<Node>, Error> {
                     let Some(parent) = xot.parent(t) else { continue };
                     if xot.is_attribute_node(t) {
                         xot.detach(t).map_err(xot_error)?;
-                        for &a in &p.nodes {
-                            let c = content_copy(xot, a);
-                            if let Some((_, ns)) = node_name(xot, a)
-                                && let Some(prefix) = attribute_prefix(xot, a, &ns)
-                            {
-                                ensure_prefix(xot, parent, &prefix, &ns);
-                            }
-                            xot.append_attribute_node(parent, c).map_err(xot_error)?;
-                        }
+                        new_attributes.extend(p.nodes.iter().map(|&a| (parent, a)));
                     } else {
                         for &n in &p.nodes {
                             let c = content_copy(xot, n);
@@ -516,6 +492,15 @@ fn apply_steps(xot: &mut Xot, list: &[Primitive]) -> Result<Vec<Node>, Error> {
                 }
             }
         }
+    }
+    for (element, a) in new_attributes {
+        let c = content_copy(xot, a);
+        if let Some((_, ns)) = node_name(xot, a)
+            && let Some(prefix) = attribute_prefix(xot, a, &ns)
+        {
+            ensure_prefix(xot, element, &prefix, &ns);
+        }
+        xot.append_attribute_node(element, c).map_err(xot_error)?;
     }
     Ok(touched)
 }

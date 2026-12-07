@@ -26,7 +26,8 @@ use crate::ast::*;
 use crate::compile::{CompileError, INTERNAL_NS};
 use crate::parse::{ANNOTATION_NS, FN_NS};
 
-/// The namespace of the variables the rewriting introduces.
+/// The namespace of the variables the rewriting introduces. Their local names (`#1`, `#2`, …) are not NCNames, so no query can
+/// write them, in this namespace or any other (a query that binds `$x:u1` with `x` bound to it keeps its own variable).
 const UPDATE_VAR_NS: &str = "http://xmlcraft.org/ns/xquery-update-internal";
 
 /// How deep the walks over the tree may recurse (the parser bounds the tree; chains lean left and are deeper).
@@ -332,6 +333,13 @@ impl Checker {
 
 /// The static rules of the Update Facility for a module: the prolog's declarations (XUST0003, XUST0026, XUST0032, XUST0033, the
 /// bodies of simple functions and the values of variables are simple: XUST0001) and the categories of the body's expressions.
+/// Whether a query's text can use the Update Facility at all: each of its expressions, its declarations, the `%updating` and
+/// `%simple` annotations and `fn:put` is written with one of these words (a QName cannot be escaped). A query without any of
+/// them is not analysed, so its path through the compiler stays the one of XQuery 3.1, with no walk of its own over the tree.
+pub(crate) fn may_use(query: &str) -> bool {
+    ["insert", "delete", "replace", "rename", "copy", "transform", "updating", "simple", "revalidation", "put"].iter().any(|w| query.contains(w))
+}
+
 pub(crate) fn analyse(module: &Module) -> Result<Analysis, CompileError> {
     let mut checker = Checker { updating: Vec::new(), uses_update: false, depth: 0 };
     let mut revalidation: Option<&Span> = None;
@@ -441,7 +449,7 @@ struct Rewriter {
 impl Rewriter {
     fn fresh(&mut self) -> Name {
         self.counter = self.counter.saturating_add(1);
-        Name::new(format!("u{}", self.counter), UPDATE_VAR_NS.to_owned(), String::new())
+        Name::new(format!("#{}", self.counter), UPDATE_VAR_NS.to_owned(), String::new())
     }
 
     /// Whether an expression (already checked) is updating.

@@ -170,6 +170,12 @@ fn updating_function_assertions_in_types_are_read() {
     assert_eq!(run("(function() { 1 }) instance of %updating function(*)"), "true");
     assert_eq!(run("(function() { 1 }) instance of %updating('allowed') function() as item()*"), "true");
     assert_eq!(static_error("1 instance of %updating('required') function(*)"), "XMLC0005");
+    // only a function test is annotated
+    assert_eq!(static_error("1 instance of %updating xs:integer"), "XPST0003");
+    assert_eq!(static_error("1 instance of %simple element()"), "XPST0003");
+    assert_eq!(static_error("1 instance of %updating (function(*))"), "XPST0003");
+    assert_eq!(static_error("declare function local:f($x as %simple item()) { $x }; local:f(1)"), "XPST0003");
+    assert_eq!(run("(function() { 1 }) instance of (%simple function(*))"), "true");
 }
 
 #[test]
