@@ -849,7 +849,13 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
         app.xquery_debug_act(x.debug, x.caret);
         app.follow_xquery_debug();
         if let Some(range) = x.jump {
-            app.jump_to(range);
+            match x.jump_doc {
+                Some(id) => app.jump_in(id, range),
+                None => app.jump_to(range),
+            }
+        }
+        if x.pick_context {
+            app.pick_xquery_context(ui.ctx());
         }
         if x.open_result {
             app.open_xquery_result();
