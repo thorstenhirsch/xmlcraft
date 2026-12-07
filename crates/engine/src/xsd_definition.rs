@@ -27,6 +27,9 @@ pub enum DefinitionKind {
     AttributeGroup,
     /// What a `$ref` of a JSON or YAML document points to (see `json_definition`).
     Reference,
+    /// A function or a variable of an XQuery module (see `xquery_assist`).
+    Function,
+    Variable,
 }
 
 impl DefinitionKind {
@@ -38,6 +41,8 @@ impl DefinitionKind {
             Self::Group => "group",
             Self::AttributeGroup => "attribute_group",
             Self::Reference => "reference",
+            Self::Function => "function",
+            Self::Variable => "variable",
         }
     }
 }
@@ -411,6 +416,7 @@ fn run(resolvers: &ResolverFactory, request: Request) -> Answer {
     let text = request.text.text();
     let outcome = crate::guard(|| match request.language {
         language if language.is_data() => crate::json_definition::definition(language, &text, &request.location, request.offset, &resolver),
+        language if language.is_xquery() => crate::xquery_assist::definition(&text, &request.location, request.offset, &resolver),
         _ => definition(&text, &request.location, request.offset, &resolver),
     })
     .unwrap_or_else(|message| {

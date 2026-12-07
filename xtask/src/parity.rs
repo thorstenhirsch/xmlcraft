@@ -117,6 +117,7 @@ const TOOL_FILES: &[&str] = &[
     "crates/automation/src/xslt_debug.rs",
     "crates/automation/src/xquery.rs",
     "crates/automation/src/xquery_debug.rs",
+    "crates/automation/src/xquery_assist.rs",
     "crates/automation/src/xbrl.rs",
     "crates/automation/src/openapi.rs",
     "crates/automation/src/soap_proxy.rs",

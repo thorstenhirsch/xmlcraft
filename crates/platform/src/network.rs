@@ -124,6 +124,20 @@ impl Network {
         self.resolver_with_files(buffers, Arc::new(LocalFiles))
     }
 
+    /// [`Network::resolver`] that never downloads: the open documents, the bundled schemas, the catalogs, files and copies already
+    /// in the cache. For what the editor reads while a person types (the modules an XQuery query imports, for completion), which
+    /// must not wait for the web.
+    pub fn local_resolver(&self, buffers: Arc<dyn Buffers>) -> Resolver {
+        let env = Environment {
+            buffers,
+            files: Arc::new(LocalFiles),
+            fetcher: self.inner.fetcher.clone(),
+            cache: self.inner.cache.clone(),
+            clock: self.inner.clock.clone(),
+        };
+        Resolver::new(env, Policy { auto_download: false, ..Policy::default() }, &self.user_catalog_uris())
+    }
+
     /// [`Network::resolver`] reading files with `files` (a tool confined to a folder reads only inside it; the web is a different
     /// matter: it is asked through the client, when there is one).
     pub fn resolver_with_files(&self, buffers: Arc<dyn Buffers>, files: Arc<dyn FileAccess>) -> Resolver {

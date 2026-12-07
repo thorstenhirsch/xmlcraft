@@ -42,29 +42,44 @@ fn module_text(bytes: Vec<u8>) -> Result<String, String> {
 
 impl ModuleResolver for ResolverModules {
     fn resolve(&self, namespace: &str, at: &[String], base: &str) -> Result<Vec<ModuleSource>, String> {
-        let mut budget = Budget::default();
-        let mut found: Vec<ModuleSource> = Vec::new();
-        let mut why: Vec<String> = Vec::new();
-        let mut take = |request: Request<'_>, found: &mut Vec<ModuleSource>| match self.resolver.resolve(&request, &mut budget) {
-            Ok(resolved) => match module_text(resolved.bytes) {
-                Ok(text) => {
-                    if !found.iter().any(|f| f.location == resolved.location) {
-                        found.push(ModuleSource { location: resolved.location, text });
-                    }
-                }
-                Err(e) => why.push(format!("{}: {e}", resolved.location)),
-            },
-            Err(failure) => why.push(failure.message),
-        };
-        for hint in at {
-            take(Request::uri(hint, base), &mut found);
-        }
-        if found.is_empty() {
-            // (A namespace is a name: it is looked up in the catalogs, never fetched.)
-            take(Request::uri(namespace, base).lookup_only(), &mut found);
-        }
-        if found.is_empty() { Err(why.join("; ")) } else { Ok(found) }
+        resolve_modules(&self.resolver, namespace, at, base)
     }
+}
+
+/// [`ResolverModules`] borrowing the resolver.
+pub(crate) struct BorrowedModules<'a>(pub(crate) &'a Resolver);
+
+impl ModuleResolver for BorrowedModules<'_> {
+    fn resolve(&self, namespace: &str, at: &[String], base: &str) -> Result<Vec<ModuleSource>, String> {
+        resolve_modules(self.0, namespace, at, base)
+    }
+}
+
+/// The modules of a namespace: each location hint read through the resolver relative to `base`; without any, the namespace looked
+/// up in the catalogs.
+fn resolve_modules(resolver: &Resolver, namespace: &str, at: &[String], base: &str) -> Result<Vec<ModuleSource>, String> {
+    let mut budget = Budget::default();
+    let mut found: Vec<ModuleSource> = Vec::new();
+    let mut why: Vec<String> = Vec::new();
+    let mut take = |request: Request<'_>, found: &mut Vec<ModuleSource>| match resolver.resolve(&request, &mut budget) {
+        Ok(resolved) => match module_text(resolved.bytes) {
+            Ok(text) => {
+                if !found.iter().any(|f| f.location == resolved.location) {
+                    found.push(ModuleSource { location: resolved.location, text });
+                }
+            }
+            Err(e) => why.push(format!("{}: {e}", resolved.location)),
+        },
+        Err(failure) => why.push(failure.message),
+    };
+    for hint in at {
+        take(Request::uri(hint, base), &mut found);
+    }
+    if found.is_empty() {
+        // (A namespace is a name: it is looked up in the catalogs, never fetched.)
+        take(Request::uri(namespace, base).lookup_only(), &mut found);
+    }
+    if found.is_empty() { Err(why.join("; ")) } else { Ok(found) }
 }
 
 /// One request: a query, and the text of the document that is its context item (if any).
