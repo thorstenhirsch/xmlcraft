@@ -15,11 +15,11 @@ use crate::{Options, QueryError, compile_query, describe_result, documents_of, d
 /// `settings` are byte offsets in the query.
 pub fn debug(query: &str, context: Option<&str>, options: &Options, settings: Settings) -> Result<Session, QueryError> {
     // (Compiled here to say at once that it does not compile, and again on the session's thread, which runs it.)
-    let compiled = compile_query(query, context.is_some(), options)?;
+    let compiled = compile_query(query, context.is_some(), options)?.simple()?;
     let (info, _) = inspect(&compiled.module, &compiled.program, query);
     let (query_text, xml, options) = (query.to_owned(), context.map(str::to_owned), options.clone());
     let job: ProgramJob = Box::new(move |start| {
-        let compiled = compile_query(&query_text, xml.is_some(), &options)?;
+        let compiled = compile_query(&query_text, xml.is_some(), &options)?.simple()?;
         let (mut documents, root) = documents_of(xml.as_deref(), &options)?;
         let builder = dynamic_context(&compiled, &documents, root);
         let dynamic = builder.build();

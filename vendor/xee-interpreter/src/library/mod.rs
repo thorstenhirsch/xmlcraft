@@ -8,7 +8,8 @@ mod datetime;
 mod duration;
 mod external;
 mod fn_;
-mod hidden_xquery;
+// XmlCraft patch: public, for `set_xquery_host`.
+pub mod hidden_xquery;
 mod hidden_xslt;
 mod hof;
 mod id;

@@ -29,11 +29,12 @@ impl Array {
         Self::new(vec)
     }
 
-    pub(crate) fn index(&self, index: usize) -> Option<&sequence::Sequence> {
+    // XmlCraft patch: `index`, `iter` and `len` are public, so that a host can read the arrays a query returns.
+    pub fn index(&self, index: usize) -> Option<&sequence::Sequence> {
         self.0.get(index)
     }
 
-    pub(crate) fn iter(&self) -> impl DoubleEndedIterator<Item = &sequence::Sequence> {
+    pub fn iter(&self) -> impl DoubleEndedIterator<Item = &sequence::Sequence> {
         self.0.iter()
     }
 
@@ -98,11 +99,11 @@ impl Array {
         Some(Self::new(vec))
     }
 
-    pub(crate) fn len(&self) -> usize {
+    pub fn len(&self) -> usize {
         self.0.len()
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 

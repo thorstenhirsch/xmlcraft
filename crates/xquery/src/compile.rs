@@ -1088,6 +1088,15 @@ impl<'a> Compiler<'a> {
     fn function_call(&mut self, name: &Name, args: &[Arg], span: &Span) -> C<Bindings> {
         let xspan = self.sp(span);
         let arity = args.len();
+        // `xqi:upd-name($n, 'element'|'attribute')` (made by `crate::update` for a rename): the name `$n` resolved as the name
+        // expression of a computed element or attribute constructor here would resolve it, against the prefixes in scope.
+        if name.namespace() == INTERNAL_NS
+            && name.local_name() == "upd-name"
+            && let [Arg::Expr(n), Arg::Expr(kind)] = args
+        {
+            let element = matches!(&kind.value, Expr::Literal(Literal::String(k)) if k == "element");
+            return self.computed_qname(n, element, xspan);
+        }
         if let Some(index) = self.functions.iter().position(|(n, a)| n == name && *a == arity) {
             return self.with_args(args, xspan, &mut |s, atoms| s.call_user(index, atoms, xspan));
         }
@@ -1099,7 +1108,8 @@ impl<'a> Compiler<'a> {
                 return self.v.fn_last(xspan).map_err(from_xee);
             }
         }
-        if name.namespace() == FN_NS && name.local_name().starts_with("xmlcraft-") {
+        // (The engine's hidden functions are the compiler's and the prelude's: a query cannot name them.)
+        if name.namespace() == FN_NS && name.local_name().starts_with("xmlcraft-") && !self.no_spans {
             return Err(cerr("XPST0017", format!("there is no function {}#{arity}", display_name(name)), span));
         }
         let arity8 = u8::try_from(arity).map_err(|_| cerr("XPST0017", "too many arguments", span))?;
@@ -1933,16 +1943,7 @@ impl<'a> Compiler<'a> {
             CompName::Name(n) => Ok(self.xml_name(n, span)),
             CompName::NcName(n) => Ok(self.xml_name(&Name::new(n.clone(), String::new(), String::new()), span)),
             CompName::Expr(e) => {
-                let mut eb = self.expr(e)?;
-                let ea = eb.atom();
-                let mut map_b = self.prefix_map(span);
-                let ma = map_b.atom();
-                let default = if element { self.current_default_element() } else { String::new() };
-                let d = self.string(&default, span);
-                let kind = self.boolean(element, span)?;
-                let mut kind = kind;
-                let ka = kind.atom();
-                let mut q = self.prelude_call("qname", vec![ea, ma, d, ka], span)?;
+                let mut q = self.computed_qname(e, element, span)?;
                 let qa = q.atom();
                 let mut local = self.call_fn("local-name-from-QName", FN_NS, vec![qa.clone()], span)?;
                 let la = local.atom();
@@ -1952,9 +1953,24 @@ impl<'a> Compiler<'a> {
                 let mut ns = uri.concat(self.call_fn("string", FN_NS, vec![ua], span)?);
                 let nsa = ns.atom();
                 let x = self.v.new_binding(ir::Expr::XmlName(ir::XmlName { local_name: la, namespace: nsa }), span);
-                Ok(eb.concat(map_b).concat(kind).concat(q).concat(local).concat(ns).bind(x))
+                Ok(q.concat(local).concat(ns).bind(x))
             }
         }
+    }
+
+    /// The value of a computed name as an `xs:QName` (with its prefix): `xqi:qname` resolves a string against the prefixes in
+    /// scope and the default element namespace (for an element).
+    fn computed_qname(&mut self, e: &ExprS, element: bool, span: XSpan) -> C<Bindings> {
+        let mut eb = self.expr(e)?;
+        let ea = eb.atom();
+        let mut map_b = self.prefix_map(span);
+        let ma = map_b.atom();
+        let default = if element { self.current_default_element() } else { String::new() };
+        let d = self.string(&default, span);
+        let mut kind = self.boolean(element, span)?;
+        let ka = kind.atom();
+        let q = self.prelude_call("qname", vec![ea, ma, d, ka], span)?;
+        Ok(eb.concat(map_b).concat(kind).concat(q))
     }
 
     fn current_default_element(&self) -> String {

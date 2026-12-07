@@ -79,7 +79,7 @@ pub fn profile(query: &str, context: Option<&str>, options: &Options, limits: &L
 }
 
 fn run(query: &str, context: Option<&str>, options: &Options, limits: &Limits) -> XqueryProfile {
-    let compiled = match compile_query(query, context.is_some(), options) {
+    let compiled = match compile_query(query, context.is_some(), options).and_then(crate::Compiled::simple) {
         Ok(c) => c,
         Err(e) => return failed(e),
     };

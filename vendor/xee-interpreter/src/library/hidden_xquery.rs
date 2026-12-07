@@ -53,6 +53,42 @@ fn xmlcraft_try(
     }
 }
 
+// XmlCraft patch: a slot for one function of the host (XmlCraft's XQuery crate), called by `fn:xmlcraft-host($op, $args)` with
+// the tree the run works on. XmlCraft's XQuery Update Facility uses it to copy nodes and to apply pending updates to copies
+// (`copy … modify … return`); the semantics live in the host, not here.
+
+/// A function of the host: the operation's name, its arguments (the members of the array `fn:xmlcraft-host` was given) and the
+/// tree, which it may change.
+pub type XQueryHost =
+    fn(&mut xot::Xot, &str, Vec<sequence::Sequence>) -> error::Result<sequence::Sequence>;
+
+static HOST: std::sync::OnceLock<XQueryHost> = std::sync::OnceLock::new();
+
+/// Set the host's function (once: a later call changes nothing and returns false).
+pub fn set_xquery_host(host: XQueryHost) -> bool {
+    HOST.set(host).is_ok()
+}
+
+#[xpath_fn("fn:xmlcraft-host($op as xs:string, $args as array(*)) as item()*")]
+fn xmlcraft_host(
+    interpreter: &mut Interpreter,
+    op: &str,
+    args: crate::function::Array,
+) -> error::Result<sequence::Sequence> {
+    let Some(host) = HOST.get() else {
+        return Err(error::Error::Application(Box::new(error::ApplicationError::new(
+            xot::xmlname::OwnedName::new(
+                "XMLC0002".to_string(),
+                LIMIT_NAMESPACE.to_string(),
+                String::new(),
+            ),
+            "the XQuery host function is not set".to_string(),
+        ))));
+    };
+    let args: Vec<sequence::Sequence> = args.iter().cloned().collect();
+    host(interpreter.xot_mut(), op, args)
+}
+
 pub(crate) fn static_function_descriptions() -> Vec<StaticFunctionDescription> {
-    vec![wrap_xpath_fn!(xmlcraft_try)]
+    vec![wrap_xpath_fn!(xmlcraft_try), wrap_xpath_fn!(xmlcraft_host)]
 }
