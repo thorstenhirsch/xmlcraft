@@ -9,7 +9,8 @@ pub mod declaration;
 pub mod error;
 pub mod function;
 pub mod interpreter;
-mod library;
+// XmlCraft patch: public, for `library::hidden_xquery::set_xquery_host`.
+pub mod library;
 pub mod occurrence;
 pub mod pattern;
 pub mod sequence;

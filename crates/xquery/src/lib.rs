@@ -31,7 +31,9 @@ mod inspect;
 pub mod parse;
 mod prelude;
 mod profile;
+mod pul;
 mod update;
+mod update_prelude;
 
 use std::sync::OnceLock;
 
@@ -47,6 +49,7 @@ pub use debug::debug;
 pub use inspect::{ClauseInfo, ClauseKind};
 pub use parse::ParseError;
 pub use profile::{ClauseProfile, FunctionProfile, XqueryProfile, profile};
+pub use pul::Kind as UpdateKind;
 pub use xmlcraft_query::{FunctionCost, Limits};
 
 /// The namespace of the errors XmlCraft's limits raise (`try`/`catch` does not catch them).
@@ -169,6 +172,15 @@ fn prelude() -> Result<&'static Module, QueryError> {
         .map_err(|e| compile_error("XMLC0002", format!("the XQuery prelude does not parse: {}", e.message), None))
 }
 
+/// The prelude with the functions of the Update Facility (compiled only for queries that use it).
+fn update_prelude() -> Result<&'static Module, QueryError> {
+    static PRELUDE: OnceLock<Result<Module, ParseError>> = OnceLock::new();
+    PRELUDE
+        .get_or_init(|| parse::parse(&format!("{}{}", prelude::PRELUDE, update_prelude::UPDATE_FUNCTIONS), &[]))
+        .as_ref()
+        .map_err(|e| compile_error("XMLC0002", format!("the XQuery update prelude does not parse: {}", e.message), None))
+}
+
 fn variable_name(v: &Variable, namespaces: &[(String, String)]) -> Result<ast::Name, QueryError> {
     let n = v.name.trim().trim_start_matches('$');
     if let Some(rest) = n.strip_prefix("Q{")
@@ -206,8 +218,25 @@ fn module_namespaces(module: &Module, options: &Options) -> Vec<(String, String)
 struct Compiled {
     program: xee_interpreter::interpreter::Program,
     supplied: Vec<(ast::Name, ParamValue)>,
-    /// Its syntax tree (what the profiler and the debugger name the program's parts by).
+    /// Its syntax tree (what the profiler and the debugger name the program's parts by), after the Update Facility's expressions
+    /// were rewritten ([`update`]).
     module: Module,
+    /// Its body is an updating expression: the program returns a pair `[value, pending update list]`.
+    updating: bool,
+}
+
+impl Compiled {
+    /// The compiled query, unless it is updating (whose changes [`update`] previews or applies).
+    fn simple(self) -> Result<Compiled, QueryError> {
+        if self.updating {
+            return Err(compile_error(
+                "XMLC0007",
+                "the query is updating (it changes the document): preview or apply its changes instead of running it".into(),
+                self.module.body.as_ref().map(|b| b.span.clone()),
+            ));
+        }
+        Ok(self)
+    }
 }
 
 fn compile_query(query: &str, has_context: bool, options: &Options) -> Result<Compiled, QueryError> {
@@ -215,15 +244,16 @@ fn compile_query(query: &str, has_context: bool, options: &Options) -> Result<Co
     if module.library.is_some() {
         return Err(compile_error("XPST0003", "a library module has no query body to run".into(), Some(0..0)));
     }
+    let mut module = module;
     let analysis = update::analyse(&module).map_err(from_compile)?;
-    if analysis.uses_update {
-        return Err(compile_error(
-            "XMLC0005",
-            "evaluating the XQuery Update Facility is not supported yet".into(),
-            module.body.as_ref().map(|b| b.span.clone()),
-        ));
-    }
-    let prelude = prelude()?;
+    let prelude = if analysis.uses_update {
+        update::rewrite(&mut module, &analysis).map_err(from_compile)?;
+        // (`copy … modify` copies and changes nodes through the interpreter's host function.)
+        xee_interpreter::library::hidden_xquery::set_xquery_host(pul::host);
+        update_prelude()?
+    } else {
+        prelude()?
+    };
     let namespaces = module_namespaces(&module, options);
     // external variables declared by the query and given by the caller
     let mut supplied: Vec<(ast::Name, ParamValue)> = Vec::new();
@@ -260,7 +290,7 @@ fn compile_query(query: &str, has_context: bool, options: &Options) -> Result<Co
         q.phase = Phase::Compile;
         q
     })?;
-    Ok(Compiled { program, supplied, module })
+    Ok(Compiled { program, supplied, module, updating: analysis.updating })
 }
 
 /// Compile `query` without running it: whether it reads and compiles (its syntax, its prolog, its functions and variables).
@@ -302,7 +332,7 @@ fn param_sequence(value: &ParamValue) -> xee_interpreter::sequence::Sequence {
 
 /// Evaluate `query`, with the document `context` (XML text) as the context item when there is one.
 pub fn evaluate(query: &str, context: Option<&str>, options: &Options) -> Result<Outcome, QueryError> {
-    let compiled = compile_query(query, context.is_some(), options)?;
+    let compiled = compile_query(query, context.is_some(), options)?.simple()?;
     let (mut documents, context_root) = documents_of(context, options)?;
     let builder = dynamic_context(&compiled, &documents, context_root);
     let dynamic = builder.build();
@@ -536,7 +566,7 @@ pub fn evaluate_and_check(
     options: &Options,
     checks: &[Check],
 ) -> Result<Vec<Result<bool, QueryError>>, QueryError> {
-    let compiled = compile_query(query, context.is_some(), options)?;
+    let compiled = compile_query(query, context.is_some(), options)?.simple()?;
     let (mut documents, root) = documents_of(context, options)?;
     let sequence = run_compiled(&compiled, &mut documents, root, None, options.max_steps)?;
     {
@@ -579,4 +609,96 @@ pub fn evaluate_and_check(
         answers.push(answer);
     }
     Ok(answers)
+}
+
+/// One update primitive of an updating query's pending update list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpdateInfo {
+    pub kind: UpdateKind,
+    /// The target node, described as a result item (its path and place when it is a node of the document).
+    pub target: ResultItem,
+    /// The target is a node of the context document (the others are nodes the query built: changing them changes nothing).
+    pub in_document: bool,
+}
+
+/// What an updating query does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Updated {
+    /// The value the query returns besides its updates (XQuery Update Facility 3.0 allows both).
+    pub result: Evaluated,
+    /// The update primitives, in the order the query made them.
+    pub updates: Vec<UpdateInfo>,
+}
+
+/// A run of an updating query: its documents, the context document's root, its value and its pending update list.
+struct UpdateRun {
+    documents: Documents,
+    root: Option<xot::Node>,
+    value: xee_interpreter::sequence::Sequence,
+    list: Vec<pul::Primitive>,
+}
+
+fn update_run(query: &str, context: Option<&str>, options: &Options) -> Result<UpdateRun, QueryError> {
+    let compiled = compile_query(query, context.is_some(), options)?;
+    if !compiled.updating {
+        return Err(compile_error(
+            "XMLC0008",
+            "the query is not updating (it changes nothing): run it instead".into(),
+            compiled.module.body.as_ref().map(|b| b.span.clone()),
+        ));
+    }
+    let (mut documents, root) = documents_of(context, options)?;
+    let sequence = run_compiled(&compiled, &mut documents, root, None, options.max_steps)?;
+    let run_err = |e: xee_interpreter::error::Error| QueryError { phase: Phase::Run, code: e.code(), message: e.message().to_owned(), span: None };
+    let pair = match sequence.iter().next() {
+        Some(xee_interpreter::sequence::Item::Function(xee_interpreter::function::Function::Array(a))) if sequence.len() == 1 => a,
+        _ => return Err(compile_error("XMLC0002", "an updating query did not return its updates (a bug)".into(), None)),
+    };
+    let value = pair.index(0).cloned().unwrap_or_default();
+    let list = pair.index(1).cloned().unwrap_or_default();
+    let list = pul::decode(documents.xot(), &list).map_err(run_err)?;
+    // §2.5: the query's list is applied (here: checked, then previewed or applied) at the end of the query.
+    pul::check(documents.xot(), &list).map_err(run_err)?;
+    fix_result_prefixes(&value, &mut documents, root);
+    Ok(UpdateRun { documents, root, value, list })
+}
+
+fn describe_update(run: &UpdateRun, context: Option<&str>, options: &Options) -> Updated {
+    let result = describe_result(&run.value, &run.documents, context, run.root, options);
+    let xot = run.documents.xot();
+    let updates = run
+        .list
+        .iter()
+        .map(|p| {
+            let one = xee_interpreter::sequence::Sequence::from(vec![xee_interpreter::sequence::Item::Node(p.target)]);
+            let described = describe_result(&one, &run.documents, context, run.root, options);
+            let fallback =
+                ResultItem { kind: String::new(), name: String::new(), path: None, span: None, text: String::new(), unmapped: true, cut: false };
+            UpdateInfo {
+                kind: p.kind,
+                target: described.items.into_iter().next().unwrap_or(fallback),
+                in_document: run.root.is_some_and(|r| xot.root(p.target) == r),
+            }
+        })
+        .collect();
+    Updated { result, updates }
+}
+
+/// Run an updating query with the document `context` (XML text) as the context item, and apply its pending update list to the
+/// document's tree in memory (XQuery Update Facility 3.0 §8.2.3): what it returns, its updates, and the document afterwards
+/// serialized by the engine (not byte-faithful: [`update`] gives the minimal edits of the text instead).
+pub fn update_tree(query: &str, context: Option<&str>, options: &Options) -> Result<(Updated, Option<String>), QueryError> {
+    let mut run = update_run(query, context, options)?;
+    let updated = describe_update(&run, context, options);
+    let run_err = |e: xee_interpreter::error::Error| QueryError { phase: Phase::Run, code: e.code(), message: e.message().to_owned(), span: None };
+    pul::apply(run.documents.xot_mut(), &run.list).map_err(run_err)?;
+    let text = match run.root {
+        Some(root) => {
+            let xot = run.documents.xot_mut();
+            fix_prefixes(xot, root);
+            Some(xot.to_string(root).map_err(|e| QueryError { phase: Phase::Run, code: "XMLC0006".into(), message: e.to_string(), span: None })?)
+        }
+        None => None,
+    };
+    Ok((updated, text))
 }
