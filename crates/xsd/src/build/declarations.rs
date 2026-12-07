@@ -242,20 +242,26 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// The substitution groups: a member's type must come from the head's.
+    /// The substitution groups: a member's type must come from the head's, by derivations the head's `final` (its {substitution group
+    /// exclusions}) does not exclude (e-props-correct 4).
     pub(super) fn finish_substitutions(&mut self) {
+        let mut problems = Vec::new();
+        let checker = super::restriction::Checker::new(&self.schema);
         for (doc, member, head, span) in std::mem::take(&mut self.pending_substitutions) {
             let (Some(m), Some(h)) = (self.schema.elements.get(member.0), self.schema.elements.get(head.0)) else { continue };
-            if !self.schema.derives_from(m.type_id, h.type_id) {
-                let shown = m.name.to_string();
-                let head_name = h.name.to_string();
-                self.report(
-                    doc,
-                    Code::XsdComponent,
-                    span,
-                    &[&shown, &format!("its type is not derived from the type of '{head_name}', the head of its substitution group")],
-                );
-            }
+            let why = if !self.schema.derives_from(m.type_id, h.type_id) {
+                "its type is not derived from the type of"
+            } else if !checker.type_derives(m.type_id, h.type_id, h.final_) {
+                "its type is derived in a way that is final for"
+            } else {
+                continue;
+            };
+            let head_name = h.name.to_string();
+            problems.push((doc, span, m.name.to_string(), format!("{why} '{head_name}', the head of its substitution group")));
+        }
+        drop(checker);
+        for (doc, span, shown, why) in problems {
+            self.report(doc, Code::XsdComponent, span, &[&shown, &why]);
         }
     }
 
@@ -540,7 +546,7 @@ impl<'a> Builder<'a> {
     }
 
     /// An attribute group, expanded; asked for again, it is not built again.
-    fn attribute_group(&mut self, doc: usize, reference: &QRef) -> Option<Rc<AttributeSet>> {
+    pub(super) fn attribute_group(&mut self, doc: usize, reference: &QRef) -> Option<Rc<AttributeSet>> {
         let name = self.visible_name(doc, reference, "attribute group")?;
         if let Some(done) = self.attribute_group_memo.get(&name) {
             return done.clone();

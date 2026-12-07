@@ -182,7 +182,7 @@ fn simple_content_extends_and_restricts() {
     let a = build(
         "<xs:complexType name=\"price\"><xs:simpleContent><xs:extension base=\"xs:decimal\"><xs:attribute name=\"cur\" type=\"xs:string\"/></xs:extension></xs:simpleContent></xs:complexType>\
          <xs:complexType name=\"cheap\"><xs:simpleContent><xs:restriction base=\"t:price\"><xs:maxInclusive value=\"10\"/></xs:restriction></xs:simpleContent></xs:complexType>\
-         <xs:complexType name=\"tiny\"><xs:simpleContent><xs:restriction base=\"t:cheap\"><xs:simpleType><xs:restriction base=\"xs:integer\"><xs:maxInclusive value=\"3\"/></xs:restriction></xs:simpleType></xs:restriction></xs:simpleContent></xs:complexType>\
+         <xs:complexType name=\"tiny\"><xs:simpleContent><xs:restriction base=\"t:price\"><xs:simpleType><xs:restriction base=\"xs:integer\"><xs:maxInclusive value=\"3\"/></xs:restriction></xs:simpleType></xs:restriction></xs:simpleContent></xs:complexType>\
          <xs:complexType name=\"money\"><xs:simpleContent><xs:extension base=\"t:cheap\"><xs:attribute name=\"note\"/></xs:extension></xs:simpleContent></xs:complexType>\
          <xs:complexType name=\"mx\" mixed=\"true\"><xs:sequence><xs:element name=\"i\" minOccurs=\"0\"/></xs:sequence></xs:complexType>\
          <xs:complexType name=\"txt\"><xs:simpleContent><xs:restriction base=\"t:mx\"><xs:simpleType><xs:restriction base=\"xs:string\"><xs:maxLength value=\"2\"/></xs:restriction></xs:simpleType></xs:restriction></xs:simpleContent></xs:complexType>",
@@ -218,7 +218,7 @@ fn derivations_that_cannot_be_are_reported() {
         "<xs:complexType name=\"base\" final=\"extension\"><xs:sequence><xs:element name=\"a\"/></xs:sequence></xs:complexType>\
          <xs:complexType name=\"ext\"><xs:complexContent><xs:extension base=\"t:base\"/></xs:complexContent></xs:complexType>\
          <xs:complexType name=\"restr\"><xs:complexContent><xs:restriction base=\"t:other\"/></xs:complexContent></xs:complexType>\
-         <xs:complexType name=\"other\"><xs:sequence><xs:element name=\"a\"/></xs:sequence></xs:complexType>\
+         <xs:complexType name=\"other\"><xs:sequence><xs:element name=\"a\" minOccurs=\"0\"/></xs:sequence></xs:complexType>\
          <xs:complexType name=\"fine\"><xs:complexContent><xs:restriction base=\"t:base\"><xs:sequence><xs:element name=\"a\"/></xs:sequence></xs:restriction></xs:complexContent></xs:complexType>",
     );
     assert_eq!(keys(&a), ["xsd.derivation-not-allowed", "xsd.derivation-not-allowed"], "{:?}", messages(&a));
