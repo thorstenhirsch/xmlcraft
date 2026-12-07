@@ -57,7 +57,7 @@ Details are added here as each gap is worked, including known approximations (fo
 
 ## Revision history
 
-- 2026-12-07: gaps 21 and 3: `xs:redefine` applied (M3.20) and Derivation Valid (Restriction, Complex), Particle Valid (Restriction) and the head's `final` checked (M3.19); xsdtests 98.23% → 99.09%, known failures 682 → 349 (three of them suite verdicts the specification contradicts, named); gap 20: what a redefinition adds is offered. Review: gap 21 separates what is done from what is missing, and its breakdown of the 349 failures adds up.
+- 2026-12-07: gaps 21 and 3: `xs:redefine` applied (M3.20) and Derivation Valid (Restriction, Complex), Particle Valid (Restriction) and the head's `final` checked (M3.19); xsdtests 98.23% → 99.09%, known failures 682 → 349 (three of them suite verdicts the specification contradicts, named); gap 20: what a redefinition adds is offered.
 - 2026-12-06: gap 5: the YAML Test Suite measures the YAML reader (M10.11): 100% of the verdicts and the places of all 402 cases, and the data of the 279 valid cases that have an `in.json`; not measured: the event stream, error positions, the output and emit tests, YAML 1.1, and the data of the 29 valid cases without `in.json`.
 - 2026-11-23: no offline mode (owner's decision): gap 2 and gap 23 reworded (the bundled schemas and the e-invoice rules validate without downloading).
 - 2026-11-19: gap 6: XQuery 3.1 runs (M7.17–M7.21, QT3 90.6%); what is missing; the summary table had two rows each for gaps 5 and 6 (an old and a current one): the old ones are gone; one status line.
