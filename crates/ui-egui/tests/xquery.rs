@@ -41,6 +41,13 @@ fn wait_for(h: &mut Harness<'static, XmlCraftApp>, label: &str) {
     }
 }
 
+/// Run the shown query document: the command of the Run in its document bar (by its id, not the label: the Query tool's footer
+/// has a Run too once it is open).
+fn run_shown_query(h: &mut Harness<'static, XmlCraftApp>) {
+    assert!(h.state_mut().execute("xml.xquery"), "the command runs");
+    h.run_steps(1);
+}
+
 fn run_query(h: &mut Harness<'static, XmlCraftApp>, query: &str, expect: &str) {
     h.get_by_label("The XQuery query").focus();
     h.run_steps(1);
@@ -111,15 +118,19 @@ fn a_query_document_runs_on_the_chosen_context_with_its_modules_and_a_result_sho
     assert_eq!(h.state().problems(), Some((0, 0)));
     open(&mut h, &file(dir.path(), "q.xq", "import module namespace l = 'urn:l' at 'lib.xqm';\nl:second(.)"));
     assert_eq!(h.state().problems(), Some((0, 0)));
-    h.get_all_by_label("Run").next().expect("Run").click();
+    // (The Outline of a query with no declarations says so in a query's words.)
+    assert!(h.query_by_label_contains("No functions or variables declared").is_some(), "the query's empty Outline");
+    assert!(h.query_by_label_contains("has a root element").is_none());
+    run_shown_query(&mut h);
     wait_for(&mut h, "XPDY0002");
+    assert!(h.query_by_label_contains("choose a Context document above").is_some(), "the error says what to do");
     // Context: shop.xml, then Run again: the module's function finds the second item there.
     h.get_by_label("The context of the query").click();
     h.run_steps(2);
     h.get_all_by_label("shop.xml").last().expect("in the list").click();
     h.run_steps(2);
     assert!(h.query_by_label_contains("on the chosen document").is_some(), "the help says what it runs on");
-    h.get_all_by_label("Run").next().expect("Run").click();
+    run_shown_query(&mut h);
     wait_for(&mut h, "Apple");
     // A click on the node shows the context document and selects it there.
     h.get_all_by_label_contains("Apple").last().expect("the result").click();
@@ -136,6 +147,6 @@ fn a_library_module_run_alone_says_it_has_no_body() {
     let dir = tempfile::tempdir().expect("dir");
     let mut h = shell();
     open(&mut h, &file(dir.path(), "lib.xqm", "module namespace l = 'urn:l';\ndeclare function l:f() { 1 };"));
-    h.get_all_by_label("Run").next().expect("Run").click();
+    run_shown_query(&mut h);
     wait_for(&mut h, "library module");
 }

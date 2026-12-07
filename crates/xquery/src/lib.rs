@@ -17,10 +17,12 @@
 //!   in scope, the context item and the result so far.
 //! - Errors carry their W3C code (`XPST0003`, `XPTY0004`, `XQDY0025`, …), say whether they came from compiling or running, and
 //!   the place in the query.
+//! - Library modules (`import module`, [`modules`]) are read through the caller's [`ModuleResolver`]; an import it cannot
+//!   resolve is XQST0059.
 //! - The XQuery Update Facility 3.0 is read and its static rules are checked ([`update`]: the categories of expressions,
 //!   XUST0001, XUST0003, XUST0026, XUST0032, XUST0033, XUST0034).
 //! - Not supported (refused with their codes, never silently ignored): schema import and `validate` (XQST0009, XQST0075: the
-//!   engine is not schema-aware), module import (XQST0059), external functions, collations other than the codepoint
+//!   engine is not schema-aware), external functions, collations other than the codepoint
 //!   collation (XQST0038), Full-Text (not parsed).
 
 pub mod ast;

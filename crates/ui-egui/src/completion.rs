@@ -11,6 +11,8 @@ use crate::XmlCraftApp;
 use crate::i18n::tl;
 use crate::theme::{self, Tokens};
 
+/// The height of the area under the list that says more of the chosen item.
+const INFO_HEIGHT: f32 = 64.0;
 /// How many rows the popup shows at most.
 const MAX_ROWS: usize = 8;
 
@@ -452,16 +454,28 @@ impl XmlCraftApp {
                                 );
                             }
                         }
-                        if let Some(info) = c.items.get(c.selected).map(|i| i.info.as_str()).filter(|i| !i.is_empty()) {
+                        // (The area is there, at one height, whenever any item has something to say: the popup's edge does not jump
+                        // while the selection moves; a longer text scrolls.)
+                        if c.items.iter().any(|i| !i.info.is_empty()) {
                             ui.separator();
-                            let mut lines = info.lines();
-                            if let Some(first) = lines.next() {
-                                ui.add(egui::Label::new(egui::RichText::new(first).font(theme::mono(12.0)).color(t.text)).wrap());
-                            }
-                            let rest: Vec<&str> = lines.collect();
-                            if !rest.is_empty() {
-                                ui.add(egui::Label::new(egui::RichText::new(rest.join("\n")).font(theme::regular(11.5)).color(t.text_faint)).wrap());
-                            }
+                            let info = c.items.get(c.selected).map_or("", |i| i.info.as_str());
+                            egui::ScrollArea::vertical().id_salt("xmlcraft-completion-info").max_height(INFO_HEIGHT).auto_shrink([false, true]).show(
+                                ui,
+                                |ui| {
+                                    ui.set_min_height(INFO_HEIGHT);
+                                    let mut lines = info.lines();
+                                    if let Some(first) = lines.next() {
+                                        ui.add(egui::Label::new(egui::RichText::new(first).font(theme::mono(12.0)).color(t.text)).wrap());
+                                    }
+                                    let rest: Vec<&str> = lines.collect();
+                                    if !rest.is_empty() {
+                                        ui.add(
+                                            egui::Label::new(egui::RichText::new(rest.join("\n")).font(theme::regular(11.5)).color(t.text_faint))
+                                                .wrap(),
+                                        );
+                                    }
+                                },
+                            );
                         }
                     });
             },

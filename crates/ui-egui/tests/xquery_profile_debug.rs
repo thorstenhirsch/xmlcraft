@@ -130,8 +130,7 @@ fn a_profile_that_cannot_be_asked_for_says_why_and_the_last_profile_is_not_shown
     h.run_steps(1);
     h.get_by_label("The variable's name").type_text("flag");
     h.run_steps(1);
-    // (The kind's list is the last one: the query document's Context picker comes first.)
-    h.get_all_by_role(egui::accesskit::Role::ComboBox).last().expect("the kind's list").click();
+    h.get_by_label("The variable's kind").click();
     h.run_steps(2);
     h.get_by_label("boolean").click();
     h.run_steps(2);
@@ -139,7 +138,7 @@ fn a_profile_that_cannot_be_asked_for_says_why_and_the_last_profile_is_not_shown
     h.run_steps(1);
     h.get_by_label("The variable's value").type_text("maybe");
     h.run_steps(2);
-    let kind = h.get_all_by_role(egui::accesskit::Role::ComboBox).last().expect("the kind's list").accesskit_node().value();
+    let kind = h.get_by_label("The variable's kind").accesskit_node().value();
     assert_eq!(kind.as_deref(), Some("boolean"), "the kind chosen");
     h.get_by_label("Profile the query").click();
     wait_for(&mut h, "$flag is true or false.");

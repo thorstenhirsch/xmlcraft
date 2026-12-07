@@ -89,6 +89,14 @@ pub fn file_path(location: &str) -> Option<String> {
                 Some(after) => {
                     let slash = after.find('/').unwrap_or(after.len());
                     let host = after.get(..slash)?;
+                    // `file://C:/x`: a drive where the host goes (written by hand in catalogs and by older Windows tools, and what a
+                    // Windows path gives when `file://` is put before it). It is the drive path `C:/x`, not a host named `C`.
+                    let hb = host.as_bytes();
+                    if hb.len() == 2 && hb.first().is_some_and(u8::is_ascii_alphabetic) && matches!(hb.get(1), Some(b':' | b'|')) {
+                        let decoded = percent_decode(after.get(slash..)?)?;
+                        let letter = char::from(*hb.first()?);
+                        return Some(format!("{letter}:{decoded}"));
+                    }
                     if !(host.is_empty() || host.eq_ignore_ascii_case("localhost")) {
                         return None;
                     }

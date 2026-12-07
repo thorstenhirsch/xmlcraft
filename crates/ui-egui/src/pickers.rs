@@ -22,8 +22,11 @@ pub(crate) enum PickFor {
     Catalog,
     /// The other document of a transformation, for the Query tool window.
     QueryFile,
-    /// The context document of the shown XQuery document, for the Query tool window.
-    XQueryContext,
+    /// The context document of an XQuery document (the one shown when the panel was opened: the choice is its, whichever is shown
+    /// when the panel answers), for the Query tool window.
+    XQueryContext {
+        doc: u64,
+    },
     /// A template for the hybrid PDF of the E-Rechnung tool.
     InvoiceTemplate,
     /// Where the E-Rechnung tool writes the hybrid PDF.
@@ -110,11 +113,14 @@ impl XmlCraftApp {
 
     /// Show the panel that chooses an XML file as the context of the shown XQuery document.
     pub(crate) fn pick_xquery_context(&mut self, ctx: &egui::Context) -> bool {
-        let mut dialog = rfd::AsyncFileDialog::new().set_title(crate::i18n::tl!("Choose the context document")).add_filter("XML", &["xml"]);
-        if let Some(dir) = self.session.active_document().and_then(|d| d.path()).and_then(std::path::Path::parent) {
+        // (No filter: XML comes under many names, .xsl, .svg, .xhtml, .xsd, .dita among them.)
+        let Some(doc) = self.session.active_document().filter(|d| d.language().is_xquery()) else { return false };
+        let id = doc.id();
+        let mut dialog = rfd::AsyncFileDialog::new().set_title(crate::i18n::tl!("Choose the context document"));
+        if let Some(dir) = doc.path().and_then(std::path::Path::parent) {
             dialog = dialog.set_directory(dir);
         }
-        self.ask(ctx, PickFor::XQueryContext, Ask::Open(dialog))
+        self.ask(ctx, PickFor::XQueryContext { doc: id }, Ask::Open(dialog))
     }
 
     /// Show the panel that chooses a template for the hybrid PDF of an invoice.
@@ -292,9 +298,9 @@ impl XmlCraftApp {
                         self.picked_query_file(path);
                     }
                 }
-                (PickFor::XQueryContext, false) => {
+                (PickFor::XQueryContext { doc }, false) => {
                     if let Some(path) = paths.first() {
-                        self.picked_xquery_context(path);
+                        self.picked_xquery_context(doc, path);
                     }
                 }
                 (PickFor::InvoiceTemplate, false) => {
@@ -339,7 +345,7 @@ impl XmlCraftApp {
                     PickFor::Open
                     | PickFor::SchemaFile
                     | PickFor::QueryFile
-                    | PickFor::XQueryContext
+                    | PickFor::XQueryContext { .. }
                     | PickFor::Catalog
                     | PickFor::InvoiceTemplate
                     | PickFor::InvoiceOut

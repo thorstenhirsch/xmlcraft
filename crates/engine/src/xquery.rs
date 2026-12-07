@@ -4,8 +4,8 @@
 //! any other its result.
 //!
 //! **Library modules** (`import module`): a job's query finds them through the resolver ([`ResolverModules`]): the open documents
-//! (as they are being edited), the catalogs (`uri` and `rewriteURI` entries; a namespace with no location hint is looked up in the
-//! catalogs only), files, and the web only as the resolver allows it for grammars (AGENTS.md §4: XSLT imports and XQuery module
+//! (as they are being edited), the catalogs (`uri` and `rewriteURI` entries; a namespace with no location hint is looked up among the
+//! open documents and in the catalogs, never fetched), files, and the web only as the resolver allows it for grammars (AGENTS.md §4: XSLT imports and XQuery module
 //! imports are read like the schemas a document names).
 
 use std::sync::Arc;
@@ -242,9 +242,17 @@ mod tests {
 
     #[test]
     fn a_module_that_is_not_utf8_says_so() {
-        let resolver = resolvers(&[])(Arc::new(NoBuffers));
-        let found = ResolverModules::new(resolver).resolve("urn:m", &["/nowhere.xqm".to_owned()], "");
-        assert!(found.is_err());
+        // (An é written in Latin-1: one byte that is not UTF-8.)
+        let mut latin1 = b"module namespace m = 'urn:m'; (: caf".to_vec();
+        latin1.push(0xe9);
+        latin1.extend_from_slice(b" :)");
+        let files: HashMap<String, Vec<u8>> = HashMap::from([("/q/latin1.xqm".to_owned(), latin1)]);
+        let env =
+            Environment { buffers: Arc::new(NoBuffers), files: Arc::new(Files(files)), fetcher: None, cache: None, clock: Arc::new(FixedClock(0)) };
+        let resolver = Resolver::new(env, Policy { auto_download: false, ..Policy::default() }, &[]);
+        let found = ResolverModules::new(resolver).resolve("urn:m", &["latin1.xqm".to_owned()], "/q/main.xq");
+        let message = found.expect_err("not UTF-8");
+        assert!(message.contains("/q/latin1.xqm") && message.contains("not UTF-8"), "{message}");
         assert_eq!(module_text(vec![0xff, 0xfe, 0x00]), Err("it is not UTF-8 text".to_owned()));
     }
 

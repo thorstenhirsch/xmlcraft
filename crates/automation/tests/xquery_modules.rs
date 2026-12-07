@@ -82,7 +82,7 @@ fn a_module_outside_the_root_is_not_read() {
     }
     // The query file itself must be inside the root.
     let e = call(&mut a, "xquery_eval", json!({ "query_path": absolute.to_str().expect("utf-8") })).expect_err("outside");
-    assert!(!e.to_string().contains("secret'"), "{e}");
+    assert!(e.to_string().contains("outside the root") && !e.to_string().contains("secret'"), "{e}");
 }
 
 #[test]
@@ -126,4 +126,17 @@ fn the_other_xquery_tools_read_modules_too() {
     assert_eq!(p["count"], 3, "{p}");
     let d = call(&mut a, "xquery_debug_start", json!({ "query_path": profile, "stop_at_start": false })).expect("debugs");
     assert!(d["session"].as_u64().is_some(), "{d}");
+}
+
+#[test]
+fn an_unsaved_query_document_imports_relative_to_the_document() {
+    let dir = tempfile::tempdir().expect("dir");
+    let root = dir.path();
+    write(root, "data/lib/m.xqm", "module namespace m = 'urn:m'; declare function m:f() { 'beside the document' };");
+    let doc = write(root, "data/doc.xml", "<r/>");
+    let mut a = Automation::with_root(root).expect("root");
+    let made = call(&mut a, "doc_new", json!({ "text": "import module namespace m = 'urn:m' at 'lib/m.xqm'; m:f()" })).expect("a new document");
+    let id = made["id"].as_u64().expect("an id");
+    let r = call(&mut a, "xquery_eval", json!({ "query_id": id, "path": doc, "serialize": "text" })).expect("runs");
+    assert_eq!(r["serialized"], "beside the document", "{r}");
 }

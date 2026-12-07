@@ -91,10 +91,25 @@ impl ModuleResolver for MemoryModules {
 pub fn join(base: &str, reference: &str) -> String {
     let has_scheme =
         |s: &str| s.find(':').is_some_and(|i| i > 1 && s.get(..i).is_some_and(|p| p.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))));
-    if has_scheme(reference) || reference.starts_with('/') || base.is_empty() {
+    if has_scheme(reference) || base.is_empty() {
         return reference.to_owned();
     }
-    let folder = base.rfind('/').and_then(|i| base.get(..=i)).unwrap_or("");
+    // The scheme and authority of a URI base (`http://x.org`), kept whatever the reference is.
+    let authority_end = base.find("://").map(|i| {
+        let after = i.saturating_add(3);
+        base.get(after..).and_then(|rest| rest.find('/')).map_or(base.len(), |j| after.saturating_add(j))
+    });
+    if reference.starts_with('/') {
+        return match authority_end.and_then(|end| base.get(..end)) {
+            Some(authority) => format!("{authority}{reference}"),
+            None => reference.to_owned(),
+        };
+    }
+    let folder = match authority_end {
+        // (A base that is only a scheme and authority has the root as its folder.)
+        Some(end) if end == base.len() => format!("{base}/"),
+        _ => base.rfind('/').and_then(|i| base.get(..=i)).unwrap_or("").to_owned(),
+    };
     let joined = format!("{folder}{reference}");
     // The part before the path (a scheme and authority) is kept as it is.
     let (head, path) = match joined.find("://") {
@@ -334,6 +349,11 @@ mod tests {
         assert_eq!(join("/q/main.xq", "http://x.org/m.xqm"), "http://x.org/m.xqm");
         assert_eq!(join("http://x.org/a/b.xq", "../m.xqm"), "http://x.org/m.xqm");
         assert_eq!(join("C:/q/main.xq", "m.xqm"), "C:/q/m.xqm");
+        // A base with no path: its authority stays, the reference goes at its root.
+        assert_eq!(join("http://x.org", "m.xqm"), "http://x.org/m.xqm");
+        assert_eq!(join("http://x.org", "../m.xqm"), "http://x.org/m.xqm");
+        assert_eq!(join("http://x.org/a/b.xq", "/m.xqm"), "http://x.org/m.xqm");
+        assert_eq!(join("http://x.org", "/lib/m.xqm"), "http://x.org/lib/m.xqm");
     }
 
     #[test]

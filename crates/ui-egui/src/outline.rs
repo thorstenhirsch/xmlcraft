@@ -390,7 +390,11 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
         None => {}
     }
     if analysis.outline.is_empty() {
-        widgets::empty_state(ui, 8.0, tl!("No elements"), tl!("The element tree appears once the document has a root element."));
+        if language.is_xquery() {
+            widgets::empty_state(ui, 8.0, tl!("No functions or variables declared"), tl!("The query's declarations are listed here."));
+        } else {
+            widgets::empty_state(ui, 8.0, tl!("No elements"), tl!("The element tree appears once the document has a root element."));
+        }
         return;
     }
     let (problems, validation) = problems_of(app, analysis);
