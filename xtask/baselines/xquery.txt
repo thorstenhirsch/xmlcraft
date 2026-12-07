@@ -1062,8 +1062,6 @@ prod-Annotation/annotation-27
 prod-Annotation/annotation-28
 prod-Annotation/annotation-35
 prod-Annotation/annotation-36
-prod-Annotation/annotation-assertion-1
-prod-Annotation/annotation-assertion-10
 prod-Annotation/annotation-assertion-11
 prod-Annotation/annotation-assertion-12
 prod-Annotation/annotation-assertion-13
@@ -1072,16 +1070,6 @@ prod-Annotation/annotation-assertion-15
 prod-Annotation/annotation-assertion-16
 prod-Annotation/annotation-assertion-17
 prod-Annotation/annotation-assertion-18
-prod-Annotation/annotation-assertion-19
-prod-Annotation/annotation-assertion-2
-prod-Annotation/annotation-assertion-20
-prod-Annotation/annotation-assertion-3
-prod-Annotation/annotation-assertion-4
-prod-Annotation/annotation-assertion-5
-prod-Annotation/annotation-assertion-6
-prod-Annotation/annotation-assertion-7
-prod-Annotation/annotation-assertion-8
-prod-Annotation/annotation-assertion-9
 prod-ArrayTest/ArrayTest-079
 prod-ArrayTest/ArrayTest-084
 prod-AxisStep.ancestor-or-self/ancestorself-1
