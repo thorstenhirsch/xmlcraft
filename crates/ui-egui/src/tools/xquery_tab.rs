@@ -1,7 +1,12 @@
 //! The XQuery tab of the Query tool window: a query run on a worker thread (`xmlcraft_xquery`), with the document being shown as
 //! its context item when it is XML, or the document's own text as the query when it is an XQuery (`.xq`, `.xquery`, …). The items
 //! of the result are listed (a click on a node of the document selects it in the text); the result serialized can be opened as a
-//! new document. External variables are given in a table like the XSLT parameters. Nothing is changed.
+//! new document. External variables are given in a table like the XSLT parameters. Nothing is changed by a query that is not updating.
+//!
+//! **Updating queries** (XQuery Update Facility 3.0: insert, delete, replace, rename): Run becomes Preview changes. The query runs
+//! on the worker (`xmlcraft_xquery::update`) and its changes are listed, each with its place, its kind and an excerpt of the text
+//! before and after; a click selects the place. Apply makes them as one edit of the document (one Undo takes them back), only while
+//! the document is as it was previewed.
 //!
 //! **Profile**: the query is run once with the profiler (`xmlcraft_xquery::profile`, on the same worker) and its declared functions
 //! (calls, total and own cost), its FLWOR clauses (hits, total and own cost) and its parts (as the XPath tab lists them: hot spots or
@@ -16,7 +21,9 @@
 use std::ops::Range;
 
 use xmlcraft_engine::xquery::XQueryJob;
-use xmlcraft_xquery::{ClauseProfile, Evaluated, FunctionCost, FunctionProfile, Options, ParamValue, Phase, QueryError, Serialization, Variable};
+use xmlcraft_xquery::{
+    ClauseProfile, Evaluated, FunctionCost, FunctionProfile, Options, ParamValue, Phase, QueryError, Serialization, Update, Variable,
+};
 
 use crate::i18n::{fmt, tl};
 use crate::kit::{self, Tone};
@@ -103,6 +110,8 @@ struct Answer {
     query: String,
     outcome: Result<(Evaluated, Option<String>), Failure>,
     method: Method,
+    /// The changes of an updating query (its result is the query's value besides them).
+    update: Option<Box<Update>>,
 }
 
 /// A profile of a query, and what it was asked on.
@@ -147,6 +156,10 @@ pub(crate) struct XQueryTab {
     pub(crate) focus: bool,
     /// Run as soon as the tab is drawn (the command bar's Run on an XQuery document).
     pub(crate) run_now: bool,
+    /// The last query looked at and whether it is updating (so that the text is not read again every frame).
+    updating: Option<(String, bool)>,
+    /// What the last Apply did.
+    applied: Option<String>,
 }
 
 /// What a frame of the tab asked for.
@@ -155,6 +168,8 @@ pub(crate) struct Asked {
     pub(crate) run: bool,
     pub(crate) jump: Option<Range<usize>>,
     pub(crate) open_result: bool,
+    /// Apply the previewed changes of an updating query.
+    pub(crate) apply: bool,
     /// What the Debug mode asked for (its buttons; the keys are added by the panel).
     pub(crate) debug: DebugAsk,
     /// Where a breakpoint is toggled: the caret in the query (the editor's or the field's).
@@ -195,6 +210,18 @@ impl XQueryTab {
     /// Whether Run can be pressed: nothing is running, and there is a query (typed, or the shown document).
     pub(crate) fn can_run(&self, shown_query: bool) -> bool {
         self.waiting.is_none() && (shown_query || !self.query.trim().is_empty())
+    }
+
+    /// Whether `query` is an updating query (one that reads; a query that does not is run, and says why).
+    pub(crate) fn is_updating(&mut self, query: &str) -> bool {
+        if let Some((q, updating)) = &self.updating
+            && q == query
+        {
+            return *updating;
+        }
+        let updating = xmlcraft_xquery::is_updating(query, &Options::default()).unwrap_or(false);
+        self.updating = Some((query.to_owned(), updating));
+        updating
     }
 
     fn variables(&self) -> Result<Vec<Variable>, String> {
@@ -253,7 +280,8 @@ impl XmlCraftApp {
                 tab.profile = None;
                 tab.selected = None;
             }
-            tab.answer = Some(Answer { context: None, query: String::new(), outcome: Err(Failure { text, span: None }), method: tab.method })
+            tab.answer =
+                Some(Answer { context: None, query: String::new(), outcome: Err(Failure { text, span: None }), method: tab.method, update: None })
         };
         let variables = match tab.variables() {
             Ok(v) => v,
@@ -277,16 +305,23 @@ impl XmlCraftApp {
         self.generate_serial += 1;
         let serial = self.generate_serial;
         let profile = tab.mode == Mode::Profile;
-        let serialize = (!profile).then(|| tab.method.serialization());
+        let update = !profile && tab.is_updating(&query);
+        let serialize = (!profile && !update).then(|| tab.method.serialization());
         let options = Options { namespaces, variables, serialize, ..Options::default() };
-        tab.answer =
-            Some(Answer { context: context_id, query: query.clone(), outcome: Err(Failure { text: String::new(), span: None }), method: tab.method });
+        tab.applied = None;
+        tab.answer = Some(Answer {
+            context: context_id,
+            query: query.clone(),
+            outcome: Err(Failure { text: String::new(), span: None }),
+            method: tab.method,
+            update: None,
+        });
         tab.waiting = Some(serial);
         tab.profiling = profile.then(|| (query_doc.map(|d| d.0), query_doc.map_or(0, |d| d.1)));
         if profile {
             tab.selected = None;
         }
-        self.xquery.submit(XQueryJob { serial, query, context, options, profile });
+        self.xquery.submit(XQueryJob { serial, query, context, options, profile, update });
     }
 
     /// The footer's button of the XQuery tab: run or profile, or start or stop debugging.
@@ -416,12 +451,54 @@ impl XmlCraftApp {
                 });
             }
             let Some(answer) = tab.answer.as_mut() else { continue };
+            answer.update = done.update;
             answer.outcome = match done.result {
                 Ok(o) => Ok((o.result, o.serialized)),
                 Err(e) => Err(Failure { text: describe(&e), span: e.span.clone() }),
             };
             self.workbench.set_attention(Panel::Query);
         }
+    }
+
+    /// Whether the query the XQuery tab would run (the shown XQuery document, or the tab's query) is updating.
+    pub(crate) fn xquery_updating(&mut self) -> bool {
+        let shown = self.session.active_document().filter(|d| d.language().is_xquery()).map(|d| d.editor().text());
+        let tab = &mut self.query.xquery;
+        match shown {
+            Some(query) => tab.is_updating(&query),
+            None => {
+                let query = tab.query.clone();
+                tab.is_updating(&query)
+            }
+        }
+    }
+
+    /// Apply the previewed changes of an updating query to the document they were previewed on, as one edit (one Undo takes them
+    /// back); only while it is shown as it was previewed.
+    pub(crate) fn apply_xquery_update(&mut self) {
+        let tab = &mut self.query.xquery;
+        let Some(answer) = tab.answer.as_ref() else { return };
+        let Some(update) = answer.update.as_ref() else { return };
+        let Some((id, version)) = answer.context else { return };
+        let edits: Vec<xmlcraft_text::Edit> = update.edits.iter().map(|e| xmlcraft_text::Edit::replace(e.range.clone(), e.text.clone())).collect();
+        let count = update.changes.iter().filter(|c| c.range.is_some()).count();
+        let Some(doc) = self.session.active_document_mut().filter(|d| (d.id(), d.editor().version()) == (id, version)) else {
+            self.status = tl!("The document changed since the preview: preview the changes again.").to_owned();
+            return;
+        };
+        let name = doc.name().to_owned();
+        doc.editor_mut().break_undo_group();
+        if !doc.editor_mut().apply_edits(&edits) {
+            self.status = tl!("The changes could not be applied: nothing was changed.").to_owned();
+            return;
+        }
+        doc.editor_mut().break_undo_group();
+        let text =
+            fmt(tl!("Applied {count} changes to {name}. Undo takes them back in one step."), &[("count", &count.to_string()), ("name", &name)]);
+        self.status = text.clone();
+        let tab = &mut self.query.xquery;
+        tab.answer = None;
+        tab.applied = Some(text);
     }
 
     /// Open the last result, serialized, as a new document.
@@ -595,6 +672,32 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut XmlCraftApp) -> Asked {
         }
         return asked;
     }
+    if let Some(text) = &tab.applied {
+        kit::banner(ui, Tone::Good, text);
+        ui.add_space(kit::GAP);
+    }
+    if let Some(answer) = tab.answer.as_ref().filter(|a| a.update.is_some() || tab.waiting.is_some() && tab.updating.as_ref().is_some_and(|u| u.1)) {
+        let current = answer.context.is_some() && answer.context == shown.as_ref().map(|s| (s.0, s.1));
+        if tab.waiting.is_some() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(tl!("Running…"));
+            });
+            return asked;
+        }
+        if let Err(f) = &answer.outcome {
+            let place = f.span.as_ref().map(|s| {
+                let (l, c) = line_column(&answer.query, s.start);
+                fmt(tl!(" (line {line}, column {column} of the query)"), &[("line", &l.to_string()), ("column", &c.to_string())])
+            });
+            kit::banner(ui, Tone::Bad, &format!("{}{}", f.text, place.unwrap_or_default()));
+            return asked;
+        }
+        if let Some(update) = &answer.update {
+            changes_view(ui, update, current, &mut asked);
+            return asked;
+        }
+    }
     ui.horizontal(|ui| {
         ui.label(tl!("Result as"));
         let labels = [(Method::Xml, "XML"), (Method::Json, "JSON"), (Method::Text, tl!("text")), (Method::Adaptive, tl!("adaptive"))];
@@ -674,6 +777,80 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut XmlCraftApp) -> Asked {
         }
     });
     asked
+}
+
+/// The changes of an updating query: how many, Apply, and one row each (place, kind, before → after); a click selects the place.
+fn changes_view(ui: &mut egui::Ui, update: &Update, current: bool, asked: &mut Asked) {
+    let edited = update.changes.iter().filter(|c| c.range.is_some()).count();
+    let count = update.changes.len().to_string();
+    let summary = match update.changes.len() {
+        0 => tl!("The query changes nothing.").to_owned(),
+        1 => tl!("1 change.").to_owned(),
+        _ => fmt(tl!("{count} changes."), &[("count", &count)]),
+    };
+    let quiet = update.changes.len() - edited;
+    let summary =
+        if quiet > 0 { format!("{summary} {}", fmt(tl!("{n} of them make no edit of their own."), &[("n", &quiet.to_string())])) } else { summary };
+    kit::help(ui, &summary);
+    if update.result.count > 0 {
+        kit::help(ui, &fmt(tl!("The query also returns {count} items."), &[("count", &update.result.count.to_string())]));
+    }
+    ui.horizontal(|ui| {
+        let can = current && !update.edits.is_empty();
+        let r = ui.add_enabled(can, egui::Button::new(tl!("Apply changes")));
+        widgets::name_for_assistive_technology(ui, &r, tl!("Apply changes"));
+        if r.clicked() {
+            asked.apply = true;
+        }
+        if !current {
+            ui.label(egui::RichText::new(tl!("The document changed or is not shown: preview the changes again.")).weak());
+        }
+    });
+    ui.add_space(kit::GAP);
+    let t = crate::theme::Tokens::get(ui.ctx());
+    egui::ScrollArea::vertical().id_salt("xmlcraft-xquery-changes").auto_shrink([false, false]).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for c in update.changes.iter().take(LISTED) {
+            let place = c.target.path.clone().unwrap_or_else(|| tl!("(a node the query built)").to_owned());
+            let what = match (&c.range, &c.note) {
+                (Some(_), _) => format!("{}  →  {}", short(&c.before), short(&c.after)),
+                (None, Some(note)) => note.clone(),
+                (None, None) => String::new(),
+            };
+            // (Read out as one line; drawn as two: the kind and the place, then what changes.)
+            let text = format!("{}  {}  {}", c.kind.name(), place, what);
+            let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW * 2.0 + 4.0), egui::Sense::click());
+            let clickable = c.range.is_some() && current;
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, clickable, text.clone()));
+            if clickable && response.hovered() {
+                ui.painter().rect_filled(rect, 4.0, t.hover);
+            }
+            let painter = ui.painter().with_clip_rect(rect);
+            let top = rect.left_top() + egui::vec2(6.0, ROW / 2.0 + 2.0);
+            let kind = painter.text(top, egui::Align2::LEFT_CENTER, c.kind.name(), egui::FontId::proportional(13.0), t.text);
+            painter.text(egui::pos2(kind.right() + 10.0, top.y), egui::Align2::LEFT_CENTER, &place, egui::FontId::proportional(12.5), t.text_muted);
+            let color = if c.range.is_some() { t.text } else { t.text_muted };
+            painter.text(top + egui::vec2(0.0, ROW), egui::Align2::LEFT_CENTER, &what, egui::FontId::monospace(12.5), color);
+            if clickable
+                && crate::theme::hand(response).clicked()
+                && let Some(r) = &c.range
+            {
+                asked.jump = Some(r.clone());
+            }
+        }
+    });
+}
+
+/// An excerpt on one line: line breaks shown as ⏎, empty as ∅.
+fn short(s: &str) -> String {
+    if s.is_empty() {
+        return "∅".to_owned();
+    }
+    let one: String = s.replace("\r\n", "⏎").replace(['\n', '\r'], "⏎");
+    match one.char_indices().nth(60) {
+        Some((i, _)) => format!("{}…", one.get(..i).unwrap_or_default()),
+        None => one,
+    }
 }
 
 /// The length of the shown document's text.

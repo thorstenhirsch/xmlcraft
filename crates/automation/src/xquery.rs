@@ -1,15 +1,16 @@
 //! `xquery_eval`: an XQuery 3.1 query run with an optional document as the context item; `xquery_profile`: the same run with the
-//! profiler.
+//! profiler; `xquery_update`: an updating query (XQuery Update Facility 3.0) previewed as the changes it makes to the document, or
+//! applied to an open document as one undoable edit.
 //!
 //! The document is an open document (`id`), a file (`path`, through the root confinement) or `text`; without one the query runs
 //! with no context item. External variables come from `variables`, documents `fn:doc` may open from `documents` (nothing else is
-//! read). Nothing is changed.
+//! read). Only `xquery_update` with `apply` changes anything: the open document it names.
 
 use serde_json::{Value, json};
 use xmlcraft_text::Buffer;
-use xmlcraft_xquery::{Limits, Options, ParamValue, Serialization, Variable, XqueryProfile, evaluate, profile};
+use xmlcraft_xquery::{Limits, Options, ParamValue, Serialization, Update, Variable, XqueryProfile, evaluate, profile, update};
 
-use crate::documents::{fail, json_result, source, source_properties};
+use crate::documents::{describe, fail, index_of, json_result, position_json, source, source_properties};
 use crate::tools::ToolDef;
 use crate::xpath::{bounded, error_text, items_json};
 use crate::xslt::{MAX_INSTRUCTIONS, MAX_MS, MAX_TOP, millis, place_json, whole};
@@ -63,16 +64,142 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             description: "Run an XQuery 3.1 query, with the document (if one is given) as the context item. Returns `count` and `items` as xpath_eval \
                       lists them (a node of the document has its `path`, `line` and `column`; a node the query built has neither and its `text` is \
                       its serialization) and, with `serialize`, `serialized`. Supported: the prolog (namespaces, variables, functions, options), \
-                      FLWOR with group by, order by, count and windows, switch, typeswitch, try/catch, direct and computed constructors. Not \
-                      supported (refused with their codes): schema import and validate, module import, XQuery Update, Full-Text. An error has \
-                      the W3C code, says whether the query did not compile or failed running, and where in the query.",
+                      FLWOR with group by, order by, count and windows, switch, typeswitch, try/catch, direct and computed constructors, \
+                      `copy … modify … return` and `transform with` (on copies). Not supported (refused with their codes): schema import and \
+                      validate, module import, Full-Text. An updating query (insert, delete, replace, rename) is refused with XMLC0007: \
+                      preview or apply it with xquery_update. An error has the W3C code, says whether the query did not compile or failed \
+                      running, and where in the query.",
             input_schema: json!({ "type": "object", "properties": properties, "required": ["query"], "additionalProperties": false }),
             read_only: true,
             destructive: false,
             handler: xquery_eval,
         },
         profile_tool(),
+        update_tool(),
     ]
+}
+
+fn update_tool() -> ToolDef {
+    let mut properties = query_properties();
+    if let Some(map) = properties.as_object_mut() {
+        map.insert(
+            "apply".into(),
+            json!({ "type": "boolean", "description": "Apply the changes to the open document `id` as one edit (one undo step). Default false: a dry run that changes nothing" }),
+        );
+        map.insert(
+            "max_items".into(),
+            json!({ "type": "integer", "minimum": 1, "maximum": MAX_ITEMS, "description": "The most changes and result items listed (default 100)" }),
+        );
+        map.insert(
+            "max_steps".into(),
+            json!({ "type": "integer", "minimum": 1, "maximum": MAX_STEPS, "description": "Stop the run after this many interpreter steps (default 50 000 000; XMLC0001)" }),
+        );
+    }
+    ToolDef {
+        name: "xquery_update",
+        title: "Preview or apply an updating XQuery",
+        description: "Run an updating XQuery (XQuery Update Facility 3.0: insert, delete, replace [value of], rename, updating functions; \
+                      revalidation `skip` only, no fn:put) with the document as the context item, and give the changes it makes as minimal \
+                      edits of the document's text. Each change has its `kind` (insertInto, insertBefore, delete, replaceValue, rename, …), \
+                      the target's `path`, `line` and `column`, the `start`/`end` bytes its edits cover and a `before`/`after` excerpt, or a \
+                      `note` saying why it makes no edit of its own (inside a node another change deletes, or a node the query built). Only \
+                      the targets' bytes change: a rename writes the start and end tag names, a new attribute value the bytes inside its \
+                      quotes; new nodes get the document's line ending, and their own lines with the neighbours' indentation where that is \
+                      obvious; a deleted element alone on its line takes the line. By default nothing is changed (a dry run): the answer \
+                      has the resulting `text`. With `apply: true` and an open document (`id`) the edits are made as one undo step \
+                      (`changed`, `document`). Also returns the query's value besides its updates (`count`, `items`). The dynamic errors \
+                      of the Update Facility have their W3C codes (XUDY0015 a node renamed twice, XUTY0005 a bad insert target, …).",
+        input_schema: json!({ "type": "object", "properties": properties, "required": ["query"], "additionalProperties": false }),
+        read_only: false,
+        destructive: false,
+        handler: xquery_update,
+    }
+}
+
+fn xquery_update(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
+    let query = query_arg(args)?;
+    let apply = match args.get("apply") {
+        None => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(ToolError::InvalidArgs("apply is a boolean".into())),
+    };
+    let id = args.get("id").and_then(Value::as_u64);
+    if apply && id.is_none() {
+        return Err(ToolError::InvalidArgs("apply changes an open document: give its `id` (a dry run needs none)".into()));
+    }
+    let text = context_text(a, args, "xquery_update")?;
+    let mut options = query_options(args)?;
+    let max_items = bounded(args, "max_items", 100, MAX_ITEMS)?;
+    options.max_items = max_items;
+    if let Some(v) = args.get("max_steps") {
+        options.max_steps = v
+            .as_u64()
+            .filter(|n| (1..=MAX_STEPS).contains(n))
+            .ok_or_else(|| ToolError::InvalidArgs(format!("max_steps is a whole number from 1 to {MAX_STEPS}")))?;
+    }
+    let u: Update = match update(query, text.as_deref(), &options) {
+        Ok(u) => u,
+        Err(e) => return fail(error_text(&e).replace("of the expression", "of the query")),
+    };
+    let source = text.clone().unwrap_or_default();
+    let buffer = Buffer::from_text(&source);
+    let changes: Vec<Value> = u
+        .changes
+        .iter()
+        .take(max_items)
+        .map(|c| {
+            let mut v = json!({ "kind": c.kind.name() });
+            if let Some(path) = &c.target.path {
+                v["path"] = json!(path);
+            }
+            if let Some(span) = &c.target.span {
+                let (line, column) = position_json(&buffer, span.start);
+                v["line"] = json!(line);
+                v["column"] = json!(column);
+            }
+            if let Some(r) = &c.range {
+                v["start"] = json!(r.start);
+                v["end"] = json!(r.end);
+                v["before"] = json!(c.before);
+                v["after"] = json!(c.after);
+            }
+            if let Some(note) = &c.note {
+                v["note"] = json!(note);
+            }
+            v
+        })
+        .collect();
+    let items = items_json(&u.result, &source);
+    let mut answer = json!({
+        "changes": changes,
+        "change_count": u.changes.len(),
+        "edits": u.edits.len(),
+        "count": u.result.count,
+        "items": items,
+        "engine": "XQuery 3.1 with the Update Facility 3.0",
+    });
+    let edits: Vec<xmlcraft_text::Edit> = u.edits.iter().map(|e| xmlcraft_text::Edit::replace(e.range.clone(), e.text.clone())).collect();
+    match (apply, id) {
+        (true, Some(id)) => {
+            let index = index_of(a, id)?;
+            let Some(doc) = a.session.document_mut(index) else { return fail("the document disappeared") };
+            // (The edits were planned on the document's text as it is: nothing ran in between.)
+            let changed = doc.editor_mut().apply_edits(&edits);
+            answer["applied"] = json!(true);
+            answer["changed"] = json!(changed);
+            answer["document"] = describe(doc);
+        }
+        _ => {
+            answer["applied"] = json!(false);
+            answer["changed"] = json!(false);
+            match &u.text {
+                Some(t) if t.len() <= MAX_OUTPUT => answer["text"] = json!(t),
+                Some(_) => answer["text_truncated"] = json!(true),
+                None => {}
+            }
+        }
+    }
+    json_result(answer)
 }
 
 fn profile_tool() -> ToolDef {

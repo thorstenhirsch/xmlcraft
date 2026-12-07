@@ -687,6 +687,7 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
     }
     let typed = !app.query.expression.trim().is_empty();
     let debugging = app.query.debug.running();
+    let xquery_updating = app.query.tab == Tab::XQuery && app.query.xquery.mode == Mode::Evaluate && app.xquery_updating();
     let (primary, icon, can, why_not) = match (app.query.tab, app.query.mode) {
         (Tab::XPath, Mode::Evaluate) => (tl!("Evaluate"), "search", usable && app.query.waiting.is_none() && typed, tl!("Type an expression first.")),
         (Tab::XPath, Mode::Profile) => {
@@ -704,6 +705,12 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
         (Tab::XQuery, _) if app.query.xquery.mode == Mode::Profile => (
             tl!("Profile the query"),
             "clock",
+            app.query.xquery.can_run(app.session.active_document().is_some_and(|d| d.language().is_xquery())),
+            tl!("Type a query first."),
+        ),
+        (Tab::XQuery, _) if xquery_updating => (
+            tl!("Preview changes"),
+            "chevron-right",
             app.query.xquery.can_run(app.session.active_document().is_some_and(|d| d.language().is_xquery())),
             tl!("Type a query first."),
         ),
@@ -846,6 +853,9 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
         }
         if x.open_result {
             app.open_xquery_result();
+        }
+        if x.apply {
+            app.apply_xquery_update();
         }
     }
     if app.query.tab == Tab::Xslt {
