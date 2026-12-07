@@ -110,7 +110,18 @@ fn a_stale_preview_is_not_applied_and_errors_are_said() {
         doc.editor_mut().apply_edits(&[xmlcraft_text::Edit::insert(0, "<!--x-->")]);
     }
     h.run_steps(3);
-    wait_for(&mut h, "The document changed or is not shown");
+    wait_for(&mut h, "The query, its variables or the document changed");
+    h.get_by_label("Apply changes").click();
+    h.run_steps(2);
+    assert!(text(&h).contains("Pear"), "nothing deleted");
+    // so is one whose query changed since: Apply does nothing
+    h.get_by_label("Preview changes").click();
+    wait_for(&mut h, "1 change.");
+    h.get_by_label("The XQuery query").focus();
+    h.run_steps(1);
+    h.get_by_label("The XQuery query").type_text(" ");
+    h.run_steps(3);
+    wait_for(&mut h, "The query, its variables or the document changed");
     h.get_by_label("Apply changes").click();
     h.run_steps(2);
     assert!(text(&h).contains("Pear"), "nothing deleted");
@@ -121,4 +132,23 @@ fn a_stale_preview_is_not_applied_and_errors_are_said() {
     h.run_steps(3);
     h.get_by_label("Preview changes").click();
     wait_for(&mut h, "XUDY0015");
+}
+
+#[test]
+fn a_query_is_read_with_the_prefixes_of_the_documents_root() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut h = shell();
+    open(&mut h, &file(dir.path(), "p.xml", "<r xmlns:p=\"urn:p\"><p:a/></r>\n"));
+    assert!(h.state_mut().execute("xml.xquery"));
+    h.run_steps(3);
+    h.get_by_label("The XQuery query").focus();
+    h.run_steps(1);
+    h.get_by_label("The XQuery query").type_text("rename node /r/p:a as 'b'");
+    h.run_steps(3);
+    // (`p` is bound only by the document's root: the run has it, and so has the reading that makes Run Preview changes.)
+    h.get_by_label("Preview changes").click();
+    wait_for(&mut h, "1 change.");
+    h.get_by_label("Apply changes").click();
+    h.run_steps(3);
+    assert_eq!(text(&h), "<r xmlns:p=\"urn:p\"><b/></r>\n");
 }

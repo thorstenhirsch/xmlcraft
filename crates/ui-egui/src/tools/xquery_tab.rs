@@ -20,7 +20,7 @@
 
 use std::ops::Range;
 
-use xmlcraft_engine::xquery::XQueryJob;
+use xmlcraft_engine::xquery::{XQueryJob, XQueryMode};
 use xmlcraft_xquery::{
     ClauseProfile, Evaluated, FunctionCost, FunctionProfile, Options, ParamValue, Phase, QueryError, Serialization, Update, Variable,
 };
@@ -112,6 +112,8 @@ struct Answer {
     method: Method,
     /// The changes of an updating query (its result is the query's value besides them).
     update: Option<Box<Update>>,
+    /// The external variables it was run with (changes are applied only while the query and its variables are these).
+    vars: Vec<VarRow>,
 }
 
 /// A profile of a query, and what it was asked on.
@@ -157,9 +159,18 @@ pub(crate) struct XQueryTab {
     /// Run as soon as the tab is drawn (the command bar's Run on an XQuery document).
     pub(crate) run_now: bool,
     /// The last query looked at and whether it is updating (so that the text is not read again every frame).
-    updating: Option<(String, bool)>,
+    updating: Option<Classified>,
     /// What the last Apply did.
     applied: Option<String>,
+}
+
+/// Whether a query is updating, and what it was read for: the query (the query document's id and version, or the tab's text) and
+/// the context document (its id and version: the prefixes its root binds are the query's, as in the run).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Classified {
+    query: Result<(u64, u64), String>,
+    context: Option<(u64, u64)>,
+    updating: bool,
 }
 
 /// What a frame of the tab asked for.
@@ -210,18 +221,6 @@ impl XQueryTab {
     /// Whether Run can be pressed: nothing is running, and there is a query (typed, or the shown document).
     pub(crate) fn can_run(&self, shown_query: bool) -> bool {
         self.waiting.is_none() && (shown_query || !self.query.trim().is_empty())
-    }
-
-    /// Whether `query` is an updating query (one that reads; a query that does not is run, and says why).
-    pub(crate) fn is_updating(&mut self, query: &str) -> bool {
-        if let Some((q, updating)) = &self.updating
-            && q == query
-        {
-            return *updating;
-        }
-        let updating = xmlcraft_xquery::is_updating(query, &Options::default()).unwrap_or(false);
-        self.updating = Some((query.to_owned(), updating));
-        updating
     }
 
     fn variables(&self) -> Result<Vec<Variable>, String> {
@@ -280,8 +279,14 @@ impl XmlCraftApp {
                 tab.profile = None;
                 tab.selected = None;
             }
-            tab.answer =
-                Some(Answer { context: None, query: String::new(), outcome: Err(Failure { text, span: None }), method: tab.method, update: None })
+            tab.answer = Some(Answer {
+                context: None,
+                query: String::new(),
+                outcome: Err(Failure { text, span: None }),
+                method: tab.method,
+                update: None,
+                vars: Vec::new(),
+            })
         };
         let variables = match tab.variables() {
             Ok(v) => v,
@@ -305,8 +310,9 @@ impl XmlCraftApp {
         self.generate_serial += 1;
         let serial = self.generate_serial;
         let profile = tab.mode == Mode::Profile;
-        let update = !profile && tab.is_updating(&query);
-        let serialize = (!profile && !update).then(|| tab.method.serialization());
+        // (The worker reads whether the query is updating, with these options: an updating one gives its changes.)
+        let mode = if profile { XQueryMode::Profile } else { XQueryMode::Run };
+        let serialize = (!profile).then(|| tab.method.serialization());
         let options = Options { namespaces, variables, serialize, ..Options::default() };
         tab.applied = None;
         tab.answer = Some(Answer {
@@ -315,13 +321,14 @@ impl XmlCraftApp {
             outcome: Err(Failure { text: String::new(), span: None }),
             method: tab.method,
             update: None,
+            vars: tab.vars.clone(),
         });
         tab.waiting = Some(serial);
         tab.profiling = profile.then(|| (query_doc.map(|d| d.0), query_doc.map_or(0, |d| d.1)));
         if profile {
             tab.selected = None;
         }
-        self.xquery.submit(XQueryJob { serial, query, context, options, profile, update });
+        self.xquery.submit(XQueryJob { serial, query, context, options, mode });
     }
 
     /// The footer's button of the XQuery tab: run or profile, or start or stop debugging.
@@ -460,22 +467,61 @@ impl XmlCraftApp {
         }
     }
 
-    /// Whether the query the XQuery tab would run (the shown XQuery document, or the tab's query) is updating.
+    /// Whether the query the XQuery tab would run (the shown XQuery document, or the tab's query, on the shown XML document) is
+    /// updating: read with the prefixes the run has, once for each version of the query and of the document (not every frame).
     pub(crate) fn xquery_updating(&mut self) -> bool {
-        let shown = self.session.active_document().filter(|d| d.language().is_xquery()).map(|d| d.editor().text());
-        let tab = &mut self.query.xquery;
-        match shown {
-            Some(query) => tab.is_updating(&query),
-            None => {
-                let query = tab.query.clone();
-                tab.is_updating(&query)
+        let doc = self.session.active_document();
+        let key = |d: &xmlcraft_engine::Document| (d.id(), d.editor().version());
+        let query_doc = doc.filter(|d| d.language().is_xquery()).map(key);
+        let context = doc.filter(|d| d.language().is_xml()).map(key);
+        let tab = &self.query.xquery;
+        if let Some(c) = &tab.updating
+            && c.context == context
+            && match (&c.query, query_doc) {
+                (Ok(q), Some(d)) => *q == d,
+                (Err(text), None) => *text == tab.query,
+                _ => false,
             }
+        {
+            return c.updating;
         }
+        let query = match doc.filter(|d| d.language().is_xquery()) {
+            Some(d) => d.editor().text(),
+            None => tab.query.clone(),
+        };
+        let namespaces =
+            doc.filter(|d| d.language().is_xml()).map(|d| xmlcraft_engine::xpath::root_namespaces(&d.editor().text())).unwrap_or_default();
+        let updating = xmlcraft_xquery::is_updating(&query, &Options { namespaces, ..Options::default() }).unwrap_or(false);
+        let query = match query_doc {
+            Some(d) => Ok(d),
+            None => Err(query),
+        };
+        self.query.xquery.updating = Some(Classified { query, context, updating });
+        updating
+    }
+
+    /// Whether the last answer's changes were previewed for what the tab would run now: the same query and variables, on the
+    /// shown document as it is.
+    fn xquery_preview_current(&self) -> bool {
+        let tab = &self.query.xquery;
+        let Some(answer) = tab.answer.as_ref().filter(|a| a.update.is_some()) else { return false };
+        let doc = self.session.active_document();
+        let shown = doc.map(|d| (d.id(), d.editor().version()));
+        let query_now = match doc.filter(|d| d.language().is_xquery()) {
+            Some(d) => d.editor().text(),
+            None => tab.query.clone(),
+        };
+        answer.context.is_some() && answer.context == shown && answer.query == query_now && answer.vars == tab.vars
     }
 
     /// Apply the previewed changes of an updating query to the document they were previewed on, as one edit (one Undo takes them
     /// back); only while it is shown as it was previewed.
     pub(crate) fn apply_xquery_update(&mut self) {
+        let tab = &mut self.query.xquery;
+        if tab.answer.as_ref().is_some_and(|a| a.update.is_some()) && !self.xquery_preview_current() {
+            self.status = tl!("The query, its variables or the document changed since the preview: preview the changes again.").to_owned();
+            return;
+        }
         let tab = &mut self.query.xquery;
         let Some(answer) = tab.answer.as_ref() else { return };
         let Some(update) = answer.update.as_ref() else { return };
@@ -676,8 +722,13 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut XmlCraftApp) -> Asked {
         kit::banner(ui, Tone::Good, text);
         ui.add_space(kit::GAP);
     }
-    if let Some(answer) = tab.answer.as_ref().filter(|a| a.update.is_some() || tab.waiting.is_some() && tab.updating.as_ref().is_some_and(|u| u.1)) {
-        let current = answer.context.is_some() && answer.context == shown.as_ref().map(|s| (s.0, s.1));
+    if let Some(answer) =
+        tab.answer.as_ref().filter(|a| a.update.is_some() || tab.waiting.is_some() && tab.updating.as_ref().is_some_and(|u| u.updating))
+    {
+        let current = answer.context.is_some()
+            && answer.context == shown.as_ref().map(|s| (s.0, s.1))
+            && answer.query == if shown_query { query_text.as_str() } else { tab.query.as_str() }
+            && answer.vars == tab.vars;
         if tab.waiting.is_some() {
             ui.horizontal(|ui| {
                 ui.spinner();
@@ -803,7 +854,12 @@ fn changes_view(ui: &mut egui::Ui, update: &Update, current: bool, asked: &mut A
             asked.apply = true;
         }
         if !current {
-            ui.label(egui::RichText::new(tl!("The document changed or is not shown: preview the changes again.")).weak());
+            ui.label(
+                egui::RichText::new(tl!(
+                    "The query, its variables or the document changed, or the document is not shown: preview the changes again."
+                ))
+                .weak(),
+            );
         }
     });
     ui.add_space(kit::GAP);
@@ -827,10 +883,31 @@ fn changes_view(ui: &mut egui::Ui, update: &Update, current: bool, asked: &mut A
             }
             let painter = ui.painter().with_clip_rect(rect);
             let top = rect.left_top() + egui::vec2(6.0, ROW / 2.0 + 2.0);
+            let right = rect.right() - 6.0;
             let kind = painter.text(top, egui::Align2::LEFT_CENTER, c.kind.name(), egui::FontId::proportional(13.0), t.text);
-            painter.text(egui::pos2(kind.right() + 10.0, top.y), egui::Align2::LEFT_CENTER, &place, egui::FontId::proportional(12.5), t.text_muted);
+            let at = egui::pos2(kind.right() + 10.0, top.y);
+            let mut elided = single_line(ui, &painter, at, right, place.clone(), egui::FontId::proportional(12.5), t.text_muted);
             let color = if c.range.is_some() { t.text } else { t.text_muted };
-            painter.text(top + egui::vec2(0.0, ROW), egui::Align2::LEFT_CENTER, &what, egui::FontId::monospace(12.5), color);
+            let second = top + egui::vec2(0.0, ROW);
+            let mono = egui::FontId::monospace(12.5);
+            elided |= match &c.range {
+                // (Before and after share the width, so that the change is seen even when the excerpts are long.)
+                Some(_) => before_after(ui, &painter, second, right, &short(&c.before), &short(&c.after), mono, color),
+                None => single_line(ui, &painter, second, right, what.clone(), mono, color),
+            };
+            // (What did not fit, in full on hover.)
+            let response = if elided {
+                let full = match &c.range {
+                    Some(_) => format!("{place}\n\n{}\n→\n{}", full(&c.before), full(&c.after)),
+                    None => format!("{place}\n\n{what}"),
+                };
+                response.on_hover_ui(|ui| {
+                    ui.set_max_width(560.0);
+                    ui.label(egui::RichText::new(full).monospace());
+                })
+            } else {
+                response
+            };
             if clickable
                 && crate::theme::hand(response).clicked()
                 && let Some(r) = &c.range
@@ -841,16 +918,73 @@ fn changes_view(ui: &mut egui::Ui, update: &Update, current: bool, asked: &mut A
     });
 }
 
-/// An excerpt on one line: line breaks shown as ⏎, empty as ∅.
+/// An excerpt on one line: line breaks shown as ⏎, empty as ∅ (at most 400 characters: the row elides it to its width).
 fn short(s: &str) -> String {
     if s.is_empty() {
         return "∅".to_owned();
     }
     let one: String = s.replace("\r\n", "⏎").replace(['\n', '\r'], "⏎");
-    match one.char_indices().nth(60) {
-        Some((i, _)) => format!("{}…", one.get(..i).unwrap_or_default()),
-        None => one,
+    capped(one, 400)
+}
+
+/// An excerpt as it is, for the tooltip (at most 2,000 characters), empty as ∅.
+fn full(s: &str) -> String {
+    if s.is_empty() { "∅".to_owned() } else { capped(s.to_owned(), 2000) }
+}
+
+fn capped(s: String, chars: usize) -> String {
+    match s.char_indices().nth(chars) {
+        Some((i, _)) => format!("{}…", s.get(..i).unwrap_or_default()),
+        None => s,
     }
+}
+
+/// Draw `before  →  after` on one line from `at`, each side elided with … to its share of the width (a side that needs less than
+/// half leaves the rest to the other). Whether anything was elided.
+#[allow(clippy::too_many_arguments)]
+fn before_after(
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    at: egui::Pos2,
+    right: f32,
+    before: &str,
+    after: &str,
+    font: egui::FontId,
+    color: egui::Color32,
+) -> bool {
+    let width = |text: &str| ui.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), font.clone(), color)).size().x;
+    let arrow = "  →  ";
+    let room = (right - at.x - width(arrow) - 4.0).max(0.0);
+    let (b, a) = (width(before), width(after));
+    let (b_room, a_room) = if b + a <= room {
+        (b, a)
+    } else if b <= room / 2.0 {
+        (b, room - b)
+    } else if a <= room / 2.0 {
+        (room - a, a)
+    } else {
+        (room / 2.0, room / 2.0)
+    };
+    // (A little slack: the measured width is the width the layout needs.)
+    let mut elided = single_line(ui, painter, at, at.x + b_room + 2.0, before.to_owned(), font.clone(), color);
+    let x = at.x + b_room.min(b) + 2.0;
+    let shown = painter.text(egui::pos2(x, at.y), egui::Align2::LEFT_CENTER, arrow, font.clone(), color);
+    elided |= single_line(ui, painter, egui::pos2(shown.right(), at.y), (shown.right() + a_room + 2.0).min(right), after.to_owned(), font, color);
+    elided
+}
+
+/// Draw `text` on one line from `at` (its vertical centre), elided with … where it would pass `right`. Whether it was elided.
+fn single_line(ui: &egui::Ui, painter: &egui::Painter, at: egui::Pos2, right: f32, text: String, font: egui::FontId, color: egui::Color32) -> bool {
+    let room = right - at.x;
+    if room <= 8.0 || text.is_empty() {
+        return !text.is_empty();
+    }
+    let mut job = egui::text::LayoutJob::simple_singleline(text, font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(room);
+    let galley = ui.fonts_mut(|f| f.layout_job(job));
+    let elided = galley.elided;
+    painter.galley(egui::pos2(at.x, at.y - galley.size().y / 2.0), galley, color);
+    elided
 }
 
 /// The length of the shown document's text.

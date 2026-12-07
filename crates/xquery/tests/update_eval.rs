@@ -168,7 +168,8 @@ fn incompatible_updates_have_their_codes() {
     // namespace bindings: against the element's (XUDY0023) and against each other (XUDY0024)
     let ns = "<r xmlns:p='urn:one'><a/></r>";
     assert_eq!(error("declare namespace p = 'urn:two'; rename node /r/a as 'p:a'", ns), "XUDY0023");
-    assert_eq!(error("declare namespace p = 'urn:two'; rename node /r/a as 'p:a'", ns), "XUDY0023");
+    // (an attribute's name against the bindings in scope of its element)
+    assert_eq!(error("rename node /r/a/@x as QName('urn:two', 'p:x')", "<r xmlns:p='urn:one'><a x='1'/></r>"), "XUDY0023");
     assert_eq!(error("declare namespace p = 'urn:two'; rename node /r as 'p:r'", ns), "XUDY0023");
     let nsa = "<r><a x='1'/></r>";
     assert_eq!(
@@ -189,6 +190,13 @@ fn incompatible_updates_have_their_codes() {
     assert_eq!(error("rename node /r/a/@x as 'y', insert node attribute y {2} into /r/a", DOC), "XUDY0021");
     // … but a deleted or renamed one makes room
     assert_eq!(after("delete node /r/a/@x, insert node attribute x {2} into /r/a", DOC), "<r><a x=\"2\">one</a><b/><!--c--><?p d?></r>");
+    // whatever step frees the name: a delete after the replacement that takes it, renames that swap names, a rename and a
+    // replacement, a replacement and an insertion
+    let two = "<r><a x='1' y='2'/></r>";
+    assert_eq!(after("replace node /r/a/@x with attribute y {3}, delete node /r/a/@y", two), "<r><a y=\"3\"/></r>");
+    assert_eq!(after("rename node /r/a/@x as 'y', rename node /r/a/@y as 'x'", two), "<r><a y=\"1\" x=\"2\"/></r>");
+    assert_eq!(after("replace node /r/a/@y with attribute x {3}, rename node /r/a/@x as 'z'", two), "<r><a z=\"1\" x=\"3\"/></r>");
+    assert_eq!(after("insert node attribute x {3} into /r/a, replace node /r/a/@x with attribute w {4}", two), "<r><a y=\"2\" x=\"3\" w=\"4\"/></r>");
 }
 
 #[test]
@@ -247,4 +255,24 @@ fn an_updating_query_is_not_run_as_a_simple_one_and_back() {
     assert_eq!(u.updates.len(), 1);
     assert!(u.updates.iter().all(|i| !i.in_document));
     assert_eq!(t.as_deref(), Some(DOC));
+}
+
+#[test]
+fn the_rewriting_names_no_variable_a_query_can_name() {
+    // Every name a query can write, in any namespace, is its own: the temporaries of the rewriting cannot be written.
+    for ns in ["http://xmlcraft.org/ns/xquery-update-internal", "urn:u", ""] {
+        let q = format!(
+            "declare namespace x = '{ns}'; for $x:u1 in 'user' let $x:u2 := 'two' return (insert node <n/> into /r/b, \
+             insert node attribute v {{$x:u1}} into /r/b, insert node attribute w {{$x:u2}} into /r/b, delete node /r/a)"
+        );
+        let q = if ns.is_empty() { q.replace("declare namespace x = ''; ", "").replace("$x:", "$") } else { q };
+        assert_eq!(after(&q, DOC), "<r><b v=\"user\" w=\"two\"><n/></b><!--c--><?p d?></r>", "{q}");
+        // (inside a transform's body, where the rewriting binds the copy and the changes)
+        let t = format!(
+            "declare namespace x = '{ns}'; let $x:u1 := 'one' let $x:u2 := 'two' return \
+             <a/> transform with {{ insert node (attribute v {{$x:u1}}, attribute w {{$x:u2}}) into . }}"
+        );
+        let t = if ns.is_empty() { t.replace("declare namespace x = ''; ", "").replace("$x:", "$") } else { t };
+        assert_eq!(run(&t, None), "<a v=\"one\" w=\"two\"/>", "{t}");
+    }
 }

@@ -277,8 +277,11 @@ proptest! {
                     prop_assert_eq!(&text, &doc);
                 }
             }
+            // The only errors these lists can meet: a target the document does not have (XUDY0027), and incompatible
+            // primitives: two renames, replacements or new values of one node (XUDY0015–0017), two attributes of one name
+            // (XUDY0021), a prefix bound to two namespaces (XUDY0023, XUDY0024).
             Err(e) => prop_assert!(
-                !e.code.starts_with("XMLC"),
+                matches!(e.code.as_str(), "XUDY0015" | "XUDY0016" | "XUDY0017" | "XUDY0021" | "XUDY0023" | "XUDY0024" | "XUDY0027"),
                 "{query} on {doc:?}: {} {}", e.code, e.message
             ),
         }

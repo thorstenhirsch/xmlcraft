@@ -163,6 +163,9 @@ pub fn parse(query: &str, options: &Options) -> Result<Module, QueryError> {
 /// changes to make), or the first static error (XUST0001 and the others of [`update`]).
 pub fn is_updating(query: &str, options: &Options) -> Result<bool, QueryError> {
     let module = parse(query, options)?;
+    if !update::may_use(query) {
+        return Ok(false);
+    }
     update::analyse(&module).map(|a| a.updating).map_err(from_compile)
 }
 
@@ -247,7 +250,7 @@ fn compile_query(query: &str, has_context: bool, options: &Options) -> Result<Co
         return Err(compile_error("XPST0003", "a library module has no query body to run".into(), Some(0..0)));
     }
     let mut module = module;
-    let analysis = update::analyse(&module).map_err(from_compile)?;
+    let analysis = if update::may_use(query) { update::analyse(&module).map_err(from_compile)? } else { update::Analysis::default() };
     let prelude = if analysis.uses_update {
         update::rewrite(&mut module, &analysis).map_err(from_compile)?;
         // (`copy … modify` copies and changes nodes through the interpreter's host function.)

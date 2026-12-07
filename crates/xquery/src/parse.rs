@@ -1163,8 +1163,13 @@ impl<'a> Parser<'a> {
             }
             self.type_annotations.push(at..self.pos);
         }
+        let annotated = self.pos > astart;
         let Some(raw) = self.raw_name()? else { return Err(self.syntax("expected a type")) };
         let local = raw.local.as_str();
+        // (Only a function test takes annotations: XQuery 3.1 §2.5.5.7, `Annotation* "function" "(" …`.)
+        if annotated && !(raw.prefix.is_none() && raw.uri.is_none() && local == "function" && self.at("(")?) {
+            return Err(self.err("XPST0003", "only a function test can be annotated", astart..self.pos));
+        }
         if raw.prefix.is_none() && raw.uri.is_none() && self.at("(")? {
             self.scan_balanced()?;
             if local == "function" && self.eat_kw("as")? {
@@ -1289,37 +1294,53 @@ impl<'a> Parser<'a> {
         if self.at_kw_then("try", "{")? {
             return self.try_expr();
         }
-        if self.at_kw_kw("insert", "node")? || self.at_kw_kw("insert", "nodes")? {
-            return self.insert_expr();
-        }
-        if self.at_kw_kw("delete", "node")? || self.at_kw_kw("delete", "nodes")? {
-            let start = self.pos;
-            self.expect_kw("delete")?;
-            if !self.eat_kw("nodes")? {
-                self.expect_kw("node")?;
+        // (The Update Facility's expressions start with one of these letters: the others never look for them. Each is parsed
+        // in a function of its own, so that this function's frame, which every level of nesting pays, does not grow.)
+        if matches!(self.peek(), Some('i' | 'd' | 'r' | 'c')) {
+            if self.at_kw_kw("insert", "node")? || self.at_kw_kw("insert", "nodes")? {
+                return self.insert_expr();
             }
-            let target = self.expr_single()?;
-            return Ok(self.spanned(Expr::Delete(Box::new(target)), start));
-        }
-        if self.at_kw_kw("replace", "node")? || self.at_kw_kw("replace", "value")? {
-            return self.replace_expr();
-        }
-        if self.at_kw_kw("rename", "node")? {
-            let start = self.pos;
-            self.expect_kw("rename")?;
-            self.expect_kw("node")?;
-            let target = self.expr_single()?;
-            self.expect_kw("as")?;
-            let name = self.expr_single()?;
-            return Ok(self.spanned(Expr::Rename { target: Box::new(target), name: Box::new(name) }, start));
-        }
-        if self.at_kw_then("copy", "$")? {
-            return self.copy_modify();
-        }
-        if self.at_kw_kw("invoke", "updating")? {
-            return self.updating_call();
+            if self.at_kw_kw("delete", "node")? || self.at_kw_kw("delete", "nodes")? {
+                return self.delete_expr();
+            }
+            if self.at_kw_kw("replace", "node")? || self.at_kw_kw("replace", "value")? {
+                return self.replace_expr();
+            }
+            if self.at_kw_kw("rename", "node")? {
+                return self.rename_expr();
+            }
+            if self.at_kw_then("copy", "$")? {
+                return self.copy_modify();
+            }
+            if self.at_kw_kw("invoke", "updating")? {
+                return self.updating_call();
+            }
         }
         self.or_expr()
+    }
+
+    /// `delete node(s) target` (§5.2).
+    #[inline(never)]
+    fn delete_expr(&mut self) -> R<ExprS> {
+        let start = self.pos;
+        self.expect_kw("delete")?;
+        if !self.eat_kw("nodes")? {
+            self.expect_kw("node")?;
+        }
+        let target = self.expr_single()?;
+        Ok(self.spanned(Expr::Delete(Box::new(target)), start))
+    }
+
+    /// `rename node target as name` (§5.4).
+    #[inline(never)]
+    fn rename_expr(&mut self) -> R<ExprS> {
+        let start = self.pos;
+        self.expect_kw("rename")?;
+        self.expect_kw("node")?;
+        let target = self.expr_single()?;
+        self.expect_kw("as")?;
+        let name = self.expr_single()?;
+        Ok(self.spanned(Expr::Rename { target: Box::new(target), name: Box::new(name) }, start))
     }
 
     /// `insert node(s) source (as first|as last)? into|before|after target` (XQuery Update Facility 3.0 §5.1).
@@ -1918,13 +1939,18 @@ impl<'a> Parser<'a> {
         }
         // XQuery Update Facility 3.0 §5.7: `e transform with { U }` (its grammar puts it on the unary expression of XQuery 3.0;
         // on top of 3.1's arrow expressions here, so that `$x => f() transform with {…}` reads).
-        if self.at_kw_kw("transform", "with")? {
-            self.expect_kw("transform")?;
-            self.expect_kw("with")?;
-            let body = self.enclosed_optional()?;
-            e = self.spanned(Expr::TransformWith { base: Box::new(e), body }, start);
+        if self.peek() == Some('t') && self.at_kw_kw("transform", "with")? {
+            return self.transform_with(e, start);
         }
         Ok(e)
+    }
+
+    #[inline(never)]
+    fn transform_with(&mut self, base: ExprS, start: usize) -> R<ExprS> {
+        self.expect_kw("transform")?;
+        self.expect_kw("with")?;
+        let body = self.enclosed_optional()?;
+        Ok(self.spanned(Expr::TransformWith { base: Box::new(base), body }, start))
     }
 
     fn unary_expr(&mut self) -> R<ExprS> {
