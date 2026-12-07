@@ -57,7 +57,7 @@ impl<'a> Builder<'a> {
     }
 
     /// The model group a reference names, with its occurrence of one; it is built once.
-    fn group(&mut self, doc: usize, reference: &QRef) -> Option<Rc<SParticle>> {
+    pub(super) fn group(&mut self, doc: usize, reference: &QRef) -> Option<Rc<SParticle>> {
         let name = self.visible_name(doc, reference, "group")?;
         if let Some(done) = self.group_memo.get(&name).cloned() {
             let (group, nodes) = done?;

@@ -576,17 +576,20 @@ fn notations_are_declared_once() {
 }
 
 #[test]
-fn xs_redefine_is_reported_as_not_applied() {
+fn xs_redefine_is_applied() {
     let included = format!(
         "<xs:schema xmlns:xs=\"{XSD_NAMESPACE}\" targetNamespace=\"{NS}\"><xs:simpleType name=\"a\"><xs:restriction base=\"xs:string\"/></xs:simpleType></xs:schema>"
     );
     let root = format!(
-        "<xs:schema xmlns:xs=\"{XSD_NAMESPACE}\" targetNamespace=\"{NS}\"><xs:redefine schemaLocation=\"inc.xsd\"><xs:simpleType name=\"a\"><xs:restriction base=\"a\"><xs:maxLength value=\"2\"/></xs:restriction></xs:simpleType></xs:redefine></xs:schema>"
+        "<xs:schema xmlns:xs=\"{XSD_NAMESPACE}\" xmlns=\"{NS}\" targetNamespace=\"{NS}\"><xs:redefine schemaLocation=\"inc.xsd\"><xs:simpleType name=\"a\"><xs:restriction base=\"a\"><xs:maxLength value=\"2\"/></xs:restriction></xs:simpleType></xs:redefine></xs:schema>"
     );
     let mut files = Files(vec![("/s/inc.xsd", included)]);
     let docs = load(&root, "/s/root.xsd", &mut files);
     let a = assemble(&docs);
-    assert_eq!(keys(&a), ["xsd.unsupported"], "{:?}", messages(&a));
+    assert!(a.diagnostics.is_empty(), "{:?}", messages(&a));
+    let id = a.schema.type_by_name(&QName::new(Some(NS), "a")).expect("a");
+    let TypeKind::Simple(t) = &a.schema.type_entry(id).expect("an entry").kind else { panic!("simple") };
+    assert!(t.validate("ab", &xmlcraft_datatypes::NoNamespaces).is_ok() && t.validate("abc", &xmlcraft_datatypes::NoNamespaces).is_err());
 }
 
 struct Files(Vec<(&'static str, String)>);

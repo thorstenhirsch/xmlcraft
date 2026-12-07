@@ -453,3 +453,45 @@ fn the_text_of_an_idref_element_has_the_ids_the_document_has() {
     let c = at(&s, "<r xmlns=\"urn:o\"><a id=\"one\"/><a id=\"two\"/><who>|</who></r>");
     assert_eq!(c.values, ["one", "two"]);
 }
+
+/// Schema documents by name.
+struct Files(Vec<(&'static str, String)>);
+
+impl xmlcraft_xsd::SchemaLoader for Files {
+    fn load(&mut self, request: &xmlcraft_xsd::LoadRequest<'_>) -> Result<xmlcraft_xsd::Loaded, String> {
+        let wanted = request.location.unwrap_or_default();
+        self.0
+            .iter()
+            .find(|(location, _)| location.ends_with(&format!("/{wanted}")))
+            .map(|(location, text)| xmlcraft_xsd::Loaded { text: text.clone(), location: (*location).to_owned() })
+            .ok_or_else(|| format!("no {wanted}"))
+    }
+}
+
+#[test]
+fn what_a_redefinition_adds_is_offered() {
+    let original = format!(
+        "<xs:schema xmlns:xs=\"{XSD_NAMESPACE}\" xmlns:o=\"{NS}\" targetNamespace=\"{NS}\" elementFormDefault=\"qualified\">\
+           <xs:group name=\"parts\"><xs:sequence><xs:element name=\"a\"/></xs:sequence></xs:group>\
+           <xs:attributeGroup name=\"common\"><xs:attribute name=\"id\"/></xs:attributeGroup>\
+           <xs:element name=\"item\"><xs:complexType><xs:group ref=\"o:parts\"/><xs:attributeGroup ref=\"o:common\"/></xs:complexType></xs:element>\
+         </xs:schema>"
+    );
+    let root = format!(
+        "<xs:schema xmlns:xs=\"{XSD_NAMESPACE}\" xmlns:o=\"{NS}\" targetNamespace=\"{NS}\" elementFormDefault=\"qualified\">\
+           <xs:redefine schemaLocation=\"old.xsd\">\
+             <xs:group name=\"parts\"><xs:sequence><xs:group ref=\"o:parts\"/><xs:element name=\"b\"/></xs:sequence></xs:group>\
+             <xs:attributeGroup name=\"common\"><xs:attributeGroup ref=\"o:common\"/><xs:attribute name=\"lang\" use=\"required\"/></xs:attributeGroup>\
+           </xs:redefine>\
+         </xs:schema>"
+    );
+    let documents = load(&root, "/s/o.xsd", &mut Files(vec![("/s/old.xsd", original)]));
+    let assembly = assemble(&documents);
+    assert!(assembly.diagnostics.is_empty(), "{:?}", assembly.diagnostics.iter().map(|d| d.diagnostic.message()).collect::<Vec<_>>());
+    let s = assembly.schema;
+    assert_eq!(names(&at(&s, "<item xmlns=\"urn:o\"><a/>|</item>")), [pair("b", true)]);
+    let mut attributes: Vec<(String, bool)> =
+        at(&s, "<item xmlns=\"urn:o\" |></item>").attributes.iter().map(|a| (a.name.clone(), a.mandatory)).collect();
+    attributes.sort();
+    assert_eq!(attributes, [pair("id", false), pair("lang", true)]);
+}

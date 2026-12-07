@@ -498,6 +498,55 @@ fn a_schema_with_mistakes_is_not_valid_against_the_schema_for_schemas() {
     assert!(found_keys.contains(&"cvc.child-not-allowed"), "{found:?}");
 }
 
+/// Schema documents by name, for a schema made of more than one.
+struct Documents(Vec<(&'static str, String)>);
+
+impl xmlcraft_xsd::SchemaLoader for Documents {
+    fn load(&mut self, request: &xmlcraft_xsd::LoadRequest<'_>) -> Result<xmlcraft_xsd::Loaded, String> {
+        let wanted = request.location.unwrap_or_default();
+        self.0
+            .iter()
+            .find(|(location, _)| location.ends_with(&format!("/{wanted}")))
+            .map(|(location, text)| xmlcraft_xsd::Loaded { text: text.clone(), location: (*location).to_owned() })
+            .ok_or_else(|| format!("no {wanted}"))
+    }
+}
+
+#[test]
+fn documents_are_validated_against_the_redefined_components() {
+    // The redefined document (no namespace, so it takes the redefining one's): a type, a group and an attribute group that its own
+    // element uses.
+    let original = format!(
+        "<xs:schema xmlns:xs=\"{XSD_NAMESPACE}\" elementFormDefault=\"qualified\">\
+           <xs:simpleType name=\"code\"><xs:restriction base=\"xs:string\"/></xs:simpleType>\
+           <xs:group name=\"parts\"><xs:sequence><xs:element name=\"a\" type=\"code\"/></xs:sequence></xs:group>\
+           <xs:attributeGroup name=\"common\"><xs:attribute name=\"id\" type=\"xs:string\"/></xs:attributeGroup>\
+           <xs:complexType name=\"item\"><xs:group ref=\"parts\"/><xs:attributeGroup ref=\"common\"/></xs:complexType>\
+           <xs:element name=\"item\" type=\"item\"/>\
+         </xs:schema>"
+    );
+    let root = format!(
+        "<xs:schema xmlns:xs=\"{XSD_NAMESPACE}\" xmlns:t=\"urn:t\" targetNamespace=\"urn:t\" elementFormDefault=\"qualified\">\
+           <xs:redefine schemaLocation=\"old.xsd\">\
+             <xs:simpleType name=\"code\"><xs:restriction base=\"t:code\"><xs:maxLength value=\"3\"/></xs:restriction></xs:simpleType>\
+             <xs:group name=\"parts\"><xs:sequence><xs:group ref=\"t:parts\"/><xs:element name=\"b\" type=\"xs:int\"/></xs:sequence></xs:group>\
+             <xs:attributeGroup name=\"common\"><xs:attributeGroup ref=\"t:common\"/><xs:attribute name=\"n\" type=\"xs:int\" use=\"required\"/></xs:attributeGroup>\
+             <xs:complexType name=\"item\"><xs:complexContent><xs:extension base=\"t:item\"><xs:sequence><xs:element name=\"c\" minOccurs=\"0\"/></xs:sequence></xs:extension></xs:complexContent></xs:complexType>\
+           </xs:redefine>\
+         </xs:schema>"
+    );
+    let documents = load(&root, "/s/root.xsd", &mut Documents(vec![("/s/old.xsd", original)]));
+    assert!(documents.diagnostics.is_empty(), "{:?}", documents.diagnostics.iter().map(|d| d.diagnostic.message()).collect::<Vec<_>>());
+    let assembly = assemble(&documents);
+    assert!(assembly.diagnostics.is_empty(), "{:?}", assembly.diagnostics.iter().map(|d| d.diagnostic.message()).collect::<Vec<_>>());
+    let keys_of = |xml: &str| problems_in(&assembly, xml).into_iter().map(|(k, _)| k).collect::<Vec<_>>();
+    assert!(keys_of("<item xmlns=\"urn:t\" n=\"1\" id=\"x\"><a>abc</a><b>2</b><c/></item>").is_empty());
+    assert!(keys_of("<item xmlns=\"urn:t\" n=\"1\"><a>abc</a><b>2</b></item>").is_empty(), "the extension's element is optional");
+    assert_eq!(keys_of("<item xmlns=\"urn:t\" n=\"1\"><a>abcd</a><b>2</b></item>"), ["cvc.invalid-value"], "the redefined type is restricted");
+    assert_eq!(keys_of("<item xmlns=\"urn:t\" n=\"1\"><a>abc</a></item>"), ["cvc.content-incomplete"], "the redefined group needs b");
+    assert_eq!(keys_of("<item xmlns=\"urn:t\"><a>abc</a><b>2</b></item>"), ["cvc.attribute-required"], "the redefined attribute group needs n");
+}
+
 #[test]
 fn a_restriction_that_allows_more_than_its_base_is_a_schema_error() {
     let text = format!(

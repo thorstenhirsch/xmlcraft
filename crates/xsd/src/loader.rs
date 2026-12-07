@@ -91,6 +91,8 @@ pub struct LoadedDocument {
     pub imports: Vec<Option<String>>,
     /// The documents it includes or redefines, by index into [`Documents::list`].
     pub includes: Vec<usize>,
+    /// Its `xs:redefine`s that loaded a document: the index of the redefine among its items, and the document it redefines.
+    pub redefines: Vec<(usize, usize)>,
 }
 
 /// The documents of one schema, and what is wrong with them.
@@ -104,6 +106,8 @@ pub struct Documents {
 /// A request found in a document, for the work list.
 struct Pending {
     from: usize,
+    /// The index of the include, import or redefine among the items of `from`.
+    item: usize,
     kind: LoadKind,
     namespace: Option<String>,
     location: Option<String>,
@@ -131,6 +135,7 @@ pub fn load(text: &str, location: &str, loader: &mut dyn SchemaLoader) -> Docume
         asked_by: None,
         imports: Vec::new(),
         includes: Vec::new(),
+        redefines: Vec::new(),
     });
     let mut next = 0;
     while next < out.list.len() {
@@ -146,10 +151,11 @@ pub fn load(text: &str, location: &str, loader: &mut dyn SchemaLoader) -> Docume
 
 fn pending(doc: &LoadedDocument, from: usize) -> Vec<Pending> {
     let mut found = Vec::new();
-    for item in &doc.document.items {
+    for (item_index, item) in doc.document.items.iter().enumerate() {
         match item {
             Item::Include(i) => found.push(Pending {
                 from,
+                item: item_index,
                 kind: LoadKind::Include,
                 namespace: None,
                 location: Some(i.schema_location.clone()),
@@ -157,6 +163,7 @@ fn pending(doc: &LoadedDocument, from: usize) -> Vec<Pending> {
             }),
             Item::Import(i) => found.push(Pending {
                 from,
+                item: item_index,
                 kind: LoadKind::Import,
                 namespace: i.namespace.clone(),
                 location: i.schema_location.clone(),
@@ -164,6 +171,7 @@ fn pending(doc: &LoadedDocument, from: usize) -> Vec<Pending> {
             }),
             Item::Redefine(r) => found.push(Pending {
                 from,
+                item: item_index,
                 kind: LoadKind::Redefine,
                 namespace: None,
                 location: Some(r.schema_location.clone()),
@@ -261,6 +269,7 @@ fn resolve_one(
         asked_by: Some(request.from),
         imports: Vec::new(),
         includes: Vec::new(),
+        redefines: Vec::new(),
     });
     link(out, &request, index);
 }
@@ -298,5 +307,11 @@ fn link(out: &mut Documents, request: &Pending, to: usize) {
         && !from.includes.contains(&to)
     {
         from.includes.push(to);
+    }
+    if request.kind == LoadKind::Redefine
+        && let Some(from) = out.list.get_mut(request.from)
+        && !from.redefines.contains(&(request.item, to))
+    {
+        from.redefines.push((request.item, to));
     }
 }
