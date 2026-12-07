@@ -291,6 +291,9 @@ impl Checker {
                 Ok(false)
             }
             Expr::Arrow { base, function, args } => {
+                if let ArrowTarget::Name(n) = function.as_ref() {
+                    internal(n, &e.span)?;
+                }
                 if let ArrowTarget::Name(n) = function.as_ref()
                     && (is_put(n) || self.is_updating_fn(n, args.len().saturating_add(1)))
                 {

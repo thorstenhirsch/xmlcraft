@@ -251,6 +251,19 @@ fn an_updating_query_is_not_run_as_a_simple_one_and_back() {
     assert_eq!(run_error(&format!("{i}i:upd-name('a', 'element')"), Some(DOC)), "XPST0017");
     assert_eq!(run_error(&format!("{i}declare function i:upd-join($x) {{ $x }}; i:upd-join(1)"), Some(DOC)), "XPST0017");
     assert_eq!(run_error(&format!("{i}i:upd-prim#5"), Some(DOC)), "XPST0017");
+    // … in any form of call: an arrow, a partial application, a reference called at once, with or without an update beside
+    for q in ["1 => i:upd-copy()", "i:upd-copy(?)", "i:upd-copy#1(1)", "i:upd-copy(?)(1)"] {
+        assert_eq!(run_error(&format!("{i}{q}"), Some(DOC)), "XPST0017", "{q}");
+        assert_eq!(run_error(&format!("{i}copy $c := <a/> modify () return {q}"), Some(DOC)), "XPST0017", "{q} beside an update");
+    }
+    // … and none is found by name at run time
+    for q in [
+        "function-lookup(QName('http://xmlcraft.org/ns/xquery-internal', 'upd-copy'), 1)",
+        "function-lookup(QName('http://xmlcraft.org/ns/xquery-internal', 'upd-apply'), 2)",
+    ] {
+        assert_eq!(run(&format!("{q} => empty()"), Some(DOC)), "true", "{q}");
+        assert_eq!(run(&format!("copy $c := <a/> modify () return {q} => empty()"), Some(DOC)), "true", "{q} beside an update");
+    }
     match update_tree("1 + 1", Some(DOC), &Options::default()) {
         Err(e) => assert_eq!(e.code, "XMLC0008"),
         Ok(_) => panic!("a simple query has no updates"),
