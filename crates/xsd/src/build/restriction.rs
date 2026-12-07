@@ -6,8 +6,9 @@
 //! NSCompat, NSSubset, NSRecurseCheckCardinality, Recurse, RecurseLax, RecurseUnordered, MapAndSum, RecurseAsIfGroup), after the
 //! pointless groups are taken out and the heads of substitution groups are read as a choice of the group (§3.9.6 clause 2).
 //!
-//! The type of a member of a substitution group must also come from the head's type in ways the head's `final` allows (e-props-correct
-//! 4).
+//! The same rules check that a redefining group or attribute group that does not refer to itself is a restriction of the original
+//! (src-redefine 6.2 and 7.2), and that the type of a member of a substitution group comes from the head's type in ways the head's
+//! `final` allows (e-props-correct 4).
 //!
 //! The check is bounded: particles nested deeper than [`MAX_NESTING`] or more than [`MAX_STEPS`] comparisons in one schema end it, and
 //! what was not compared then is taken to be valid.
@@ -619,7 +620,8 @@ pub(super) fn simple_derives(d: &Arc<SimpleType>, b: &Arc<SimpleType>) -> bool {
 }
 
 impl Builder<'_> {
-    /// Check every complex type derived by restriction against its base.
+    /// Check every complex type derived by restriction against its base, and the redefining groups and attribute groups that must be
+    /// restrictions of what they redefine.
     pub(super) fn check_restrictions(&mut self) {
         let mut problems: Vec<(Origin, Code, Vec<String>)> = Vec::new();
         let mut checker = Checker::new(&self.schema);
@@ -652,10 +654,73 @@ impl Builder<'_> {
                 problems.push((origin.clone(), Code::XsdRestriction, vec![shown, why]));
             }
         }
+        let steps = checker.steps;
         drop(checker);
         for (origin, code, args) in problems {
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
             self.report(origin.document, code, origin.range, &args);
+        }
+        self.check_redefined_restrictions(steps);
+    }
+
+    /// Build the redefining groups and attribute groups that do not refer to the originals, and the originals, with the other
+    /// components (the anonymous types of the elements in them are built with the others), for [`Self::check_redefined_restrictions`].
+    pub(super) fn build_redefined(&mut self) {
+        let pending: Vec<(usize, Kind, QRef, QRef)> = self
+            .redefined_restrictions
+            .iter()
+            .map(|p| {
+                let reference = |name: &QName| QRef { name: name.clone(), span: p.span.clone() };
+                (p.document, p.kind, reference(&p.name), reference(&p.original))
+            })
+            .collect();
+        for (document, kind, redefined, original) in pending {
+            if kind == Kind::Group {
+                let _ = (self.group(document, &redefined), self.group(document, &original));
+            } else {
+                let _ = (self.attribute_group(document, &redefined), self.attribute_group(document, &original));
+            }
+        }
+    }
+
+    /// src-redefine 6.2 and 7.2: a redefining group or attribute group that does not refer to itself restricts the original. `steps`
+    /// is what the check of the types took of [`MAX_STEPS`].
+    fn check_redefined_restrictions(&mut self, mut steps: usize) {
+        for pending in std::mem::take(&mut self.redefined_restrictions) {
+            let reference = |name: &QName| QRef { name: name.clone(), span: pending.span.clone() };
+            let shown = pending.name.to_string();
+            let verdict = match pending.kind {
+                Kind::Group => {
+                    let (Some(r), Some(b)) =
+                        (self.group(pending.document, &reference(&pending.name)), self.group(pending.document, &reference(&pending.original)))
+                    else {
+                        continue;
+                    };
+                    let one = |p: &SParticle| SParticle { min: 1, max: Some(1), term: p.term.clone() };
+                    let mut checker = Checker::new(&self.schema);
+                    checker.steps = steps;
+                    let verdict = checker.particle_restricts(&one(&r), &one(&b));
+                    steps = checker.steps;
+                    verdict
+                }
+                _ => {
+                    let (Some(r), Some(b)) = (
+                        self.attribute_group(pending.document, &reference(&pending.name)),
+                        self.attribute_group(pending.document, &reference(&pending.original)),
+                    ) else {
+                        continue;
+                    };
+                    Checker::new(&self.schema).attributes_restrict((&r.uses, r.wildcard.as_ref()), (&b.uses, b.wildcard.as_ref()), false)
+                }
+            };
+            if let Err(Fail::Not(why)) = verdict {
+                self.report(
+                    pending.document,
+                    Code::XsdRedefine,
+                    pending.span.clone(),
+                    &[&shown, &format!("it does not refer to the original, and is not a restriction of it: {why}")],
+                );
+            }
         }
     }
 }

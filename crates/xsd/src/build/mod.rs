@@ -7,6 +7,7 @@
 mod complex;
 mod declarations;
 mod particles;
+mod redefine;
 mod restriction;
 mod simple;
 mod wildcards;
@@ -45,8 +46,9 @@ pub fn assemble(documents: &Documents) -> Assembly {
     builder.finish()
 }
 
-/// Where a top-level definition is: the document and the index into its items.
-pub(super) type Place = (usize, usize);
+/// Where a top-level definition is: the document, the index into its items and, for a definition inside an `xs:redefine`, the index
+/// into the items of the redefine.
+pub(super) type Place = (usize, usize, Option<usize>);
 
 /// The attribute uses and the wildcard of an attribute group, expanded.
 #[derive(Clone, Debug, Default)]
@@ -112,6 +114,13 @@ pub(super) struct Builder<'a> {
     pending_refers: Vec<PendingRefer>,
     /// Elements with a substitution group: the member, the head and where the member was written.
     pending_substitutions: Vec<(usize, ElementId, ElementId, Range<usize>)>,
+    /// The references of redefinitions to the originals they redefine (the document and the span of the name), and the name the
+    /// original goes by.
+    self_references: HashMap<(usize, usize, usize), QName>,
+    /// Types whose original name was given to a redefinition, with that name.
+    renamed_types: Vec<(TypeId, QName)>,
+    /// Redefining groups and attribute groups that must be restrictions of the originals.
+    redefined_restrictions: Vec<redefine::RedefinedRestriction>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -186,6 +195,9 @@ impl<'a> Builder<'a> {
             constraint_names: HashMap::new(),
             pending_refers: Vec::new(),
             pending_substitutions: Vec::new(),
+            self_references: HashMap::new(),
+            renamed_types: Vec::new(),
+            redefined_restrictions: Vec::new(),
         }
     }
 
@@ -228,6 +240,9 @@ impl<'a> Builder<'a> {
 
     /// The reference `reference` of document `doc` as a name that `doc` may use, or the reason it may not (reported).
     pub(super) fn visible_name(&mut self, doc: usize, reference: &QRef, what: &str) -> Option<QName> {
+        if let Some(original) = self.self_references.get(&(doc, reference.span.start, reference.span.end)) {
+            return Some(original.clone());
+        }
         let name = self.qualify(doc, &reference.name);
         if self.visible(doc, &name.namespace) {
             Some(name)
@@ -238,16 +253,22 @@ impl<'a> Builder<'a> {
     }
 
     pub(super) fn item(&self, place: Place) -> Option<&'a Item> {
-        self.docs.list.get(place.0).and_then(|d| d.document.items.get(place.1))
+        let top = self.docs.list.get(place.0)?.document.items.get(place.1)?;
+        match (top, place.2) {
+            (_, None) => Some(top),
+            (Item::Redefine(r), Some(inner)) => r.items.get(inner),
+            _ => None,
+        }
     }
 
     // ---- registering ----
 
     fn register(&mut self) {
         let docs = self.docs;
+        let mut redefinitions = Vec::new();
         for (doc, loaded) in docs.list.iter().enumerate() {
             for (index, item) in loaded.document.items.iter().enumerate() {
-                let place = (doc, index);
+                let place = (doc, index, None);
                 match item {
                     Item::SimpleType(SimpleTypeDef { name: Some(name), name_span, span, .. })
                     | Item::ComplexType(ComplexTypeDef { name: Some(name), name_span, span, .. }) => {
@@ -282,9 +303,7 @@ impl<'a> Builder<'a> {
                     }
                     Item::Element(e) => self.register_element(doc, place, e),
                     Item::Attribute(a) => self.register_attribute(doc, place, a),
-                    Item::Redefine(r) => {
-                        self.report(doc, Code::XsdUnsupported, r.span.clone(), &["xs:redefine", "the redefining definitions are not applied"]);
-                    }
+                    Item::Redefine(r) => redefinitions.extend(self.redefinitions_of(doc, index, r)),
                     Item::Notation(NotationDef { name: Some(name), name_span, .. }) => {
                         let qname = self.named(doc, name);
                         if !claim(&mut self.notation_places, &qname, place) {
@@ -295,6 +314,7 @@ impl<'a> Builder<'a> {
                 }
             }
         }
+        self.apply_redefinitions(redefinitions);
     }
 
     fn register_place(&mut self, doc: usize, place: Place, name: &str, name_span: &Range<usize>, what: &str, kind: Kind) {
@@ -321,6 +341,7 @@ impl<'a> Builder<'a> {
         self.build_global_attributes();
         self.build_notations();
         self.build_global_elements();
+        self.build_redefined();
         self.drain_queue();
         self.finish_value_constraints();
         self.finish_constraint_refs();
@@ -460,7 +481,8 @@ impl<'a> Builder<'a> {
         self.schema.global_types.get(&xs("anySimpleType")).copied()
     }
 
-    fn finish(self) -> Assembly {
+    fn finish(mut self) -> Assembly {
+        self.restore_redefined_names();
         let mut schema = self.schema;
         let (models, problems) = crate::compile::compile(&schema);
         schema.models = models;

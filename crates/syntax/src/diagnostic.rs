@@ -219,6 +219,7 @@ codes! {
     XsdAmbiguous => ("xsd.unique-particle-attribution", Error, "The content model of '{0}' is ambiguous: {1}."),
     XsdComponent => ("xsd.component", Error, "{0}: {1}."),
     XsdValueConstraint => ("xsd.value-constraint", Error, "The default or fixed value of '{0}' is not allowed: {1}."),
+    XsdRedefine => ("xsd.redefine", Error, "The redefinition of '{0}' is not valid: {1}."),
     XsdRestriction => ("xsd.invalid-restriction", Error, "The type or group '{0}' is not a valid restriction of its base: {1}."),
     XsdUnsupported => ("xsd.unsupported", Warning, "{0} is not supported yet: {1}."),
     XsdTooDeep => ("xsd.too-deep", Error, "The definition of '{0}' is nested too deeply."),
