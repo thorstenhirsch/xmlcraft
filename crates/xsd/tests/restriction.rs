@@ -82,10 +82,10 @@ fn recurse_recurse_lax_recurse_unordered_and_map_and_sum() {
     let sequence = format!("<xs:sequence>{E}<xs:element name=\"f\" minOccurs=\"0\"/><xs:element name=\"g\"/></xs:sequence>");
     valid(&sequence, &format!("<xs:sequence>{E}<xs:element name=\"g\"/></xs:sequence>"));
     invalid(&sequence, &format!("<xs:sequence>{E}</xs:sequence>"), "cannot be left out");
-    invalid(&sequence, &format!("<xs:sequence><xs:element name=\"g\"/>{E}</xs:sequence>"), "");
+    invalid(&sequence, &format!("<xs:sequence><xs:element name=\"g\"/>{E}</xs:sequence>"), "is not the element");
     let choice = format!("<xs:choice>{E}<xs:element name=\"f\"/><xs:element name=\"g\"/></xs:choice>");
     valid(&choice, "<xs:choice><xs:element name=\"f\"/><xs:element name=\"g\"/></xs:choice>");
-    invalid(&choice, &format!("<xs:choice><xs:element name=\"g\"/>{E}</xs:choice>"), "");
+    invalid(&choice, &format!("<xs:choice><xs:element name=\"g\"/>{E}</xs:choice>"), "nothing in the base's choice");
     let all = format!("<xs:all>{E}<xs:element name=\"f\" minOccurs=\"0\"/></xs:all>");
     valid(&all, &format!("<xs:sequence><xs:element name=\"f\"/>{E}</xs:sequence>"));
     invalid(&all, "<xs:sequence><xs:element name=\"f\"/></xs:sequence>", "is not the element");
@@ -189,5 +189,6 @@ fn deep_and_wide_models_end_without_panic() {
     ));
     assert!(!messages(&a).iter().any(|m| m.contains("not a valid restriction")), "{:?}", messages(&a));
     let wide: String = (0..2000).map(|i| format!("<xs:element name=\"e{i}\" minOccurs=\"0\"/>")).collect();
-    let _ = verdict(&format!("<xs:sequence>{wide}</xs:sequence>"), &format!("<xs:sequence>{wide}</xs:sequence>"));
+    let problems = verdict(&format!("<xs:sequence>{wide}</xs:sequence>"), &format!("<xs:sequence>{wide}</xs:sequence>"));
+    assert!(problems.is_empty(), "identical wide models restrict each other: {problems:?}");
 }

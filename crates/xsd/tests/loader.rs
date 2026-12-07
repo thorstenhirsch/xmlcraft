@@ -311,3 +311,19 @@ fn the_root_document_asked_for_again_under_another_name_is_the_root() {
     assert_eq!(locations(&docs), ["/s/Root.xsd"], "the file that includes itself by another name is read once");
     assert!(docs.diagnostics.is_empty(), "{:?}", keys(&docs));
 }
+
+#[test]
+fn each_redefine_is_recorded_once_with_the_document_it_loaded() {
+    let mut files =
+        Files::new(&[("/s/b.xsd", schema(Some("urn:a"), "<xs:simpleType name=\"s\"><xs:restriction base=\"xs:string\"/></xs:simpleType>"))]);
+    // Many redefines of one document: one record each, in order, and the document read once.
+    let body: String = (0..2000).map(|_| "<xs:redefine schemaLocation=\"b.xsd\"/>").collect();
+    let docs = run(&schema(Some("urn:a"), &body), &mut files);
+    assert!(docs.diagnostics.is_empty(), "{:?}", keys(&docs));
+    assert_eq!(locations(&docs), ["/s/root.xsd", "/s/b.xsd"]);
+    assert_eq!(docs.list[0].includes, vec![1]);
+    assert_eq!(docs.list[0].redefines, (0..2000).map(|item| (item, 1)).collect::<Vec<_>>());
+    // An include is not a redefine.
+    let docs = run(&schema(Some("urn:a"), "<xs:include schemaLocation=\"b.xsd\"/><xs:redefine schemaLocation=\"b.xsd\"/>"), &mut files);
+    assert_eq!(docs.list[0].redefines, [(1, 1)]);
+}

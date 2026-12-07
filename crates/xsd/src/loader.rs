@@ -308,9 +308,9 @@ fn link(out: &mut Documents, request: &Pending, to: usize) {
     {
         from.includes.push(to);
     }
+    // Each request is linked once (`resolve_one` takes each pending item once), so the pair is new.
     if request.kind == LoadKind::Redefine
         && let Some(from) = out.list.get_mut(request.from)
-        && !from.redefines.contains(&(request.item, to))
     {
         from.redefines.push((request.item, to));
     }
