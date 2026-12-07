@@ -246,6 +246,11 @@ fn an_updating_query_is_not_run_as_a_simple_one_and_back() {
         "XPST0017"
     );
     assert_eq!(run_error("declare namespace i = 'http://xmlcraft.org/ns/xquery-internal'; i:upd-copy#1", Some(DOC)), "XPST0017");
+    // … nor by one that uses nothing else of the Update Facility
+    let i = "declare namespace i = 'http://xmlcraft.org/ns/xquery-internal'; ";
+    assert_eq!(run_error(&format!("{i}i:upd-name('a', 'element')"), Some(DOC)), "XPST0017");
+    assert_eq!(run_error(&format!("{i}declare function i:upd-join($x) {{ $x }}; i:upd-join(1)"), Some(DOC)), "XPST0017");
+    assert_eq!(run_error(&format!("{i}i:upd-prim#5"), Some(DOC)), "XPST0017");
     match update_tree("1 + 1", Some(DOC), &Options::default()) {
         Err(e) => assert_eq!(e.code, "XMLC0008"),
         Ok(_) => panic!("a simple query has no updates"),

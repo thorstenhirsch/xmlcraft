@@ -41,7 +41,7 @@ shown there.
   for delete and replace, the document's line ending and indentation where the layout is obvious), each change with a
   before/after excerpt where it has a range in the text (one inside a node another change replaces or deletes, or in a node the
   query built, has no range and empty excerpts, and says why in its note); it checks that the edited text, read again, gives the
-  tree the updates give (else XMLC0009, nothing changes). `update_tree` applies the list to the tree and serializes it (tests). `evaluate` refuses an updating query (XMLC0007), `update` a
+  tree the updates give (else XMLC0009, nothing changes). `update_tree` applies the list to the tree and serializes it (tests). `run` compiles a query once and evaluates it or, when it is updating, gives its changes as `update` does (the engine's worker uses it). `evaluate` refuses an updating query (XMLC0007), `update` a
   simple one (XMLC0008); `fn:put`, revalidation other than `skip` and updating function items are refused (XMLC0005, XUST0026).
 - `highlight::highlight_line(line, mode)` colours a line of a query (keywords, strings, comments, variables, numbers, the tags of
   direct constructors), carrying comments, strings and tags over to the next line: what the editor colours `.xq` documents with.

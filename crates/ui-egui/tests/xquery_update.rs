@@ -152,3 +152,55 @@ fn a_query_is_read_with_the_prefixes_of_the_documents_root() {
     h.run_steps(3);
     assert_eq!(text(&h), "<r xmlns:p=\"urn:p\"><b/></r>\n");
 }
+
+#[test]
+fn a_preview_is_not_applied_to_a_document_that_is_no_longer_xml() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut h = shell();
+    open(&mut h, &file(dir.path(), "shop.xml", DOC));
+    assert!(h.state_mut().execute("xml.xquery"));
+    h.run_steps(3);
+    h.get_by_label("The XQuery query").focus();
+    h.run_steps(1);
+    h.get_by_label("The XQuery query").type_text("delete node //item[1]");
+    h.run_steps(3);
+    h.get_by_label("Preview changes").click();
+    wait_for(&mut h, "1 change.");
+    // saved as an XQuery file, its text and version unchanged: it is a query now, not the document previewed
+    let version = h.state().session.active_document().expect("shown").editor().version();
+    if let Some(doc) = h.state_mut().session.active_document_mut() {
+        doc.mark_saved(dir.path().join("shop.xq"), None);
+    }
+    assert_eq!(h.state().session.active_document().expect("shown").editor().version(), version);
+    h.run_steps(3);
+    if let Some(apply) = h.query_by_label("Apply changes") {
+        apply.click();
+    }
+    h.run_steps(2);
+    assert_eq!(text(&h), DOC, "nothing deleted");
+}
+
+#[test]
+fn a_long_excerpt_is_elided_and_given_in_full_on_hover() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut h = shell();
+    let doc = format!("<r><a v=\"{}TAIL\"/></r>\n", "a".repeat(100));
+    open(&mut h, &file(dir.path(), "long.xml", &doc));
+    assert!(h.state_mut().execute("xml.xquery"));
+    h.run_steps(3);
+    h.get_by_label("The XQuery query").focus();
+    h.run_steps(1);
+    h.get_by_label("The XQuery query").type_text("replace value of node /r/a/@v with 'x'");
+    h.run_steps(3);
+    h.get_by_label("Preview changes").click();
+    wait_for(&mut h, "1 change.");
+    // (wider than the panel: the row is elided, and the tooltip, on hover, gives the excerpt whole, before above after)
+    h.get_by_label_contains("replaceValue").hover();
+    let started = Instant::now();
+    let tail = || egui_kittest::kittest::by().include_labels().predicate(|n| n.value().is_some_and(|v| v.contains("aaaaTAIL\n→\nx")));
+    while h.query(tail()).is_none() {
+        assert!(started.elapsed() < Duration::from_secs(10), "waiting for the tooltip");
+        h.run_steps(1);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}

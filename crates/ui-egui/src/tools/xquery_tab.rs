@@ -506,7 +506,8 @@ impl XmlCraftApp {
         let tab = &self.query.xquery;
         let Some(answer) = tab.answer.as_ref().filter(|a| a.update.is_some()) else { return false };
         let doc = self.session.active_document();
-        let shown = doc.map(|d| (d.id(), d.editor().version()));
+        // (Still an XML document: one saved under another name, say as an .xq, is a query now, whatever its version.)
+        let shown = doc.filter(|d| d.language().is_xml()).map(|d| (d.id(), d.editor().version()));
         let query_now = match doc.filter(|d| d.language().is_xquery()) {
             Some(d) => d.editor().text(),
             None => tab.query.clone(),
@@ -528,7 +529,8 @@ impl XmlCraftApp {
         let Some((id, version)) = answer.context else { return };
         let edits: Vec<xmlcraft_text::Edit> = update.edits.iter().map(|e| xmlcraft_text::Edit::replace(e.range.clone(), e.text.clone())).collect();
         let count = update.changes.iter().filter(|c| c.range.is_some()).count();
-        let Some(doc) = self.session.active_document_mut().filter(|d| (d.id(), d.editor().version()) == (id, version)) else {
+        let Some(doc) = self.session.active_document_mut().filter(|d| d.language().is_xml() && (d.id(), d.editor().version()) == (id, version))
+        else {
             self.status = tl!("The document changed since the preview: preview the changes again.").to_owned();
             return;
         };
@@ -726,7 +728,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut XmlCraftApp) -> Asked {
         tab.answer.as_ref().filter(|a| a.update.is_some() || tab.waiting.is_some() && tab.updating.as_ref().is_some_and(|u| u.updating))
     {
         let current = answer.context.is_some()
-            && answer.context == shown.as_ref().map(|s| (s.0, s.1))
+            && answer.context == shown.as_ref().filter(|s| s.2.is_xml()).map(|s| (s.0, s.1))
             && answer.query == if shown_query { query_text.as_str() } else { tab.query.as_str() }
             && answer.vars == tab.vars;
         if tab.waiting.is_some() {
@@ -892,7 +894,11 @@ fn changes_view(ui: &mut egui::Ui, update: &Update, current: bool, asked: &mut A
             let mono = egui::FontId::monospace(12.5);
             elided |= match &c.range {
                 // (Before and after share the width, so that the change is seen even when the excerpts are long.)
-                Some(_) => before_after(ui, &painter, second, right, &short(&c.before), &short(&c.after), mono, color),
+                Some(_) => {
+                    // (An excerpt `short` cut is elided too, whatever the width.)
+                    let cut = [&c.before, &c.after].iter().any(|x| x.chars().nth(SHORT).is_some());
+                    before_after(ui, &painter, second, right, &short(&c.before), &short(&c.after), mono, color) | cut
+                }
                 None => single_line(ui, &painter, second, right, what.clone(), mono, color),
             };
             // (What did not fit, in full on hover.)
@@ -924,8 +930,11 @@ fn short(s: &str) -> String {
         return "∅".to_owned();
     }
     let one: String = s.replace("\r\n", "⏎").replace(['\n', '\r'], "⏎");
-    capped(one, 400)
+    capped(one, SHORT)
 }
+
+/// The characters of an excerpt a row lays out at most.
+const SHORT: usize = 400;
 
 /// An excerpt as it is, for the tooltip (at most 2,000 characters), empty as ∅.
 fn full(s: &str) -> String {

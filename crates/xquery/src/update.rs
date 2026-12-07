@@ -331,15 +331,18 @@ impl Checker {
     }
 }
 
-/// The static rules of the Update Facility for a module: the prolog's declarations (XUST0003, XUST0026, XUST0032, XUST0033, the
-/// bodies of simple functions and the values of variables are simple: XUST0001) and the categories of the body's expressions.
-/// Whether a query's text can use the Update Facility at all: each of its expressions, its declarations, the `%updating` and
-/// `%simple` annotations and `fn:put` is written with one of these words (a QName cannot be escaped). A query without any of
-/// them is not analysed, so its path through the compiler stays the one of XQuery 3.1, with no walk of its own over the tree.
+/// Whether a query's text needs [`analyse`]: each of the Update Facility's expressions, its declarations, the `%updating` and
+/// `%simple` annotations and `fn:put` is written with one of these words, and so is a call of a reserved `xqi:upd-*` helper
+/// (refused there, XPST0017, whatever else the query uses). A local name cannot be escaped. A query without any of them is not
+/// analysed, so its path through the compiler stays the one of XQuery 3.1, with no walk of its own over the tree.
 pub(crate) fn may_use(query: &str) -> bool {
-    ["insert", "delete", "replace", "rename", "copy", "transform", "updating", "simple", "revalidation", "put"].iter().any(|w| query.contains(w))
+    ["insert", "delete", "replace", "rename", "copy", "transform", "updating", "simple", "revalidation", "put", "upd-"]
+        .iter()
+        .any(|w| query.contains(w))
 }
 
+/// The static rules of the Update Facility for a module: the prolog's declarations (XUST0003, XUST0026, XUST0032, XUST0033, the
+/// bodies of simple functions and the values of variables are simple: XUST0001) and the categories of the body's expressions.
 pub(crate) fn analyse(module: &Module) -> Result<Analysis, CompileError> {
     let mut checker = Checker { updating: Vec::new(), uses_update: false, depth: 0 };
     let mut revalidation: Option<&Span> = None;

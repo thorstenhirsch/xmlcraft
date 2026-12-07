@@ -1,9 +1,9 @@
 //! Running an XQuery on a worker thread: what the Query tool's XQuery tab waits for, so that a long query never stops the window.
-//! The run itself is [`xmlcraft_xquery::profile`] when a profile is asked for; otherwise the worker reads the query with the same
-//! options it runs it with, and runs an updating query with [`xmlcraft_xquery::update`] (its changes as edits of the document's
-//! text, previewed before they are applied) and any other with [`xmlcraft_xquery::evaluate`].
+//! The run itself is [`xmlcraft_xquery::profile`] when a profile is asked for, otherwise [`xmlcraft_xquery::run`]: the query is
+//! compiled once, and an updating one gives its changes as edits of the document's text (previewed before they are applied),
+//! any other its result.
 
-use xmlcraft_xquery::{Limits, Options, Outcome, QueryError, Update, XqueryProfile};
+use xmlcraft_xquery::{Limits, Options, Outcome, QueryError, Ran, Update, XqueryProfile};
 
 use crate::worker::Worker;
 
@@ -61,24 +61,15 @@ fn run(job: XQueryJob) -> XQueryOutcome {
         let result = p.profile.result.clone().map(|result| Outcome { result, serialized: None });
         return XQueryOutcome { serial, result, profile: Some(Box::new(p)), update: None };
     }
-    // (Read with the options of the run, so that a prefix the context document binds is the one the run uses. A query that
-    // does not read is run, and says why.)
-    let updating = matches!(crate::guard(|| xmlcraft_xquery::is_updating(&job.query, &job.options)), Ok(Ok(true)));
-    if updating {
-        let options = Options { serialize: None, ..job.options };
-        return match crate::guard(|| xmlcraft_xquery::update(&job.query, job.context.as_deref(), &options)) {
-            Ok(Ok(u)) => {
-                XQueryOutcome { serial, result: Ok(Outcome { result: u.result.clone(), serialized: None }), profile: None, update: Some(Box::new(u)) }
-            }
-            Ok(Err(e)) => XQueryOutcome { serial, result: Err(e), profile: None, update: None },
-            Err(panic) => XQueryOutcome { serial, result: Err(failed(panic)), profile: None, update: None },
-        };
+    // (Read and compiled once: an updating query gives its changes, any other its result.)
+    match crate::guard(|| xmlcraft_xquery::run(&job.query, job.context.as_deref(), &job.options)) {
+        Ok(Ok(Ran::Updated(u))) => {
+            XQueryOutcome { serial, result: Ok(Outcome { result: u.result.clone(), serialized: None }), profile: None, update: Some(u) }
+        }
+        Ok(Ok(Ran::Evaluated(outcome))) => XQueryOutcome { serial, result: Ok(outcome), profile: None, update: None },
+        Ok(Err(e)) => XQueryOutcome { serial, result: Err(e), profile: None, update: None },
+        Err(panic) => XQueryOutcome { serial, result: Err(failed(panic)), profile: None, update: None },
     }
-    let result = match crate::guard(|| xmlcraft_xquery::evaluate(&job.query, job.context.as_deref(), &job.options)) {
-        Ok(done) => done,
-        Err(panic) => Err(failed(panic)),
-    };
-    XQueryOutcome { serial, result, profile: None, update: None }
 }
 
 /// Runs queries on a worker thread.

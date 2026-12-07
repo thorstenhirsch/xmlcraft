@@ -338,8 +338,31 @@ fn param_sequence(value: &ParamValue) -> xee_interpreter::sequence::Sequence {
 /// Evaluate `query`, with the document `context` (XML text) as the context item when there is one.
 pub fn evaluate(query: &str, context: Option<&str>, options: &Options) -> Result<Outcome, QueryError> {
     let compiled = compile_query(query, context.is_some(), options)?.simple()?;
+    evaluate_compiled(&compiled, context, options)
+}
+
+/// What [`run`] did with a query.
+#[derive(Clone, Debug)]
+pub enum Ran {
+    /// A simple query: its result, as [`evaluate`] gives it.
+    Evaluated(Outcome),
+    /// An updating query: its changes, as [`update`] gives them (the options' serialization is not used).
+    Updated(Box<Update>),
+}
+
+/// Read and compile `query` once, and run it as it is: [`update`] when it is updating, else [`evaluate`].
+pub fn run(query: &str, context: Option<&str>, options: &Options) -> Result<Ran, QueryError> {
+    let compiled = compile_query(query, context.is_some(), options)?;
+    if compiled.updating {
+        update_compiled(&compiled, context, options).map(|u| Ran::Updated(Box::new(u)))
+    } else {
+        evaluate_compiled(&compiled, context, options).map(Ran::Evaluated)
+    }
+}
+
+fn evaluate_compiled(compiled: &Compiled, context: Option<&str>, options: &Options) -> Result<Outcome, QueryError> {
     let (mut documents, context_root) = documents_of(context, options)?;
-    let builder = dynamic_context(&compiled, &documents, context_root);
+    let builder = dynamic_context(compiled, &documents, context_root);
     let dynamic = builder.build();
     let runnable = compiled.program.runnable(&dynamic);
     let mut budget = Budget { left: options.max_steps };
@@ -652,8 +675,13 @@ fn update_run(query: &str, context: Option<&str>, options: &Options) -> Result<U
             compiled.module.body.as_ref().map(|b| b.span.clone()),
         ));
     }
+    update_run_compiled(&compiled, context, options)
+}
+
+/// An updating query (`compiled.updating`) run: its value and its checked pending update list.
+fn update_run_compiled(compiled: &Compiled, context: Option<&str>, options: &Options) -> Result<UpdateRun, QueryError> {
     let (mut documents, root) = documents_of(context, options)?;
-    let sequence = run_compiled(&compiled, &mut documents, root, None, options.max_steps)?;
+    let sequence = run_compiled(compiled, &mut documents, root, None, options.max_steps)?;
     let run_err = |e: xee_interpreter::error::Error| QueryError { phase: Phase::Run, code: e.code(), message: e.message().to_owned(), span: None };
     let pair = match sequence.iter().next() {
         Some(xee_interpreter::sequence::Item::Function(xee_interpreter::function::Function::Array(a))) if sequence.len() == 1 => a,
@@ -741,7 +769,16 @@ pub struct Update {
 /// bytes, and the edited text, read again, gives the tree that applying the list to the document's tree gives (checked: when it
 /// does not, nothing is given, error `XMLC0009`). Nothing is written anywhere: the caller previews or applies the edits.
 pub fn update(query: &str, context: Option<&str>, options: &Options) -> Result<Update, QueryError> {
-    let mut run = update_run(query, context, options)?;
+    let run = update_run(query, context, options)?;
+    update_from(run, context, options)
+}
+
+fn update_compiled(compiled: &Compiled, context: Option<&str>, options: &Options) -> Result<Update, QueryError> {
+    let run = update_run_compiled(compiled, context, options)?;
+    update_from(run, context, options)
+}
+
+fn update_from(mut run: UpdateRun, context: Option<&str>, options: &Options) -> Result<Update, QueryError> {
     let described = describe_update(&run, context, options);
     let edit_error = |message: String| QueryError { phase: Phase::Run, code: "XMLC0009".into(), message, span: None };
     let (Some(xml), Some(root)) = (context, run.root) else {
