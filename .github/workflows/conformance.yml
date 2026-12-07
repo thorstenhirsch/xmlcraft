@@ -13,6 +13,8 @@ on:
       - "xtask/src/conformance.rs"
       - "xtask/src/xsdtests.rs"
       - "xtask/src/jsonschema.rs"
+      - "xtask/Cargo.toml"
+      - "xtask/src/main.rs"
       - "xtask/src/yaml*"
       - "xtask/baselines/**"
       - "crates/syntax/**"

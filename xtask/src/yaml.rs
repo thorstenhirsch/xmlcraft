@@ -7,8 +7,8 @@
 //!
 //! - **the verdict**: a case without `error` must read with no problem of severity error (`accept`), and a case with `error` must give
 //!   one (`reject`);
-//! - **the data**: where the case has `in.json`, the documents read must be its values: the same kinds, strings, numbers by value, and
-//!   mappings with the same keys and values (in any order). A stream of one document (one `+DOC` in `test.event`) is the check `json`;
+//! - **the data**: where the case has `in.json`, the documents read must be its values: the same kinds, strings, numbers exactly (`1.0` is `1`), and
+//!   mappings with the same keys and values (in any order; a repeated key value by value). A stream of one document (one `+DOC` in `test.event`) is the check `json`;
 //!   any other stream (several documents, or none) is `stream`, with one JSON value per document;
 //! - **the places** (`spans`): every value, key and problem the reader gives, for every case, is a range of the text from one character
 //!   boundary to another (what the outline, the underlines and the quick fixes slice the text with).
@@ -127,14 +127,14 @@ fn read_json_values(text: &str) -> Option<Vec<Value>> {
     parts.iter().map(|part| read_json(part)).collect()
 }
 
-/// Where two values first differ (`None` when they are the same data). Numbers are compared by value; mappings by key, in any order.
-fn difference(ours: &Data, expected: &Data, at: &str) -> Option<String> {
+/// Where two values first differ (`None` when they are the same data). Numbers are compared exactly; mappings by key, in any order.
+fn difference<'a>(ours: &'a Data, expected: &'a Data, at: &str) -> Option<String> {
     let place = if at.is_empty() { "/" } else { at };
     let same = match (ours, expected) {
         (Data::Null, Data::Null) => true,
         (Data::Bool(a), Data::Bool(b)) => a == b,
         (Data::String(a), Data::String(b)) => a == b,
-        (Data::Number(a), Data::Number(b)) => a == b || matches!((a.parse::<f64>(), b.parse::<f64>()), (Ok(x), Ok(y)) if x == y),
+        (Data::Number(a), Data::Number(b)) => a == b || matches!((exact(a), exact(b)), (Some(x), Some(y)) if x == y),
         (Data::Array(a), Data::Array(b)) => {
             if a.len() != b.len() {
                 return Some(format!("{place}: {} items, expected {}", a.len(), b.len()));
@@ -142,19 +142,54 @@ fn difference(ours: &Data, expected: &Data, at: &str) -> Option<String> {
             return a.iter().zip(b).enumerate().find_map(|(i, (x, y))| difference(&x.data, &y.data, &format!("{at}/{i}")));
         }
         (Data::Object(a), Data::Object(b)) => {
-            let keys = |members: &[xmlcraft_json_syntax::Member]| members.iter().map(|m| m.key.clone()).collect::<BTreeSet<_>>();
-            let (ka, kb) = (keys(a), keys(b));
-            if ka != kb || a.len() != b.len() {
-                return Some(format!("{place}: keys {ka:?}, expected {kb:?}"));
+            // A key may be repeated (a warning in both readers): the values of a key are compared in the order they come.
+            let by_key = |members: &'a [xmlcraft_json_syntax::Member]| {
+                let mut keys: BTreeMap<&'a str, Vec<&'a Data>> = BTreeMap::new();
+                for m in members {
+                    keys.entry(m.key.as_str()).or_default().push(&m.value.data);
+                }
+                keys
+            };
+            let (ka, kb) = (by_key(a), by_key(b));
+            let counts = |keys: &BTreeMap<&str, Vec<&Data>>| keys.iter().map(|(k, v)| format!("{k}×{}", v.len())).collect::<Vec<_>>();
+            if ka.len() != kb.len() || ka.iter().zip(&kb).any(|((k1, v1), (k2, v2))| k1 != k2 || v1.len() != v2.len()) {
+                return Some(format!("{place}: keys {:?}, expected {:?}", counts(&ka), counts(&kb)));
             }
-            return b.iter().find_map(|expected| {
-                let mine = a.iter().find(|m| m.key == expected.key)?;
-                difference(&mine.value.data, &expected.value.data, &format!("{at}/{}", expected.key))
+            return kb.iter().find_map(|(key, expected)| {
+                let mine = ka.get(key)?;
+                mine.iter().zip(expected).find_map(|(x, y)| difference(x, y, &format!("{at}/{key}")))
             });
         }
         _ => false,
     };
     (!same).then(|| format!("{place}: {}, expected {}", shown(ours), shown(expected)))
+}
+
+/// A decimal number as digits without leading or trailing zeros and the power of ten they are multiplied by (zero is no digits), so that
+/// `1`, `1.0`, `10e-1` and `0.1e1` are the same and `9007199254740993` is not `9007199254740992`. `None` for what is not a decimal
+/// number (`Infinity`, `NaN`) or has an exponent too large to shift.
+fn exact(text: &str) -> Option<(bool, String, i64)> {
+    let (negative, body) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text.strip_prefix('+').unwrap_or(text)),
+    };
+    let (mantissa, exponent) = match body.find(['e', 'E']) {
+        Some(at) => (body.get(..at)?, body.get(at + 1..)?.parse::<i64>().ok()?),
+        None => (body, 0),
+    };
+    let (int, frac) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    if int.is_empty() && frac.is_empty() || !int.bytes().chain(frac.bytes()).all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let mut exponent = exponent.checked_sub(i64::try_from(frac.len()).ok()?)?;
+    let all = format!("{int}{frac}");
+    let digits = all.trim_start_matches('0');
+    let trimmed = digits.trim_end_matches('0');
+    exponent = exponent.checked_add(i64::try_from(digits.len() - trimmed.len()).ok()?)?;
+    if trimmed.is_empty() {
+        return Some((false, String::new(), 0));
+    }
+    Some((negative, trimmed.to_owned(), exponent))
 }
 
 fn shown(data: &Data) -> String {
@@ -241,15 +276,22 @@ pub fn run(fetch: bool, write: bool, verbose: bool) -> Result<()> {
             *not_measured.entry("no in.json").or_default() += 1;
             continue;
         };
-        let documents = read_text(&case.dir.join("test.event")).map_or(0, |events| events.lines().filter(|l| l.starts_with("+DOC")).count());
-        let (check, expected) =
-            if documents == 1 { ("json", read_json(&json).map(|value| vec![value])) } else { ("stream", read_json_values(&json)) };
-        let Some(expected) = expected.filter(|values| values.len() == documents) else {
-            *not_measured.entry("in.json not one JSON value per document").or_default() += 1;
+        let Some(events) = read_text(&case.dir.join("test.event")) else {
+            // The number of documents is not known: a fixture the runner cannot use is a failure, not a skip.
+            tallies.entry("stream").or_default().run += 1;
+            fail("stream", "the case has in.json but no readable test.event".to_owned());
             continue;
         };
+        let documents = events.lines().filter(|l| l.starts_with("+DOC")).count();
+        let (check, expected) =
+            if documents == 1 { ("json", read_json(&json).map(|value| vec![value])) } else { ("stream", read_json_values(&json)) };
         let tally = tallies.entry(check).or_default();
         tally.run += 1;
+        let Some(expected) = expected.filter(|values| values.len() == documents) else {
+            // A fixture the runner cannot read is a failure of the case (listed, so it is seen), never a silent skip.
+            fail(check, format!("in.json is not {documents} JSON value(s), one per document of test.event"));
+            continue;
+        };
         let compared = catch_unwind(AssertUnwindSafe(|| {
             if read.documents.len() != expected.len() {
                 return Some(format!("{} documents read, expected {}", read.documents.len(), expected.len()));
@@ -280,7 +322,12 @@ pub fn run(fetch: bool, write: bool, verbose: bool) -> Result<()> {
     let baseline_path = root().join("xtask/baselines/yaml.txt");
     let baseline = read_baseline(&baseline_path)?;
     if write {
-        write_baseline_of(&baseline_path, &failed, "yaml", "check per line (the case, the check: accept, reject or json, and its name)")?;
+        write_baseline_of(
+            &baseline_path,
+            &failed,
+            "yaml",
+            "check per line (the case, the check: accept, reject, json, stream or spans, and its name)",
+        )?;
         println!("wrote {} ({} failing checks)", baseline_path.display(), failed.len());
         return Ok(());
     }
@@ -318,6 +365,26 @@ mod tests {
         assert!(difference(&data(r#"{"a": 1}"#), &data(r#"{"a": "1"}"#), "").is_some());
         assert!(difference(&data(r#"{"a": 1}"#), &data(r#"{"a": 1, "b": 2}"#), "").is_some());
         assert!(difference(&data("[1, 2]"), &data("[2, 1]"), "").is_some());
+    }
+
+    #[test]
+    fn numbers_are_compared_exactly() {
+        let n = |s: &str| Data::Number(s.to_owned());
+        assert!(difference(&n("9007199254740993"), &n("9007199254740992"), "").is_some());
+        assert!(difference(&n("0.10000000000000000001"), &n("0.1"), "").is_some());
+        for (a, b) in [("1", "1.0"), ("10e-1", "1"), ("0.1e1", "1"), ("-0", "0"), ("1E+2", "100"), ("-2.50", "-2.5")] {
+            assert_eq!(difference(&n(a), &n(b), ""), None, "{a} = {b}");
+        }
+        assert!(difference(&n("-1"), &n("1"), "").is_some());
+        assert!(difference(&n("1e99999999999999999999"), &n("1e99999999999999999998"), "").is_some(), "too large to shift: compared as text");
+    }
+
+    #[test]
+    fn repeated_keys_are_compared_value_by_value() {
+        assert!(difference(&data(r#"{"a": 1, "a": 2}"#), &data(r#"{"a": 1, "a": 3}"#), "").is_some());
+        assert!(difference(&data(r#"{"a": 1, "a": 2}"#), &data(r#"{"a": 1, "b": 2}"#), "").is_some());
+        assert!(difference(&data(r#"{"a": 1, "a": 1}"#), &data(r#"{"a": 1}"#), "").is_some());
+        assert_eq!(difference(&data(r#"{"a": 1, "b": 0, "a": 2}"#), &data(r#"{"b": 0, "a": 1, "a": 2}"#), ""), None);
     }
 
     #[test]
