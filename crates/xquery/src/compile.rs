@@ -71,6 +71,106 @@ pub(crate) struct Setup<'a> {
     pub has_context: bool,
     /// Prefixes the caller declared.
     pub namespaces: &'a [(String, String)],
+    /// The library modules the main module imports, and theirs ([`crate::modules::load`]): units 1, 2, … of the compiler.
+    pub libraries: &'a [crate::modules::Library],
+}
+
+/// The unit of the main module.
+const MAIN: usize = 0;
+/// The unit of the prelude's functions.
+const PRELUDE: usize = usize::MAX;
+
+/// What a module's prolog sets for the code of that module (XQuery 3.1 §5: each module has its own static context).
+#[derive(Clone, Debug, Default)]
+struct UnitScope {
+    prefixes: HashMap<String, String>,
+    default_element: String,
+    boundary_preserve: bool,
+    empty_greatest: bool,
+    /// The target namespaces it imports: the public functions and variables of those modules are what it sees of others.
+    imports: Vec<String>,
+}
+
+/// The positions of the declared functions (by name and arity) and global variables (by name), so that finding what a
+/// declaration refers to stays linear in the size of the query.
+#[derive(Default)]
+struct DeclIndex {
+    functions: HashMap<(Name, usize), usize>,
+    globals: HashMap<Name, usize>,
+}
+
+/// Whether a declaration has the annotation `%private`.
+/// The order the global variables are initialized in (positions in the declarations), and which of them are in a cycle: each
+/// after the variables it depends on (XQuery 3.1 §5.16: the variables its initializer refers to, directly or through the declared
+/// functions it refers to), otherwise in the order of declaration; the variables of a cycle (and those after them) come last, in
+/// the order of declaration.
+///
+/// `functions` and `variables` are what each declared function and each initializer refers to: (variables, functions).
+fn initialization_order(functions: &[(Vec<usize>, Vec<usize>)], variables: &[(Vec<usize>, Vec<usize>)]) -> (Vec<usize>, Vec<bool>) {
+    let n = variables.len();
+    // The variables each one depends on: walk the functions it refers to (each function once).
+    let mut depends: Vec<Vec<usize>> = Vec::with_capacity(n);
+    let mut seen_fn = vec![usize::MAX; functions.len()];
+    for (j, (reads, calls)) in variables.iter().enumerate() {
+        let mut out: Vec<usize> = reads.clone();
+        let mut stack: Vec<usize> = calls.clone();
+        while let Some(f) = stack.pop() {
+            match seen_fn.get_mut(f) {
+                Some(mark) if *mark != j => *mark = j,
+                _ => continue,
+            }
+            if let Some((r, c)) = functions.get(f) {
+                out.extend(r.iter().copied());
+                stack.extend(c.iter().copied());
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        out.retain(|&k| k < n);
+        depends.push(out);
+    }
+    // Kahn's algorithm, taking the first ready variable in the order of declaration.
+    let mut waiting: Vec<usize> = depends.iter().map(Vec::len).collect();
+    let mut dependants: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (j, d) in depends.iter().enumerate() {
+        for &k in d {
+            if let Some(list) = dependants.get_mut(k) {
+                list.push(j);
+            }
+        }
+    }
+    let mut ready: std::collections::BTreeSet<usize> = waiting.iter().enumerate().filter(|(_, w)| **w == 0).map(|(j, _)| j).collect();
+    let mut order = Vec::with_capacity(n);
+    let mut placed = vec![false; n];
+    while let Some(j) = ready.pop_first() {
+        order.push(j);
+        if let Some(p) = placed.get_mut(j) {
+            *p = true;
+        }
+        for &d in dependants.get(j).map(Vec::as_slice).unwrap_or(&[]) {
+            if let Some(w) = waiting.get_mut(d) {
+                *w = w.saturating_sub(1);
+                if *w == 0 {
+                    ready.insert(d);
+                }
+            }
+        }
+    }
+    let cyclic: Vec<bool> = placed.iter().map(|p| !p).collect();
+    order.extend((0..n).filter(|&j| !placed.get(j).copied().unwrap_or(true)));
+    (order, cyclic)
+}
+
+fn is_private(annotations: &[Annotation]) -> bool {
+    annotations.iter().any(|a| a.name.namespace() == crate::parse::ANNOTATION_NS && a.name.local_name() == "private")
+}
+
+/// An error found in the code of `unit` said in the words of its module: a library's error is reported at the import in the main
+/// module that led to it, with the module's location and the place in it.
+fn relocate(libraries: &[crate::modules::Library], unit: usize, e: CompileError) -> CompileError {
+    let Some(library) = unit.checked_sub(1).and_then(|i| libraries.get(i)) else { return e };
+    let q = crate::modules::in_library(&e.code, &e.message, &library.location, &library.text, e.span.as_ref(), &library.origin);
+    CompileError { code: q.code, message: q.message, span: q.span }
 }
 
 pub(crate) struct Compiler<'a> {
@@ -84,6 +184,17 @@ pub(crate) struct Compiler<'a> {
     missing: Vec<Name>,
     /// Declared functions (the prelude's too): name and arity, by position (`$env(1)(i + 1)`).
     functions: Vec<(Name, usize)>,
+    /// The unit each function of [`Self::functions`] is declared in, and whether it is `%private`.
+    function_owners: Vec<(usize, bool)>,
+    /// The unit each global variable of [`Self::globals`] is declared in, and whether it is `%private`.
+    global_owners: Vec<(usize, bool)>,
+    /// The unit whose code is being compiled ([`MAIN`], a library module, or [`PRELUDE`]).
+    unit: usize,
+    /// The static context of each unit (the main module's first, then the libraries').
+    scopes: Vec<UnitScope>,
+    /// Global variables (positions in [`Self::globals`]) that may be read before they are initialized (they are in a cycle of
+    /// references): their place in the environment holds `[value]` once they are, and a read of an empty place is XQDY0054.
+    guarded: Vec<bool>,
     env: Name,
     boundary_preserve: bool,
     empty_greatest: bool,
@@ -110,6 +221,11 @@ impl<'a> Compiler<'a> {
             globals: Vec::new(),
             missing: Vec::new(),
             functions: Vec::new(),
+            function_owners: Vec::new(),
+            global_owners: Vec::new(),
+            unit: MAIN,
+            scopes: Vec::new(),
+            guarded: Vec::new(),
             env: internal("env"),
             boundary_preserve: false,
             empty_greatest: false,
@@ -284,75 +400,128 @@ impl<'a> Compiler<'a> {
 
     /// Compile a main module (with the prelude's functions) to the outer function definition `xee` runs.
     pub(crate) fn module(mut self, module: &Module, prelude: &Module, setup: &Setup<'_>) -> C<ir::ExprS> {
+        let mut predeclared: HashMap<String, String> = HashMap::new();
         for (p, u) in PREDECLARED {
-            self.prefixes.insert((*p).to_owned(), (*u).to_owned());
-        }
-        for (p, u) in setup.namespaces {
-            self.prefixes.insert(p.clone(), u.clone());
+            predeclared.insert((*p).to_owned(), (*u).to_owned());
         }
         let mut context_decl: Option<(&Option<SequenceType>, bool, &Option<ExprS>, Span)> = None;
-        let mut function_decls: Vec<(&FunctionDecl, bool)> = Vec::new();
-        let mut variable_decls: Vec<&Spanned<Decl>> = Vec::new();
-        for decl in &module.prolog {
-            match &decl.value {
-                Decl::Namespace { prefix, uri } => {
-                    if uri.is_empty() {
-                        self.prefixes.remove(prefix);
-                    } else {
-                        self.prefixes.insert(prefix.clone(), uri.clone());
+        // (declaration, unit, private)
+        let mut function_decls: Vec<(&FunctionDecl, usize, bool)> = Vec::new();
+        let mut variable_decls: Vec<(&Spanned<Decl>, usize, bool)> = Vec::new();
+        // The libraries first, so that their global variables are bound before the main module's (which may read them).
+        let units: Vec<(usize, &Module)> =
+            setup.libraries.iter().enumerate().map(|(i, l)| (i.saturating_add(1), &l.module)).chain(std::iter::once((MAIN, module))).collect();
+        self.scopes = vec![UnitScope::default(); setup.libraries.len().saturating_add(1)];
+        for (unit, m) in &units {
+            let unit = *unit;
+            let mut scope = UnitScope { prefixes: predeclared.clone(), ..UnitScope::default() };
+            if unit == MAIN {
+                for (p, u) in setup.namespaces {
+                    scope.prefixes.insert(p.clone(), u.clone());
+                }
+            }
+            if let Some((p, u)) = &m.library {
+                scope.prefixes.insert(p.clone(), u.clone());
+            }
+            for decl in &m.prolog {
+                match &decl.value {
+                    Decl::Namespace { prefix, uri } => {
+                        if uri.is_empty() {
+                            scope.prefixes.remove(prefix);
+                        } else {
+                            scope.prefixes.insert(prefix.clone(), uri.clone());
+                        }
                     }
-                }
-                Decl::DefaultElementNamespace(uri) => self.default_element = uri.clone(),
-                Decl::BoundarySpace(preserve) => self.boundary_preserve = *preserve,
-                Decl::EmptyOrder(greatest) => self.empty_greatest = *greatest,
-                Decl::DefaultCollation(uri) => {
-                    if uri != "http://www.w3.org/2005/xpath-functions/collation/codepoint" {
-                        return Err(cerr(
-                            "XQST0038",
-                            format!("the collation '{uri}' is not supported (only the codepoint collation is)"),
-                            &decl.span,
-                        ));
+                    Decl::DefaultElementNamespace(uri) => scope.default_element = uri.clone(),
+                    Decl::BoundarySpace(preserve) => scope.boundary_preserve = *preserve,
+                    Decl::EmptyOrder(greatest) => scope.empty_greatest = *greatest,
+                    Decl::DefaultCollation(uri) => {
+                        if uri != "http://www.w3.org/2005/xpath-functions/collation/codepoint" {
+                            let e = cerr("XQST0038", format!("the collation '{uri}' is not supported (only the codepoint collation is)"), &decl.span);
+                            return Err(relocate(setup.libraries, unit, e));
+                        }
                     }
+                    Decl::SchemaImport { .. } => {
+                        let e = cerr("XQST0009", "schema import is not supported (the engine is not schema-aware)", &decl.span);
+                        return Err(relocate(setup.libraries, unit, e));
+                    }
+                    Decl::ModuleImport { prefix, uri, .. } => {
+                        if let Some(p) = prefix {
+                            scope.prefixes.insert(p.clone(), uri.clone());
+                        }
+                        scope.imports.push(uri.clone());
+                    }
+                    // (A library module's context item declaration does not set the context item: the main module's does.)
+                    Decl::ContextItem { type_, external, value } if unit == MAIN => context_decl = Some((type_, *external, value, decl.span.clone())),
+                    Decl::Function(f) => function_decls.push((f, unit, is_private(&f.annotations))),
+                    Decl::Variable { annotations, .. } => variable_decls.push((decl, unit, is_private(annotations))),
+                    _ => {}
                 }
-                Decl::SchemaImport { .. } => {
-                    return Err(cerr("XQST0009", "schema import is not supported (the engine is not schema-aware)", &decl.span));
-                }
-                Decl::ModuleImport { uri, .. } => {
-                    return Err(cerr("XQST0059", format!("the module '{uri}' cannot be loaded: importing modules is not supported yet"), &decl.span));
-                }
-                Decl::ContextItem { type_, external, value } => context_decl = Some((type_, *external, value, decl.span.clone())),
-                Decl::Function(f) => function_decls.push((f, false)),
-                Decl::Variable { .. } => variable_decls.push(decl),
-                _ => {}
+            }
+            if let Some(s) = self.scopes.get_mut(unit) {
+                *s = scope;
             }
         }
+        // The prelude's functions are compiled in the main module's static context.
         for decl in &prelude.prolog {
             if let Decl::Function(f) = &decl.value {
-                function_decls.push((f, true));
+                function_decls.push((f, PRELUDE, false));
             }
         }
-        for (f, _) in &function_decls {
+        for (f, unit, private) in &function_decls {
             let key = (f.name.clone(), f.params.len());
             if self.functions.contains(&key) {
-                return Err(CompileError {
+                let e = CompileError {
                     code: "XQST0034".into(),
                     message: format!("the function {}#{} is declared twice", f.name.local_name(), f.params.len()),
                     span: f.body.as_ref().map(|b| b.span.clone()),
-                });
+                };
+                return Err(relocate(setup.libraries, *unit, e));
             }
             self.functions.push(key);
+            self.function_owners.push((*unit, *private));
         }
-        for decl in &variable_decls {
+        for (decl, unit, private) in &variable_decls {
             if let Decl::Variable { name, external, value, .. } = &decl.value {
                 if self.globals.contains(name) {
-                    return Err(cerr("XQST0049", format!("the variable ${} is declared twice", name.local_name()), &decl.span));
+                    let e = cerr("XQST0049", format!("the variable ${} is declared twice", name.local_name()), &decl.span);
+                    return Err(relocate(setup.libraries, *unit, e));
                 }
                 self.globals.push(name.clone());
+                self.global_owners.push((*unit, *private));
                 if *external && value.is_none() && !setup.supplied.contains(name) {
                     self.missing.push(name.clone());
                 }
             }
         }
+        self.enter(MAIN);
+        // The order the globals are initialized in, from what the declarations refer to (§5.16): each after what it reads. What is
+        // left in a cycle is initialized in the order of declaration, and its reads are guarded (a cycle that is only in the text,
+        // in a branch never taken, runs: QT3 K2-InternalVariablesWithout-1b).
+        let mut index = DeclIndex::default();
+        for (i, key) in self.functions.iter().enumerate() {
+            index.functions.entry(key.clone()).or_insert(i);
+        }
+        for (i, name) in self.globals.iter().enumerate() {
+            index.globals.entry(name.clone()).or_insert(i);
+        }
+        let function_refs: Vec<(Vec<usize>, Vec<usize>)> = function_decls
+            .iter()
+            .map(|(f, unit, _)| {
+                if *unit == PRELUDE { (Vec::new(), Vec::new()) } else { f.body.as_ref().map(|b| Self::references(&[b], &index)).unwrap_or_default() }
+            })
+            .collect();
+        let variable_refs: Vec<(Vec<usize>, Vec<usize>)> = variable_decls
+            .iter()
+            .map(|(decl, _, _)| match &decl.value {
+                Decl::Variable { name, external, value: Some(v), .. } if !(*external && setup.supplied.contains(name)) => {
+                    Self::references(&[v], &index)
+                }
+                _ => (Vec::new(), Vec::new()),
+            })
+            .collect();
+        let (order, cyclic) = initialization_order(&function_refs, &variable_refs);
+        self.guarded = cyclic.clone();
 
         let main_context = self.v.push_context();
         let supplied_ir: Vec<ir::Name> = setup.supplied.iter().map(|n| self.v.new_var_name(n)).collect();
@@ -363,21 +532,22 @@ impl<'a> Compiler<'a> {
         // the functions
         let mut fn_atoms = Vec::new();
         let mut fns_b = Bindings::empty();
-        for (f, is_prelude) in &function_decls {
-            self.no_spans = *is_prelude;
+        for (f, unit, _) in &function_decls {
+            self.enter(*unit);
             let Some(body) = &f.body else {
-                return Err(CompileError {
+                let e = CompileError {
                     code: "XPST0017".into(),
                     message: format!("the external function {} is not available", f.name.local_name()),
                     span: None,
-                });
+                };
+                return Err(relocate(setup.libraries, *unit, e));
             };
-            let def = self.function_definition(&f.params, &f.return_type, body, true)?;
+            let def = self.function_definition(&f.params, &f.return_type, body, true).map_err(|e| relocate(setup.libraries, *unit, e))?;
             let mut b = self.bind(ir::Expr::FunctionDefinition(def), span0);
             fn_atoms.push(b.atom());
             fns_b = fns_b.concat(b);
         }
-        self.no_spans = false;
+        self.enter(MAIN);
         let fns_array = self.v.new_binding(ir::Expr::ArrayConstructor(ir::ArrayConstructor::Square(fn_atoms)), span0);
         let fns_value = fns_b.bind(fns_array).expr();
 
@@ -398,18 +568,25 @@ impl<'a> Compiler<'a> {
 
         // the globals, each initializer seeing the environment so far
         let mut steps: Vec<(ir::Name, ir::ExprS)> = Vec::new();
-        let mut global_atoms: Vec<ir::AtomS> = vec![self.var_atom(&fns_ir, span0)];
-        let env0 = ir::Expr::ArrayConstructor(ir::ArrayConstructor::Square(global_atoms.clone()));
-        steps.push((env_ir.clone(), XSpanned::new(env0, span0)));
-        for decl in &variable_decls {
-            let Decl::Variable { name, type_, external, value, .. } = &decl.value else { continue };
+        let mut env0 = vec![self.var_atom(&fns_ir, span0)];
+        for _ in &variable_decls {
+            env0.push(self.konst(ir::Const::EmptySequence, span0));
+        }
+        steps.push((env_ir.clone(), XSpanned::new(ir::Expr::ArrayConstructor(ir::ArrayConstructor::Square(env0)), span0)));
+        let mut values: Vec<Option<(ir::Name, ir::ExprS, XSpan)>> = Vec::with_capacity(variable_decls.len());
+        for (decl, unit, _) in &variable_decls {
+            self.enter(*unit);
+            let Decl::Variable { name, type_, external, value, .. } = &decl.value else {
+                values.push(None);
+                continue;
+            };
             let span = self.sp(&decl.span);
             let init = if let Some(i) = setup.supplied.iter().position(|s| s == name).filter(|_| *external) {
                 let p = supplied_ir.get(i).cloned().ok_or_else(|| cerr("XPST0008", "an external variable has no parameter", &decl.span))?;
                 let a = self.var_atom(&p, span);
                 self.atom_b(a)
             } else if let Some(value) = value {
-                self.expr(value)?
+                self.expr(value).map_err(|e| relocate(setup.libraries, *unit, e))?
             } else {
                 self.empty(span)
             };
@@ -434,9 +611,29 @@ impl<'a> Compiler<'a> {
                 None => init,
             };
             let g = self.v.new_name();
-            steps.push((g.clone(), init.expr()));
-            global_atoms.push(self.var_atom(&g, span));
-            let env_i = ir::Expr::ArrayConstructor(ir::ArrayConstructor::Square(global_atoms.clone()));
+            values.push(Some((g, init.expr(), span)));
+        }
+        self.enter(MAIN);
+        // The environment after each initialization: every global bound so far in its place (a guarded one as `[value]`), the
+        // others empty.
+        let mut slots: Vec<Option<ir::AtomS>> = vec![None; values.len()];
+        for j in order {
+            let Some((g, value, span)) = values.get_mut(j).and_then(Option::take) else { continue };
+            steps.push((g.clone(), value));
+            let mut held = self.var_atom(&g, span);
+            if cyclic.get(j).copied().unwrap_or(false) {
+                let boxed = self.v.new_name();
+                steps.push((boxed.clone(), XSpanned::new(ir::Expr::ArrayConstructor(ir::ArrayConstructor::Square(vec![held])), span0)));
+                held = self.var_atom(&boxed, span);
+            }
+            if let Some(slot) = slots.get_mut(j) {
+                *slot = Some(held);
+            }
+            let mut atoms = vec![self.var_atom(&fns_ir, span0)];
+            for slot in &slots {
+                atoms.push(slot.clone().unwrap_or_else(|| self.konst(ir::Const::EmptySequence, span0)));
+            }
+            let env_i = ir::Expr::ArrayConstructor(ir::ArrayConstructor::Square(atoms));
             steps.push((env_ir.clone(), XSpanned::new(env_i, span)));
         }
 
@@ -472,6 +669,105 @@ impl<'a> Compiler<'a> {
         let outer = ir::Expr::FunctionDefinition(ir::FunctionDefinition { params, return_type: None, body: Box::new(inner) });
         let span = self.sp(&module.body.as_ref().map_or(0..0, |b| b.span.clone()));
         Ok(Bindings::new(self.v.new_binding(outer, span)).expr())
+    }
+
+    /// The global variables and declared functions (positions) `roots` refer to by name, as the text says (a local variable of
+    /// the same name as a global counts as the global: what this decides is only the order of initialization, where more is safe).
+    fn references(roots: &[&ExprS], index: &DeclIndex) -> (Vec<usize>, Vec<usize>) {
+        let (mut reads, mut calls) = (Vec::new(), Vec::new());
+        let mut stack: Vec<&ExprS> = roots.to_vec();
+        let call = |name: &Name, arity: usize, calls: &mut Vec<usize>| {
+            if let Some(i) = index.functions.get(&(name.clone(), arity)) {
+                calls.push(*i);
+            }
+        };
+        while let Some(e) = stack.pop() {
+            match &e.value {
+                Expr::FunctionCall { name, args } => call(name, args.len(), &mut calls),
+                Expr::NamedFunctionRef { name, arity } => call(name, usize::from(*arity), &mut calls),
+                Expr::Arrow { function, args, .. } => {
+                    if let ArrowTarget::Name(name) = function.as_ref() {
+                        call(name, args.len().saturating_add(1), &mut calls);
+                    }
+                }
+                Expr::VarRef(name) => {
+                    if let Some(i) = index.globals.get(name) {
+                        reads.push(*i);
+                    }
+                }
+                _ => {}
+            }
+            stack.extend(e.value.children());
+        }
+        reads.sort_unstable();
+        reads.dedup();
+        calls.sort_unstable();
+        calls.dedup();
+        (reads, calls)
+    }
+
+    /// A read of the global variable `i`, which may not be initialized yet: its place holds `[value]` once it is (XQDY0054 when it
+    /// is empty).
+    #[inline(never)]
+    fn guarded_read(&mut self, i: usize, name: &Name, span: XSpan) -> C<Bindings> {
+        let none: XSpan = (0..0).into();
+        let mut slot = self.env_member(i.saturating_add(2), none)?;
+        let sa = slot.atom();
+        let mut empty = self.call_fn("empty", FN_NS, vec![sa.clone()], none)?;
+        let ea = empty.atom();
+        let message = format!("${} is read while it is being initialized (its value depends on itself)", display_name(name));
+        let fail = self.raise("XQDY0054", &message, span)?;
+        let one = self.int(1, none);
+        let value = self.call_atom(sa, vec![one], span);
+        let iff = ir::Expr::If(ir::If { condition: ea, then: Box::new(fail.expr()), else_: Box::new(value.expr()) });
+        let b = self.v.new_binding(iff, span);
+        Ok(slot.concat(empty).bind(b))
+    }
+
+    /// Compile the code of `unit` next: its static context, and its places (a library's or the prelude's spans are not places in
+    /// the query).
+    fn enter(&mut self, unit: usize) {
+        self.unit = unit;
+        self.no_spans = unit != MAIN;
+        let scope = if unit == PRELUDE { self.scopes.get(MAIN) } else { self.scopes.get(unit) };
+        if let Some(scope) = scope {
+            self.prefixes = scope.prefixes.clone();
+            self.default_element = scope.default_element.clone();
+            self.boundary_preserve = scope.boundary_preserve;
+            self.empty_greatest = scope.empty_greatest;
+        }
+    }
+
+    /// Whether the code being compiled sees a declaration of `owner` (`private` or not) named in `namespace` (§4.12, §5.18: a
+    /// module sees its own declarations and the public ones of the modules whose namespace it imports; the prelude's are seen
+    /// everywhere).
+    fn sees(&self, owner: usize, private: bool, namespace: &str) -> bool {
+        owner == self.unit
+            || owner == PRELUDE
+            || (owner != MAIN && !private && self.scopes.get(self.unit).is_some_and(|s| s.imports.iter().any(|i| i == namespace)))
+    }
+
+    /// The position of the declared function `name#arity` the code being compiled sees; `Err` with why when one is declared that
+    /// it does not see.
+    #[inline(never)]
+    fn find_function(&self, name: &Name, arity: usize, span: &Span) -> C<Option<usize>> {
+        let mut hidden: Option<bool> = None;
+        for (i, (n, a)) in self.functions.iter().enumerate() {
+            if n == name && *a == arity {
+                let (owner, private) = self.function_owners.get(i).copied().unwrap_or((MAIN, false));
+                if self.sees(owner, private, name.namespace()) {
+                    return Ok(Some(i));
+                }
+                hidden = Some(private);
+            }
+        }
+        match hidden {
+            Some(true) => Err(cerr("XPST0017", format!("the function {}#{arity} is private to its module", display_name(name)), span)),
+            Some(false) => {
+                Err(cerr("XPST0017", format!("the function {}#{arity} is in a module this module does not import", display_name(name)), span))
+            }
+            None => Ok(None),
+        }
     }
 
     fn function_definition(
@@ -1036,11 +1332,19 @@ impl<'a> Compiler<'a> {
         if self.locals.iter().rev().any(|l| l == name) {
             return self.v.var_ref(name, xspan).map_err(from_xee);
         }
-        if self.missing.contains(name) {
-            let message = format!("no value was given for the external variable ${}", name.local_name());
-            return self.raise("XPDY0002", &message, xspan);
-        }
         if let Some(i) = self.globals.iter().position(|g| g == name) {
+            let (owner, private) = self.global_owners.get(i).copied().unwrap_or((MAIN, false));
+            if !self.sees(owner, private, name.namespace()) {
+                let why = if private { "is private to its module" } else { "is in a module this module does not import" };
+                return Err(cerr("XPST0008", format!("the variable ${} {why}", display_name(name)), span));
+            }
+            if self.missing.contains(name) {
+                let message = format!("no value was given for the external variable ${}", name.local_name());
+                return self.raise("XPDY0002", &message, xspan);
+            }
+            if self.guarded.get(i).copied().unwrap_or(false) {
+                return self.guarded_read(i, name, xspan);
+            }
             return self.env_member(i.saturating_add(2), xspan);
         }
         Err(cerr("XPST0008", format!("the variable ${} is not declared", display_name(name)), span))
@@ -1097,7 +1401,7 @@ impl<'a> Compiler<'a> {
             let element = matches!(&kind.value, Expr::Literal(Literal::String(k)) if k == "element");
             return self.computed_qname(n, element, xspan);
         }
-        if let Some(index) = self.functions.iter().position(|(n, a)| n == name && *a == arity) {
+        if let Some(index) = self.find_function(name, arity, span)? {
             return self.with_args(args, xspan, &mut |s, atoms| s.call_user(index, atoms, xspan));
         }
         if name.namespace() == FN_NS && arity == 0 && args.is_empty() {
@@ -1109,7 +1413,7 @@ impl<'a> Compiler<'a> {
             }
         }
         // (The engine's hidden functions are the compiler's and the prelude's: a query cannot name them.)
-        if name.namespace() == FN_NS && name.local_name().starts_with("xmlcraft-") && !self.no_spans {
+        if name.namespace() == FN_NS && name.local_name().starts_with("xmlcraft-") && self.unit != PRELUDE {
             return Err(cerr("XPST0017", format!("there is no function {}#{arity}", display_name(name)), span));
         }
         let arity8 = u8::try_from(arity).map_err(|_| cerr("XPST0017", "too many arguments", span))?;
@@ -1126,7 +1430,13 @@ impl<'a> Compiler<'a> {
     #[inline(never)]
     fn named_function_ref(&mut self, name: &Name, arity: usize, span: &Span) -> C<Bindings> {
         let xspan = self.sp(span);
-        if self.functions.iter().any(|(n, a)| n == name && *a == arity) {
+        if let Some(index) = self.find_function(name, arity, span)? {
+            if arity == 0 {
+                // (A partial application with no placeholders would call the function now: `f#0` is a function of no arguments.)
+                let call = self.call_user(index, Vec::new(), xspan)?;
+                let def = ir::FunctionDefinition { params: Vec::new(), return_type: None, body: Box::new(call.expr()) };
+                return Ok(self.bind(ir::Expr::FunctionDefinition(def), xspan));
+            }
             let args: Vec<Arg> = (0..arity).map(|_| Arg::Placeholder(span.clone())).collect();
             return self.function_call(name, &args, span);
         }

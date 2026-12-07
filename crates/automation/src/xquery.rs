@@ -3,8 +3,11 @@
 //! applied to an open document as one undoable edit.
 //!
 //! The document is an open document (`id`), a file (`path`, through the root confinement) or `text`; without one the query runs
-//! with no context item. External variables come from `variables`, documents `fn:doc` may open from `documents` (nothing else is
-//! read). Only `xquery_update` with `apply` changes anything: the open document it names.
+//! with no context item. The query is `query`, or the text of an open document (`query_id`) or a file (`query_path`, through the
+//! root confinement). External variables come from `variables`, documents `fn:doc` may open from `documents`. Library modules a
+//! query imports (`import module … at "…"`) are read through the session's resolver, relative to the query's file (else the
+//! document's): the open documents first, the catalogs, files inside the root, the web only when the session works online.
+//! Only `xquery_update` with `apply` changes anything: the open document it names.
 
 use serde_json::{Value, json};
 use xmlcraft_text::Buffer;
@@ -27,7 +30,15 @@ const MAX_OUTPUT: usize = 8 * 1024 * 1024;
 pub(crate) fn query_properties() -> Value {
     let mut properties = source_properties();
     if let Some(map) = properties.as_object_mut() {
-        map.insert("query".into(), json!({ "type": "string", "description": "The XQuery 3.1 query (a main module: an optional prolog and a body)" }));
+        map.insert("query".into(), json!({ "type": "string", "description": "The XQuery 3.1 query (a main module: an optional prolog and a body). Give one of query, query_id and query_path" }));
+        map.insert(
+            "query_id".into(),
+            json!({ "type": "integer", "minimum": 1, "description": "The query is the text of this open document (an .xq file); its `import module` location hints are relative to its file" }),
+        );
+        map.insert(
+            "query_path".into(),
+            json!({ "type": "string", "description": "The query is this file (inside the root); its `import module` location hints are relative to it" }),
+        );
         map.insert(
             "namespaces".into(),
             json!({ "type": "object", "additionalProperties": { "type": "string" }, "description": "Prefixes the query uses besides its own declarations, with their namespaces (xml, xs, xsi, fn, local, math, map, array and err are known)" }),
@@ -65,11 +76,12 @@ pub(crate) fn tools() -> Vec<ToolDef> {
                       lists them (a node of the document has its `path`, `line` and `column`; a node the query built has neither and its `text` is \
                       its serialization) and, with `serialize`, `serialized`. Supported: the prolog (namespaces, variables, functions, options), \
                       FLWOR with group by, order by, count and windows, switch, typeswitch, try/catch, direct and computed constructors, \
-                      `copy … modify … return` and `transform with` (on copies). Not supported (refused with their codes): schema import and \
-                      validate, module import, Full-Text. An updating query (insert, delete, replace, rename) is refused with XMLC0007: \
+                      `copy … modify … return` and `transform with` (on copies), `import module` of library modules (location hints relative to \
+                      query_path or query_id, else to the document; read through the resolver like schemas). Not supported (refused with their \
+                      codes): schema import and validate, Full-Text. An updating query (insert, delete, replace, rename) is refused with XMLC0007: \
                       preview or apply it with xquery_update. An error has the W3C code, says whether the query did not compile or failed \
                       running, and where in the query.",
-            input_schema: json!({ "type": "object", "properties": properties, "required": ["query"], "additionalProperties": false }),
+            input_schema: json!({ "type": "object", "properties": properties, "additionalProperties": false }),
             read_only: true,
             destructive: false,
             handler: xquery_eval,
@@ -109,7 +121,7 @@ fn update_tool() -> ToolDef {
                       has the resulting `text`. With `apply: true` and an open document (`id`) the edits are made as one undo step \
                       (`changed`, `document`). Also returns the query's value besides its updates (`count`, `items`). The dynamic errors \
                       of the Update Facility have their W3C codes (XUDY0015 a node renamed twice, XUTY0005 a bad insert target, …).",
-        input_schema: json!({ "type": "object", "properties": properties, "required": ["query"], "additionalProperties": false }),
+        input_schema: json!({ "type": "object", "properties": properties, "additionalProperties": false }),
         read_only: false,
         destructive: false,
         handler: xquery_update,
@@ -117,7 +129,8 @@ fn update_tool() -> ToolDef {
 }
 
 fn xquery_update(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
-    let query = query_arg(args)?;
+    let query = query_arg(a, args)?;
+    let query = query.as_str();
     let apply = match args.get("apply") {
         None => false,
         Some(Value::Bool(b)) => *b,
@@ -128,7 +141,7 @@ fn xquery_update(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
         return Err(ToolError::InvalidArgs("apply changes an open document: give its `id` (a dry run needs none)".into()));
     }
     let text = context_text(a, args, "xquery_update")?;
-    let mut options = query_options(args)?;
+    let mut options = query_options(a, args)?;
     let max_items = bounded(args, "max_items", 100, MAX_ITEMS)?;
     options.max_items = max_items;
     if let Some(v) = args.get("max_steps") {
@@ -230,7 +243,7 @@ fn profile_tool() -> ToolDef {
                       were left out; the result lists at most `max_items` items (`count`, `truncated`). Times (`*_ms`) where a clock is available. \
                       The run stops at `max_instructions` or `max_ms` (`stopped`), and runaway recursion stops with an error; the counts \
                       until then are returned. Nothing is changed.",
-        input_schema: json!({ "type": "object", "properties": properties, "required": ["query"], "additionalProperties": false }),
+        input_schema: json!({ "type": "object", "properties": properties, "additionalProperties": false }),
         read_only: true,
         destructive: false,
         handler: xquery_profile,
@@ -250,9 +263,16 @@ pub(crate) fn context_text(a: &mut Automation, args: &Value, tool: &str) -> Resu
     Ok(Some(s.text))
 }
 
-/// The options of a query's arguments: namespaces, variables and documents.
-pub(crate) fn query_options(args: &Value) -> Result<Options> {
-    let mut options = Options { namespaces: strings(args, "namespaces")?, documents: strings(args, "documents")?, ..Options::default() };
+/// The options of a query's arguments: namespaces, variables and documents; the modules it imports are read through the
+/// session's resolver (confined to the root), relative to [`query_location`].
+pub(crate) fn query_options(a: &Automation, args: &Value) -> Result<Options> {
+    let mut options = Options {
+        namespaces: strings(args, "namespaces")?,
+        documents: strings(args, "documents")?,
+        location: query_location(a, args)?,
+        modules: Some(xmlcraft_engine::xquery::ResolverModules::modules(crate::validate::schema_resolver(a))),
+        ..Options::default()
+    };
     match args.get("variables") {
         None => {}
         Some(Value::Object(map)) => {
@@ -271,14 +291,51 @@ pub(crate) fn query_options(args: &Value) -> Result<Options> {
     Ok(options)
 }
 
-pub(crate) fn query_arg(args: &Value) -> Result<&str> {
-    args.get("query").and_then(Value::as_str).ok_or_else(|| ToolError::InvalidArgs("`query` is required".into()))
+/// The query: `query`, the text of the open document `query_id`, or the file `query_path` (inside the root).
+pub(crate) fn query_arg(a: &Automation, args: &Value) -> Result<String> {
+    let text = args.get("query").and_then(Value::as_str);
+    let id = args.get("query_id").and_then(Value::as_u64);
+    let path = args.get("query_path").and_then(Value::as_str);
+    match (text, id, path) {
+        (Some(q), None, None) => Ok(q.to_owned()),
+        (None, Some(id), None) => {
+            let doc = a.session.document(index_of(a, id)?).ok_or_else(|| ToolError::Failed(format!("no document has the id {id}")))?;
+            Ok(doc.editor().text())
+        }
+        (None, None, Some(path)) => {
+            let path = a.confinement.resolve_read(path)?;
+            let loaded = xmlcraft_platform::files::read_file(&path).map_err(|e| ToolError::Failed(format!("{}: {e}", path.display())))?;
+            Ok(xmlcraft_text::encoding::decode(&loaded.bytes, &xmlcraft_text::encoding::sniff(&loaded.bytes)).text)
+        }
+        (None, None, None) => Err(ToolError::InvalidArgs("the query is required: give query, query_id or query_path".into())),
+        _ => Err(ToolError::InvalidArgs("give one of query, query_id and query_path".into())),
+    }
+}
+
+/// Where the query is, for its module imports: its file (`query_path`, `query_id`), else the context document's (`path`, `id`).
+fn query_location(a: &Automation, args: &Value) -> Result<String> {
+    let of_id = |id: u64| -> Result<Option<std::path::PathBuf>> {
+        Ok(a.session.document(index_of(a, id)?).and_then(|d| d.path().map(std::path::Path::to_path_buf)))
+    };
+    let found = if let Some(p) = args.get("query_path").and_then(Value::as_str) {
+        Some(a.confinement.resolve_read(p)?)
+    } else if let Some(id) = args.get("query_id").and_then(Value::as_u64) {
+        of_id(id)?
+    } else if let Some(p) = args.get("path").and_then(Value::as_str) {
+        Some(a.confinement.resolve_read(p)?)
+    } else if let Some(id) = args.get("id").and_then(Value::as_u64) {
+        of_id(id)?
+    } else {
+        None
+    };
+    Ok(found.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default())
 }
 
 fn xquery_profile(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
-    let query = query_arg(args)?;
+    let query = query_arg(a, args)?;
+    let query = query.as_str();
     let text = context_text(a, args, "xquery_profile")?;
-    let mut options = query_options(args)?;
+    let mut options = query_options(a, args)?;
     options.max_items = bounded(args, "max_items", 100, MAX_ITEMS)?;
     let top = usize::try_from(whole(args, "top", 20, MAX_TOP as u64)?).unwrap_or(20);
     let limits = Limits {
@@ -391,9 +448,10 @@ fn strings(args: &Value, name: &str) -> Result<Vec<(String, String)>> {
 }
 
 fn xquery_eval(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
-    let query = query_arg(args)?;
+    let query = query_arg(a, args)?;
+    let query = query.as_str();
     let text = context_text(a, args, "xquery_eval")?;
-    let mut options = query_options(args)?;
+    let mut options = query_options(a, args)?;
     options.serialize = match args.get("serialize") {
         None => None,
         Some(Value::String(s)) => {

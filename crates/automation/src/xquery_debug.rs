@@ -55,7 +55,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
                           its first event, or at a breakpoint when `stop_at_start` is false. The events are the parts of the query (FLWOR clauses, \
                           expressions, calls) as xpath_debug_start has them. Returns the `session` id and the state (see xquery_debug_state). At most 4 \
                           sessions are held; end one with xquery_debug_stop.",
-            input_schema: json!({ "type": "object", "properties": start, "required": ["query"], "additionalProperties": false }),
+            input_schema: json!({ "type": "object", "properties": start, "additionalProperties": false }),
             read_only: true,
             destructive: false,
             handler: xquery_debug_start,
@@ -125,9 +125,9 @@ fn xquery_state_json(id: u64, state: &DebugState, xml: &str, query: &str) -> Val
 }
 
 fn xquery_debug_start(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
-    let query = query_arg(args)?.to_owned();
+    let query = query_arg(a, args)?;
     let text = context_text(a, args, "xquery_debug_start")?;
-    let options = query_options(args)?;
+    let options = query_options(a, args)?;
     let wait = wait_arg(args)?;
     let stop_at_start = match args.get("stop_at_start") {
         None => true,
