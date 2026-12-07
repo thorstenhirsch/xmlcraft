@@ -68,7 +68,7 @@ impl Kind {
     }
 
     /// The step of `upd:applyUpdates` (§8.2.3 rule 2, a–e) the primitive is applied in.
-    fn step(self) -> u8 {
+    pub(crate) fn step(self) -> u8 {
         match self {
             Kind::InsertInto | Kind::InsertAttributes | Kind::ReplaceValue | Kind::Rename => 0,
             Kind::InsertBefore | Kind::InsertAfter | Kind::InsertFirst | Kind::InsertLast => 1,
@@ -356,14 +356,16 @@ fn rename_attribute(xot: &mut Xot, attribute: Node, name: xot::NameId) {
 pub(crate) fn apply(xot: &mut Xot, list: &[Primitive]) -> Result<(), Error> {
     check(xot, list)?;
     let consolidating = true;
+    // (Without consolidation: xot would merge text nodes as they become adjacent, and free nodes this code still holds.)
     xot.set_text_consolidation(false);
     let result = apply_steps(xot, list);
-    xot.set_text_consolidation(consolidating);
-    let parents = result?;
-    for parent in parents {
-        normalize_text(xot, parent);
+    if let Ok(parents) = &result {
+        for &parent in parents {
+            normalize_text(xot, parent);
+        }
     }
-    Ok(())
+    xot.set_text_consolidation(consolidating);
+    result.map(|_| ())
 }
 
 fn apply_steps(xot: &mut Xot, list: &[Primitive]) -> Result<Vec<Node>, Error> {
@@ -379,7 +381,9 @@ fn apply_steps(xot: &mut Xot, list: &[Primitive]) -> Result<Vec<Node>, Error> {
     // replacements of attributes are made first (nothing else in the list depends on when an attribute leaves its element),
     // and in step a, renames of attributes before insertions. [`check`] has made sure no two attributes share a name at the end.
     let early = |p: &&Primitive| matches!(p.kind, Kind::Delete | Kind::ReplaceNode) && xot.is_attribute_node(p.target);
-    let first: Vec<&Primitive> = list.iter().filter(early).collect();
+    let mut first: Vec<&Primitive> = list.iter().filter(early).collect();
+    // (replaceNode before delete, as steps c and e: a replaced attribute that is also deleted is replaced.)
+    first.sort_by_key(|p| p.kind.step());
     let mut ordered: Vec<&Primitive> = first.clone();
     for step in 0..5u8 {
         let mut in_step: Vec<&Primitive> = list.iter().filter(|p| p.kind.step() == step && !first.iter().any(|f| std::ptr::eq(*f, *p))).collect();
@@ -460,7 +464,8 @@ fn apply_steps(xot: &mut Xot, list: &[Primitive]) -> Result<Vec<Node>, Error> {
                     } else if xot.is_attribute_node(t) {
                         let id = name_id(xot, &q.local, &q.namespace);
                         rename_attribute(xot, t, id);
-                        if let Some(parent) = xot.parent(t) {
+                        // (An attribute in a namespace needs a prefix: an empty one binds nothing; the tree's names are expanded.)
+                        if let Some(parent) = xot.parent(t).filter(|_| !q.prefix.is_empty()) {
                             ensure_prefix(xot, parent, &q.prefix, &q.namespace);
                         }
                     } else if xot.is_processing_instruction(t) {
@@ -523,6 +528,9 @@ fn normalize_text(xot: &mut Xot, parent: Node) {
     let children: Vec<Node> = xot.children(parent).collect();
     let mut previous_text: Option<Node> = None;
     for c in children {
+        if xot.is_removed(c) {
+            continue;
+        }
         let Some(text) = xot.text_str(c).map(str::to_owned) else {
             previous_text = None;
             continue;

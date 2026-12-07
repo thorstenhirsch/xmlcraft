@@ -26,6 +26,7 @@
 pub mod ast;
 mod compile;
 mod debug;
+mod edits;
 pub mod highlight;
 mod inspect;
 pub mod parse;
@@ -46,6 +47,7 @@ pub use xmlcraft_query::{Evaluated, ParamValue, Phase, QueryError, ResultItem};
 pub use ast::Module;
 pub use compile::CompileError;
 pub use debug::debug;
+pub use edits::TextEdit;
 pub use inspect::{ClauseInfo, ClauseKind};
 pub use parse::ParseError;
 pub use profile::{ClauseProfile, FunctionProfile, XqueryProfile, profile};
@@ -701,4 +703,88 @@ pub fn update_tree(query: &str, context: Option<&str>, options: &Options) -> Res
         None => None,
     };
     Ok((updated, text))
+}
+
+/// What one update primitive of an updating query does to the document's text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Change {
+    pub kind: UpdateKind,
+    /// The target node, described as a result item (its path and place when it is a node of the document).
+    pub target: ResultItem,
+    /// The bytes of the document its edits cover (`None`: it makes no edit of its own, see `note`).
+    pub range: Option<std::ops::Range<usize>>,
+    /// Excerpts of those bytes before and after the edits.
+    pub before: String,
+    pub after: String,
+    /// Why it makes no edit (its node is inside one another change deletes, or is not in the document).
+    pub note: Option<String>,
+}
+
+/// An updating query's changes to the context document, as minimal edits of its text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Update {
+    /// The value the query returns besides its updates.
+    pub result: Evaluated,
+    /// One change per update primitive, in the order the query made them.
+    pub changes: Vec<Change>,
+    /// The edits of the text, sorted and not overlapping (byte ranges of the context text): what applying the changes does.
+    pub edits: Vec<TextEdit>,
+    /// The text with the edits applied (`None` without a context document).
+    pub text: Option<String>,
+}
+
+/// Run an updating query (XQuery Update Facility 3.0) with the document `context` (XML text) as the context item, and give its
+/// pending update list as minimal edits of that text (see the `edits` module): each update primitive edits only its target's
+/// bytes, and the edited text, read again, gives the tree that applying the list to the document's tree gives (checked: when it
+/// does not, nothing is given, error `XMLC0009`). Nothing is written anywhere: the caller previews or applies the edits.
+pub fn update(query: &str, context: Option<&str>, options: &Options) -> Result<Update, QueryError> {
+    let mut run = update_run(query, context, options)?;
+    let described = describe_update(&run, context, options);
+    let edit_error = |message: String| QueryError { phase: Phase::Run, code: "XMLC0009".into(), message, span: None };
+    let (Some(xml), Some(root)) = (context, run.root) else {
+        let changes = described
+            .updates
+            .into_iter()
+            .map(|u| Change {
+                kind: u.kind,
+                target: u.target,
+                range: None,
+                before: String::new(),
+                after: String::new(),
+                note: Some(edits::NOT_IN_DOCUMENT.to_owned()),
+            })
+            .collect();
+        return Ok(Update { result: described.result, changes, edits: Vec::new(), text: None });
+    };
+    // the check: the edited text gives the tree the updates give (planned with layout, else without)
+    let with_layout = edits::plan(xml, run.documents.xot(), root, &run.list, true).map_err(|e| edit_error(e.0))?;
+    let without_layout = edits::plan(xml, run.documents.xot(), root, &run.list, false).map_err(|e| edit_error(e.0))?;
+    let run_err = |e: xee_interpreter::error::Error| QueryError { phase: Phase::Run, code: e.code(), message: e.message().to_owned(), span: None };
+    pul::apply(run.documents.xot_mut(), &run.list).map_err(run_err)?;
+    let expected = edits::canonical(run.documents.xot(), root);
+    let mut last_error = String::new();
+    let mut chosen = None;
+    for plan in [with_layout, without_layout] {
+        let Some(text) = edits::apply(xml, &plan.edits) else {
+            last_error = "the edits do not fit the text (a bug): nothing was changed".into();
+            continue;
+        };
+        let mut fresh = xot::Xot::new();
+        match fresh.parse(&xmlcraft_query::readable_document(&text)) {
+            Ok(reread) if edits::canonical(&fresh, reread) == expected => {
+                chosen = Some((plan, text));
+                break;
+            }
+            Ok(_) => last_error = "the edits of the text would not give the tree the updates give (a bug): nothing was changed".into(),
+            Err(e) => last_error = format!("the edited text would not be well-formed ({e}), a bug: nothing was changed"),
+        }
+    }
+    let Some((plan, text)) = chosen else { return Err(edit_error(last_error)) };
+    let changes = described
+        .updates
+        .into_iter()
+        .zip(plan.planned)
+        .map(|(u, p)| Change { kind: u.kind, target: u.target, range: p.range, before: p.before, after: p.after, note: p.note.map(str::to_owned) })
+        .collect();
+    Ok(Update { result: described.result, changes, edits: plan.edits, text: Some(text) })
 }
