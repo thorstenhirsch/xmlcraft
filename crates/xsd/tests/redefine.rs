@@ -191,19 +191,51 @@ fn redefinitions_of_damaged_or_missing_documents_do_not_panic() {
         "/s/root.xsd",
         &mut files,
     );
-    let _ = assemble(&documents);
-    // A document that redefines the document that redefines it.
-    let mut files = Files(vec![(
-        "/s/b.xsd",
-        document(
-            Some(NS),
-            "<xs:redefine schemaLocation=\"root.xsd\"><xs:group name=\"g\"><xs:sequence><xs:group ref=\"t:g\"/></xs:sequence></xs:group></xs:redefine><xs:group name=\"g\"><xs:sequence/></xs:group>",
-        ),
-    )]);
+    let load_keys: Vec<&str> = documents.diagnostics.iter().map(|d| d.diagnostic.code.key()).collect();
+    assert_eq!(load_keys, ["xsd.document-not-loaded"]);
+    let a = assemble(&documents);
+    assert!(a.diagnostics.is_empty(), "nothing more is said about what could not be loaded: {:?}", messages(&a));
+    // A document that redefines the document that redefines it: each redefinition takes the one before it as its original, and the
+    // two top-level definitions of the name are the one mistake.
+    let b = document(
+        Some(NS),
+        "<xs:redefine schemaLocation=\"root.xsd\"><xs:group name=\"g\"><xs:sequence><xs:group ref=\"t:g\"/></xs:sequence></xs:group></xs:redefine><xs:group name=\"g\"><xs:sequence/></xs:group>",
+    );
     let root = document(
         Some(NS),
         "<xs:redefine schemaLocation=\"b.xsd\"><xs:group name=\"g\"><xs:sequence><xs:group ref=\"t:g\"/></xs:sequence></xs:group></xs:redefine><xs:group name=\"g\"><xs:choice/></xs:group>",
     );
-    let documents = load(&root, "/s/root.xsd", &mut files);
-    let _ = assemble(&documents);
+    let documents = load(&root, "/s/root.xsd", &mut Files(vec![("/s/b.xsd", b), ("/s/root.xsd", root.clone())]));
+    assert!(documents.diagnostics.is_empty(), "{:?}", documents.diagnostics.iter().map(|d| d.diagnostic.message()).collect::<Vec<_>>());
+    assert_eq!(documents.list[1].redefines, [(0, 0)], "b redefines the root");
+    let a = assemble(&documents);
+    assert_eq!(keys(&a), ["xsd.duplicate-definition"], "{:?}", messages(&a));
+}
+
+#[test]
+fn a_name_redefined_from_a_document_that_does_not_define_it_is_a_duplicate_even_through_a_cycle() {
+    // The root includes x, which defines g, and redefines b, which (with c, which includes it back) never reaches x: the root's
+    // redefinition of g is a second definition, found without going round the cycle of b and c for ever.
+    let x = document(Some(NS), "<xs:group name=\"g\"><xs:sequence/></xs:group>");
+    let b = document(Some(NS), "<xs:redefine schemaLocation=\"c.xsd\"/>");
+    let c = document(Some(NS), "<xs:include schemaLocation=\"b.xsd\"/>");
+    let root = document(
+        Some(NS),
+        "<xs:include schemaLocation=\"x.xsd\"/><xs:redefine schemaLocation=\"b.xsd\"><xs:group name=\"g\"><xs:sequence><xs:group ref=\"t:g\"/></xs:sequence></xs:group></xs:redefine>",
+    );
+    let documents = load(&root, "/s/root.xsd", &mut Files(vec![("/s/x.xsd", x), ("/s/b.xsd", b), ("/s/c.xsd", c)]));
+    assert!(documents.diagnostics.is_empty(), "{:?}", documents.diagnostics.iter().map(|d| d.diagnostic.message()).collect::<Vec<_>>());
+    let a = assemble(&documents);
+    assert_eq!(keys(&a), ["xsd.duplicate-definition"], "{:?}", messages(&a));
+    assert_eq!(a.diagnostics[0].source, 0, "reported in the root, where the redefinition was written");
+}
+
+#[test]
+fn a_name_redefined_twice_by_one_document_is_a_duplicate() {
+    let b = document(Some(NS), "<xs:simpleType name=\"s\"><xs:restriction base=\"xs:string\"/></xs:simpleType>");
+    let redefine = "<xs:redefine schemaLocation=\"b.xsd\"><xs:simpleType name=\"s\"><xs:restriction base=\"t:s\"/></xs:simpleType></xs:redefine>";
+    let root = document(Some(NS), &format!("{redefine}{redefine}"));
+    let documents = load(&root, "/s/root.xsd", &mut Files(vec![("/s/b.xsd", b)]));
+    let a = assemble(&documents);
+    assert_eq!(keys(&a), ["xsd.duplicate-definition"], "{:?}", messages(&a));
 }
