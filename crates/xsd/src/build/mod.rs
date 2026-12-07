@@ -7,6 +7,7 @@
 mod complex;
 mod declarations;
 mod particles;
+mod restriction;
 mod simple;
 mod wildcards;
 
@@ -324,6 +325,7 @@ impl<'a> Builder<'a> {
         self.finish_value_constraints();
         self.finish_constraint_refs();
         self.finish_substitutions();
+        self.check_restrictions();
     }
 
     /// Build the anonymous types that were put off.

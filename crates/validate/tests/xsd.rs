@@ -497,3 +497,16 @@ fn a_schema_with_mistakes_is_not_valid_against_the_schema_for_schemas() {
     assert!(found_keys.contains(&"cvc.attribute-not-allowed"), "{found:?}");
     assert!(found_keys.contains(&"cvc.child-not-allowed"), "{found:?}");
 }
+
+#[test]
+fn a_restriction_that_allows_more_than_its_base_is_a_schema_error() {
+    let text = format!(
+        "<xs:schema xmlns:xs=\"{XSD_NAMESPACE}\">\
+           <xs:complexType name=\"base\"><xs:sequence><xs:element name=\"a\" maxOccurs=\"2\"/></xs:sequence></xs:complexType>\
+           <xs:complexType name=\"wider\"><xs:complexContent><xs:restriction base=\"base\"><xs:sequence><xs:element name=\"a\" maxOccurs=\"3\"/></xs:sequence></xs:restriction></xs:complexContent></xs:complexType>\
+         </xs:schema>"
+    );
+    let documents = load(&text, "/s/root.xsd", &mut NoLoader);
+    let keys: Vec<&str> = assemble(&documents).diagnostics.iter().map(|d| d.diagnostic.code.key()).collect();
+    assert_eq!(keys, ["xsd.invalid-restriction"]);
+}
