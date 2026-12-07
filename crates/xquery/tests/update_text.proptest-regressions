@@ -1,0 +1,12 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 1ea9b76ef7e2e3e7f9569ba064e6eb7c18a120c7b1b9a850a601b9232585c84c # shrinks to doc = "<?xml version=\"1.0\"?>\n<r xmlns:p=\"urn:p\">\n  <e a=\"1\"/>\n</r>\n", updates = ["delete node (//@*)[1]", "replace node (//@*)[1] with attribute q {'w'}"]
+cc b514ada8653e03297d49960dcf1a95621207840243e89fe5355e09506f1de043 # shrinks to doc = "<?xml version=\"1.0\"?>\n<r xmlns:p=\"urn:p\">\n  <e/>\n</r>\n", updates = ["delete node (/r//node())[1]", "delete node (/r//node())[2]"]
+cc cc530bc3fe81fd4a411311c70f1967d60aae856d7abe93a640cbad4cd0f492a5 # shrinks to doc = "<?xml version=\"1.0\"?>\n<r xmlns:p=\"urn:p\">\n  <e><e a=\"1\"/>\n</e>\n</r>\n", updates = ["rename node (//*)[1] as 'renamed'"]
+cc a27515851058d1b74f19625977739ed66f4fd4b6b57e52497c3810c0e4e39494 # shrinks to doc = "<?xml version=\"1.0\"?>\n<r xmlns:p=\"urn:p\">\n  <e a='x' b=\"y\"><e><e/></e></e>\n</r>\n", updates = ["insert node attribute z {'<\"&amp;'} into (//*)[1]"]
+cc 5890a1bacc176af767d857f486402fe2db6b4675001ae075ea395158121350ed # shrinks to doc = "<?xml version=\"1.0\"?>\n<r xmlns:p=\"urn:p\">\n  <e a=\"1\"/>\n</r>\n", updates = ["delete node (//@*)[1]", "delete node (/r//node())[2]"]
+cc 7160a05e15f0afdb5f28e69484263a9353846c2e829e56f006b018151c5f7e46 # shrinks to doc = "<?xml version=\"1.0\"?>\n<r xmlns:p=\"urn:p\">\n  <e><e>\n  <e/>\n</e></e>\n</r>\n", updates = ["replace node (/r//node())[5] with 'txt'", "insert node <n/> as last into (//*)[3]"]

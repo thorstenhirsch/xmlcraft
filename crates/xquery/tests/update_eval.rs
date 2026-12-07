@@ -57,6 +57,10 @@ fn inserts_put_nodes_where_they_say() {
 fn delete_replace_and_rename_change_what_they_say() {
     assert_eq!(after("delete node /r/a", DOC), "<r><b/><!--c--><?p d?></r>");
     assert_eq!(after("delete nodes (/r/a/@x, /r/comment())", DOC), "<r><a>one</a><b/><?p d?></r>");
+    // (Deleting neighbours leaves their white space adjacent: it was merged with nodes the tree had freed, a panic.)
+    assert_eq!(after("delete nodes (/r/a, /r/b)", "<r>\n  <a/>\n  <b/>\n</r>"), "<r>\n  \n  \n</r>");
+    // a replaced attribute that is also deleted is replaced (replaceNode is step c, delete step e)
+    assert_eq!(after("delete node /r/a/@x, replace node /r/a/@x with attribute q {'w'}", DOC), "<r><a q=\"w\">one</a><b/><!--c--><?p d?></r>");
     assert_eq!(after("delete node /r/a, delete node /r/a", DOC), "<r><b/><!--c--><?p d?></r>", "two deletes of one node are no error");
     assert_eq!(after("replace node /r/b with (<c/>, <d/>)", DOC), "<r><a x=\"1\">one</a><c/><d/><!--c--><?p d?></r>");
     assert_eq!(after("replace node /r/a/@x with (attribute y {1}, attribute z {2})", DOC), "<r><a y=\"1\" z=\"2\">one</a><b/><!--c--><?p d?></r>");
