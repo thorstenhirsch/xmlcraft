@@ -718,8 +718,9 @@ impl XmlCraftApp {
     pub(crate) fn go_to_definition(&mut self) {
         let Some(doc) = self.session.active_document() else { return };
         let language = doc.language();
-        if language != xmlcraft_engine::language::Language::Xml && !language.is_data() {
-            self.status = tl!("Go to Definition is for names in an XML Schema and for $ref in JSON and YAML").to_owned();
+        if language != xmlcraft_engine::language::Language::Xml && !language.is_data() && !language.is_xquery() {
+            self.status =
+                tl!("Go to Definition is for names in an XML Schema, $ref in JSON and YAML, and functions and variables in XQuery").to_owned();
             return;
         }
         let (id, version, offset) = (doc.id(), doc.editor().version(), doc.editor().primary().head());
@@ -883,7 +884,7 @@ impl XmlCraftApp {
         if let Some(offset) = output.hover {
             let messages = crate::problems::messages_at(self, offset);
             // (What the JSON Schema of a JSON or YAML document says of the name or value is said too.)
-            let words = self.data_hover(offset);
+            let words = self.data_hover(offset).or_else(|| self.xquery_hover(offset));
             if !messages.is_empty() || words.is_some() {
                 let syntax = crate::editor_view::SyntaxTokens::for_kind(tokens.kind);
                 output.response.clone().on_hover_ui_at_pointer(|ui| {

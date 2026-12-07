@@ -22,6 +22,8 @@ pub(crate) struct Item {
     /// What is written in place of what was typed, and where the caret goes in it.
     pub text: String,
     pub caret: usize,
+    /// More about it, shown under the list while it is chosen (the signature and what a function does); often empty.
+    pub info: String,
 }
 
 /// The popup that is open.
@@ -68,6 +70,7 @@ impl XmlCraftApp {
                 .filter_map(|c| {
                     let snippet = self.element_snippet_for(c, &choices.scope)?;
                     Some(Item {
+                        info: String::new(),
                         label: c.name.clone(),
                         detail: if c.mandatory {
                             tl!("required").to_owned()
@@ -95,6 +98,7 @@ impl XmlCraftApp {
                     };
                     // The text starts with the space that separates attributes: there is one before the word already.
                     Item {
+                        info: String::new(),
                         label: a.name.clone(),
                         detail: if a.mandatory { tl!("required").to_owned() } else { String::new() },
                         text: snippet.text.trim_start().to_owned(),
@@ -111,6 +115,7 @@ impl XmlCraftApp {
                     .map(|name| {
                         let snippet = attribute_snippet(name, None);
                         Item {
+                            info: String::new(),
                             label: name.clone(),
                             detail: tl!("used in this document").to_owned(),
                             text: snippet.text.trim_start().to_owned(),
@@ -125,7 +130,7 @@ impl XmlCraftApp {
                     return attribute
                         .values
                         .iter()
-                        .map(|v| Item { label: v.clone(), detail: String::new(), text: v.clone(), caret: v.len() })
+                        .map(|v| Item { info: String::new(), label: v.clone(), detail: String::new(), text: v.clone(), caret: v.len() })
                         .collect();
                 }
                 // A list (IDREFS): what is typed is one of its values, and a choice adds to the ones before it.
@@ -140,7 +145,7 @@ impl XmlCraftApp {
                     .filter(|v| !used.contains(&v.as_str()))
                     .map(|v| {
                         let text = format!("{before}{v}");
-                        Item { label: text.clone(), detail: String::new(), caret: text.len(), text }
+                        Item { info: String::new(), label: text.clone(), detail: String::new(), caret: text.len(), text }
                     })
                     .collect()
             }
@@ -152,6 +157,7 @@ impl XmlCraftApp {
                     .into_iter()
                     .flatten()
                     .map(|value| Item {
+                        info: String::new(),
                         label: value.clone(),
                         detail: tl!("used in this document").to_owned(),
                         text: value.clone(),
@@ -173,6 +179,7 @@ impl XmlCraftApp {
                     .map(|e| {
                         let snippet = entity_snippet(&e.name);
                         Item {
+                            info: String::new(),
                             label: format!("&{};", e.name),
                             detail: e.value.as_deref().and_then(crate::entry_helpers::shown_value).unwrap_or_default(),
                             text: snippet.text,
@@ -187,7 +194,13 @@ impl XmlCraftApp {
                 .iter()
                 .map(|name| {
                     let snippet = entity_snippet(name);
-                    Item { label: format!("&{name};"), detail: tl!("used in this document").to_owned(), text: snippet.text, caret: snippet.caret }
+                    Item {
+                        info: String::new(),
+                        label: format!("&{name};"),
+                        detail: tl!("used in this document").to_owned(),
+                        text: snippet.text,
+                        caret: snippet.caret,
+                    }
                 })
                 .collect(),
         }
@@ -204,7 +217,7 @@ impl XmlCraftApp {
             .take(xmlcraft_engine::xml_complete::MAX_NAMES)
             .map(|n| {
                 let (text, caret) = if end_tag { (format!("{n}>"), n.len() + 1) } else { (format!("<{n}></{n}>"), n.len() + 2) };
-                Item { label: n.to_owned(), detail: tl!("used in this document").to_owned(), text, caret }
+                Item { info: String::new(), label: n.to_owned(), detail: tl!("used in this document").to_owned(), text, caret }
             })
             .collect()
     }
@@ -232,7 +245,11 @@ impl XmlCraftApp {
         if found.items.is_empty() {
             return true;
         }
-        let items: Vec<Item> = found.items.into_iter().map(|i| Item { label: i.label, detail: i.detail, text: i.insert, caret: i.cursor }).collect();
+        let items: Vec<Item> = found
+            .items
+            .into_iter()
+            .map(|i| Item { info: String::new(), label: i.label, detail: i.detail, text: i.insert, caret: i.cursor })
+            .collect();
         self.completion =
             Some(Completion { doc: id, version, start: found.replace.start, caret: head, end: found.replace.end.max(head), items, selected: 0 });
         true
@@ -252,7 +269,11 @@ impl XmlCraftApp {
         }
         let (id, version, head) = (doc.id(), editor.version(), caret.head());
         let Some(found) = xmlcraft_engine::xslt_complete::complete(&editor.text(), head, self.completion_explicit) else { return false };
-        let items: Vec<Item> = found.items.into_iter().map(|i| Item { label: i.label, detail: i.detail, text: i.insert, caret: i.cursor }).collect();
+        let items: Vec<Item> = found
+            .items
+            .into_iter()
+            .map(|i| Item { info: String::new(), label: i.label, detail: i.detail, text: i.insert, caret: i.cursor })
+            .collect();
         self.completion =
             Some(Completion { doc: id, version, start: found.replace.start, caret: head, end: found.replace.end.max(head), items, selected: 0 });
         true
@@ -274,7 +295,7 @@ impl XmlCraftApp {
     /// Work out what to offer at the caret after the frame's typing, and open or close the popup.
     pub(crate) fn update_completion(&mut self) {
         // JSON and YAML documents are completed from their JSON Schema.
-        if self.update_data_completion() || self.update_html_completion() || self.update_xslt_completion() {
+        if self.update_data_completion() || self.update_html_completion() || self.update_xquery_completion() || self.update_xslt_completion() {
             return;
         }
         let Some(doc) = self.session.active_document_mut() else {
@@ -399,7 +420,9 @@ impl XmlCraftApp {
                     .shadow(ctx.global_style().visuals.popup_shadow)
                     .inner_margin(egui::Margin::symmetric(4, 4))
                     .show(ui, |ui| {
-                        ui.set_width(280.0);
+                        // (Wider when the items say more of themselves: a function's signature and what it does.)
+                        let wide = c.items.iter().any(|i| !i.info.is_empty());
+                        ui.set_width(if wide { 360.0 } else { 280.0 });
                         for (i, item) in c.items.iter().enumerate().skip(first).take(shown) {
                             let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.0), egui::Sense::click());
                             let chosen = i == c.selected;
@@ -429,6 +452,17 @@ impl XmlCraftApp {
                                 );
                             }
                         }
+                        if let Some(info) = c.items.get(c.selected).map(|i| i.info.as_str()).filter(|i| !i.is_empty()) {
+                            ui.separator();
+                            let mut lines = info.lines();
+                            if let Some(first) = lines.next() {
+                                ui.add(egui::Label::new(egui::RichText::new(first).font(theme::mono(12.0)).color(t.text)).wrap());
+                            }
+                            let rest: Vec<&str> = lines.collect();
+                            if !rest.is_empty() {
+                                ui.add(egui::Label::new(egui::RichText::new(rest.join("\n")).font(theme::regular(11.5)).color(t.text_faint)).wrap());
+                            }
+                        }
                     });
             },
         );
@@ -448,7 +482,7 @@ mod tests {
 
     #[test]
     fn what_was_typed_narrows_the_items_prefix_first() {
-        let item = |l: &str| Item { label: l.to_owned(), detail: String::new(), text: l.to_owned(), caret: l.len() };
+        let item = |l: &str| Item { info: String::new(), label: l.to_owned(), detail: String::new(), text: l.to_owned(), caret: l.len() };
         let items = vec![item("book"), item("notebook"), item("Boat"), item("title")];
         let labels = |v: Vec<Item>| v.into_iter().map(|i| i.label).collect::<Vec<_>>();
         assert_eq!(labels(narrowed(items.clone(), "")), ["book", "notebook", "Boat", "title"]);

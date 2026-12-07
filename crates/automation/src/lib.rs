@@ -47,6 +47,7 @@ mod xbrl;
 mod xpath;
 mod xpath_debug;
 mod xquery;
+mod xquery_assist;
 mod xquery_debug;
 mod xslt;
 mod xslt_complete;

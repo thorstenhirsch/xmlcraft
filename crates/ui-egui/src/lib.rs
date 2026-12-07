@@ -48,6 +48,7 @@ pub use control::{ControlClient, Reply as ControlReply};
 mod tools;
 mod widgets;
 mod workbench;
+mod xquery_assist;
 pub use workbench::{Panel, Place};
 pub mod zoom;
 
@@ -219,6 +220,8 @@ pub struct XmlCraftApp {
     completion: Option<completion::Completion>,
     /// Completion was asked for (Edit ▸ Complete), not set off by typing: the popup opens where nothing has been typed too.
     completion_explicit: bool,
+    /// What XQuery completion keeps between keystrokes (the imported modules, the context document's names).
+    xquery_assist: xquery_assist::Cache,
     /// Whether the editor had the keyboard at the last frame (the keys of a completion popup are the editor's only then).
     editor_has_focus: bool,
     /// Reads each document's DOCTYPE into a grammar in the background (what Entry Helpers offer comes from it).
@@ -444,6 +447,7 @@ impl XmlCraftApp {
             resolution_serial: None,
             completion: None,
             completion_explicit: false,
+            xquery_assist: xquery_assist::Cache::default(),
             editor_has_focus: false,
             outline_filter: String::new(),
             problem_filter: problems::Filter::All,
