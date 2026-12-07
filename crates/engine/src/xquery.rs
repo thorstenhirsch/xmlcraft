@@ -2,10 +2,70 @@
 //! The run itself is [`xmlcraft_xquery::profile`] when a profile is asked for, otherwise [`xmlcraft_xquery::run`]: the query is
 //! compiled once, and an updating one gives its changes as edits of the document's text (previewed before they are applied),
 //! any other its result.
+//!
+//! **Library modules** (`import module`): a job's query finds them through the resolver ([`ResolverModules`]): the open documents
+//! (as they are being edited), the catalogs (`uri` and `rewriteURI` entries; a namespace with no location hint is looked up in the
+//! catalogs only), files, and the web only as the resolver allows it for grammars (AGENTS.md §4: XSLT imports and XQuery module
+//! imports are read like the schemas a document names).
 
-use xmlcraft_xquery::{Limits, Options, Outcome, QueryError, Ran, Update, XqueryProfile};
+use std::sync::Arc;
 
+use xmlcraft_resolve::{Budget, Request, Resolver};
+use xmlcraft_text::Buffer;
+use xmlcraft_xquery::{Limits, ModuleResolver, ModuleSource, Modules, Options, Outcome, QueryError, Ran, Update, XqueryProfile};
+
+use crate::validation::{OpenDocuments, ResolverFactory};
 use crate::worker::Worker;
+
+/// Finds the library modules a query imports through a [`Resolver`]: each location hint relative to the importing module, and a
+/// namespace with no hint that finds nothing in the catalogs.
+pub struct ResolverModules {
+    resolver: Resolver,
+}
+
+impl ResolverModules {
+    pub fn new(resolver: Resolver) -> Self {
+        Self { resolver }
+    }
+
+    /// [`Options::modules`] for a query read through `resolver`.
+    pub fn modules(resolver: Resolver) -> Modules {
+        Modules(Arc::new(Self::new(resolver)))
+    }
+}
+
+/// The text of a module file: UTF-8 (a byte order mark is left out). Another encoding is refused, not guessed.
+fn module_text(bytes: Vec<u8>) -> Result<String, String> {
+    let text = String::from_utf8(bytes).map_err(|_| "it is not UTF-8 text".to_owned())?;
+    Ok(text.strip_prefix('\u{feff}').map(str::to_owned).unwrap_or(text))
+}
+
+impl ModuleResolver for ResolverModules {
+    fn resolve(&self, namespace: &str, at: &[String], base: &str) -> Result<Vec<ModuleSource>, String> {
+        let mut budget = Budget::default();
+        let mut found: Vec<ModuleSource> = Vec::new();
+        let mut why: Vec<String> = Vec::new();
+        let mut take = |request: Request<'_>, found: &mut Vec<ModuleSource>| match self.resolver.resolve(&request, &mut budget) {
+            Ok(resolved) => match module_text(resolved.bytes) {
+                Ok(text) => {
+                    if !found.iter().any(|f| f.location == resolved.location) {
+                        found.push(ModuleSource { location: resolved.location, text });
+                    }
+                }
+                Err(e) => why.push(format!("{}: {e}", resolved.location)),
+            },
+            Err(failure) => why.push(failure.message),
+        };
+        for hint in at {
+            take(Request::uri(hint, base), &mut found);
+        }
+        if found.is_empty() {
+            // (A namespace is a name: it is looked up in the catalogs, never fetched.)
+            take(Request::uri(namespace, base).lookup_only(), &mut found);
+        }
+        if found.is_empty() { Err(why.join("; ")) } else { Ok(found) }
+    }
+}
 
 /// One request: a query, and the text of the document that is its context item (if any).
 #[derive(Clone, Debug)]
@@ -16,6 +76,8 @@ pub struct XQueryJob {
     pub context: Option<String>,
     pub options: Options,
     pub mode: XQueryMode,
+    /// The open documents, by their paths: the library modules the query imports are read from them first, as they are edited.
+    pub open: Vec<(String, Buffer)>,
 }
 
 /// What a job does with its query.
@@ -51,8 +113,12 @@ fn failed(panic: impl std::fmt::Display) -> QueryError {
     }
 }
 
-fn run(job: XQueryJob) -> XQueryOutcome {
+fn run(resolvers: &ResolverFactory, mut job: XQueryJob) -> XQueryOutcome {
     let serial = job.serial;
+    if job.options.modules.is_none() {
+        let open = std::mem::take(&mut job.open);
+        job.options.modules = Some(ResolverModules::modules(resolvers(Arc::new(OpenDocuments::new(open)))));
+    }
     if job.mode == XQueryMode::Profile {
         // (The profiler catches a panic of the engine itself.)
         // (The job's step budget bounds the profiled run too, within the profiler's own limit.)
@@ -77,20 +143,15 @@ pub struct XQueryRunner {
     worker: Worker<XQueryJob, XQueryOutcome>,
 }
 
-impl Default for XQueryRunner {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl XQueryRunner {
-    pub fn new() -> Self {
-        Self { worker: Worker::new("xquery", run) }
+    /// A runner whose queries read the modules they import with resolvers `resolvers` makes.
+    pub fn new(resolvers: ResolverFactory) -> Self {
+        Self { worker: Worker::new("xquery", move |job| run(&resolvers, job)) }
     }
 
     /// A runner with no thread: `submit` runs at once.
-    pub fn inline() -> Self {
-        Self { worker: Worker::inline(run) }
+    pub fn inline(resolvers: ResolverFactory) -> Self {
+        Self { worker: Worker::inline(move |job| run(&resolvers, job)) }
     }
 
     pub fn on_done(&self, notify: impl Fn() + Send + Sync + 'static) {
@@ -108,17 +169,80 @@ impl XQueryRunner {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
+    use xmlcraft_resolve::{Environment, FileAccess, FixedClock, NoBuffers, Policy};
+
     use super::*;
+
+    struct Files(HashMap<String, Vec<u8>>);
+
+    impl FileAccess for Files {
+        fn read(&self, path: &str) -> Result<Vec<u8>, String> {
+            self.0.get(path).cloned().ok_or_else(|| format!("{path}: no such file"))
+        }
+    }
+
+    fn resolvers(files: &[(&str, &str)]) -> ResolverFactory {
+        let files: HashMap<String, Vec<u8>> = files.iter().map(|(p, t)| ((*p).to_owned(), t.as_bytes().to_vec())).collect();
+        let files = Arc::new(Files(files));
+        Arc::new(move |buffers| {
+            let env = Environment { buffers, files: files.clone(), fetcher: None, cache: None, clock: Arc::new(FixedClock(0)) };
+            Resolver::new(env, Policy { auto_download: false, ..Policy::default() }, &[])
+        })
+    }
+
+    fn no_resolvers() -> ResolverFactory {
+        resolvers(&[])
+    }
+
+    #[test]
+    fn modules_are_read_from_files_and_open_documents_first_relative_to_the_query() {
+        let lib = "module namespace m = 'urn:m'; declare function m:v() { 'file' };";
+        let runner = XQueryRunner::inline(resolvers(&[
+            ("/q/lib/m.xqm", lib),
+            ("/q/bom.xqm", "\u{feff}module namespace b = 'urn:b'; declare function b:v() { 'bom' };"),
+        ]));
+        let job = |serial, query: &str, open: Vec<(String, Buffer)>| XQueryJob {
+            serial,
+            query: query.into(),
+            context: None,
+            options: Options { location: "/q/main.xq".into(), serialize: Some(xmlcraft_xquery::Serialization::Text), ..Options::default() },
+            mode: XQueryMode::Run,
+            open,
+        };
+        let q = "import module namespace m = 'urn:m' at 'lib/m.xqm'; m:v()";
+        runner.submit(job(1, q, Vec::new()));
+        let edited = Buffer::from_text("module namespace m = 'urn:m'; declare function m:v() { 'edited' };");
+        runner.submit(job(2, q, vec![("/q/lib/m.xqm".into(), edited)]));
+        runner.submit(job(3, "import module namespace m = 'urn:m' at 'nowhere.xqm'; m:v()", Vec::new()));
+        runner.submit(job(4, "import module namespace b = 'urn:b' at 'bom.xqm'; b:v()", Vec::new()));
+        let outcomes = runner.poll();
+        let text = |i: usize| outcomes[i].result.as_ref().map(|o| o.serialized.clone().unwrap_or_default()).map_err(|e| e.code.clone());
+        assert_eq!(text(0), Ok("file".to_owned()));
+        assert_eq!(text(1), Ok("edited".to_owned()), "an open document is read as it is being edited");
+        assert_eq!(text(2), Err("XQST0059".to_owned()));
+        assert_eq!(text(3), Ok("bom".to_owned()), "a byte order mark is not part of the module");
+    }
+
+    #[test]
+    fn a_module_that_is_not_utf8_says_so() {
+        let resolver = resolvers(&[])(Arc::new(NoBuffers));
+        let found = ResolverModules::new(resolver).resolve("urn:m", &["/nowhere.xqm".to_owned()], "");
+        assert!(found.is_err());
+        assert_eq!(module_text(vec![0xff, 0xfe, 0x00]), Err("it is not UTF-8 text".to_owned()));
+    }
 
     #[test]
     fn a_profile_is_made_when_asked_for_and_its_result_is_the_one_listed() {
-        let runner = XQueryRunner::inline();
+        let runner = XQueryRunner::inline(no_resolvers());
         let job = |serial, mode| XQueryJob {
             serial,
             query: "declare function local:twice($x) { $x * 2 }; for $i in 1 to 3 return local:twice($i)".into(),
             context: None,
             options: Options::default(),
             mode,
+            open: Vec::new(),
         };
         runner.submit(job(1, XQueryMode::Profile));
         runner.submit(job(2, XQueryMode::Run));
@@ -132,7 +256,7 @@ mod tests {
 
     #[test]
     fn a_profiled_run_keeps_to_the_jobs_step_budget() {
-        let runner = XQueryRunner::inline();
+        let runner = XQueryRunner::inline(no_resolvers());
         let options = Options { max_steps: 10_000, ..Options::default() };
         runner.submit(XQueryJob {
             serial: 1,
@@ -140,6 +264,7 @@ mod tests {
             context: None,
             options,
             mode: XQueryMode::Profile,
+            open: Vec::new(),
         });
         let outcomes = runner.poll();
         let p = outcomes[0].profile.as_ref().expect("a profile");
@@ -150,13 +275,14 @@ mod tests {
 
     #[test]
     fn an_updating_query_gives_its_changes_and_is_not_profiled() {
-        let runner = XQueryRunner::inline();
+        let runner = XQueryRunner::inline(no_resolvers());
         let job = |serial, query: &str, context: &str, namespaces: Vec<(String, String)>, mode| XQueryJob {
             serial,
             query: query.into(),
             context: Some(context.into()),
             options: Options { namespaces, serialize: Some(xmlcraft_xquery::Serialization::Xml), ..Options::default() },
             mode,
+            open: Vec::new(),
         };
         runner.submit(job(1, "rename node /r/a as 'b'", "<r><a/></r>", Vec::new(), XQueryMode::Run));
         runner.submit(job(2, "rename node /r/a as 'b'", "<r><a/></r>", Vec::new(), XQueryMode::Profile));

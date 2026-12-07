@@ -307,13 +307,17 @@ impl XmlCraftApp {
         if let Some(text) = &context {
             namespaces = xmlcraft_engine::xpath::root_namespaces(text);
         }
+        // (The modules the query imports are read relative to the query document, or to the shown XML document.)
+        let location = doc.and_then(|d| d.path()).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        let open = self.open_documents();
+        let tab = &mut self.query.xquery;
         self.generate_serial += 1;
         let serial = self.generate_serial;
         let profile = tab.mode == Mode::Profile;
         // (The worker reads whether the query is updating, with these options: an updating one gives its changes.)
         let mode = if profile { XQueryMode::Profile } else { XQueryMode::Run };
         let serialize = (!profile).then(|| tab.method.serialization());
-        let options = Options { namespaces, variables, serialize, ..Options::default() };
+        let options = Options { namespaces, variables, serialize, location, ..Options::default() };
         tab.applied = None;
         tab.answer = Some(Answer {
             context: context_id,
@@ -328,7 +332,7 @@ impl XmlCraftApp {
         if profile {
             tab.selected = None;
         }
-        self.xquery.submit(XQueryJob { serial, query, context, options, mode });
+        self.xquery.submit(XQueryJob { serial, query, context, options, mode, open });
     }
 
     /// The footer's button of the XQuery tab: run or profile, or start or stop debugging.
@@ -372,7 +376,14 @@ impl XmlCraftApp {
             return;
         }
         let namespaces = context.as_deref().map(xmlcraft_engine::xpath::root_namespaces).unwrap_or_default();
-        let options = Options { namespaces, variables, ..Options::default() };
+        // (The modules are read here, before the session starts: through the resolver, the open documents first.)
+        let location = doc.and_then(|d| d.path()).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        let open = self.open_documents();
+        let modules = xmlcraft_engine::xquery::ResolverModules::modules(
+            self.network.resolver(std::sync::Arc::new(xmlcraft_engine::validation::OpenDocuments::new(open))),
+        );
+        let tab = &mut self.query.xquery;
+        let options = Options { namespaces, variables, location, modules: Some(modules), ..Options::default() };
         tab.debug.breakpoints.retain(|&b| b < query.len());
         let settings = xmlcraft_query::debug::Settings {
             breakpoints: tab.debug.breakpoints.clone(),

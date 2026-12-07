@@ -139,6 +139,29 @@ pub fn parse(src: &str, namespaces: &[(String, String)]) -> Result<Module, Parse
     Ok(module)
 }
 
+/// XQuery 3.1 §5.1 (and XQST0048): every function and variable a library module declares is in its target namespace.
+fn library_names(prolog: &[Spanned<Decl>], target: &str) -> R<()> {
+    for decl in prolog {
+        let (name, what) = match &decl.value {
+            Decl::Function(f) => (&f.name, "function"),
+            Decl::Variable { name, .. } => (name, "variable"),
+            _ => continue,
+        };
+        if name.namespace() != target {
+            return Err(ParseError {
+                code: "XQST0048",
+                message: format!(
+                    "the {what} {} is not in the module's target namespace '{target}' (a library module declares only names of its namespace)",
+                    crate::ast::written(name)
+                ),
+                span: decl.span.clone(),
+                expected: Vec::new(),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// The tree's depth, measured without recursion.
 fn check_depth(root: &ExprS) -> R<()> {
     let mut stack: Vec<(&ExprS, usize)> = vec![(root, 1)];
@@ -703,6 +726,9 @@ impl<'a> Parser<'a> {
             library = Some((prefix, uri));
         }
         let prolog = self.prolog()?;
+        if let Some((_, target)) = &library {
+            library_names(&prolog, target)?;
+        }
         self.ws()?;
         let body = if library.is_some() {
             None
@@ -759,6 +785,16 @@ impl<'a> Parser<'a> {
                     at.push(self.uri_literal()?);
                     while self.eat(",")? {
                         at.push(self.uri_literal()?);
+                    }
+                }
+                if !schema {
+                    // §4.12: the target namespace of an import is not empty (XQST0088), and a module imports a namespace once
+                    // (XQST0047).
+                    if uri.is_empty() {
+                        return Err(self.err("XQST0088", "the target namespace of a module import cannot be empty", start..self.pos));
+                    }
+                    if decls.iter().any(|d: &Spanned<Decl>| matches!(&d.value, Decl::ModuleImport { uri: u, .. } if *u == uri)) {
+                        return Err(self.err("XQST0047", format!("the module namespace '{uri}' is imported twice"), start..self.pos));
                     }
                 }
                 if let Some(p) = &prefix {
@@ -894,14 +930,24 @@ impl<'a> Parser<'a> {
             }
             return Ok(Some(Decl::Revalidation(mode)));
         }
+        let annotations_start = self.pos;
         let annotations = self.annotations(true)?;
+        // §4.15/§5.18: at most one of %public and %private (XQST0106 for a function, XQST0116 for a variable).
+        let visibility =
+            annotations.iter().filter(|a| a.name.namespace() == ANNOTATION_NS && matches!(a.name.local_name(), "public" | "private")).count();
         if self.eat_kw("variable")? {
+            if visibility > 1 {
+                return Err(self.err("XQST0116", "a variable has at most one of %public and %private", annotations_start..self.pos));
+            }
             let var = self.var_name()?;
             let type_ = if self.eat_kw("as")? { Some(self.sequence_type()?) } else { None };
             let (external, value) = self.var_value()?;
             return Ok(Some(Decl::Variable { name: var.name, type_, external, value, annotations }));
         }
         if self.eat_kw("function")? {
+            if visibility > 1 {
+                return Err(self.err("XQST0106", "a function has at most one of %public and %private", annotations_start..self.pos));
+            }
             let name_start = self.pos;
             let raw = match self.raw_name()? {
                 Some(r) => r,

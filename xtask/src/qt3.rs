@@ -4,7 +4,7 @@
 //! The suite is downloaded into `conformance/` (never committed), pinned to one commit and checked by its SHA-256. The test sets of
 //! `prod/` (the grammar's productions) and `fn/` (the functions) are run. A test case runs when its test set and itself depend on
 //! XQuery 3.1 (`XQ10+`, `XQ30+`, `XQ31+`, `XQ31`; a test only for XPath, or only for 1.0 or 3.0, is not ours) and on nothing the
-//! engine leaves out: schema awareness, static typing, Full-Text, Update, module import, serialization tests, XML 1.1, the namespace
+//! engine leaves out: schema awareness, static typing, Full-Text, Update, serialization tests, XML 1.1, the namespace
 //! axis, collections, and the other optional features (a dependency marked `satisfied="false"` is for engines without the feature, so
 //! that test runs). Its environment may give a context document and documents for `fn:doc`, and prefixes; one with a schema, a
 //! collection, parameters, a context item expression, collations or decimal formats is skipped. The assertions are those of the
@@ -16,9 +16,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
-use xmlcraft_xquery::{Check, Options, evaluate_and_check};
+use xmlcraft_xquery::{Check, MemoryModules, ModuleSource, Modules, Options, evaluate_and_check};
 use xot::{Node, Xot};
 
 use crate::conformance::{Tally, fetch_archive, read_baseline, suite_dir, write_baseline_of};
@@ -43,7 +44,6 @@ const MISSING_FEATURES: &[&str] = &[
     "schemaAware",
     "staticTyping",
     "serialization",
-    "moduleImport",
     "namespace-axis",
     "xpath-1.0-compatibility",
     "typedData",
@@ -113,6 +113,11 @@ struct Environment {
     context: Option<PathBuf>,
     documents: Vec<(String, PathBuf)>,
     namespaces: Vec<(String, String)>,
+    /// The library modules a test case names (`<module uri="…" location="…" file="…"/>`): namespace, location (what hints name it
+    /// by; the file's path when it has none) and file.
+    modules: Vec<(String, Option<String>, PathBuf)>,
+    /// Where the query is (what the location hints of its imports are relative to).
+    location: String,
     unsupported: Option<&'static str>,
 }
 
@@ -298,7 +303,24 @@ fn run_case(query: &str, env: &Environment, expect: &Expect) -> Result<(), Strin
     for (uri, p) in &env.documents {
         documents.push((uri.clone(), read_text(p).ok_or_else(|| format!("cannot read {}", p.display()))?));
     }
-    let options = Options { namespaces: env.namespaces.clone(), documents, max_steps: MAX_STEPS, ..Options::default() };
+    let mut memory = MemoryModules::default();
+    for (uri, named, p) in &env.modules {
+        let location = named.clone().unwrap_or_else(|| p.to_string_lossy().into_owned());
+        // (A module file the suite does not have is a module not found: XQST0059, as some cases expect.)
+        let Some(text) = read_text(p) else { continue };
+        if !memory.modules.iter().any(|m| m.location == location) {
+            memory.modules.push(ModuleSource { location: location.clone(), text });
+        }
+        memory.by_namespace.push((uri.clone(), location));
+    }
+    let options = Options {
+        namespaces: env.namespaces.clone(),
+        documents,
+        max_steps: MAX_STEPS,
+        modules: Some(Modules(Arc::new(memory))),
+        location: env.location.clone(),
+        ..Options::default()
+    };
     let mut checks = Vec::new();
     checks_of(expect, &mut checks);
     let outcome = match evaluate_and_check(query, context.as_deref(), &options, &checks) {
@@ -382,6 +404,19 @@ pub fn run(fetch: bool, write: bool, verbose: bool) -> Result<()> {
                 continue;
             }
             let Some(test) = children(&set_xot, case, "test").next() else { continue };
+            let mut env = env;
+            for m in children(&set_xot, case, "module").collect::<Vec<_>>() {
+                match (attr(&set_xot, m, "uri"), attr(&set_xot, m, "file").and_then(|f| inside(&suite, &set_dir, &f))) {
+                    (Some(uri), Some(file)) => env.modules.push((uri, attr(&set_xot, m, "location"), file)),
+                    _ => env.unsupported = Some("a module with no file"),
+                }
+            }
+            if env.unsupported.is_some() {
+                skipped += 1;
+                continue;
+            }
+            let test_file = attr(&set_xot, test, "file").unwrap_or_else(|| "query.xq".to_owned());
+            env.location = inside(&suite, &set_dir, &test_file).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
             let query = match attr(&set_xot, test, "file") {
                 Some(f) => match inside(&suite, &set_dir, &f).and_then(|p| read_text(&p)) {
                     Some(q) => q,

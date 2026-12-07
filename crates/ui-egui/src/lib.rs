@@ -425,7 +425,7 @@ impl XmlCraftApp {
             comparer: xmlcraft_engine::compare::Comparer::new(),
             xpath: xmlcraft_engine::xpath::XPathRunner::new(),
             xslt: xmlcraft_engine::xslt::XsltRunner::new(),
-            xquery: xmlcraft_engine::xquery::XQueryRunner::new(),
+            xquery: xmlcraft_engine::xquery::XQueryRunner::new(resolvers()),
             query: tools::query::QueryTool::default(),
             compare: tools::compare::CompareTool::new(prefs.compare_side_by_side),
             rail_labels: prefs.rail_labels,

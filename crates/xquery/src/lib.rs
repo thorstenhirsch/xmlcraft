@@ -29,6 +29,7 @@ mod debug;
 mod edits;
 pub mod highlight;
 mod inspect;
+pub mod modules;
 pub mod parse;
 mod prelude;
 mod profile;
@@ -49,6 +50,7 @@ pub use compile::CompileError;
 pub use debug::debug;
 pub use edits::TextEdit;
 pub use inspect::{ClauseInfo, ClauseKind};
+pub use modules::{MemoryModules, ModuleResolver, ModuleSource, Modules};
 pub use parse::ParseError;
 pub use profile::{ClauseProfile, FunctionProfile, XqueryProfile, profile};
 pub use pul::Kind as UpdateKind;
@@ -109,6 +111,10 @@ pub struct Options {
     pub max_total_text: usize,
     /// The most bytes of serialized output.
     pub max_output: usize,
+    /// Where library modules are found for `import module` (none: an import is XQST0059).
+    pub modules: Option<Modules>,
+    /// The location of the query (a path or a URI; empty when it has none): what the location hints of its imports are relative to.
+    pub location: String,
 }
 
 impl Default for Options {
@@ -123,6 +129,8 @@ impl Default for Options {
             max_text: 100_000,
             max_total_text: 4_000_000,
             max_output: 16 * 1024 * 1024,
+            modules: None,
+            location: String::new(),
         }
     }
 }
@@ -209,8 +217,11 @@ fn variable_name(v: &Variable, namespaces: &[(String, String)]) -> Result<ast::N
 fn module_namespaces(module: &Module, options: &Options) -> Vec<(String, String)> {
     let mut out = options.namespaces.clone();
     for decl in &module.prolog {
-        if let ast::Decl::Namespace { prefix, uri } = &decl.value {
-            out.push((prefix.clone(), uri.clone()));
+        match &decl.value {
+            ast::Decl::Namespace { prefix, uri } | ast::Decl::ModuleImport { prefix: Some(prefix), uri, .. } => {
+                out.push((prefix.clone(), uri.clone()));
+            }
+            _ => {}
         }
     }
     if let Some((p, u)) = &module.library {
@@ -244,10 +255,46 @@ impl Compiled {
     }
 }
 
+/// The error of running a library module as if it were a query.
+fn library_alone(module: &Module) -> QueryError {
+    let (prefix, uri) = module.library.clone().unwrap_or_default();
+    compile_error(
+        "XPST0003",
+        format!(
+            "this is a library module (module namespace {prefix} = \"{uri}\"): it has no query body to run; import it from a main module (import module namespace {prefix} = \"{uri}\" at \"…\";)"
+        ),
+        Some(0..0),
+    )
+}
+
 fn compile_query(query: &str, has_context: bool, options: &Options) -> Result<Compiled, QueryError> {
+    compile_module(query, has_context, options, false)
+}
+
+/// Compile `query`; a library module only when `library_ok` (as if it were a main module with an empty body: its own static errors).
+fn compile_module(query: &str, has_context: bool, options: &Options, library_ok: bool) -> Result<Compiled, QueryError> {
     let module = parse(query, options)?;
-    if module.library.is_some() {
-        return Err(compile_error("XPST0003", "a library module has no query body to run".into(), Some(0..0)));
+    if module.library.is_some() && !library_ok {
+        return Err(library_alone(&module));
+    }
+    let loaded = modules::load(&module, options)?;
+    // (Updating expressions are rewritten in the main module only: a library module that has one is refused.)
+    for l in &loaded.libraries {
+        if update::may_use(&l.text) {
+            let uses = update::analyse(&l.module)
+                .map_err(|e| modules::in_library(&e.code, &e.message, &l.location, &l.text, e.span.as_ref(), &l.origin))?
+                .uses_update;
+            if uses {
+                return Err(modules::in_library(
+                    "XMLC0005",
+                    "updating expressions in library modules are not supported (only in the main module)",
+                    &l.location,
+                    &l.text,
+                    None,
+                    &l.origin,
+                ));
+            }
+        }
     }
     let mut module = module;
     let analysis = if update::may_use(query) { update::analyse(&module).map_err(from_compile)? } else { update::Analysis::default() };
@@ -264,7 +311,10 @@ fn compile_query(query: &str, has_context: bool, options: &Options) -> Result<Co
     let mut supplied: Vec<(ast::Name, ParamValue)> = Vec::new();
     for v in &options.variables {
         let name = variable_name(v, &namespaces)?;
-        let declared = module.prolog.iter().any(|d| matches!(&d.value, ast::Decl::Variable { name: n, external: true, .. } if *n == name));
+        let declared = std::iter::once(&module)
+            .chain(loaded.libraries.iter().map(|l| &l.module))
+            .flat_map(|m| m.prolog.iter())
+            .any(|d| matches!(&d.value, ast::Decl::Variable { name: n, external: true, .. } if *n == name));
         if declared && !supplied.iter().any(|(n, _)| *n == name) {
             supplied.push((name, v.value.clone()));
         }
@@ -283,7 +333,7 @@ fn compile_query(query: &str, has_context: bool, options: &Options) -> Result<Co
     let sc = builder.build();
     // The engine passes the variables in the order of its set of names: the compiler takes them in that order too.
     let ordered: Vec<ast::Name> = sc.variable_names().iter().cloned().collect();
-    let setup = compile::Setup { supplied: &ordered, has_context, namespaces: &namespaces };
+    let setup = compile::Setup { supplied: &ordered, has_context, namespaces: &namespaces, libraries: &loaded.libraries };
     let ir = compile::Compiler::new(&sc).module(&module, prelude, &setup).map_err(from_compile)?;
     // `xee`'s code generator panics on a loop whose body is too long to jump over (a very large query): that is an error of the
     // query here, not a crash (where panics unwind; on the web they abort).
@@ -299,8 +349,10 @@ fn compile_query(query: &str, has_context: bool, options: &Options) -> Result<Co
 }
 
 /// Compile `query` without running it: whether it reads and compiles (its syntax, its prolog, its functions and variables).
+///
+/// A library module is checked too (its declarations, compiled as they would be when a main module imports it); it cannot be run.
 pub fn check(query: &str, options: &Options) -> Result<(), QueryError> {
-    compile_query(query, true, options).map(|_| ())
+    compile_module(query, true, options, true).map(|_| ())
 }
 
 /// Stops a run after a number of interpreter steps.
