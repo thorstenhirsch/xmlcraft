@@ -100,3 +100,42 @@ fn an_xquery_document_has_problems_while_typing_and_runs_from_the_command_bar() 
     wait_for(&mut h, "xs:integer");
     assert!(h.query_by_label_contains("42").is_some(), "the result of the document's query");
 }
+
+#[test]
+fn a_query_document_runs_on_the_chosen_context_with_its_modules_and_a_result_shows_its_place_there() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut h = shell();
+    open(&mut h, &file(dir.path(), "shop.xml", "<shop>\n  <item>Pear</item>\n  <item>Apple</item>\n</shop>\n"));
+    // A library module opens as one, with no problems of its own.
+    open(&mut h, &file(dir.path(), "lib.xqm", "module namespace l = 'urn:l';\ndeclare function l:second($r) { $r//item[2] };"));
+    assert_eq!(h.state().problems(), Some((0, 0)));
+    open(&mut h, &file(dir.path(), "q.xq", "import module namespace l = 'urn:l' at 'lib.xqm';\nl:second(.)"));
+    assert_eq!(h.state().problems(), Some((0, 0)));
+    h.get_all_by_label("Run").next().expect("Run").click();
+    wait_for(&mut h, "XPDY0002");
+    // Context: shop.xml, then Run again: the module's function finds the second item there.
+    h.get_by_label("The context of the query").click();
+    h.run_steps(2);
+    h.get_all_by_label("shop.xml").last().expect("in the list").click();
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("on the chosen document").is_some(), "the help says what it runs on");
+    h.get_all_by_label("Run").next().expect("Run").click();
+    wait_for(&mut h, "Apple");
+    // A click on the node shows the context document and selects it there.
+    h.get_all_by_label_contains("Apple").last().expect("the result").click();
+    h.run_steps(3);
+    let doc = h.state().session.active_document().expect("shown");
+    assert_eq!(doc.name(), "shop.xml");
+    let s = doc.editor().selections()[0];
+    let text = doc.editor().text();
+    assert!(text.get(s.start().min(s.end())..s.start().max(s.end())).unwrap_or_default().contains("Apple"));
+}
+
+#[test]
+fn a_library_module_run_alone_says_it_has_no_body() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut h = shell();
+    open(&mut h, &file(dir.path(), "lib.xqm", "module namespace l = 'urn:l';\ndeclare function l:f() { 1 };"));
+    h.get_all_by_label("Run").next().expect("Run").click();
+    wait_for(&mut h, "library module");
+}
