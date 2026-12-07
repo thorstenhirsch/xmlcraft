@@ -1,4 +1,4 @@
-//! A hand-written, scannerless parser for XQuery 3.1 (without the Full-Text and Update extensions).
+//! A hand-written, scannerless parser for XQuery 3.1 and the XQuery Update Facility 3.0 (without the Full-Text extension).
 //!
 //! XQuery's lexical structure depends on where the parser is (keywords are names, `<` is an operator or a tag, whitespace and
 //! comments are skipped between tokens but are content inside direct constructors), so it reads characters, not tokens. Every
@@ -119,6 +119,7 @@ pub fn parse(src: &str, namespaces: &[(String, String)]) -> Result<Module, Parse
         declared_prefixes: Vec::new(),
         trail: (0, 0),
         stack_base: stack_mark(),
+        type_annotations: Vec::new(),
     };
     let module = parser.module()?;
     if let Some(body) = &module.body {
@@ -248,6 +249,9 @@ struct Parser<'a> {
     trail: (usize, usize),
     /// Where the stack was when parsing began ([`stack_mark`]).
     stack_base: usize,
+    /// The annotations of the function tests in the sequence type being read (byte ranges): the engine's type parser does not
+    /// read them, so they are blanked in what it is given.
+    type_annotations: Vec<Span>,
 }
 
 impl<'a> Parser<'a> {
@@ -879,7 +883,18 @@ impl<'a> Parser<'a> {
             let Some(value) = self.string_literal()? else { return Err(self.syntax("expected the option's value")) };
             return Ok(Some(Decl::Option { name, value }));
         }
-        let annotations = self.annotations()?;
+        if self.at_kw("revalidation")? {
+            self.expect_kw("revalidation")?;
+            self.ws()?;
+            let mstart = self.pos;
+            let Some(mode) = self.ncname() else { return Err(self.syntax("expected strict, lax or skip")) };
+            if !matches!(mode.as_str(), "strict" | "lax" | "skip") {
+                self.pos = mstart;
+                return Err(self.syntax("expected strict, lax or skip"));
+            }
+            return Ok(Some(Decl::Revalidation(mode)));
+        }
+        let annotations = self.annotations(true)?;
         if self.eat_kw("variable")? {
             let var = self.var_name()?;
             let type_ = if self.eat_kw("as")? { Some(self.sequence_type()?) } else { None };
@@ -972,10 +987,19 @@ impl<'a> Parser<'a> {
         Ok((true, None))
     }
 
+    /// Annotations (`%name(…)`); with `compatibility`, also the bare keyword `updating` of a declaration (XQuery Update Facility
+    /// 3.0 §2.3.1), read as `%updating`.
     #[inline(never)]
-    fn annotations(&mut self) -> R<Vec<Annotation>> {
+    fn annotations(&mut self, compatibility: bool) -> R<Vec<Annotation>> {
         let mut out = Vec::new();
-        while self.eat("%")? {
+        loop {
+            if compatibility && self.eat_kw("updating")? {
+                out.push(Annotation { name: Name::new("updating".to_owned(), ANNOTATION_NS.to_owned(), String::new()), values: Vec::new() });
+                continue;
+            }
+            if !self.eat("%")? {
+                break;
+            }
             let name = self.name(NameKind::Annotation)?;
             let mut values = Vec::new();
             if self.eat("(")? {
@@ -1034,6 +1058,7 @@ impl<'a> Parser<'a> {
     fn sequence_type(&mut self) -> R<SequenceType> {
         self.ws()?;
         let start = self.pos;
+        self.type_annotations.clear();
         self.enter()?;
         let scanned = self.scan_sequence_type();
         self.leave();
@@ -1047,6 +1072,7 @@ impl<'a> Parser<'a> {
     fn sequence_type_item_only(&mut self) -> R<SequenceType> {
         self.ws()?;
         let start = self.pos;
+        self.type_annotations.clear();
         self.enter()?;
         let scanned = self.scan_item_type();
         self.leave();
@@ -1056,8 +1082,19 @@ impl<'a> Parser<'a> {
     }
 
     #[inline(never)]
-    fn xee_type(&self, text: &str, start: usize) -> R<SequenceType> {
+    fn xee_type(&mut self, text: &str, start: usize) -> R<SequenceType> {
         let namespaces = self.namespaces();
+        // Annotations of function tests are blanked (byte for byte, so places stay): `%simple` and `%updating` (allowed) match
+        // every function item this engine makes, since it makes no updating ones (XQuery Update Facility 3.0 §2.3.2).
+        let mut blanked = text.to_owned();
+        for r in std::mem::take(&mut self.type_annotations) {
+            let (Some(a), Some(b)) = (r.start.checked_sub(start), r.end.checked_sub(start)) else { continue };
+            if let Some(piece) = blanked.get(a..b) {
+                let spaces = " ".repeat(piece.len());
+                blanked.replace_range(a..b, &spaces);
+            }
+        }
+        let text = blanked.as_str();
         xee_xpath_ast::parse_sequence_type(text, &namespaces).map_err(|e| {
             let debug = format!("{e:?}");
             let code = if debug.contains("UnknownPrefix") || debug.contains("XPST0081") { "XPST0081" } else { "XPST0003" };
@@ -1097,12 +1134,34 @@ impl<'a> Parser<'a> {
             r?;
             return self.expect(")");
         }
-        // Annotated function tests: `%a function(…)`.
+        // Annotated function tests: `%a function(…)`. At most one updating function assertion (`%updating`, `%simple`: XQuery
+        // Update Facility 3.0 §2.3.2, XUST0034).
+        let mut assertions = 0usize;
+        self.ws()?;
+        let astart = self.pos;
         while self.eat("%")? {
-            self.name(NameKind::Annotation)?;
-            if self.at("(")? {
-                self.scan_balanced()?;
+            let at = self.pos.saturating_sub(1);
+            let name = self.name(NameKind::Annotation)?;
+            let assertion = name.namespace() == ANNOTATION_NS && matches!(name.local_name(), "updating" | "simple");
+            if assertion {
+                assertions = assertions.saturating_add(1);
+                if assertions > 1 {
+                    return Err(self.err("XUST0034", "a function test has more than one %updating or %simple assertion", astart..self.pos));
+                }
             }
+            if self.at("(")? {
+                let vstart = self.pos;
+                self.scan_balanced()?;
+                let values = self.src.get(vstart..self.pos).unwrap_or("");
+                if assertion && values.contains("required") {
+                    return Err(self.err(
+                        "XMLC0005",
+                        "%updating(\"required\") is not supported: XmlCraft makes no updating function items",
+                        at..self.pos,
+                    ));
+                }
+            }
+            self.type_annotations.push(at..self.pos);
         }
         let Some(raw) = self.raw_name()? else { return Err(self.syntax("expected a type")) };
         let local = raw.local.as_str();
@@ -1230,7 +1289,132 @@ impl<'a> Parser<'a> {
         if self.at_kw_then("try", "{")? {
             return self.try_expr();
         }
+        if self.at_kw_kw("insert", "node")? || self.at_kw_kw("insert", "nodes")? {
+            return self.insert_expr();
+        }
+        if self.at_kw_kw("delete", "node")? || self.at_kw_kw("delete", "nodes")? {
+            let start = self.pos;
+            self.expect_kw("delete")?;
+            if !self.eat_kw("nodes")? {
+                self.expect_kw("node")?;
+            }
+            let target = self.expr_single()?;
+            return Ok(self.spanned(Expr::Delete(Box::new(target)), start));
+        }
+        if self.at_kw_kw("replace", "node")? || self.at_kw_kw("replace", "value")? {
+            return self.replace_expr();
+        }
+        if self.at_kw_kw("rename", "node")? {
+            let start = self.pos;
+            self.expect_kw("rename")?;
+            self.expect_kw("node")?;
+            let target = self.expr_single()?;
+            self.expect_kw("as")?;
+            let name = self.expr_single()?;
+            return Ok(self.spanned(Expr::Rename { target: Box::new(target), name: Box::new(name) }, start));
+        }
+        if self.at_kw_then("copy", "$")? {
+            return self.copy_modify();
+        }
+        if self.at_kw_kw("invoke", "updating")? {
+            return self.updating_call();
+        }
         self.or_expr()
+    }
+
+    /// `insert node(s) source (as first|as last)? into|before|after target` (XQuery Update Facility 3.0 §5.1).
+    #[inline(never)]
+    fn insert_expr(&mut self) -> R<ExprS> {
+        let start = self.pos;
+        self.expect_kw("insert")?;
+        if !self.eat_kw("nodes")? {
+            self.expect_kw("node")?;
+        }
+        let source = self.expr_single()?;
+        let position = if self.eat_kw("as")? {
+            let p = if self.eat_kw("first")? {
+                InsertPosition::First
+            } else {
+                self.expect_kw("last")?;
+                InsertPosition::Last
+            };
+            self.expect_kw("into")?;
+            p
+        } else if self.eat_kw("into")? {
+            InsertPosition::Into
+        } else if self.eat_kw("before")? {
+            InsertPosition::Before
+        } else {
+            self.expect_kw("after")?;
+            InsertPosition::After
+        };
+        let target = self.expr_single()?;
+        Ok(self.spanned(Expr::Insert { source: Box::new(source), position, target: Box::new(target) }, start))
+    }
+
+    /// `replace (value of)? node target with expr` (§5.3).
+    #[inline(never)]
+    fn replace_expr(&mut self) -> R<ExprS> {
+        let start = self.pos;
+        self.expect_kw("replace")?;
+        let value_of = self.eat_kw("value")?;
+        if value_of {
+            self.expect_kw("of")?;
+        }
+        self.expect_kw("node")?;
+        let target = self.expr_single()?;
+        self.expect_kw("with")?;
+        let with = self.expr_single()?;
+        Ok(self.spanned(Expr::Replace { value_of, target: Box::new(target), with: Box::new(with) }, start))
+    }
+
+    /// `copy $v := e (, $v := e)* modify e return e` (§5.6).
+    #[inline(never)]
+    fn copy_modify(&mut self) -> R<ExprS> {
+        let start = self.pos;
+        self.expect_kw("copy")?;
+        let mut copies = Vec::new();
+        loop {
+            let var = self.var_name()?;
+            self.expect(":=")?;
+            let e = self.expr_single()?;
+            copies.push((var, e));
+            if copies.len() > MAX_CLAUSES {
+                return Err(self.err("XPST0003", format!("a copy clause has more than {MAX_CLAUSES} bindings"), start..self.pos));
+            }
+            if !self.eat(",")? {
+                break;
+            }
+        }
+        self.expect_kw("modify")?;
+        let modify = self.expr_single()?;
+        self.expect_kw("return")?;
+        let ret = self.expr_single()?;
+        Ok(self.spanned(Expr::CopyModify { copies, modify: Box::new(modify), ret: Box::new(ret) }, start))
+    }
+
+    /// `invoke updating primary(args)` (§5.5): no placeholders.
+    #[inline(never)]
+    fn updating_call(&mut self) -> R<ExprS> {
+        let start = self.pos;
+        self.expect_kw("invoke")?;
+        self.expect_kw("updating")?;
+        let Some(function) = self.primary()? else { return Err(self.syntax("expected the function to invoke")) };
+        self.expect("(")?;
+        let mut args = Vec::new();
+        if !self.eat(")")? {
+            loop {
+                args.push(self.expr_single()?);
+                if args.len() > 255 {
+                    return Err(self.err("XPST0003", "a function call has more than 255 arguments", start..self.pos));
+                }
+                if !self.eat(",")? {
+                    break;
+                }
+            }
+            self.expect(")")?;
+        }
+        Ok(self.spanned(Expr::UpdatingCall { function: Box::new(function), args }, start))
     }
 
     #[inline(never)]
@@ -1732,6 +1916,14 @@ impl<'a> Parser<'a> {
             let args = self.argument_list()?;
             e = self.spanned(Expr::Arrow { base: Box::new(e), function: Box::new(function), args }, start);
         }
+        // XQuery Update Facility 3.0 §5.7: `e transform with { U }` (its grammar puts it on the unary expression of XQuery 3.0;
+        // on top of 3.1's arrow expressions here, so that `$x => f() transform with {…}` reads).
+        if self.at_kw_kw("transform", "with")? {
+            self.expect_kw("transform")?;
+            self.expect_kw("with")?;
+            let body = self.enclosed_optional()?;
+            e = self.spanned(Expr::TransformWith { base: Box::new(e), body }, start);
+        }
         Ok(e)
     }
 
@@ -2160,7 +2352,7 @@ impl<'a> Parser<'a> {
             return Ok(Some(self.spanned(Expr::UnaryLookup(key), start)));
         }
         if c == '%' {
-            let annotations = self.annotations()?;
+            let annotations = self.annotations(false)?;
             self.expect_kw("function")?;
             return Ok(Some(self.inline_function(annotations, start)?));
         }

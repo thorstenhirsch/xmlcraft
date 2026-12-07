@@ -554,6 +554,14 @@ impl<'a> Compiler<'a> {
             Expr::CompText(_) => self.expr_g6(e, span),
             Expr::CompComment(_) => self.expr_g6(e, span),
             Expr::CompPi { .. } => self.expr_g6(e, span),
+            // (`crate::update` rewrites these before compiling.)
+            Expr::Insert { .. }
+            | Expr::Delete(_)
+            | Expr::Replace { .. }
+            | Expr::Rename { .. }
+            | Expr::CopyModify { .. }
+            | Expr::TransformWith { .. }
+            | Expr::UpdatingCall { .. } => Err(cerr("XMLC0002", "an updating expression reached the compiler unrewritten (a bug)", &e.span)),
         }
     }
 
