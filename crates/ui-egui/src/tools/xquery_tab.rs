@@ -24,6 +24,7 @@
 //! XML document when the query is typed in the field.
 
 use std::ops::Range;
+use std::path::PathBuf;
 
 use xmlcraft_engine::xquery::{XQueryJob, XQueryMode};
 use xmlcraft_xquery::{
@@ -123,6 +124,8 @@ struct Inputs {
     /// The query document and its version, when the query is the shown document.
     query_doc: Option<(u64, u64)>,
     namespaces: Vec<(String, String)>,
+    /// The file that is the context, when it is one (its changes can be previewed, not applied).
+    file: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -144,6 +147,8 @@ struct Answer {
     update: Option<Box<Update>>,
     /// The external variables it was run with (changes are applied only while the query and its variables are these).
     vars: Vec<VarRow>,
+    /// The file that was the context (not an open document).
+    file: Option<PathBuf>,
 }
 
 /// A profile of a query, and what it was asked on.
@@ -202,7 +207,17 @@ pub(crate) struct XQueryTab {
 struct Classified {
     query: Result<(u64, u64), String>,
     context: Option<(u64, u64)>,
+    /// A file chosen as the context, and when it was last changed (its prefixes are read from it).
+    file: Option<FileStamp>,
     updating: bool,
+}
+
+/// A file and when it was last changed (`None` when that cannot be read): it is read again when this changes.
+pub(crate) type FileStamp = (PathBuf, Option<std::time::SystemTime>);
+
+/// The file and its stamp.
+pub(crate) fn file_stamp(path: &std::path::Path) -> FileStamp {
+    (path.to_path_buf(), std::fs::metadata(path).and_then(|m| m.modified()).ok())
 }
 
 /// What a frame of the tab asked for.
@@ -313,6 +328,7 @@ impl XmlCraftApp {
         let path = |d: &xmlcraft_engine::Document| d.path().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
         let mut inputs = match doc {
             Some(d) if d.language().is_xquery() => {
+                let mut file = None;
                 let (context, context_id) = match tab.context_of(d.id()) {
                     ContextChoice::None => (None, None),
                     ContextChoice::Open(id) => {
@@ -324,7 +340,11 @@ impl XmlCraftApp {
                             .ok_or_else(|| tl!("The context document is no longer open: choose another one.").to_owned())?;
                         (Some(c.editor().text()), Some((c.id(), c.editor().version())))
                     }
-                    ContextChoice::File(p) => (Some(crate::tools::query::read_decoded(&p)?.1), None),
+                    ContextChoice::File(p) => {
+                        let text = crate::tools::query::read_decoded(&p)?.1;
+                        file = Some(p);
+                        (Some(text), None)
+                    }
                 };
                 Inputs {
                     query: d.editor().text(),
@@ -333,6 +353,7 @@ impl XmlCraftApp {
                     context_id,
                     query_doc: Some((d.id(), d.editor().version())),
                     namespaces: Vec::new(),
+                    file,
                 }
             }
             Some(d) if d.language().is_xml() => Inputs {
@@ -342,10 +363,17 @@ impl XmlCraftApp {
                 context_id: Some((d.id(), d.editor().version())),
                 query_doc: None,
                 namespaces: Vec::new(),
+                file: None,
             },
-            _ => {
-                Inputs { query: tab.query.clone(), location: String::new(), context: None, context_id: None, query_doc: None, namespaces: Vec::new() }
-            }
+            _ => Inputs {
+                query: tab.query.clone(),
+                location: String::new(),
+                context: None,
+                context_id: None,
+                query_doc: None,
+                namespaces: Vec::new(),
+                file: None,
+            },
         };
         if inputs.query.len() > MAX_BYTES || inputs.context.as_ref().is_some_and(|c| c.len() > MAX_BYTES) {
             let limit = (MAX_BYTES / (1024 * 1024)).to_string();
@@ -385,6 +413,7 @@ impl XmlCraftApp {
                 method: tab.method,
                 update: None,
                 vars: Vec::new(),
+                file: None,
             })
         };
         let variables = match tab.variables() {
@@ -396,7 +425,7 @@ impl XmlCraftApp {
             Err(why) => return fail(&mut self.query.xquery, why),
         };
         let open = self.open_documents();
-        let Inputs { query, location, context, context_id, query_doc, namespaces } = inputs;
+        let Inputs { query, location, context, context_id, query_doc, namespaces, file } = inputs;
         let tab = &mut self.query.xquery;
         self.generate_serial += 1;
         let serial = self.generate_serial;
@@ -413,6 +442,7 @@ impl XmlCraftApp {
             method: tab.method,
             update: None,
             vars: tab.vars.clone(),
+            file,
         });
         tab.waiting = Some(serial);
         tab.profiling = profile.then(|| (query_doc.map(|d| d.0), query_doc.map_or(0, |d| d.1)));
@@ -462,7 +492,7 @@ impl XmlCraftApp {
         let modules = xmlcraft_engine::xquery::ResolverModules::modules(
             self.network.resolver(std::sync::Arc::new(xmlcraft_engine::validation::OpenDocuments::new(self.open_documents()))),
         );
-        let Inputs { query, location, context, context_id, query_doc, namespaces } = inputs;
+        let Inputs { query, location, context, context_id, query_doc, namespaces, .. } = inputs;
         let context_id = context_id.unwrap_or((0, 0));
         let tab = &mut self.query.xquery;
         let options = Options { namespaces, variables, location, modules: Some(modules), ..Options::default() };
@@ -585,8 +615,13 @@ impl XmlCraftApp {
         let query_doc = doc.filter(|d| d.language().is_xquery()).map(key);
         let context = self.xquery_context_key();
         let tab = &self.query.xquery;
+        let file = match doc.filter(|d| d.language().is_xquery()).map(|d| tab.context_of(d.id())) {
+            Some(ContextChoice::File(p)) => Some(file_stamp(&p)),
+            _ => None,
+        };
         if let Some(c) = &tab.updating
             && c.context == context
+            && c.file == file
             && match (&c.query, query_doc) {
                 (Ok(q), Some(d)) => *q == d,
                 (Err(text), None) => *text == tab.query,
@@ -599,17 +634,25 @@ impl XmlCraftApp {
             Some(d) => d.editor().text(),
             None => tab.query.clone(),
         };
-        let namespaces = context
-            .and_then(|(id, _)| self.session.position_of(id))
-            .and_then(|i| self.session.document(i))
-            .map(|d| xmlcraft_engine::xpath::root_namespaces(&d.editor().text()))
-            .unwrap_or_default();
+        let namespaces = match &file {
+            // (A file is read once for each time it changes, as the run reads it.)
+            Some((path, _)) => crate::tools::query::read_decoded(path)
+                .ok()
+                .filter(|(_, text)| text.len() <= MAX_BYTES)
+                .map(|(_, text)| xmlcraft_engine::xpath::root_namespaces(&text))
+                .unwrap_or_default(),
+            None => context
+                .and_then(|(id, _)| self.session.position_of(id))
+                .and_then(|i| self.session.document(i))
+                .map(|d| xmlcraft_engine::xpath::root_namespaces(&d.editor().text()))
+                .unwrap_or_default(),
+        };
         let updating = xmlcraft_xquery::is_updating(&query, &Options { namespaces, ..Options::default() }).unwrap_or(false);
         let query = match query_doc {
             Some(d) => Ok(d),
             None => Err(query),
         };
-        self.query.xquery.updating = Some(Classified { query, context, updating });
+        self.query.xquery.updating = Some(Classified { query, context, file, updating });
         updating
     }
 
@@ -676,12 +719,14 @@ impl XmlCraftApp {
         self.jump_to(range);
     }
 
-    /// The file chosen as the context of the shown query document.
-    pub(crate) fn picked_xquery_context(&mut self, path: &std::path::Path) {
-        if let Some(doc) = self.session.active_document().filter(|d| d.language().is_xquery()) {
-            let id = doc.id();
-            self.query.xquery.set_context(id, ContextChoice::File(path.to_path_buf()));
-            self.query.xquery.answer = None;
+    /// The file chosen as the context of the query document `doc` (the one the panel was opened for, shown or not now; nothing if
+    /// it was closed meanwhile).
+    pub(crate) fn picked_xquery_context(&mut self, doc: u64, path: &std::path::Path) {
+        if self.session.position_of(doc).and_then(|i| self.session.document(i)).is_some_and(|d| d.language().is_xquery()) {
+            self.query.xquery.set_context(doc, ContextChoice::File(path.to_path_buf()));
+            if self.session.active_document().is_some_and(|d| d.id() == doc) {
+                self.query.xquery.answer = None;
+            }
         }
     }
 
@@ -808,11 +853,13 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut XmlCraftApp) -> Asked {
             ui.horizontal(|ui| {
                 let name = ui.add(egui::TextEdit::singleline(&mut row.name).desired_width(90.0).hint_text(tl!("name")));
                 widgets::name_for_assistive_technology(ui, &name, tl!("The variable's name"));
-                egui::ComboBox::from_id_salt(("xmlcraft-xquery-var-kind", i)).selected_text(row.kind.label()).width(70.0).show_ui(ui, |ui| {
-                    for k in [VarKind::Text, VarKind::Number, VarKind::Boolean] {
-                        ui.selectable_value(&mut row.kind, k, k.label());
-                    }
-                });
+                let kind =
+                    egui::ComboBox::from_id_salt(("xmlcraft-xquery-var-kind", i)).selected_text(row.kind.label()).width(70.0).show_ui(ui, |ui| {
+                        for k in [VarKind::Text, VarKind::Number, VarKind::Boolean] {
+                            ui.selectable_value(&mut row.kind, k, k.label());
+                        }
+                    });
+                widgets::name_for_assistive_technology(ui, &kind.response, tl!("The variable's kind"));
                 let value = ui.add(egui::TextEdit::singleline(&mut row.value).desired_width(f32::INFINITY));
                 widgets::name_for_assistive_technology(ui, &value, tl!("The variable's value"));
                 if ui.small_button("×").on_hover_text(tl!("Remove")).clicked() {
@@ -904,10 +951,13 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut XmlCraftApp) -> Asked {
                 fmt(tl!(" (line {line}, column {column} of the query)"), &[("line", &l.to_string()), ("column", &c.to_string())])
             });
             kit::banner(ui, Tone::Bad, &format!("{}{}", f.text, place.unwrap_or_default()));
+            if let Some(hint) = failure_hint(answer, f) {
+                kit::help(ui, hint);
+            }
             return asked;
         }
         if let Some(update) = &answer.update {
-            changes_view(ui, update, current, &mut asked);
+            changes_view(ui, update, current, answer.file.as_deref(), &mut asked);
             if asked.jump.is_some() {
                 asked.jump_doc = answer.context.map(|c| c.0).filter(|id| shown.as_ref().is_none_or(|s| s.0 != *id));
             }
@@ -952,6 +1002,9 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut XmlCraftApp) -> Asked {
                 fmt(tl!(" (line {line}, column {column} of the query)"), &[("line", &l.to_string()), ("column", &c.to_string())])
             });
             kit::banner(ui, Tone::Bad, &format!("{}{}", f.text, place.unwrap_or_default()));
+            if let Some(hint) = failure_hint(answer, f) {
+                kit::help(ui, hint);
+            }
             return asked;
         }
         Ok((done, _)) => done,
@@ -1027,8 +1080,16 @@ fn context_picker(ui: &mut egui::Ui, choice: &ContextChoice, xml_docs: &[(u64, S
     chosen
 }
 
+/// A plain word on what to do about a failure, when there is one: a query that reads the context item run with no context.
+fn failure_hint(answer: &Answer, f: &Failure) -> Option<&'static str> {
+    (answer.context.is_none() && answer.file.is_none() && f.text.contains("XPDY0002"))
+        .then(|| tl!("The query reads the context item: choose a Context document above."))
+}
+
 /// The changes of an updating query: how many, Apply, and one row each (place, kind, before → after); a click selects the place.
-fn changes_view(ui: &mut egui::Ui, update: &Update, current: bool, asked: &mut Asked) {
+/// `file` is the file that was its context: they can be previewed on it but not applied
+/// (the file is not open, and the editor changes only what is open, where Undo can take it back).
+fn changes_view(ui: &mut egui::Ui, update: &Update, current: bool, file: Option<&std::path::Path>, asked: &mut Asked) {
     let edited = update.changes.iter().filter(|c| c.range.is_some()).count();
     let count = update.changes.len().to_string();
     let summary = match update.changes.len() {
@@ -1050,7 +1111,16 @@ fn changes_view(ui: &mut egui::Ui, update: &Update, current: bool, asked: &mut A
         if r.clicked() {
             asked.apply = true;
         }
-        if !current {
+        if let Some(file) = file {
+            let name = file.file_name().map_or_else(|| file.to_string_lossy(), |n| n.to_string_lossy());
+            ui.label(
+                egui::RichText::new(fmt(
+                    tl!("The context is the file {name}, which is not open: open it and choose it as the Context to apply the changes."),
+                    &[("name", &name)],
+                ))
+                .weak(),
+            );
+        } else if !current {
             ui.label(
                 egui::RichText::new(tl!(
                     "The query, its variables or the document changed, or the document is not shown: preview the changes again."
@@ -1327,6 +1397,40 @@ mod tests {
         assert!(tab.variables().is_err());
         tab.vars[0].value = "3".into();
         assert_eq!(tab.variables().map(|v| v.len()), Ok(2));
+    }
+
+    #[test]
+    fn a_picked_context_goes_to_the_query_it_was_picked_for() {
+        let mut app = XmlCraftApp::with_prefs(crate::Prefs::default());
+        let first = app.session.open(Some("/q/a.xq".into()), b"//x", None).expect("opens");
+        let second = app.session.open(Some("/q/b.xq".into()), b"//y", None).expect("opens");
+        let ids: Vec<u64> = [first, second].iter().filter_map(|i| app.session.document(*i).map(xmlcraft_engine::Document::id)).collect();
+        // The panel was opened on the first; the second is shown when it answers.
+        app.session.set_active(Some(second));
+        app.picked_xquery_context(ids[0], std::path::Path::new("/data/d.xml"));
+        assert_eq!(app.query.xquery.context_of(ids[0]), ContextChoice::File("/data/d.xml".into()));
+        assert_eq!(app.query.xquery.context_of(ids[1]), ContextChoice::None);
+        // A document closed meanwhile (an id no longer open) is given nothing.
+        app.picked_xquery_context(9_999, std::path::Path::new("/data/e.xml"));
+        assert!(app.query.xquery.contexts.iter().all(|(d, _)| *d != 9_999));
+    }
+
+    #[test]
+    fn a_context_item_error_with_no_context_says_what_to_do() {
+        let answer = |context, file| Answer {
+            context,
+            query: ".".into(),
+            outcome: Err(Failure { text: String::new(), span: None }),
+            method: Method::default(),
+            update: None,
+            vars: Vec::new(),
+            file,
+        };
+        let f = Failure { text: "XPDY0002: Component absent in dynamic context".into(), span: None };
+        assert!(failure_hint(&answer(None, None), &f).is_some_and(|h| h.contains("choose a Context document")));
+        assert_eq!(failure_hint(&answer(Some((1, 1)), None), &f), None, "there is a context: the error is the query's own");
+        assert_eq!(failure_hint(&answer(None, Some("/d.xml".into())), &f), None);
+        assert_eq!(failure_hint(&answer(None, None), &Failure { text: "XPST0003: syntax".into(), span: None }), None);
     }
 
     #[test]

@@ -116,9 +116,9 @@ The XQuery profiler and debugger (M7.23, in the same entries as XPath's) use the
 
 | Test sets | Passed | Run |
 |---|---|---|
-| `fn/` | 8,668 (89.24%) | 9,713 |
-| `prod/` | 10,104 (91.97%) | 10,986 |
-| all | **18,772 (90.69%)** | 20,699 (2,643 skipped) |
+| `fn/` | 8,672 (89.28%) | 9,713 |
+| `prod/` | 10,211 (92.95%) | 10,986 |
+| all | **18,883 (91.23%)** | 20,699 (2,643 skipped) |
 
 The 1,816 that fail are listed in `xtask/baselines/xquery.txt` (a new failure fails the run, a fixed one still listed too). The largest groups: `fn:format-number` and the decimal formats (not supported), `fn:xml-to-json`, `fn:function-lookup` and named references to declared functions, the formatting of dates and integers, namespaces in direct constructors, annotations. What is missing is in [gaps.md](gaps.md) (gap 6).
 

@@ -128,13 +128,13 @@ impl Network {
     /// in the cache. For what the editor reads while a person types (the modules an XQuery query imports, for completion), which
     /// must not wait for the web.
     pub fn local_resolver(&self, buffers: Arc<dyn Buffers>) -> Resolver {
-        let env = Environment {
-            buffers,
-            files: Arc::new(LocalFiles),
-            fetcher: self.inner.fetcher.clone(),
-            cache: self.inner.cache.clone(),
-            clock: self.inner.clock.clone(),
-        };
+        self.local_resolver_with_files(buffers, Arc::new(LocalFiles))
+    }
+
+    /// [`Network::local_resolver`] reading files with `files` (a tool confined to a folder).
+    pub fn local_resolver_with_files(&self, buffers: Arc<dyn Buffers>, files: Arc<dyn FileAccess>) -> Resolver {
+        let env =
+            Environment { buffers, files, fetcher: self.inner.fetcher.clone(), cache: self.inner.cache.clone(), clock: self.inner.clock.clone() };
         Resolver::new(env, Policy { auto_download: false, ..Policy::default() }, &self.user_catalog_uris())
     }
 
@@ -191,6 +191,23 @@ mod tests {
         assert_eq!(resolve(&clone, "http://example.com/a.xsd"), Ok(Origin::Cache { stale: false }));
         assert_eq!(mock.asked.lock().expect("lock").len(), before, "nothing was asked");
         assert_eq!(resolve(&clone, "http://example.com/b.xsd"), Ok(Origin::Network));
+    }
+
+    #[test]
+    fn the_local_resolver_never_asks_the_web_but_reads_the_cache() {
+        let mock = Arc::new(Mock { asked: Mutex::new(Vec::new()) });
+        let network = Network::new(Some(mock.clone()), Some(Arc::new(MemoryCache::new())), Arc::new(FixedClock(1_000)));
+        let local = |url: &str| {
+            let resolver = network.local_resolver(Arc::new(NoBuffers));
+            resolver.resolve(&Request::uri(url, ""), &mut Budget::new()).map(|found| found.origin).map_err(|failure| failure.message)
+        };
+        assert!(local("http://example.com/m.xqm").is_err(), "not in the cache: not found");
+        assert!(mock.asked.lock().expect("lock").is_empty(), "the web was not asked");
+        // Once the online resolver has put a copy in the cache, the local one serves it, still without asking.
+        assert_eq!(resolve(&network, "http://example.com/m.xqm"), Ok(Origin::Network));
+        assert_eq!(mock.asked.lock().expect("lock").len(), 1);
+        assert!(matches!(local("http://example.com/m.xqm"), Ok(Origin::Cache { .. })));
+        assert_eq!(mock.asked.lock().expect("lock").len(), 1, "the local resolver read the cache");
     }
 
     #[test]

@@ -861,7 +861,7 @@ fn keyword(label: &str, insert: &str) -> XQueryItem {
 fn ends_operand(text: &str, t: &Tok) -> bool {
     match t.k {
         K::Var | K::Str | K::Num => true,
-        K::Punct(c) => matches!(c, b')' | b']' | b'}' | b'?' | b'*' | b'.'),
+        K::Punct(c) => matches!(c, b')' | b']' | b'}' | b'?' | b'.'),
         K::Name => {
             !BEFORE_OPERAND.contains(&word(text, t))
                 && !matches!(word(text, t), "declare" | "import" | "module" | "namespace" | "function" | "variable")
@@ -917,7 +917,7 @@ fn variables_at(text: &str, toks: &[Tok], p: &Prolog, modules: &[Seen<'_>], offs
         if t.k != K::Var || t.depth > lowest {
             continue;
         }
-        if t.start >= from && binds(text, toks, n) {
+        if t.start >= from && binds(text, toks, n) && input_ended(text, toks, n, before) {
             let (line, _) = line_column(text, t.start);
             add(word(text, t).trim_start_matches('$').to_owned(), String::new(), format!("bound at line {}", line + 1));
         }
@@ -955,6 +955,22 @@ fn scope_start(toks: &[Tok], p: &Prolog, offset: usize) -> usize {
         return p.body_start;
     }
     toks.iter().rev().find(|t| t.end <= offset && t.depth == 0 && t.k == K::Punct(b';')).map_or(0, |t| t.end)
+}
+
+/// Whether the binding at token `n` is in scope at token `until`: after its input or initializer (`for $x in E`, `let $x := E`,
+/// `some $x in E`, `copy $c := E`), which ends at the next clause, `return`, `satisfies`, `modify` or comma of its level. A `count`
+/// variable has none.
+fn input_ended(text: &str, toks: &[Tok], n: usize, until: usize) -> bool {
+    let Some(binding) = toks.get(n) else { return false };
+    if is_name(text, n.checked_sub(1).and_then(|m| toks.get(m)), "count") {
+        return true;
+    }
+    toks.iter().take(until).skip(n + 1).any(|t| {
+        t.depth == binding.depth
+            && (t.k == K::Punct(b',')
+                || (t.k == K::Name
+                    && matches!(word(text, t), "return" | "where" | "for" | "let" | "order" | "stable" | "group" | "count" | "satisfies" | "modify")))
+    })
 }
 
 /// Whether the variable token `n` binds a variable (`for $x`, `let $x :=`, `$x in` …), not a global declared with `variable`.
@@ -1306,7 +1322,10 @@ fn local_binding(text: &str, toks: &[Tok], p: &Prolog, name: &str, index: usize)
     let at = toks.get(index)?;
     let prev = index.checked_sub(1).and_then(|m| toks.get(m));
     let next = toks.get(index + 1);
-    if binds(text, toks, index) || is_name(text, prev, "variable") || (is_punct(next, b':') && is_punct(toks.get(index + 2), b'=')) {
+    if is_name(text, prev, "variable") {
+        return None;
+    }
+    if binds(text, toks, index) || (is_punct(next, b':') && is_punct(toks.get(index + 2), b'=')) {
         return Some((at.start..at.end, String::new()));
     }
     let from = scope_start(toks, p, at.start);
@@ -1316,7 +1335,7 @@ fn local_binding(text: &str, toks: &[Tok], p: &Prolog, name: &str, index: usize)
         if t.k != K::Var || t.depth > lowest || word(text, t).trim_start_matches('$') != name {
             continue;
         }
-        if t.start >= from && binds(text, toks, n) {
+        if t.start >= from && binds(text, toks, n) && input_ended(text, toks, n, index) {
             let (line, _) = line_column(text, t.start);
             return Some((t.start..t.end, format!("Bound at line {}.", line + 1)));
         }
@@ -1365,15 +1384,16 @@ pub fn hover(text: &str, offset: usize, modules: &[Imported]) -> Option<XQueryHo
             Some(XQueryHover { range, title: b.signature(), text: b.about.to_owned() })
         }
         Named::Variable { name, range, index } => {
+            // (A local binding or a parameter hides a global of the same name.)
+            if let Some((_, what)) = local_binding(text, &toks, &p, name, index) {
+                return Some(XQueryHover { range, title: format!("${name}"), text: what });
+            }
             if let Some(v) = p.variables.iter().find(|v| v.name == name) {
                 return Some(XQueryHover {
                     range,
                     title: v.declaration.clone(),
                     text: if v.private { "Private to this module.".into() } else { String::new() },
                 });
-            }
-            if let Some((_, what)) = local_binding(text, &toks, &p, name, index) {
-                return Some(XQueryHover { range, title: format!("${name}"), text: what });
             }
             for m in seen(modules) {
                 let Some((prefix, local)) = name.split_once(':') else { continue };
@@ -1484,21 +1504,32 @@ pub fn definition_with(text: &str, location: &str, offset: usize, modules: &dyn 
             return Ok(Some(definition_in(DefinitionKind::Function, name, location, text, f.name_range.clone())));
         }
     } else {
-        if let Some(v) = p.variables.iter().find(|v| v.name == name) {
-            return Ok(Some(definition_in(DefinitionKind::Variable, name, location, text, v.name_range.clone())));
-        }
+        // (A local binding or a parameter hides a global of the same name.)
         if let Named::Variable { index, .. } = named
             && let Some((range, _)) = local_binding(text, &toks, &p, name, index)
         {
             return Ok(Some(definition_in(DefinitionKind::Variable, name, location, text, range)));
         }
+        if let Some(v) = p.variables.iter().find(|v| v.name == name) {
+            return Ok(Some(definition_in(DefinitionKind::Variable, name, location, text, v.name_range.clone())));
+        }
     }
     // In a module the query imports with the prefix of the name.
     let Some((prefix, local)) = name.split_once(':') else { return Ok(None) };
     let local_of = |n: &str| n.rsplit_once(':').map_or(n, |(_, l)| l).to_owned();
-    for import in p.imports.iter().filter(|i| i.prefix == prefix) {
-        let sources = modules.resolve(&import.namespace, &import.at, location)?;
+    // (The same bounds as `read_imports`: at most so many imports and modules read, none larger than a document may be.)
+    let mut read = 0usize;
+    for import in p.imports.iter().take(MAX_IMPORTED).filter(|i| i.prefix == prefix && !i.namespace.is_empty()) {
+        // (An import that cannot be read is passed over: another with the same prefix may hold the name.)
+        let Ok(sources) = modules.resolve(&import.namespace, &import.at, location) else { continue };
         for source in sources {
+            read += 1;
+            if read > MAX_IMPORTED {
+                return Ok(None);
+            }
+            if source.text.len() > MAX_TEXT {
+                continue;
+            }
             let mp = prolog(&source.text, &lex(&source.text));
             if is_function {
                 let found: Vec<&FnDecl> = mp.functions.iter().filter(|f| !f.private && local_of(&f.name) == local).collect();
@@ -1740,6 +1771,52 @@ mod tests {
         let read = read_imports(text, "/q/main.xq", &modules);
         assert_eq!(read.iter().map(|m| (m.prefix.as_str(), m.location.as_str())).collect::<Vec<_>>(), [("g", "/q/lib.xqm")]);
         assert_eq!(imports_key(text), "g=urn:m at lib.xqm;n=urn:none at none.xqm");
+    }
+
+    #[test]
+    fn a_binding_is_in_scope_after_its_input_and_hides_a_global() {
+        // Not inside its own input or initializer.
+        assert!(labels(&at("for $x in (1, $|)", true, &[], None).1).is_empty());
+        assert!(labels(&at("let $a := 1 + $|", true, &[], None).1).is_empty());
+        assert_eq!(labels(&at("let $a := 1, $b := $|", true, &[], None).1), ["$a"]);
+        assert_eq!(labels(&at("for $x in 1 to 3 where $|", true, &[], None).1), ["$x"]);
+        assert_eq!(labels(&at("for $x in 1 to 3 count $c return $|", true, &[], None).1), ["$c", "$x"]);
+        // A parameter or a let of the same name hides the global, for hover and Go to Definition.
+        let text = "declare variable $x := 1;\ndeclare function local:f($x) { $x };\nlet $x := 2 return $x";
+        let in_body = text.find("{ $x").expect("there") + 3;
+        let last = text.rfind("$x").expect("there") + 1;
+        assert_eq!(hover(text, in_body, &[]).map(|h| h.text), Some("A parameter of local:f.".to_owned()));
+        assert_eq!(hover(text, last, &[]).map(|h| h.text), Some("Bound at line 3.".to_owned()));
+        let memory = MemoryModules { modules: Vec::new(), by_namespace: Vec::new() };
+        let param = definition_with(text, "", in_body, &memory).expect("ok").expect("found");
+        assert_eq!((param.line, param.start), (1, text.find("($x)").expect("there") + 1), "the parameter, not the global");
+        let bound = definition_with(text, "", last, &memory).expect("ok").expect("found");
+        assert_eq!(bound.line, 2);
+        // The global itself is still the global.
+        let global = text.find("$x").expect("there") + 1;
+        assert_eq!(hover(text, global, &[]).map(|h| h.title), Some("declare variable $x := 1".to_owned()));
+    }
+
+    #[test]
+    fn after_a_multiplication_an_operand_is_offered() {
+        let (_, c) = at("2 * co|", false, &[], None);
+        assert!(labels(&c).contains(&"count"), "{:?}", labels(&c));
+    }
+
+    #[test]
+    fn go_to_definition_reads_no_more_imports_than_completion_does() {
+        let lib = ModuleSource { location: "/q/far.xqm".into(), text: "module namespace m = 'urn:m'; declare function m:f() { 1 };".into() };
+        let modules = MemoryModules { modules: vec![lib], by_namespace: Vec::new() };
+        let mut text = String::new();
+        for n in 0..MAX_IMPORTED {
+            text.push_str(&format!("import module namespace g = 'urn:none{n}' at 'none{n}.xqm';\n"));
+        }
+        let call = "import module namespace g = 'urn:m' at 'far.xqm';\ng:f()";
+        text.push_str(call);
+        let offset = text.rfind("g:f").expect("there") + 1;
+        // (Each import that is not found is an error of the resolver: the ones past the bound are never asked.)
+        assert_eq!(definition_with(&text, "/q/main.xq", offset, &modules), Ok(None), "the import past the bound is not read");
+        assert!(definition_with(call, "/q/main.xq", call.rfind("g:f").expect("there") + 1, &modules).expect("ok").is_some());
     }
 
     #[test]

@@ -141,7 +141,7 @@ fn xquery_update(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
         return Err(ToolError::InvalidArgs("apply changes an open document: give its `id` (a dry run needs none)".into()));
     }
     let text = context_text(a, args, "xquery_update")?;
-    let mut options = query_options(a, args)?;
+    let mut options = query_options(a, args, query)?;
     let max_items = bounded(args, "max_items", 100, MAX_ITEMS)?;
     options.max_items = max_items;
     if let Some(v) = args.get("max_steps") {
@@ -265,12 +265,14 @@ pub(crate) fn context_text(a: &mut Automation, args: &Value, tool: &str) -> Resu
 
 /// The options of a query's arguments: namespaces, variables and documents; the modules it imports are read through the
 /// session's resolver (confined to the root), relative to [`query_location`].
-pub(crate) fn query_options(a: &Automation, args: &Value) -> Result<Options> {
+pub(crate) fn query_options(a: &Automation, args: &Value, query: &str) -> Result<Options> {
+    // (The resolver copies the open documents: made only for a query that may import a module.)
+    let modules = query.contains("import").then(|| xmlcraft_engine::xquery::ResolverModules::modules(crate::validate::schema_resolver(a)));
     let mut options = Options {
         namespaces: strings(args, "namespaces")?,
         documents: strings(args, "documents")?,
         location: query_location(a, args)?,
-        modules: Some(xmlcraft_engine::xquery::ResolverModules::modules(crate::validate::schema_resolver(a))),
+        modules,
         ..Options::default()
     };
     match args.get("variables") {
@@ -317,17 +319,23 @@ fn query_location(a: &Automation, args: &Value) -> Result<String> {
     let of_id = |id: u64| -> Result<Option<std::path::PathBuf>> {
         Ok(a.session.document(index_of(a, id)?).and_then(|d| d.path().map(std::path::Path::to_path_buf)))
     };
-    let found = if let Some(p) = args.get("query_path").and_then(Value::as_str) {
+    // (A query document that was never saved has no file: the document's is the base then.)
+    let mut found = if let Some(p) = args.get("query_path").and_then(Value::as_str) {
         Some(a.confinement.resolve_read(p)?)
     } else if let Some(id) = args.get("query_id").and_then(Value::as_u64) {
-        of_id(id)?
-    } else if let Some(p) = args.get("path").and_then(Value::as_str) {
-        Some(a.confinement.resolve_read(p)?)
-    } else if let Some(id) = args.get("id").and_then(Value::as_u64) {
         of_id(id)?
     } else {
         None
     };
+    if found.is_none() {
+        found = if let Some(p) = args.get("path").and_then(Value::as_str) {
+            Some(a.confinement.resolve_read(p)?)
+        } else if let Some(id) = args.get("id").and_then(Value::as_u64) {
+            of_id(id)?
+        } else {
+            None
+        };
+    }
     Ok(found.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default())
 }
 
@@ -335,7 +343,7 @@ fn xquery_profile(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
     let query = query_arg(a, args)?;
     let query = query.as_str();
     let text = context_text(a, args, "xquery_profile")?;
-    let mut options = query_options(a, args)?;
+    let mut options = query_options(a, args, query)?;
     options.max_items = bounded(args, "max_items", 100, MAX_ITEMS)?;
     let top = usize::try_from(whole(args, "top", 20, MAX_TOP as u64)?).unwrap_or(20);
     let limits = Limits {
@@ -451,7 +459,7 @@ fn xquery_eval(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
     let query = query_arg(a, args)?;
     let query = query.as_str();
     let text = context_text(a, args, "xquery_eval")?;
-    let mut options = query_options(a, args)?;
+    let mut options = query_options(a, args, query)?;
     options.serialize = match args.get("serialize") {
         None => None,
         Some(Value::String(s)) => {

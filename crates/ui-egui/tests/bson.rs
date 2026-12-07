@@ -114,7 +114,7 @@ fn a_file_that_is_not_bson_is_not_opened_as_text() {
 #[test]
 fn the_json_schema_a_bson_document_names_completes_its_names() {
     let dir = tempfile::tempdir().expect("dir");
-    let schema = r#"{"type": "object", "properties": {"name": {"type": "string"}, "kind": {"enum": ["alpha", "beta"]}}}"#;
+    let schema = r#"{"type": "object", "properties": {"name": {"type": "string", "description": "What the thing is called."}, "kind": {"enum": ["alpha", "beta"], "description": "Which sort of thing it is."}}}"#;
     std::fs::write(dir.path().join("s.json"), schema).expect("writes");
     let path = dir.path().join("named.bson");
     let docs = vec![Document { fields: vec![("$schema".into(), Bson::String("s.json".into()))] }];
@@ -133,4 +133,9 @@ fn the_json_schema_a_bson_document_names_completes_its_names() {
     h.run_steps(3);
     assert!(h.query_by_label("Complete name").is_some(), "the schema's names are offered in the Extended JSON text");
     assert!(h.query_by_label("Complete kind").is_some());
+    // The schema's description of the chosen name is shown under the list.
+    assert!(
+        h.query_by_label_contains("What the thing is called.").is_some() || h.query_by_label_contains("Which sort of thing it is.").is_some(),
+        "the description"
+    );
 }

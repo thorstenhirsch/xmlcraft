@@ -12,7 +12,7 @@ use xmlcraft_text::Buffer;
 
 use crate::documents::{Source, fail, index_of, json_result, position_arg, position_json, source, source_and_position_properties};
 use crate::tools::ToolDef;
-use crate::validate::schema_resolver;
+use crate::validate::local_schema_resolver;
 use crate::{Automation, Content, Result, ToolError};
 
 /// What the three tools say of the query and the place (a macro: `concat!` takes only literals).
@@ -20,7 +20,7 @@ macro_rules! source_words {
     () => {
         " The query is an open document (`id`, an .xq, .xquery, .xqy, .xql or .xqm file), a file (`path`) or `text`; the place is \
                       `line` and `column` (from 1) or a byte `offset` (on a character boundary). The modules the query imports are read like \
-                      schemas (open documents first, catalogs, files inside the root; nothing is downloaded unless the session works online), \
+                      schemas (open documents first, catalogs, files inside the root, copies already in the cache; never downloaded), \
                       relative to the query's file."
     };
 }
@@ -131,7 +131,7 @@ fn xquery_complete(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
     let (source, buffer, offset, location) = query_at(a, args, "xquery_complete")?;
     let explicit = args.get("explicit").and_then(Value::as_bool).unwrap_or(false);
     let names = context_names(a, args)?;
-    let modules = read_imports(&source.text, &location, &ResolverModules::new(schema_resolver(a)));
+    let modules = read_imports(&source.text, &location, &ResolverModules::new(local_schema_resolver(a)));
     let found = complete(&source.text, offset, explicit, &modules, names.as_ref());
     let (line, column) = position_json(&buffer, offset);
     let (start, end, items) = match &found {
@@ -153,7 +153,7 @@ fn xquery_complete(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
 
 fn xquery_hover(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
     let (source, _, offset, location) = query_at(a, args, "xquery_hover")?;
-    let modules = read_imports(&source.text, &location, &ResolverModules::new(schema_resolver(a)));
+    let modules = read_imports(&source.text, &location, &ResolverModules::new(local_schema_resolver(a)));
     let found = hover(&source.text, offset, &modules);
     let value = match found {
         Some(h) => json!({ "offset": offset, "found": true, "start": h.range.start, "end": h.range.end, "title": h.title, "text": h.text }),
@@ -164,7 +164,7 @@ fn xquery_hover(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
 
 fn xquery_definition(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
     let (source, _, offset, location) = query_at(a, args, "xquery_definition")?;
-    let resolver = schema_resolver(a);
+    let resolver = local_schema_resolver(a);
     let found = definition(&source.text, &location, offset, &resolver).map_err(ToolError::Failed)?;
     let mut value = json!({ "offset": offset, "found": found.is_some(), "file": Value::Null, "lossy": source.lossy });
     if let Some(d) = found {

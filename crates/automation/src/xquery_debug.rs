@@ -127,7 +127,7 @@ fn xquery_state_json(id: u64, state: &DebugState, xml: &str, query: &str) -> Val
 fn xquery_debug_start(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
     let query = query_arg(a, args)?;
     let text = context_text(a, args, "xquery_debug_start")?;
-    let options = query_options(a, args)?;
+    let options = query_options(a, args, &query)?;
     let wait = wait_arg(args)?;
     let stop_at_start = match args.get("stop_at_start") {
         None => true,

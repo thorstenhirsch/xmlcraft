@@ -70,3 +70,18 @@ fn a_session_without_one_downloads_nothing_and_says_why() {
     assert!(result["note"].to_string().contains("cannot download"), "{result}");
     assert!(web.asked.lock().expect("lock").is_empty());
 }
+
+#[test]
+fn completion_hover_and_definition_in_a_query_never_download_its_modules() {
+    let web = Arc::new(Web::default());
+    let mut a = session(&web);
+    let query = "import module namespace w = 'urn:web' at 'http://schemas.test/web.xqm';\nw:f()";
+    let at = query.rfind("w:f").expect("there") + 2;
+    a.call("xquery_complete", &json!({ "text": query, "offset": at, "explicit": true })).expect("completes");
+    a.call("xquery_hover", &json!({ "text": query, "offset": at })).expect("hovers");
+    a.call("xquery_definition", &json!({ "text": query, "offset": at })).expect("looks");
+    assert!(web.asked.lock().expect("lock").is_empty(), "asked: {:?}", web.asked.lock().expect("lock"));
+    // (The same session downloads when a query runs: the online resolver is the one runs use.)
+    let _ = a.call("xquery_eval", &json!({ "query": query }));
+    assert!(!web.asked.lock().expect("lock").is_empty(), "a run may download");
+}

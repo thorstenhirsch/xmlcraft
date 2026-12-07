@@ -250,16 +250,25 @@ fn describe_problem(kind: &str, diagnostic: &Diagnostic, file: Option<String>, b
 /// schemas that ship with the app, files through the root confinement and, if the program gave the session a network that downloads, the
 /// web through the cache (the root confines files, not that).
 pub(crate) fn schema_resolver(a: &Automation) -> Resolver {
+    let (buffers, files) = resolver_inputs(a);
+    a.network().resolver_with_files(buffers, files)
+}
+
+/// [`schema_resolver`] that never downloads (the cache is still read): for what a person is shown while typing (XQuery completion,
+/// hover and Go to Definition), which must not wait for the web nor reach it.
+pub(crate) fn local_schema_resolver(a: &Automation) -> Resolver {
+    let (buffers, files) = resolver_inputs(a);
+    a.network().local_resolver_with_files(buffers, files)
+}
+
+fn resolver_inputs(a: &Automation) -> (Arc<OpenDocuments>, Arc<ConfinedFiles>) {
     let open: Vec<(String, Arc<str>)> = a
         .session()
         .documents()
         .iter()
         .filter_map(|d| d.path().map(|p| (p.to_string_lossy().into_owned(), Arc::from(d.editor().text().as_str()))))
         .collect();
-    a.network().resolver_with_files(
-        Arc::new(OpenDocuments { open, confinement: a.confinement.clone() }),
-        Arc::new(ConfinedFiles { confinement: a.confinement.clone() }),
-    )
+    (Arc::new(OpenDocuments { open, confinement: a.confinement.clone() }), Arc::new(ConfinedFiles { confinement: a.confinement.clone() }))
 }
 
 /// The check against an XML Schema.

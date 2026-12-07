@@ -92,6 +92,12 @@ fn a_file_uri_is_the_path_it_encodes() {
         ("file:///docs/a%20b.dtd", Some("/docs/a b.dtd")),
         ("file:///docs/%C3%A4.dtd", Some("/docs/ä.dtd")),
         ("file:///C:/docs/a.dtd", Some("C:/docs/a.dtd")),
+        // A drive where the host goes: what `file://` before a Windows path gives (a catalog's rewritePrefix written that way).
+        ("file://C:/Users/me/mods/web.xqm", Some("C:/Users/me/mods/web.xqm")),
+        ("file://c:/a%20b/x.dtd", Some("c:/a b/x.dtd")),
+        ("file://C|/docs/a.dtd", Some("C:/docs/a.dtd")),
+        ("file://C:", Some("C:")),
+        ("file://CC:/docs/a.dtd", None),
         ("file:/docs/a.dtd", Some("/docs/a.dtd")),
         ("file:///docs/a.dtd#frag", Some("/docs/a.dtd")),
         ("file:///docs/a.dtd?q", Some("/docs/a.dtd")),
