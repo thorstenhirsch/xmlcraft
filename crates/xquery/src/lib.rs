@@ -17,9 +17,11 @@
 //!   in scope, the context item and the result so far.
 //! - Errors carry their W3C code (`XPST0003`, `XPTY0004`, `XQDY0025`, …), say whether they came from compiling or running, and
 //!   the place in the query.
+//! - The XQuery Update Facility 3.0 is read and its static rules are checked ([`update`]: the categories of expressions,
+//!   XUST0001, XUST0003, XUST0026, XUST0032, XUST0033, XUST0034).
 //! - Not supported (refused with their codes, never silently ignored): schema import and `validate` (XQST0009, XQST0075: the
 //!   engine is not schema-aware), module import (XQST0059), external functions, collations other than the codepoint
-//!   collation (XQST0038), Update and Full-Text (not parsed).
+//!   collation (XQST0038), Full-Text (not parsed).
 
 pub mod ast;
 mod compile;
@@ -29,6 +31,7 @@ mod inspect;
 pub mod parse;
 mod prelude;
 mod profile;
+mod update;
 
 use std::sync::OnceLock;
 
@@ -151,6 +154,13 @@ pub fn parse(query: &str, options: &Options) -> Result<Module, QueryError> {
     parse::parse(query, &options.namespaces).map_err(from_parse)
 }
 
+/// Read a query and check the static rules of the XQuery Update Facility: whether its body is an updating expression (it returns
+/// changes to make), or the first static error (XUST0001 and the others of [`update`]).
+pub fn is_updating(query: &str, options: &Options) -> Result<bool, QueryError> {
+    let module = parse(query, options)?;
+    update::analyse(&module).map(|a| a.updating).map_err(from_compile)
+}
+
 fn prelude() -> Result<&'static Module, QueryError> {
     static PRELUDE: OnceLock<Result<Module, ParseError>> = OnceLock::new();
     PRELUDE
@@ -204,6 +214,14 @@ fn compile_query(query: &str, has_context: bool, options: &Options) -> Result<Co
     let module = parse(query, options)?;
     if module.library.is_some() {
         return Err(compile_error("XPST0003", "a library module has no query body to run".into(), Some(0..0)));
+    }
+    let analysis = update::analyse(&module).map_err(from_compile)?;
+    if analysis.uses_update {
+        return Err(compile_error(
+            "XMLC0005",
+            "evaluating the XQuery Update Facility is not supported yet".into(),
+            module.body.as_ref().map(|b| b.span.clone()),
+        ));
     }
     let prelude = prelude()?;
     let namespaces = module_namespaces(&module, options);

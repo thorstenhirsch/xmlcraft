@@ -98,6 +98,8 @@ pub enum Decl {
         name: Name,
         value: String,
     },
+    /// `declare revalidation strict|lax|skip` (XQuery Update Facility 3.0 §4.1): the mode as written.
+    Revalidation(String),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -448,6 +450,68 @@ pub enum Expr {
         target: CompName,
         content: Option<Box<ExprS>>,
     },
+    // ---- XQuery Update Facility 3.0 (§5) ----
+    /// `insert node(s) source into|as first into|as last into|before|after target`
+    Insert {
+        source: Box<ExprS>,
+        position: InsertPosition,
+        target: Box<ExprS>,
+    },
+    /// `delete node(s) target`
+    Delete(Box<ExprS>),
+    /// `replace [value of] node target with with`
+    Replace {
+        value_of: bool,
+        target: Box<ExprS>,
+        with: Box<ExprS>,
+    },
+    /// `rename node target as name`
+    Rename {
+        target: Box<ExprS>,
+        name: Box<ExprS>,
+    },
+    /// `copy $a := e, … modify m return r`
+    CopyModify {
+        copies: Vec<(VarBinding, ExprS)>,
+        modify: Box<ExprS>,
+        ret: Box<ExprS>,
+    },
+    /// `base transform with { body }` (`None` for `{}`).
+    TransformWith {
+        base: Box<ExprS>,
+        body: Option<Box<ExprS>>,
+    },
+    /// `invoke updating function(args)`
+    UpdatingCall {
+        function: Box<ExprS>,
+        args: Vec<ExprS>,
+    },
+}
+
+/// Where an insert expression puts its nodes (XQuery Update Facility 3.0 §5.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InsertPosition {
+    /// `into`
+    Into,
+    /// `as first into`
+    First,
+    /// `as last into`
+    Last,
+    Before,
+    After,
+}
+
+impl InsertPosition {
+    /// The words of the expression (`as first into`).
+    pub fn words(self) -> &'static str {
+        match self {
+            InsertPosition::Into => "into",
+            InsertPosition::First => "as first into",
+            InsertPosition::Last => "as last into",
+            InsertPosition::Before => "before",
+            InsertPosition::After => "after",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -596,6 +660,32 @@ impl Expr {
                     out.push(e);
                 }
                 out.extend(uri.as_deref());
+            }
+            Expr::Insert { source, target, .. } => {
+                out.push(source);
+                out.push(target);
+            }
+            Expr::Delete(target) => out.push(target),
+            Expr::Replace { target, with, .. } => {
+                out.push(target);
+                out.push(with);
+            }
+            Expr::Rename { target, name } => {
+                out.push(target);
+                out.push(name);
+            }
+            Expr::CopyModify { copies, modify, ret } => {
+                out.extend(copies.iter().map(|(_, e)| e));
+                out.push(modify);
+                out.push(ret);
+            }
+            Expr::TransformWith { base, body } => {
+                out.push(base);
+                out.extend(body.as_deref());
+            }
+            Expr::UpdatingCall { function, args } => {
+                out.push(function);
+                out.extend(args.iter());
             }
         }
         out
@@ -759,6 +849,32 @@ impl Expr {
             Expr::CompNamespace { prefix, uri } => {
                 take_name(prefix, out);
                 out.extend(uri.as_deref_mut().map(take));
+            }
+            Expr::Insert { source, target, .. } => {
+                out.push(take(source));
+                out.push(take(target));
+            }
+            Expr::Delete(target) => out.push(take(target)),
+            Expr::Replace { target, with, .. } => {
+                out.push(take(target));
+                out.push(take(with));
+            }
+            Expr::Rename { target, name } => {
+                out.push(take(target));
+                out.push(take(name));
+            }
+            Expr::CopyModify { copies, modify, ret } => {
+                out.extend(copies.iter_mut().map(|(_, e)| take(e)));
+                out.push(take(modify));
+                out.push(take(ret));
+            }
+            Expr::TransformWith { base, body } => {
+                out.push(take(base));
+                out.extend(body.as_deref_mut().map(take));
+            }
+            Expr::UpdatingCall { function, args } => {
+                out.push(take(function));
+                out.append(args);
             }
         }
     }
