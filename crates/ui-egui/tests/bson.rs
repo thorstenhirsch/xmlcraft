@@ -133,9 +133,8 @@ fn the_json_schema_a_bson_document_names_completes_its_names() {
     h.run_steps(3);
     assert!(h.query_by_label("Complete name").is_some(), "the schema's names are offered in the Extended JSON text");
     assert!(h.query_by_label("Complete kind").is_some());
-    // The schema's description of the chosen name is shown under the list.
-    assert!(
-        h.query_by_label_contains("What the thing is called.").is_some() || h.query_by_label_contains("Which sort of thing it is.").is_some(),
-        "the description"
-    );
+    // The schema's description of the chosen name (the first listed, chosen when the list opens) is shown under the list, and only
+    // that one.
+    assert!(h.query_by_label_contains("What the thing is called.").is_some(), "the description of name");
+    assert!(h.query_by_label_contains("Which sort of thing it is.").is_none(), "not that of kind");
 }

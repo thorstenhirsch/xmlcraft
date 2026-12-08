@@ -150,3 +150,13 @@ fn a_library_module_run_alone_says_it_has_no_body() {
     run_shown_query(&mut h);
     wait_for(&mut h, "library module");
 }
+
+#[test]
+fn the_outline_of_a_query_that_does_not_parse_points_to_the_error() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut h = shell();
+    open(&mut h, &file(dir.path(), "broken.xq", "xquery version '3.1';\nfor $x in\n"));
+    wait_for(&mut h, "The query does not parse");
+    assert!(h.query_by_label_contains("No functions or variables declared").is_none(), "not as if it were empty");
+    assert!(h.query_by_label_contains("syntax error on line 3").is_some(), "the error's line (where the expression after `in` is missing)");
+}

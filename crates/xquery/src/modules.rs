@@ -86,57 +86,12 @@ impl ModuleResolver for MemoryModules {
     }
 }
 
-/// `reference` resolved against `base` as a path or a hierarchical URI: as it is when it has a scheme or starts with `/`, else from
-/// the folder of `base`, with `.` and `..` segments taken out (a `..` above the start is dropped).
+/// `reference` resolved against `base`: against a URI as RFC 3986 §5.2 says (merge, dot segments, query and fragment, a network-path
+/// reference keeps the scheme); against a path as a path (`/` as the separator; an absolute reference stands; a `..` above the start
+/// is dropped).
 pub fn join(base: &str, reference: &str) -> String {
-    let has_scheme =
-        |s: &str| s.find(':').is_some_and(|i| i > 1 && s.get(..i).is_some_and(|p| p.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))));
-    if has_scheme(reference) || base.is_empty() {
-        return reference.to_owned();
-    }
-    // The scheme and authority of a URI base (`http://x.org`), kept whatever the reference is.
-    let authority_end = base.find("://").map(|i| {
-        let after = i.saturating_add(3);
-        base.get(after..).and_then(|rest| rest.find('/')).map_or(base.len(), |j| after.saturating_add(j))
-    });
-    if reference.starts_with('/') {
-        return match authority_end.and_then(|end| base.get(..end)) {
-            Some(authority) => format!("{authority}{reference}"),
-            None => reference.to_owned(),
-        };
-    }
-    let folder = match authority_end {
-        // (A base that is only a scheme and authority has the root as its folder.)
-        Some(end) if end == base.len() => format!("{base}/"),
-        _ => base.rfind('/').and_then(|i| base.get(..=i)).unwrap_or("").to_owned(),
-    };
-    let joined = format!("{folder}{reference}");
-    // The part before the path (a scheme and authority) is kept as it is.
-    let (head, path) = match joined.find("://") {
-        Some(i) => {
-            let after = i.saturating_add(3);
-            let slash = joined.get(after..).and_then(|rest| rest.find('/')).map_or(joined.len(), |j| after.saturating_add(j));
-            (joined.get(..slash).unwrap_or(""), joined.get(slash..).unwrap_or(""))
-        }
-        None => ("", joined.as_str()),
-    };
-    let absolute = path.starts_with('/');
-    let mut parts: Vec<&str> = Vec::new();
-    for segment in path.split('/') {
-        match segment {
-            "" | "." => {}
-            ".." => {
-                parts.pop();
-            }
-            s => parts.push(s),
-        }
-    }
-    let mut out = String::from(head);
-    if absolute {
-        out.push('/');
-    }
-    out.push_str(&parts.join("/"));
-    out
+    // (One resolution for the whole app: RFC 3986 §5.2 for a URI base, the same arithmetic on paths for a path base.)
+    xmlcraft_resolve::join(base, reference)
 }
 
 /// A library module read for a query.
@@ -339,6 +294,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_uri_base_resolves_as_rfc_3986_says() {
+        // RFC 3986 §5.4.1, the normal examples (all but the empty reference: an empty `at` names no module).
+        let base = "http://a/b/c/d;p?q";
+        for (reference, target) in [
+            ("g:h", "g:h"),
+            ("g", "http://a/b/c/g"),
+            ("./g", "http://a/b/c/g"),
+            ("g/", "http://a/b/c/g/"),
+            ("/g", "http://a/g"),
+            ("//g", "http://g"),
+            ("?y", "http://a/b/c/d;p?y"),
+            ("g?y", "http://a/b/c/g?y"),
+            ("#s", "http://a/b/c/d;p?q#s"),
+            ("g#s", "http://a/b/c/g#s"),
+            ("g?y#s", "http://a/b/c/g?y#s"),
+            (";x", "http://a/b/c/;x"),
+            ("g;x", "http://a/b/c/g;x"),
+            ("g;x?y#s", "http://a/b/c/g;x?y#s"),
+            (".", "http://a/b/c/"),
+            ("./", "http://a/b/c/"),
+            ("..", "http://a/b/"),
+            ("../", "http://a/b/"),
+            ("../g", "http://a/b/g"),
+            ("../..", "http://a/"),
+            ("../../", "http://a/"),
+            ("../../g", "http://a/g"),
+        ] {
+            assert_eq!(join(base, reference), target, "{reference}");
+        }
+    }
+
+    #[test]
     fn hints_are_joined_to_the_folder_of_the_base() {
         assert_eq!(join("/q/main.xq", "lib/m.xqm"), "/q/lib/m.xqm");
         assert_eq!(join("/q/a/main.xq", "../m.xqm"), "/q/m.xqm");
@@ -349,8 +336,12 @@ mod tests {
         assert_eq!(join("/q/main.xq", "http://x.org/m.xqm"), "http://x.org/m.xqm");
         assert_eq!(join("http://x.org/a/b.xq", "../m.xqm"), "http://x.org/m.xqm");
         assert_eq!(join("C:/q/main.xq", "m.xqm"), "C:/q/m.xqm");
-        // A base with no path: its authority stays, the reference goes at its root.
+        // A base with no path, or with a query: its authority stays, the reference goes at its root.
         assert_eq!(join("http://x.org", "m.xqm"), "http://x.org/m.xqm");
+        assert_eq!(join("http://host?token=1", "m.xqm"), "http://host/m.xqm");
+        assert_eq!(join("http://host#top", "lib/m.xqm"), "http://host/lib/m.xqm");
+        // A network-path reference keeps the base's scheme and replaces its authority.
+        assert_eq!(join("https://x.org/q/main.xq", "//other.example/m.xqm"), "https://other.example/m.xqm");
         assert_eq!(join("http://x.org", "../m.xqm"), "http://x.org/m.xqm");
         assert_eq!(join("http://x.org/a/b.xq", "/m.xqm"), "http://x.org/m.xqm");
         assert_eq!(join("http://x.org", "/lib/m.xqm"), "http://x.org/lib/m.xqm");
