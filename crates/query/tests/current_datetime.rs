@@ -8,9 +8,10 @@ use chrono::{DateTime, FixedOffset};
 use xee_interpreter::context::StaticContext;
 use xot::Xot;
 
-/// The string value of the one item `expression` returns, run with the current dateTime `now` (`None`: the wall clock).
+/// The string value of the one item `expression` returns, run with the current dateTime `now` (`None`: the wall clock), or the code
+/// of the error it stops with.
 fn try_run_at(now: Option<&str>, expression: &str) -> Result<String, String> {
-    let program = xee_xpath_compiler::parse(StaticContext::default(), expression).map_err(|e| format!("{e:?}"))?;
+    let program = xee_xpath_compiler::parse(StaticContext::default(), expression).map_err(|e| format!("{:?}", e.error))?;
     let mut builder = program.dynamic_context_builder();
     if let Some(now) = now {
         let now: DateTime<FixedOffset> = DateTime::parse_from_rfc3339(now).map_err(|e| format!("{now}: {e}"))?;
@@ -18,7 +19,7 @@ fn try_run_at(now: Option<&str>, expression: &str) -> Result<String, String> {
     }
     let context = builder.build();
     let mut xot = Xot::new();
-    let item = program.runnable(&context).one(&mut xot).map_err(|e| format!("{e:?}"))?;
+    let item = program.runnable(&context).one(&mut xot).map_err(|e| format!("{:?}", e.error))?;
     item.string_value(&xot).map_err(|e| format!("{e:?}"))
 }
 
@@ -107,11 +108,18 @@ fn a_date_time_stamp_keeps_its_local_date_and_time() {
 }
 
 #[test]
-fn a_date_time_stamp_at_the_edge_of_the_range_does_not_panic() {
-    // Making a local date and time UTC can leave chrono's range; that is an error or a value, never a panic.
-    for lexical in ["-262143-01-01T00:00:00+14:00", "262142-12-31T23:59:59-14:00", "-9999-01-01T00:00:00+14:00"] {
+fn a_date_time_stamp_that_leaves_the_range_once_made_utc_is_fodt0001() {
+    // Making a local date and time UTC can leave chrono's range (years -262143 to 262142): that is FODT0001 (F&O 3.1 err:FODT0001,
+    // overflow or underflow in a date/time operation), never a panic and never a value moved by its offset. Inside the range the value is kept.
+    let fodt0001 = Err("FODT0001".to_owned());
+    for (lexical, expected) in [
+        ("-262143-01-01T00:00:00+14:00", fodt0001.clone()),
+        ("262142-12-31T23:59:59-14:00", fodt0001),
+        ("-9999-01-01T00:00:00+14:00", Ok("-9999-01-01T00:00:00+14:00".to_owned())),
+        ("9999-12-31T23:59:59-14:00", Ok("9999-12-31T23:59:59-14:00".to_owned())),
+    ] {
         for expression in [format!("string(xs:dateTimeStamp('{lexical}'))"), format!("string(xs:dateTimeStamp(xs:dateTime('{lexical}')))")] {
-            let _ = try_run_at(None, &expression);
+            assert_eq!(try_run_at(None, &expression), expected, "{expression}");
         }
     }
 }
