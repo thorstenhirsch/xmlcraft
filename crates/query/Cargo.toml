@@ -22,6 +22,8 @@ rowan = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
+# The tests fix the current dateTime of a run (`DynamicContextBuilder::current_datetime` takes a chrono value).
+chrono = { workspace = true }
 
 # The engine's hash maps want random seeds; on the web they come from the browser (getrandom needs the `wasm_js` backend, chosen in
 # `.cargo/config.toml`).

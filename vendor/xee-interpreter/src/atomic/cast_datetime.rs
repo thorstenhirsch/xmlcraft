@@ -328,10 +328,13 @@ impl atomic::Atomic {
             }
             atomic::Atomic::DateTime(date_time) => {
                 if let Some(offset) = date_time.offset {
-                    Ok(atomic::Atomic::DateTimeStamp(
-                        chrono::DateTime::from_naive_utc_and_offset(date_time.date_time, offset)
-                            .into(),
-                    ))
+                    // XmlCraft patch: an xs:dateTime's date and time are local to its timezone; they were read as UTC, so the
+                    // value moved by its offset. Out of chrono's range once made UTC: FODT0001.
+                    let stamp = offset
+                        .from_local_datetime(&date_time.date_time)
+                        .single()
+                        .ok_or(error::Error::FODT0001)?;
+                    Ok(atomic::Atomic::DateTimeStamp(stamp.into()))
                 } else {
                     Err(error::Error::XPTY0004)
                 }
@@ -365,8 +368,10 @@ impl atomic::Atomic {
                 NaiveDateWithOffset::new(date_time.date_time.date(), date_time.offset).into(),
             )),
             atomic::Atomic::DateTimeStamp(date_time) => Ok(atomic::Atomic::Date(
+                // XmlCraft patch: the date in the value's own timezone, as the other casts from a dateTimeStamp read it. It was
+                // the UTC date, so `xs:date(current-dateTime())` and `current-date()` disagreed between local and UTC midnight.
                 NaiveDateWithOffset::new(
-                    date_time.naive_utc().date(),
+                    date_time.naive_local().date(),
                     Some(date_time.offset().fix()),
                 )
                 .into(),
@@ -987,7 +992,13 @@ fn date_time_stamp_parser<'a>(
     let tz = tz_parser().boxed();
     date_time
         .then(tz)
-        .map(|(date_time, tz)| tz.from_utc_datetime(&date_time))
+        // XmlCraft patch: the date and time of a lexical dateTimeStamp are local to its timezone (`2026-12-07T23:30:00+01:00`
+        // is 22:30 UTC); they were read as UTC, so the value moved by its offset. Out of chrono's range once made UTC: FODT0001.
+        .try_map(|(date_time, tz), _| {
+            tz.from_local_datetime(&date_time)
+                .single()
+                .ok_or_else(|| error::Error::FODT0001.into())
+        })
 }
 
 fn offset_time_parser<'a>() -> impl Parser<'a, &'a str, i32, MyExtra> {
