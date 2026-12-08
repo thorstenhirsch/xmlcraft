@@ -17,7 +17,7 @@ use xmlcraft_engine::elements;
 use xmlcraft_engine::language::Language;
 use xmlcraft_syntax::Severity;
 
-use crate::i18n::tl;
+use crate::i18n::{fmt, tl};
 use crate::kit::{self, Tone};
 use crate::theme::{self, Tokens};
 use crate::{XmlCraftApp, icons, widgets};
@@ -390,7 +390,19 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
         None => {}
     }
     if analysis.outline.is_empty() {
-        if language.is_xquery() {
+        let error = analysis.diagnostics.iter().find(|d| d.severity() == Severity::Error).map(|d| d.span.start);
+        if language.is_xquery()
+            && let Some(at) = error
+        {
+            // (A query that does not parse has no declarations to list yet: say where to look instead.)
+            let line = app
+                .session
+                .active_document()
+                .map_or(1, |d| d.editor().text().get(..at).map_or(0, |before| before.bytes().filter(|b| *b == b'\n').count()).saturating_add(1));
+            let why =
+                fmt(tl!("Its declarations are listed once the syntax error on line {line} is fixed (see Problems)."), &[("line", &line.to_string())]);
+            widgets::empty_state(ui, 8.0, tl!("The query does not parse"), &why);
+        } else if language.is_xquery() {
             widgets::empty_state(ui, 8.0, tl!("No functions or variables declared"), tl!("The query's declarations are listed here."));
         } else {
             widgets::empty_state(ui, 8.0, tl!("No elements"), tl!("The element tree appears once the document has a root element."));

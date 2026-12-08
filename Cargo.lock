@@ -7676,6 +7676,7 @@ dependencies = [
  "xee-xpath",
  "xee-xpath-ast",
  "xmlcraft-query",
+ "xmlcraft-resolve",
  "xmlcraft-syntax",
  "xot",
 ]
