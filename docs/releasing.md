@@ -18,7 +18,7 @@ Artifact names follow `xmlcraft-<version>-<platform>-<arch>.<ext>`; `SHA256SUMS.
 
 1. Bump the version with `cargo xtask version set X.Y.Z` and refresh the credits of the About window with `cargo xtask contributors --write` (needs `gh` to tell a commit's author by their GitHub username; `--no-github` uses only `noreply` addresses) in a PR; merge when CI is green.
 2. **Dry run (publishes nothing):** Actions ▸ Release ▸ Run workflow, optionally with a version such as `0.1.0-rc.1`. Every artifact is built, verified and attached to the run for 14 days.
-3. **Release:** push `main` to the `release` branch. The workflow builds every target and creates or updates a **draft** GitHub Release with `SHA256SUMS.txt`. Publishing the draft creates the tag; `-rc` versions are marked pre-release. A release that is already published is never touched: bump the version first.
+3. **Release:** with the owner's go-ahead (ask first; an agent's push to `release` needs it), push `main` to the `release` branch. Publish the draft only after the owner agrees. The workflow builds every target and creates or updates a **draft** GitHub Release with `SHA256SUMS.txt`. Publishing the draft creates the tag; `-rc` versions are marked pre-release. A release that is already published is never touched: bump the version first.
 4. The weekly **Windows ARM64** workflow installs the arm64 MSI on a real Windows 11 ARM64 machine and runs the command line, because an arm64 build made on an x64 runner cannot run there.
 
 ## Signing
