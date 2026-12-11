@@ -36,7 +36,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
     }]
 }
 
-fn flag(args: &Value, key: &str, default: bool) -> Result<bool> {
+pub(crate) fn flag(args: &Value, key: &str, default: bool) -> Result<bool> {
     match args.get(key) {
         None => Ok(default),
         Some(v) => v.as_bool().ok_or_else(|| ToolError::InvalidArgs(format!("`{key}` is true or false"))),
