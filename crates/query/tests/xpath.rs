@@ -237,3 +237,24 @@ fn every_comparison_with_nan_is_false_except_not_equal() {
     assert_eq!(run("string-join(sort((3, xs:double('NaN'), 1)) ! string(.), ' ')").items[0].text, "\"NaN 1 3\"");
     assert_eq!(run("1 lt 2 and 2 gt 1 and 1 le 1 and 1 ge 1 and 1e0 lt 2e0").items[0].text, "true()");
 }
+
+/// A predicate is a position only when its value is one numeric atomic value; any other value is taken by its effective boolean value
+/// (XPath 3.1 §3.3.2). The engine atomized the value to find out, so a predicate giving several nodes (`TaxTotal[TaxSubtotal]` with
+/// two subtotals) was a type error, XPTY0004, and the rule using it was not evaluated (gap 23: PEPPOL-EN16931-R053 on twelve of the
+/// KoSIT testsuite's UBL invoices; the vendored `xee-interpreter`, patch 11).
+#[test]
+fn a_predicate_of_several_nodes_is_a_boolean_not_a_position() {
+    let xml = "<r><a n='1'><b/><b/></a><a n='2'/><a n='3'><b>2</b><b>x</b></a></r>";
+    let eval = |e: &str| evaluate(xml, e, &Options::default()).unwrap_or_else(|err| panic!("{e}: {err}"));
+    assert_eq!(eval("count(/r/a[b])").items[0].text, "2");
+    assert_eq!(eval("string-join(/r/a[b]/@n, ' ')").items[0].text, "\"1 3\"");
+    assert_eq!(eval("count(/r/a[b]) = 1").items[0].text, "false()");
+    // Positions still work: one numeric value, from a literal, an expression or a node's number.
+    assert_eq!(eval("string(/r/a[2]/@n)").items[0].text, "\"2\"");
+    assert_eq!(eval("string(/r/a[1 + 2]/@n)").items[0].text, "\"3\"");
+    assert_eq!(eval("string(/r/a[number(/r/a[3]/b[1])]/@n)").items[0].text, "\"2\"");
+    // A single node is a node, not its (untyped) value: `a[b]` with one `b` that holds `2` is true, not position 2.
+    assert_eq!(eval("count(/r/a[3]/b[.])").items[0].text, "2");
+    // Several atomic values are no position either: their effective boolean value is an error, as the specification says.
+    assert!(evaluate(xml, "/r/a[(1, 2)]", &Options::default()).is_err());
+}
