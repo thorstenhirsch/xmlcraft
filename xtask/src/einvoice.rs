@@ -377,9 +377,13 @@ fn variants(text: &str, instruction: &Instruction) -> Result<Vec<(String, String
             Ok(vec![(String::new(), out)])
         }
         "empty" => {
-            // With `attribute`, the attribute is emptied (its value set to nothing), not the element.
+            // With `attribute`, the attribute is emptied (its value set to nothing), not the element. An attribute the element does not
+            // have is the fixture's problem, reported as for `remove`, never added.
             let emptied = match attributes.first() {
-                Some(name) => set_attribute(text, element, name, ""),
+                Some(name) => {
+                    attribute(element, name).ok_or_else(|| format!("the element that follows has no attribute {name}"))?;
+                    set_attribute(text, element, name, "")
+                }
                 None => set_content(text, element, ""),
             };
             Ok(vec![(String::new(), emptied.ok_or_else(lost)?)])
@@ -766,6 +770,8 @@ mod tests {
         assert_eq!(variants(text, &first(text)).unwrap()[0].1, text.replace("<b>1</b>x", ""));
         let text = "<r><?xmute mutator=\"empty\" attribute=\"u\"?><a u=\"k\">x</a></r>";
         assert_eq!(variants(text, &first(text)).unwrap()[0].1, text.replace("u=\"k\"", "u=\"\""), "an attribute is emptied, the element kept");
+        let text = "<r><?xmute mutator=\"empty\" attribute=\"z\"?><a u=\"k\">x</a></r>";
+        assert!(variants(text, &first(text)).is_err(), "emptying an attribute the element lacks is the fixture's problem, not an added attribute");
 
         let text = "<r><?xmute mutator=\"identity\"?><a/></r>";
         assert_eq!(variants(text, &first(text)).unwrap(), vec![(String::new(), text.to_owned())]);
