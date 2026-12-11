@@ -1087,13 +1087,14 @@ impl<'a> Interpreter<'a> {
     }
 
     fn pop_is_numeric(&mut self) -> error::Result<bool> {
+        // XmlCraft patch: a predicate is a position only when its value is one numeric atomic value (XPath 3.1 §3.3.2); anything
+        // else goes to its effective boolean value. The value was atomized to find out, so a predicate giving several nodes
+        // (`a[b]` with two `b`) was XPTY0004.
         let value = self.state.pop()?;
-        let a = value.atomized_option(self.state.xot())?;
-        if let Some(a) = a {
-            Ok(a.is_numeric())
-        } else {
-            Ok(false)
+        if value.len() != 1 {
+            return Ok(false);
         }
+        Ok(matches!(value.get(0), Some(sequence::Item::Atomic(a)) if a.is_numeric()))
     }
 
     fn pop_atomic(&mut self) -> error::Result<atomic::Atomic> {

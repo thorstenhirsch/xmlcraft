@@ -1750,16 +1750,8 @@ prod-OrderByClause/orderbywithout-37
 prod-OrderingModeDecl/K-DefaultOrderingProlog-3
 prod-OrderingModeDecl/orderDecl-1
 prod-PathExpr/PathExprErr-2
-prod-Predicate/K-FilterExpr-38
-prod-Predicate/K-FilterExpr-40
-prod-Predicate/K-FilterExpr-92
-prod-Predicate/K-FilterExpr-93
-prod-Predicate/K-FilterExpr-94
-prod-Predicate/K2-FilterExpr-5
-prod-Predicate/K2-FilterExpr-6
 prod-Predicate/K2-FilterExpr-8
 prod-Predicate/K2-Predicates-7
-prod-Predicate/predicates-29
 prod-ReturnClause/ReturnExpr009
 prod-SequenceType/sequence-type-10
 prod-SequenceType/sequence-type-12
