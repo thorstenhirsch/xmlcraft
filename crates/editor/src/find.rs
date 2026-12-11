@@ -142,6 +142,16 @@ impl Matcher {
         out
     }
 
+    /// The groups a replacement can refer to: in a regular-expression search, the capturing groups in the order their `(` appear, each with
+    /// its name if it has one (`(?P<name>…)` or `(?<name>…)`); `$0`, the whole match, is not counted. Empty in a text search, where a
+    /// replacement is taken as it is.
+    pub fn groups(&self) -> Vec<Option<&str>> {
+        if !self.groups {
+            return Vec::new();
+        }
+        self.regex.capture_names().skip(1).collect()
+    }
+
     /// The edits that replace every match inside `within`, unless there are more than `limit` of them (better none than half) or the
     /// replacements together would be more than [`MAX_REPLACED_BYTES`], so that a long replacement over many matches cannot exhaust
     /// memory.
@@ -413,6 +423,30 @@ mod tests {
         // In a text search a dollar sign is a dollar sign.
         let literal = matcher("a");
         assert_eq!(literal.expand("a", &(0..1), "$1 $$"), "$1 $$");
+    }
+
+    #[test]
+    fn the_groups_a_replacement_can_name_are_listed_in_order() {
+        let regex = |pattern: &str, whole_word| {
+            Matcher::new(&Query { pattern: pattern.into(), regex: true, case_sensitive: true, whole_word }).expect("compiles")
+        };
+        assert_eq!(regex(r"<(\w+) (?P<attr>\w+)=", false).groups(), [None, Some("attr")]);
+        assert_eq!(regex(r"(?<tag>\w+)(?:x)(y)", true).groups(), [Some("tag"), None], "non-capturing groups (and whole word's) are not groups");
+        assert!(regex("abc", false).groups().is_empty());
+        assert!(matcher("(a)").groups().is_empty(), "a text search has no groups, its parentheses are text");
+    }
+
+    /// What the regex crate makes of each kind of reference in a replacement (documented in the Replace field's help and the tool).
+    #[test]
+    fn group_references_expand_as_the_regex_crate_says() {
+        let m = Matcher::new(&Query { pattern: r"(?<word>\w+)-(\d)".into(), regex: true, case_sensitive: true, whole_word: false }).expect("ok");
+        let text = "ab-1";
+        let at = 0..text.len();
+        assert_eq!(m.expand(text, &at, "$1|$2|${1}x|${word}|$0|$$"), "ab|1|abx|ab|ab-1|$");
+        assert_eq!(m.expand(text, &at, "$1x"), "", "`$1x` names a group `1x`, which does not exist: write `${{1}}x`");
+        assert_eq!(m.expand(text, &at, "[$9][${nope}]"), "[][]", "a group that does not exist is empty");
+        assert_eq!(m.expand(text, &at, "a $ b ${ c"), "a $ b ${ c", "a dollar sign that starts no reference stays");
+        assert_eq!(m.expand(text, &at, r"\n"), r"\n", "a backslash is not an escape: `\\n` stays two characters");
     }
 
     #[test]

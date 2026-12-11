@@ -7488,6 +7488,7 @@ version = "0.5.0"
 dependencies = [
  "craft-atomic",
  "log",
+ "proptest",
  "serde",
  "serde_json",
  "sha2",
