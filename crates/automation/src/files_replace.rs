@@ -11,7 +11,7 @@ use xmlcraft_platform::replace::{MAX_REPLACEMENTS, Request, Scope, replace_in_fi
 use xmlcraft_platform::search::{OpenText, Options, is_under, real_path};
 
 use crate::documents::{json_result, text_arg};
-use crate::files_find::flag;
+use crate::files_find::{flag, real_folder};
 use crate::tools::ToolDef;
 use crate::{Automation, Content, Result, ToolError};
 
@@ -75,14 +75,9 @@ fn files_replace(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
         whole_word: flag(args, "whole_word", false)?,
     };
     let apply = flag(args, "apply", false)?;
-    let given = a.confinement.resolve_read(folder)?;
-    // `.` is resolved to nothing lexically: it is the working folder.
-    let given = if given.as_os_str().is_empty() { std::path::PathBuf::from(".") } else { given };
-    if !given.is_dir() {
-        return Err(ToolError::Failed(format!("{folder}: not a folder")));
-    }
-    // By its real path, so that the files walked and the open documents are compared however they were spelled.
-    let real = real_path(&given);
+    // By its real path (and only if it exists as spelled), so that the files walked and the open documents are compared however they
+    // were spelled.
+    let real = real_folder(a, folder)?;
     let mut options = Options::new(query);
     options.max_files = max_files;
     options.max_hits = LISTED;

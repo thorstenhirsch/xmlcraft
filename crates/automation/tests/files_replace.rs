@@ -1,6 +1,8 @@
 //! `files_replace`, through the tool table: a preview changes nothing, `apply` writes the files and changes an open document in its
 //! buffer (one undo step, unsaved), and nothing outside the root is written, however it is reached.
 
+use std::path::Path;
+
 use serde_json::{Value, json};
 use xmlcraft_automation::{Automation, Content, ToolError};
 
@@ -152,4 +154,47 @@ fn an_open_document_is_known_however_its_path_and_the_folder_are_spelled() {
     }
     std::env::set_current_dir(cwd).expect("cd back");
     assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// A folder must exist as it is spelled: `missing/..` is not the folder `missing` would sit in (lexically it is), so nothing is previewed
+/// or replaced there, with or without a root; `sub/..` with `sub` there, and `.`, are folders.
+#[test]
+fn a_folder_that_does_not_exist_as_spelled_is_refused() {
+    let saved = "<a>\r\n  <b id=\"x1\">old</b>\r\n</a>\r\n";
+    let dir = project();
+    let missing = dir.path().join("missing").join("..");
+    let through_sub = dir.path().join("sub").join("..");
+    let mut free = Automation::new();
+    let mut rooted = Automation::with_root(dir.path()).expect("root");
+    for apply in [false, true] {
+        let args = |folder: &Path| json!({ "folder": folder, "pattern": "old", "replacement": "new", "apply": apply });
+        assert!(call(&mut free, "files_replace", args(&missing)).is_err(), "no root, apply {apply}");
+        assert!(call(&mut rooted, "files_replace", args(Path::new("missing/.."))).is_err(), "root, apply {apply}");
+        assert_eq!(text(&dir.path().join("a.xml")), saved);
+    }
+    assert!(call(&mut free, "files_find", json!({ "folder": missing, "pattern": "old" })).is_err(), "files_find too");
+    assert!(call(&mut rooted, "files_find", json!({ "folder": "missing/..", "pattern": "old" })).is_err());
+    // Folders that are there, however spelled.
+    let found = call(&mut free, "files_find", json!({ "folder": through_sub, "pattern": "old" })).expect("sub/.. is the folder");
+    assert_eq!(found["hits"], 1);
+    assert_eq!(call(&mut rooted, "files_find", json!({ "folder": ".", "pattern": "old" })).expect("the root")["hits"], 1);
+    let done = call(&mut rooted, "files_replace", json!({ "folder": "sub/..", "pattern": "old", "replacement": "new", "apply": true }))
+        .expect("sub/.. under the root");
+    assert_eq!(done["replacements"], 1);
+    assert_eq!(text(&dir.path().join("a.xml")), saved.replace("old", "new"));
+}
+
+/// `link/..` reaches the folder the link points into, not the one it sits in: refused rather than guessed.
+#[cfg(unix)]
+#[test]
+fn dot_dot_after_a_link_is_refused() {
+    let dir = project();
+    let elsewhere = project();
+    std::os::unix::fs::symlink(elsewhere.path().join("sub"), dir.path().join("link")).expect("links");
+    let mut free = Automation::new();
+    let folder = dir.path().join("link").join("..");
+    let refused = call(&mut free, "files_replace", json!({ "folder": folder, "pattern": "old", "replacement": "new", "apply": true }));
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(text(&dir.path().join("a.xml")), "<a>\r\n  <b id=\"x1\">old</b>\r\n</a>\r\n");
+    assert_eq!(text(&elsewhere.path().join("a.xml")), "<a>\r\n  <b id=\"x1\">old</b>\r\n</a>\r\n");
 }

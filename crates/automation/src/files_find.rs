@@ -1,6 +1,8 @@
 //! `files_find`: Find in Files. The files under a folder (inside the root) whose names fit the patterns are searched for a text or a
 //! regular expression with the same matcher the editor uses; nothing is opened or changed.
 
+use std::path::{Path, PathBuf};
+
 use serde_json::{Value, json};
 use xmlcraft_editor::find::Query;
 use xmlcraft_platform::search::{Options, search_folder};
@@ -43,6 +45,28 @@ pub(crate) fn flag(args: &Value, key: &str, default: bool) -> Result<bool> {
     }
 }
 
+/// The folder a find or replace works in, by its real path. The confinement judges the path (it must be inside the root), and the folder
+/// must also exist as it is spelled: the confinement normalizes `..` lexically, so `missing/..` would otherwise be taken for the folder
+/// it started from (without a root, the working folder) although `missing` does not exist, and `link/..` for the folder the link sits in
+/// rather than the one the file system reaches. A folder whose spelling and normalized path lead to different places is refused.
+pub(crate) fn real_folder(a: &Automation, folder: &str) -> Result<PathBuf> {
+    let normalized = a.confinement.resolve_read(folder)?;
+    let spelled = match a.confinement.root() {
+        Some(root) if Path::new(folder).is_relative() => root.join(folder),
+        _ => PathBuf::from(folder),
+    };
+    let real = std::fs::canonicalize(&spelled).map_err(|e| ToolError::Failed(format!("{folder}: {e}")))?;
+    if !real.is_dir() {
+        return Err(ToolError::Failed(format!("{folder}: not a folder")));
+    }
+    // Without a root the normalized path may be relative, or empty for `.` (the working folder).
+    let normalized = if normalized.as_os_str().is_empty() { PathBuf::from(".") } else { normalized };
+    if std::fs::canonicalize(&normalized).ok().as_deref() != Some(real.as_path()) {
+        return Err(ToolError::Failed(format!("{folder}: `..` after a link leads somewhere else than the path says; spell the folder without it")));
+    }
+    Ok(real)
+}
+
 fn files_find(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
     let folder = text_arg(args, "folder").ok_or_else(|| ToolError::InvalidArgs("`folder` is required".into()))?;
     let pattern = text_arg(args, "pattern").ok_or_else(|| ToolError::InvalidArgs("`pattern` is required".into()))?;
@@ -60,10 +84,7 @@ fn files_find(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
         case_sensitive: flag(args, "case_sensitive", true)?,
         whole_word: flag(args, "whole_word", false)?,
     };
-    let real = a.confinement.resolve_read(folder)?;
-    if !real.is_dir() {
-        return Err(ToolError::Failed(format!("{folder}: not a folder")));
-    }
+    let real = real_folder(a, folder)?;
     let mut options = Options::new(query);
     options.max_hits = max_hits;
     if let Some(glob) = text_arg(args, "glob") {
