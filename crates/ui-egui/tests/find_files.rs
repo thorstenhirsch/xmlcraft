@@ -75,11 +75,11 @@ fn the_hits_in_a_folder_are_listed_and_a_click_opens_the_file_at_the_line() {
     h.run_steps(2);
     h.get_by_label("Find").click();
     wait_for(&mut h, "2 hits in 2 files");
-    assert!(h.query_by_label_contains("sub/other.xml").is_some() && h.query_by_label_contains("notes.txt").is_some());
+    assert!(h.query_all_by_label_contains("sub/other.xml").next().is_some() && h.query_all_by_label_contains("notes.txt").next().is_some());
     // (A pointer is over a row for a frame before it clicks it, as a hand does.)
-    h.get_by_label_contains("3:6").hover();
+    h.get_by_label_contains("3:6   <i>needle").hover();
     h.run_steps(2);
-    h.get_by_label_contains("3:6").click();
+    h.get_by_label_contains("3:6   <i>needle").click();
     h.run_steps(4);
     let doc = h.state().session.active_document().expect("shown");
     assert_eq!(doc.name(), "other.xml", "the file of the hit is open");

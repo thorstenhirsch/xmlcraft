@@ -368,6 +368,23 @@ pub fn tool_body<R>(ui: &mut egui::Ui, scroll: bool, add: impl FnOnce(&mut egui:
 /// [`TOOL_CONTROL`]-high pill. `enabled` false greys it, and `why_not` (when not empty) says why on hover. Draw it first, on the
 /// panel's `ui`: it takes its row from the bottom, and [`tool_body`] fills what is left. True when the action was clicked.
 pub fn tool_footer(ui: &mut egui::Ui, primary: &str, primary_icon: Option<&str>, enabled: bool, why_not: &str) -> bool {
+    let action = FooterAction { label: primary, icon: primary_icon, kind: PillKind::Primary, enabled, why_not };
+    tool_footer_actions(ui, &[action]) == Some(0)
+}
+
+/// One action of [`tool_footer_actions`].
+#[derive(Clone, Copy, Debug)]
+pub struct FooterAction<'a> {
+    pub label: &'a str,
+    pub icon: Option<&'a str>,
+    pub kind: PillKind,
+    pub enabled: bool,
+    /// Why it is greyed (shown on hover; nothing when empty).
+    pub why_not: &'a str,
+}
+
+/// [`tool_footer`] with several actions, the first at the far right and the others to its left. Returns the one clicked.
+pub fn tool_footer_actions(ui: &mut egui::Ui, actions: &[FooterAction<'_>]) -> Option<usize> {
     let t = Tokens::get(ui.ctx());
     let margin = TOOL_PADDING as i8;
     let frame = egui::Frame::NONE.inner_margin(egui::Margin { left: margin, right: margin, top: 0, bottom: 0 });
@@ -380,9 +397,15 @@ pub fn tool_footer(ui: &mut egui::Ui, primary: &str, primary_icon: Option<&str>,
             let full = ui.max_rect().expand2(vec2(TOOL_PADDING, 0.0));
             ui.painter().hline(full.x_range(), full.top(), Stroke::new(1.0, t.divider));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let ok = ui.add_enabled_ui(enabled, |ui| pill_sized(ui, PillKind::Primary, primary_icon, primary, TOOL_CONTROL)).inner;
-                let ok = if !enabled && !why_not.is_empty() { ok.on_disabled_hover_text(why_not) } else { ok };
-                ok.clicked() && enabled
+                let mut clicked = None;
+                for (index, action) in actions.iter().enumerate() {
+                    let pill = ui.add_enabled_ui(action.enabled, |ui| pill_sized(ui, action.kind, action.icon, action.label, TOOL_CONTROL)).inner;
+                    let pill = if !action.enabled && !action.why_not.is_empty() { pill.on_disabled_hover_text(action.why_not) } else { pill };
+                    if pill.clicked() && action.enabled {
+                        clicked = Some(index);
+                    }
+                }
+                clicked
             })
             .inner
         })

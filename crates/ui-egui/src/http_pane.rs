@@ -77,6 +77,11 @@ pub(crate) enum Outcome {
         serial: u64,
         result: Result<xmlcraft_platform::search::Found, String>,
     },
+    /// What Replace in Files did.
+    Replaced {
+        serial: u64,
+        result: Result<xmlcraft_platform::replace::Replaced, String>,
+    },
     /// The start of a conversion, for the Transform tool's preview.
     Preview {
         serial: u64,
@@ -360,6 +365,10 @@ impl XmlCraftApp {
             }
             if let Outcome::Files { serial, result } = outcome {
                 self.search_answered(serial, result);
+                continue;
+            }
+            if let Outcome::Replaced { serial, result } = outcome {
+                self.replace_answered(serial, result);
                 continue;
             }
             if let Outcome::InvoiceReading { serial, result } = outcome {

@@ -61,6 +61,8 @@ pub(crate) enum Dialog {
     GenerateSample(Box<crate::generate::SampleForm>),
     /// The new name of an element (drawn by `structure.rs`).
     RenameElement(Box<crate::structure::RenameForm>),
+    /// Replace in Files asks before it changes files (drawn by `tools/search.rs`).
+    ReplaceInFiles(Box<crate::tools::search::ReplaceConfirm>),
     Message {
         title: String,
         text: String,
@@ -107,7 +109,8 @@ impl Dialog {
             | Dialog::NewFromTemplate(_)
             | Dialog::GenerateSchema(_)
             | Dialog::GenerateSample(_)
-            | Dialog::RenameElement(_) => false,
+            | Dialog::RenameElement(_)
+            | Dialog::ReplaceInFiles(_) => false,
         }
     }
 }
@@ -214,7 +217,8 @@ impl XmlCraftApp {
             | Dialog::NewFromTemplate(_)
             | Dialog::GenerateSchema(_)
             | Dialog::GenerateSample(_)
-            | Dialog::RenameElement(_) => {
+            | Dialog::RenameElement(_)
+            | Dialog::ReplaceInFiles(_) => {
                 Describe { title: String::new(), text: String::new(), buttons: vec![(tl!("Cancel"), Choice::Cancel)], input: false }
             }
         }
@@ -244,6 +248,10 @@ impl XmlCraftApp {
         }
         if matches!(self.dialog, Some(Dialog::RenameElement(_))) {
             self.show_rename_element(ctx);
+            return;
+        }
+        if matches!(self.dialog, Some(Dialog::ReplaceInFiles(_))) {
+            self.show_replace_confirm(ctx);
             return;
         }
         let Some(dialog) = self.dialog.clone() else { return };
