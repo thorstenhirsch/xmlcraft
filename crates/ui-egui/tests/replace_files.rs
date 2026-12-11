@@ -113,11 +113,23 @@ fn replace_all_asks_then_writes_closed_files_and_changes_the_open_one_in_its_buf
     assert_eq!(std::fs::read_to_string(&open).expect("reads"), "<r>\n  <i>needle</i>\n</r>\n", "the open one is not written");
     let doc = h.state().session.active_document().expect("open");
     assert_eq!((doc.editor().text().as_str(), doc.is_dirty()), ("<r>\n  <i>pin-needle</i>\n</r>\n", true), "changed in the buffer");
+    // The search ran again (with the buffer as the replace left it): nothing is left.
+    wait_for(&mut h, "0 hits in 0 files");
     assert!(h.state_mut().execute("edit.undo"));
     h.run_steps(2);
     assert_eq!(h.state().session.active_document().expect("open").editor().text(), "<r>\n  <i>needle</i>\n</r>\n", "one undo");
-    // The search ran again (with the buffer as the replace left it): nothing is left.
+    // A new search drops the old list at once (it does not show under the new query while it runs). Enter in the pattern field starts
+    // it in the frame (the form is above the list); its answer can come at the next frame at the earliest.
+    h.get_by_label("What to find").focus();
+    h.run_steps(1);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(1);
+    assert!(h.query_by_label_contains("0 hits in 0 files").is_none(), "the old outcome is gone while the search runs");
+    // The open document changes while the search runs (Redo puts the replacement back): its answer is out of date, so it runs again
+    // and the list shows the buffer as it is now, not the `needle` the search read.
+    assert!(h.state_mut().execute("edit.redo"));
     wait_for(&mut h, "0 hits in 0 files");
+    assert!(h.query_by_label_contains("1 hits in 1 files").is_none());
 }
 
 #[test]
@@ -144,4 +156,8 @@ fn one_hit_is_replaced_without_asking_and_cancel_changes_nothing() {
     wait_for(&mut h, "Replaced 1 in 1 files");
     assert_eq!(std::fs::read_to_string(&other).expect("reads"), "one x\ntwo y\n", "only that hit, without a question");
     wait_for(&mut h, "1 hits in 1 files");
+    // An empty replacement deletes: each hit shows the match going and nothing in its place.
+    type_into(&mut h, "Replace with", "");
+    h.run_steps(2);
+    assert_eq!(h.query_all_by_label_contains("one x   x → ").count(), 1, "the deletion is shown");
 }

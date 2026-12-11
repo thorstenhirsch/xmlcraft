@@ -15,7 +15,14 @@
 //!   changed on disk since it was read (looked at again just before the new bytes are renamed into place), when it is not text, when a
 //!   character of a replacement cannot be written in its encoding (never as `?`), when it would grow past the size XmlCraft opens, or
 //!   when it has more than [`MAX_MATCHES`] matches or more than [`MAX_REPLACED_BYTES`] of replacements (better none than half). A
-//!   refused file does not stop the others; each refusal is reported with its reason.
+//!   refused file does not stop the others; each refusal is reported with its reason. A preview (without [`Request::apply`]) makes the
+//!   same checks short of writing, so it does not promise a replacement the write would refuse (a change on disk in between aside).
+//! - **Inside the folder, physically.** Every file, named or walked, is taken by its real path (its folder's links resolved) and must lie
+//!   under the folder's real path; a file that is itself a link is not written. Just before a file is written this is checked again, so
+//!   a folder on the way that was swapped for a link meanwhile is refused.
+//! - **What is not promised.** No file system offers a portable "replace this file only if it is still the one I read": the last look
+//!   (the file's identity where the platform gives one, its size and times, and its bytes compared with the ones read) and the rename are
+//!   two steps. A program that writes the file in the moment between them can still have its write replaced.
 //! - **Bounded**: the walk's caps, at most [`MAX_REPLACEMENTS`] replacements in all (a file that would pass the limit is refused, the
 //!   ones before it are replaced), and at most `max_hits` changes listed (the counts are always complete).
 
@@ -179,12 +186,17 @@ pub fn replace_in_files(request: &Request, may_write: &dyn Fn(&Path) -> Result<(
             out.unsearched = walked.unreadable;
             (walked.files, false)
         }
-        Scope::Files(paths) => (paths.iter().take(request.options.max_files).cloned().collect(), true),
+        Scope::Files(paths) => {
+            out.truncated = paths.len() > request.options.max_files;
+            (paths.iter().take(request.options.max_files).cloned().collect(), true)
+        }
         Scope::Hit { path, .. } => (vec![path.clone()], true),
     };
+    // The folder by its real path: every file must lie under it, however it is spelled or reached.
+    let folder = std::fs::canonicalize(&request.folder).ok();
     let mut listed = 0usize;
     for path in paths {
-        let done = one_file(request, &matcher, &path, named, may_write, &mut out, &mut listed);
+        let done = one_file(request, &matcher, folder.as_deref(), &path, named, may_write, &mut out, &mut listed);
         match done {
             Ok(()) => {}
             Err(Why::NotText | Why::Unreadable(_)) if !named => out.unsearched += 1,
@@ -209,26 +221,37 @@ impl Source<'_> {
     }
 }
 
+/// Where the file `path` really is: its folder's real path with its name, which must lie under `folder` (a real path). The name itself is
+/// not resolved: a file that is a link is caught by the caller (it is not a regular file).
+fn inside(path: &Path, folder: Option<&Path>) -> Result<PathBuf, Why> {
+    let folder = folder.ok_or(Why::OutsideFolder)?;
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else { return Err(Why::NotAFile) };
+    let parent = if parent.as_os_str().is_empty() { Path::new(".") } else { parent };
+    let real = std::fs::canonicalize(parent).map_err(|e| Why::Unreadable(e.to_string()))?.join(name);
+    if real.starts_with(folder) { Ok(real) } else { Err(Why::OutsideFolder) }
+}
+
+#[allow(clippy::too_many_arguments)] // The request, its state and where the results go: bundling them would only rename them.
 fn one_file(
     request: &Request,
     matcher: &Matcher,
+    folder: Option<&Path>,
     path: &Path,
     named: bool,
     may_write: &dyn Fn(&Path) -> Result<(), String>,
     out: &mut Replaced,
     listed: &mut usize,
 ) -> Result<(), Why> {
-    if !path.starts_with(&request.folder) {
-        return Err(Why::OutsideFolder);
-    }
+    let real = inside(path, folder)?;
     let source = match request.options.open_document(path) {
         Some(open) => Source::Open(open),
         None => {
-            // A file named by the caller may be anything; the walk lists only regular files.
-            if named && !std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) {
-                return Err(Why::NotAFile);
+            // Only a regular file is read and written, never one through a link (the walk lists only regular files; a named one may be
+            // anything).
+            if !std::fs::symlink_metadata(&real).is_ok_and(|m| m.is_file()) {
+                return Err(if named { Why::NotAFile } else { Why::NotText });
             }
-            Source::Disk(read_text(path).map_err(|e| match e {
+            Source::Disk(read_text(&real).map_err(|e| match e {
                 NoText::Unreadable(e) => Why::Unreadable(e.to_string()),
                 NoText::NotText => Why::NotText,
             })?)
@@ -273,16 +296,24 @@ fn one_file(
         })
         .collect();
     let mut file = FileReplaced { path: path.to_path_buf(), count: edits.len(), changes, open: None, written: false };
-    if request.apply {
-        match &source {
-            Source::Open(open) => file.open = Some(OpenEdits { version: open.version, edits }),
-            Source::Disk(disk) => {
-                write(path, disk, &edits, may_write)?;
+    match &source {
+        Source::Open(open) => file.open = Some(OpenEdits { version: open.version, edits: if request.apply { edits } else { Vec::new() } }),
+        Source::Disk(disk) => {
+            // Also in a preview: what the write would refuse is not promised.
+            let bytes = encoded(disk, &edits)?;
+            if request.apply {
+                may_write(path).map_err(Why::NotAllowed)?;
+                // The folders on the way may have changed since the file was read: it must still be the same place inside the folder.
+                if inside(path, folder)? != real {
+                    return Err(Why::OutsideFolder);
+                }
+                crate::files::write_file_unless_changed(&real, &bytes, &disk.loaded).map(|_| ()).map_err(|e| match e {
+                    crate::files::UnlessChanged::Changed => Why::ChangedOnDisk,
+                    crate::files::UnlessChanged::Io(e) => Why::WriteFailed(e.to_string()),
+                })?;
                 file.written = true;
             }
         }
-    } else if let Source::Open(open) = &source {
-        file.open = Some(OpenEdits { version: open.version, edits: Vec::new() });
     }
     *listed = listed.saturating_add(file.changes.len());
     out.count = out.count.saturating_add(file.count);
@@ -290,9 +321,9 @@ fn one_file(
     Ok(())
 }
 
-/// Write `edits` into the file `disk` was read from, in its own encoding, unless it changed on disk since.
-fn write(path: &Path, disk: &crate::search::TextFile, edits: &[Edit], may_write: &dyn Fn(&Path) -> Result<(), String>) -> Result<(), Why> {
-    may_write(path).map_err(Why::NotAllowed)?;
+/// The bytes of the file `disk` was read from with `edits` made, in its own encoding and byte-order mark: refused when a character cannot
+/// be written in it, or the file would be larger than XmlCraft opens.
+fn encoded(disk: &crate::search::TextFile, edits: &[Edit]) -> Result<Vec<u8>, Why> {
     let (encoding, bom) = (disk.detected.encoding, disk.detected.bom);
     // The text read must give back the very bytes it was read from, or the bytes around the matches would not survive.
     let again = encode(&disk.text, encoding, bom, Unmappable::Refuse).map_err(|_| Why::NotText)?;
@@ -305,10 +336,7 @@ fn write(path: &Path, disk: &crate::search::TextFile, edits: &[Edit], may_write:
     if bytes.len() > xmlcraft_engine::MAX_OPEN_BYTES {
         return Err(Why::TooLarge);
     }
-    crate::files::write_file_unless_changed(path, &bytes, &disk.loaded.stamp).map(|_| ()).map_err(|e| match e {
-        crate::files::UnlessChanged::Changed => Why::ChangedOnDisk,
-        crate::files::UnlessChanged::Io(e) => Why::WriteFailed(e.to_string()),
-    })
+    Ok(bytes)
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -519,7 +547,7 @@ mod tests {
         let file = put(dir.path(), "a.xml", b"<a>x</a>\n");
         let real = fs::canonicalize(&file).expect("real path");
         let mut req = request(dir.path(), query("x", false), "y\n");
-        req.options.open = vec![OpenText { path: real, text: "<a>x x</a>\r\n".to_owned(), eol: Eol::CrLf, version: 7 }];
+        req.options.open = vec![OpenText::new(real, "<a>x x</a>\r\n".to_owned(), Eol::CrLf, 7)];
         let done = run(&req);
         assert_eq!(done.count, 2, "the text in the editor, unsaved edits and all");
         let edits = done.files[0].open.as_ref().expect("open");
@@ -547,6 +575,67 @@ mod tests {
             assert_eq!((walked.count, walked.skipped.len()), (0, 0), "the walk does not follow links");
         }
         assert_eq!(fs::read(&outside).expect("reads"), b"x");
+    }
+
+    /// A folder on the way that is a link out of the folder: named files and hits behind it are neither read nor written, also when the
+    /// folder is swapped for such a link after the file was read.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_folder_on_the_way_does_not_lead_out_of_the_folder() {
+        let dir = tempfile::tempdir().expect("dir");
+        let other = tempfile::tempdir().expect("dir");
+        let outside = put(other.path(), "o.txt", b"x\n");
+        std::os::unix::fs::symlink(other.path(), dir.path().join("sub")).expect("links");
+        let behind = dir.path().join("sub").join("o.txt");
+        let mut named = request(dir.path(), query("x", false), "y");
+        named.scope = Scope::Files(vec![behind.clone()]);
+        assert_eq!(run(&named).skipped, [Skip { path: behind.clone(), why: Why::OutsideFolder }]);
+        named.scope = Scope::Hit { path: behind.clone(), line: 1, column: 1 };
+        assert_eq!(run(&named).skipped, [Skip { path: behind.clone(), why: Why::OutsideFolder }]);
+        named.apply = false;
+        assert_eq!(run(&named).skipped[0].why, Why::OutsideFolder, "not read for a preview either");
+        assert_eq!(fs::read(&outside).expect("reads"), b"x\n");
+        // A real folder, swapped for a link out after the file was read (when the caller is asked, just before the write).
+        fs::remove_file(dir.path().join("sub")).expect("unlinks");
+        let inner = put(dir.path(), "real/a.txt", b"x\n");
+        put(other.path(), "a.txt", b"x\n");
+        let swap = |_: &Path| {
+            fs::rename(dir.path().join("real"), dir.path().join("moved")).expect("moves");
+            std::os::unix::fs::symlink(other.path(), dir.path().join("real")).expect("links");
+            Ok(())
+        };
+        let mut swapped = request(dir.path(), query("x", false), "y");
+        swapped.scope = Scope::Files(vec![inner.clone()]);
+        let done = replace_in_files(&swapped, &swap).expect("runs");
+        assert_eq!(done.skipped, [Skip { path: inner, why: Why::OutsideFolder }]);
+        assert_eq!(fs::read(other.path().join("a.txt")).expect("reads"), b"x\n", "the file behind the link is not written");
+        assert_eq!(fs::read(dir.path().join("moved/a.txt")).expect("reads"), b"x\n");
+    }
+
+    #[test]
+    fn more_named_files_than_the_limit_say_the_list_was_cut() {
+        let dir = tempfile::tempdir().expect("dir");
+        let paths: Vec<PathBuf> = (0..3).map(|i| put(dir.path(), &format!("{i}.txt"), b"x")).collect();
+        let mut named = request(dir.path(), query("x", false), "y");
+        named.options.max_files = 2;
+        named.scope = Scope::Files(paths.clone());
+        let done = run(&named);
+        assert_eq!((done.count, done.truncated), (2, true));
+        named.scope = Scope::Files(paths[..1].to_vec());
+        assert!(!run(&named).truncated);
+    }
+
+    #[test]
+    fn a_preview_does_not_promise_what_the_write_would_refuse() {
+        let dir = tempfile::tempdir().expect("dir");
+        let declared = "<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?>\n<a>x</a>\n";
+        let latin = put(dir.path(), "latin.xml", &encoded(declared, Encoding::WINDOWS_1252, false));
+        let mut dry = request(dir.path(), query("x", false), "茶");
+        dry.apply = false;
+        let done = run(&dry);
+        assert_eq!((done.count, done.files.len()), (0, 0), "{done:?}");
+        assert_eq!(done.skipped, [Skip { path: latin, why: Why::Unmappable { ch: '茶', encoding: "windows-1252" } }]);
+        // (The size check is in the same step, `encoded`; a file near the 256 MiB XmlCraft opens is too large for a test.)
     }
 
     #[test]

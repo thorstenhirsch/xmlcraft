@@ -94,7 +94,7 @@ pub(crate) fn replacement_hint(query: &Query, matcher: Option<&Matcher>) -> Stri
         return if query.whole_word { tl!("new word") } else { tl!("new text") }.to_owned();
     }
     let Some(matcher) = matcher else { return hello("$1") };
-    match matcher.groups().first() {
+    match matcher.first_group() {
         None => tl!("new text").to_owned(),
         Some(Some(name)) => hello(&format!("${{{name}}}")),
         Some(None) => hello("$1"),

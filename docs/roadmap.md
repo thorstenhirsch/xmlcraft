@@ -50,6 +50,7 @@ Each milestone is a series of one-PR tasks with ids like `M1.4`. A milestone is 
 
 ## Revision history
 
+- 2026-12-11: M10 row: M10.12, Replace in Files (the Search window replaces per hit, per file or everything listed; `files_replace`; open documents in their buffer, other files in their own encoding).
 - 2026-12-11: M9 row: M9.21, KoSIT's XRechnung tests (`cargo xtask conformance einvoice`; the testsuite's verdicts and the Schematron unit tests' rules measured); next names the extension and CVD defect.
 - 2026-12-07: M7 row: M7.25–M7.27, XQuery modules, the Context of an `.xq` document, completion, hover and Go to Definition in queries ("completion in queries" leaves "next").
 - 2026-12-07: M7 row: M7.24, the XQuery Update Facility 3.0 (XQuery Update leaves "next").

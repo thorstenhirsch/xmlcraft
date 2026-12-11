@@ -14,13 +14,34 @@ use xmlcraft_text::eol::Eol;
 /// A document that is open in the editor: its text is what is searched and replaced, not the file's bytes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OpenText {
-    /// The file it was opened from (as the editor holds it: the real path).
+    /// The file it was opened from, as the editor holds it.
     pub path: PathBuf,
+    /// The same file by its real path ([`real_path`]), so that it is known however it is spelled (`.`, `..`, relative, through a link).
+    real: PathBuf,
     pub text: String,
     /// The line ending the document writes new lines with.
     pub eol: Eol,
     /// Which version of the document `text` is (the editor's state), so that edits worked out from it are only made to that version.
     pub version: u64,
+}
+
+impl OpenText {
+    pub fn new(path: PathBuf, text: String, eol: Eol, version: u64) -> Self {
+        let real = real_path(&path);
+        Self { path, real, text, eol, version }
+    }
+}
+
+/// The real path of `path`: absolute, with `.`, `..` and links resolved, so that two spellings of one file compare equal. A path that
+/// cannot be resolved (it is gone) is taken as it is.
+pub fn real_path(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// Whether the file at `path` is under `folder`, both taken by their real paths ([`real_path`]): how the callers pick the open documents a
+/// search or a replace in `folder` reads.
+pub fn is_under(path: &Path, folder: &Path) -> bool {
+    real_path(path).starts_with(real_path(folder))
 }
 
 /// What to look for and where.
@@ -56,8 +77,8 @@ impl Options {
         if let Some(open) = self.open.iter().find(|o| o.path == path) {
             return Some(open);
         }
-        let real = std::fs::canonicalize(path).ok()?;
-        self.open.iter().find(|o| o.path == real)
+        let real = real_path(path);
+        self.open.iter().find(|o| o.real == real)
     }
 }
 
@@ -150,6 +171,10 @@ impl<'t> Lines<'t> {
 /// The byte offset of `line` and `column` (both from 1, the column in characters) in `text`, if the line has that many characters (a
 /// column just after the last character is the end of the line).
 pub(crate) fn offset_of(text: &str, line: usize, column: usize) -> Option<usize> {
+    // Lines count from 1: a line 0 is no place (not the first line).
+    if line == 0 {
+        return None;
+    }
     let mut start = 0usize;
     for _ in 1..line {
         start = start.checked_add(text.get(start..)?.find('\n')?)?.checked_add(1)?;
@@ -325,7 +350,7 @@ mod tests {
         write(dir.path(), "b.xml", b"<b>saved</b>\n");
         let real = std::fs::canonicalize(dir.path().join("a.xml")).expect("real path");
         let mut options = Options::new(Query::text("unsaved"));
-        options.open = vec![OpenText { path: real, text: "<a>\n  unsaved</a>\n".to_owned(), eol: Eol::Lf, version: 1 }];
+        options.open = vec![OpenText::new(real, "<a>\n  unsaved</a>\n".to_owned(), Eol::Lf, 1)];
         let found = search_folder(dir.path(), &options).expect("searches");
         assert_eq!(found.files.len(), 1);
         let (file, hit) = (&found.files[0], &found.files[0].hits[0]);
@@ -338,6 +363,32 @@ mod tests {
             "`unsaved` in a.xml, the file in b.xml"
         );
         assert_eq!(found.searched, 2);
+    }
+
+    #[test]
+    fn an_open_document_is_known_however_its_path_is_spelled() {
+        let dir = tempfile::tempdir().expect("dir");
+        write(dir.path(), "a.xml", b"<a>saved</a>\n");
+        write(dir.path(), "sub/keep.txt", b"");
+        // Not the real path: `..` in it, and (on macOS) the temporary folder through its link.
+        let spelled = dir.path().join("sub").join("..").join("a.xml");
+        let mut options = Options::new(Query::text("unsaved"));
+        options.open = vec![OpenText::new(spelled, "<a>unsaved</a>\n".to_owned(), Eol::Lf, 1)];
+        let found = search_folder(dir.path(), &options).expect("searches");
+        assert_eq!(found.files.iter().map(|f| f.open).collect::<Vec<_>>(), [true], "the buffer is searched, not the file");
+        assert!(is_under(&dir.path().join("sub/../a.xml"), &std::fs::canonicalize(dir.path()).expect("real")));
+        assert!(!is_under(dir.path(), &dir.path().join("sub")));
+    }
+
+    #[test]
+    fn a_place_is_a_line_and_a_column_from_one() {
+        let text = "ab\nçd\n";
+        assert_eq!(offset_of(text, 1, 1), Some(0));
+        assert_eq!(offset_of(text, 2, 2), Some(5), "columns count characters");
+        assert_eq!(offset_of(text, 0, 1), None, "line 0 is no line (not the first)");
+        assert_eq!(offset_of(text, 1, 0), None);
+        assert_eq!(offset_of(text, 9, 1), None);
+        assert_eq!(offset_of(text, 1, 9), None);
     }
 
     #[test]

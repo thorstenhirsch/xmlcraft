@@ -117,3 +117,39 @@ fn what_cannot_be_replaced_is_refused_or_reported() {
     assert_eq!(std::fs::read(dir.path().join("latin.xml")).expect("reads"), b"<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><a>old</a>");
     assert_eq!(done["replacements"], 1, "a.xml was written all the same");
 }
+
+/// However the open document's path and the folder are spelled (relative with `.`, absolute, through `..` or a link), the open document is
+/// the file walked: it is changed in its buffer and its file is not written. (The only test here that sets the working folder; the
+/// others use absolute or root-relative paths.)
+#[cfg(unix)]
+#[test]
+fn an_open_document_is_known_however_its_path_and_the_folder_are_spelled() {
+    let saved = "<a>\r\n  <b id=\"x1\">old</b>\r\n</a>\r\n";
+    let dir = project();
+    let real = std::fs::canonicalize(dir.path()).expect("real");
+    let alias = tempfile::tempdir().expect("dir");
+    std::os::unix::fs::symlink(&real, alias.path().join("link")).expect("links");
+    let link = alias.path().join("link");
+    let cwd = std::env::current_dir().expect("cwd");
+    std::env::set_current_dir(&real).expect("cd");
+    let cases: [(String, String); 4] = [
+        ("./a.xml".into(), ".".into()),
+        (real.join("a.xml").to_string_lossy().into(), ".".into()),
+        (link.join("sub/../a.xml").to_string_lossy().into(), real.to_string_lossy().into()),
+        ("a.xml".into(), link.to_string_lossy().into()),
+    ];
+    let mut failures = Vec::new();
+    for (open, folder) in &cases {
+        let mut a = Automation::new();
+        let id = call(&mut a, "doc_open", json!({ "path": open })).expect("opens")["id"].as_u64().expect("id");
+        let done = call(&mut a, "files_replace", json!({ "folder": folder, "pattern": "old", "replacement": "new", "apply": true }));
+        let in_buffer = call(&mut a, "doc_text", json!({ "id": id })).expect("text")["text"] == "<a>\r\n  <b id=\"x1\">new</b>\r\n</a>\r\n";
+        let file_kept = text(&real.join("a.xml")) == saved;
+        if !(in_buffer && file_kept) {
+            failures.push(format!("open {open}, folder {folder}: buffer changed {in_buffer}, file kept {file_kept}: {done:?}"));
+        }
+        std::fs::write(real.join("a.xml"), saved).expect("restores");
+    }
+    std::env::set_current_dir(cwd).expect("cd back");
+    assert!(failures.is_empty(), "{failures:#?}");
+}
