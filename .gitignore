@@ -4,7 +4,7 @@ plan/
 /dist
 /log
 .DS_Store
-# Downloaded conformance suites (xmlconf, xsdtests, JSON-Schema-Test-Suite, yaml-test-suite); never commit them.
+# Downloaded conformance suites (xmlconf, xsdtests, JSON-Schema-Test-Suite, yaml-test-suite, qt3tests, the KoSIT XRechnung tests); never commit them.
 /conformance
 # Pinned real-world XML corpus fetched by `cargo xtask corpus`.
 /corpus

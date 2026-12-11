@@ -1,4 +1,5 @@
-//! `cargo xtask conformance <suite>`: run a conformance suite (W3C, OASIS, JSON Schema, YAML) against XmlCraft and hold the line.
+//! `cargo xtask conformance <suite>`: run a conformance suite (W3C, OASIS, JSON Schema, YAML, KoSIT XRechnung) against XmlCraft and
+//! hold the line.
 //!
 //! The suites are fetched into the gitignored `conformance/` directory, pinned by URL and SHA-256. A run compares the failures with
 //! the list in `xtask/baselines/<suite>.txt`: a test that fails and is not listed fails the run (a regression); a listed test that
@@ -39,8 +40,9 @@ pub fn run(args: &[String]) -> Result<()> {
         Some("jsonschema") => crate::jsonschema::run(fetch, write, verbose),
         Some("xquery") => crate::qt3::run(fetch, write, verbose),
         Some("yaml") => crate::yaml::run(fetch, write, verbose),
-        Some(other) => bail!("unknown suite `{other}` (available: xmlconf, xsdtests, jsonschema, xquery, yaml)"),
-        None => bail!("usage: cargo xtask conformance <xmlconf|xsdtests|jsonschema|xquery|yaml> [--fetch] [--write] [--verbose]"),
+        Some("einvoice") => crate::einvoice::run(fetch, write, verbose),
+        Some(other) => bail!("unknown suite `{other}` (available: xmlconf, xsdtests, jsonschema, xquery, yaml, einvoice)"),
+        None => bail!("usage: cargo xtask conformance <xmlconf|xsdtests|jsonschema|xquery|yaml|einvoice> [--fetch] [--write] [--verbose]"),
     }
 }
 
@@ -56,6 +58,28 @@ fn fetch_xmlconf(dir: &Path) -> Result<()> {
 
 /// Download `url` (https only) into `dir` as `archive`, check it is the file with SHA-256 `sha256` (else delete it), and unpack it there.
 pub(crate) fn fetch_archive(dir: &Path, url: &str, sha256: &str, archive: &str) -> Result<()> {
+    let archive = download_checked(dir, url, sha256, archive)?;
+    let status = Command::new("tar").arg("xzf").arg(&archive).arg("-C").arg(dir).status().context("running tar (is it installed?)")?;
+    if !status.success() {
+        bail!("tar failed with {status}");
+    }
+    Ok(())
+}
+
+/// Like [`fetch_archive`] for a zip archive (`unzip`), unpacked into the folder `into` of `dir`: a release zip often has no folder of
+/// its own at the top.
+pub(crate) fn fetch_zip(dir: &Path, url: &str, sha256: &str, archive: &str, into: &str) -> Result<()> {
+    let archive = download_checked(dir, url, sha256, archive)?;
+    let status =
+        Command::new("unzip").args(["-q", "-o"]).arg(&archive).arg("-d").arg(dir.join(into)).status().context("running unzip (is it installed?)")?;
+    if !status.success() {
+        bail!("unzip failed with {status}");
+    }
+    Ok(())
+}
+
+/// Download `url` (https only) into `dir` as `archive` and check it is the file with SHA-256 `sha256` (else delete it): its path.
+fn download_checked(dir: &Path, url: &str, sha256: &str, archive: &str) -> Result<PathBuf> {
     fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     let archive = dir.join(archive);
     eprintln!("fetching {url}");
@@ -74,11 +98,7 @@ pub(crate) fn fetch_archive(dir: &Path, url: &str, sha256: &str, archive: &str) 
         let _ = fs::remove_file(&archive);
         bail!("the downloaded archive has SHA-256 {digest}, expected {sha256}; it was deleted");
     }
-    let status = Command::new("tar").arg("xzf").arg(&archive).arg("-C").arg(dir).status().context("running tar (is it installed?)")?;
-    if !status.success() {
-        bail!("tar failed with {status}");
-    }
-    Ok(())
+    Ok(archive)
 }
 
 fn hex(bytes: &[u8]) -> String {
