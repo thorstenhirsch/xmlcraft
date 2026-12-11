@@ -8,7 +8,7 @@ use std::path::Path;
 use serde_json::{Value, json};
 use xmlcraft_editor::find::Query;
 use xmlcraft_platform::replace::{MAX_REPLACEMENTS, Request, Scope, replace_in_files};
-use xmlcraft_platform::search::{OpenText, Options};
+use xmlcraft_platform::search::{OpenText, Options, is_under, real_path};
 
 use crate::documents::{json_result, text_arg};
 use crate::files_find::flag;
@@ -31,7 +31,9 @@ pub(crate) fn tools() -> Vec<ToolDef> {
                       `1x`), `${name}` a named group, `$0` the whole match, `$$` a dollar sign; a group that does not exist is empty, and `\\n` is not a \
                       line break. A file is skipped, untouched, and listed with the reason when it changed on disk while it was being replaced in, a \
                       character cannot be written in its encoding, it has more than 10000 matches or too much replacement text, or it may not be written \
-                      (outside the root); the others go on. At most 100000 replacements in all.",
+                      (outside the root); the others go on (a preview reports the same, short of a change on disk). At most 100000 replacements in all. \
+                      Not promised: a program that writes a file in the moment between the last check (identity, size, times and bytes) and the \
+                      rename can still have its write replaced.",
         input_schema: json!({
             "type": "object",
             "properties": {
@@ -73,37 +75,40 @@ fn files_replace(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
         whole_word: flag(args, "whole_word", false)?,
     };
     let apply = flag(args, "apply", false)?;
-    let real = a.confinement.resolve_read(folder)?;
-    if !real.is_dir() {
+    let given = a.confinement.resolve_read(folder)?;
+    // `.` is resolved to nothing lexically: it is the working folder.
+    let given = if given.as_os_str().is_empty() { std::path::PathBuf::from(".") } else { given };
+    if !given.is_dir() {
         return Err(ToolError::Failed(format!("{folder}: not a folder")));
     }
+    // By its real path, so that the files walked and the open documents are compared however they were spelled.
+    let real = real_path(&given);
     let mut options = Options::new(query);
     options.max_files = max_files;
     options.max_hits = LISTED;
     if let Some(glob) = text_arg(args, "glob") {
         options.glob = glob.to_owned();
     }
-    // The documents of this session under the folder: their text is what is replaced in, and they are not written.
-    let canonical_folder = std::fs::canonicalize(&real).unwrap_or_else(|_| real.clone());
+    // The documents of this session under the folder, by their real paths (a document opened as `./a.xml` is the file `a.xml` walked
+    // in the folder `.`): their text is what is replaced in, and they are not written.
     options.open = a
         .session
         .documents()
         .iter()
         .filter_map(|doc| {
-            let path = doc.path()?;
-            (path.starts_with(&canonical_folder) || path.starts_with(&real)).then(|| OpenText {
-                path: path.to_path_buf(),
-                text: doc.editor().text(),
-                eol: doc.editor().settings().eol,
-                version: doc.editor().state_id(),
-            })
+            let path = doc.path().filter(|p| is_under(p, &real))?;
+            Some(OpenText::new(path.to_path_buf(), doc.editor().text(), doc.editor().settings().eol, doc.editor().state_id()))
         })
         .collect();
     let request = Request { folder: real.clone(), options, replacement: replacement.to_owned(), scope: Scope::All, apply };
     // Every file is written only where the root allows writing: also a file reached by walking (the confinement looks at where it really is).
     let confinement = &a.confinement;
     let may_write = |path: &Path| -> std::result::Result<(), String> {
-        let spelled = path.to_str().ok_or("the path is not UTF-8")?;
+        // Without a root every path may be written, whatever its bytes (a Unix name need not be UTF-8).
+        if confinement.root().is_none() {
+            return Ok(());
+        }
+        let spelled = path.to_str().ok_or("the path is not UTF-8, so the root cannot be checked")?;
         confinement.resolve_write(spelled).map(|_| ()).map_err(|e| e.to_string())
     };
     let mut done = replace_in_files(&request, &may_write).map_err(|e| ToolError::InvalidArgs(e.to_string()))?;
@@ -111,11 +116,8 @@ fn files_replace(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
     let mut skipped_open = Vec::new();
     for file in &mut done.files {
         let Some(edits) = file.open.as_ref().filter(|_| apply) else { continue };
-        let index = a
-            .session
-            .documents()
-            .iter()
-            .position(|d| d.path().is_some_and(|p| p == file.path || std::fs::canonicalize(&file.path).is_ok_and(|real| p == real)));
+        let file_real = real_path(&file.path);
+        let index = a.session.documents().iter().position(|d| d.path().is_some_and(|p| p == file.path || real_path(p) == file_real));
         let Some(doc) = index.and_then(|i| a.session.document_mut(i)) else {
             skipped_open.push(file.path.clone());
             continue;

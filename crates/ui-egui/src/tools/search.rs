@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use xmlcraft_editor::find::{Matcher, Query};
 use xmlcraft_platform::replace::{Replaced, Request, Scope, replace_in_files};
-use xmlcraft_platform::search::{Found, OpenText, Options, preview, search_folder};
+use xmlcraft_platform::search::{Found, MAX_LINE, OpenText, Options, is_under, preview, real_path, search_folder};
 
 use crate::dialog::Dialog;
 use crate::find_bar::{group_help, replacement_hint};
@@ -78,6 +78,12 @@ pub(crate) struct SearchTool {
     previews: Option<(u64, String, Vec<Option<String>>)>,
     /// Counts the outcomes, so that the previews know theirs.
     outcomes: u64,
+    /// The person is replacing (the Replace field had the keyboard, or Replace in Files opened the panel): an empty replacement then
+    /// shows as deleting each match. Without it an empty Replace field is just a search.
+    replace_mode: bool,
+    /// The open documents the search being waited for read, with the versions it read: if one changes before the answer comes, the
+    /// answer is out of date and the search runs again.
+    read_versions: Vec<(PathBuf, u64)>,
 }
 
 impl Default for SearchTool {
@@ -100,6 +106,8 @@ impl Default for SearchTool {
             compiled: None,
             previews: None,
             outcomes: 0,
+            replace_mode: false,
+            read_versions: Vec::new(),
         }
     }
 }
@@ -178,7 +186,8 @@ impl SearchTool {
 
     /// Work out what the replacement makes of each hit, when the outcome or the replacement changed.
     fn refresh_previews(&mut self) {
-        if self.replacement.is_empty() {
+        // An empty replacement deletes the matches: shown as such once the person is replacing, not while they only search.
+        if self.replacement.is_empty() && !self.replace_mode {
             self.previews = None;
             return;
         }
@@ -248,15 +257,19 @@ impl XmlCraftApp {
         }
         self.search.focus = true;
         self.search.focus_replacement = false;
+        self.search.replace_mode = !self.search.replacement.is_empty();
         true
     }
 
-    /// Replace in Files: Find in Files with the keyboard in the Replace field.
-    pub(crate) fn open_replace_in_files(&mut self) {
-        if self.open_search() {
-            self.search.focus = false;
-            self.search.focus_replacement = true;
+    /// Replace in Files: Find in Files with the keyboard in the Replace field. False when the panel cannot be shown.
+    pub(crate) fn open_replace_in_files(&mut self) -> bool {
+        if !self.open_search() {
+            return false;
         }
+        self.search.focus = false;
+        self.search.focus_replacement = true;
+        self.search.replace_mode = true;
+        true
     }
 
     /// The folder of the document being shown, when it is a file.
@@ -266,18 +279,14 @@ impl XmlCraftApp {
 
     /// The documents open in the editor whose files are under `folder`, as they are now: searched and replaced in instead of their files.
     fn open_texts(&self, folder: &Path) -> Vec<OpenText> {
-        let real = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
+        // By real paths: a document is the file the search walks to, however either path is spelled.
+        let real = real_path(folder);
         self.session
             .documents()
             .iter()
             .filter_map(|doc| {
-                let path = doc.path().filter(|p| p.starts_with(&real) || p.starts_with(folder))?;
-                Some(OpenText {
-                    path: path.to_path_buf(),
-                    text: doc.editor().text(),
-                    eol: doc.editor().settings().eol,
-                    version: doc.editor().state_id(),
-                })
+                let path = doc.path().filter(|p| is_under(p, &real))?;
+                Some(OpenText::new(path.to_path_buf(), doc.editor().text(), doc.editor().settings().eol, doc.editor().state_id()))
             })
             .collect()
     }
@@ -293,13 +302,25 @@ impl XmlCraftApp {
         let folder = PathBuf::from(&form.folder);
         let mut options = self.search.options();
         options.open = self.open_texts(&folder);
+        let read_versions = options.open.iter().map(|o| (o.path.clone(), o.version)).collect();
+        // What the last search found is not what this one asks: it goes (with its previews) instead of being shown under the new query.
+        self.search.outcome = None;
+        self.search.previews = None;
         match self.spawn_http(move || Outcome::Files { serial, result: search_folder(&folder, &options).map_err(|e| e.to_string()) }) {
             Ok(()) => {
                 self.search.waiting = Some(serial);
                 self.search.searched = Some(form);
+                self.search.read_versions = read_versions;
             }
             Err(why) => self.search.outcome = Some(Err(why)),
         }
+    }
+
+    /// Whether an open document the search read has changed (or was closed) since.
+    fn read_documents_changed(&self) -> bool {
+        self.search.read_versions.iter().any(|(path, version)| {
+            self.document_at(path).and_then(|i| self.session.documents().get(i)).is_none_or(|doc| doc.editor().state_id() != *version)
+        })
     }
 
     /// The answer of a search, whatever else is open; a hidden Search panel gets the rail's attention dot.
@@ -308,6 +329,11 @@ impl XmlCraftApp {
             return;
         }
         self.search.waiting = None;
+        // A document the search read changed while it ran (an Undo just after a replace, say): its hits would be out of date.
+        if result.is_ok() && self.read_documents_changed() && self.search.can_run() {
+            self.run_search(false);
+            return;
+        }
         self.search.outcome = Some(result);
         self.search.outcomes += 1;
         self.workbench.set_attention(Panel::Search);
@@ -371,8 +397,8 @@ impl XmlCraftApp {
     fn document_at(&self, path: &Path) -> Option<usize> {
         let docs = self.session.documents();
         docs.iter().position(|d| d.path() == Some(path)).or_else(|| {
-            let real = std::fs::canonicalize(path).ok()?;
-            docs.iter().position(|d| d.path() == Some(real.as_path()))
+            let real = real_path(path);
+            docs.iter().position(|d| d.path().is_some_and(|p| real_path(p) == real))
         })
     }
 
@@ -381,7 +407,11 @@ impl XmlCraftApp {
         let Some(Dialog::ReplaceInFiles(confirm)) = self.dialog.clone() else { return };
         let files = confirm.open.len() + confirm.closed.len();
         let title = fmt(tl!("Replace {count} matches in {files} files?"), &[("count", &confirm.count.to_string()), ("files", &files.to_string())]);
-        let with = fmt(tl!("Each becomes “{replacement}”."), &[("replacement", &self.search.replacement)]);
+        let with = if self.search.replacement.is_empty() {
+            tl!("Each is deleted (the replacement is empty).").to_owned()
+        } else {
+            fmt(tl!("Each becomes “{replacement}”."), &[("replacement", &self.search.replacement)])
+        };
         let mut answer = None;
         let names = |list: &[String]| {
             let mut text = list.iter().take(NAMED_IN_CONFIRM).cloned().collect::<Vec<_>>().join(", ");
@@ -659,6 +689,9 @@ fn form(ui: &mut egui::Ui, tool: &mut SearchTool, hint: &str) -> bool {
     }
     // Once something is typed the hint is gone: the field still says what it is on hover.
     let replacement = replacement.on_hover_text(tl!("Replace with: what each match becomes"));
+    if replacement.has_focus() || replacement.changed() {
+        tool.replace_mode = true;
+    }
     if std::mem::take(&mut tool.focus_replacement) {
         replacement.request_focus();
     }
@@ -666,19 +699,38 @@ fn form(ui: &mut egui::Ui, tool: &mut SearchTool, hint: &str) -> bool {
 }
 
 /// The line of a hit cut into what is before the match (at most `before_match` characters of it, the line's indentation left out),
-/// the match as it shows on one line, and what follows it on the line.
+/// the match as it shows on one line, and what follows it on the line. `line` and `matched` are as a search keeps them, cut after
+/// [`MAX_LINE`] characters: where a cut leaves out what is shown, an explicit `…` says so (the text kept before a match the cut never
+/// reached is not shown as if it led up to the match).
 fn around_match(line: &str, column: usize, matched: &str, before_match: usize) -> (String, String, String) {
     let start = column.saturating_sub(1);
-    let before: String = line.chars().take(start).collect();
-    let before = before.trim_start();
-    let count = before.chars().count();
-    let before =
-        if count > before_match { format!("…{}", before.chars().skip(count - before_match).collect::<String>()) } else { before.to_owned() };
-    let (shown, more_lines) = match matched.split_once('\n') {
+    let kept = line.chars().count();
+    let line_cut = kept >= MAX_LINE;
+    let before = if line_cut && start >= kept {
+        // The line was cut before the match began: what led up to it is not known.
+        "…".to_owned()
+    } else {
+        let before: String = line.chars().take(start).collect();
+        let before = before.trim_start();
+        let count = before.chars().count();
+        if count > before_match { format!("…{}", before.chars().skip(count - before_match).collect::<String>()) } else { before.to_owned() }
+    };
+    let matched_cut = matched.chars().count() >= MAX_LINE;
+    let (shown, more) = match matched.split_once('\n') {
         Some((first, _)) => (format!("{}⏎…", first.trim_end_matches('\r')), true),
+        None if matched_cut => (format!("{matched}…"), true),
         None => (matched.to_owned(), false),
     };
-    let after = if more_lines { String::new() } else { line.chars().skip(start.saturating_add(matched.chars().count())).collect() };
+    let end = start.saturating_add(matched.chars().count());
+    let after = if more || end > kept {
+        String::new()
+    } else {
+        let mut after: String = line.chars().skip(end).collect();
+        if line_cut {
+            after.push('…');
+        }
+        after
+    };
     (before, shown, after)
 }
 
@@ -855,6 +907,14 @@ mod tests {
         assert_eq!(around_match("a b\r", 3, "b\r\nc", BEFORE_MATCH), ("a ".to_owned(), "b⏎…".to_owned(), String::new()), "a match over lines");
         assert_eq!(around_match(&long, 101, "x", 5).0, "…yyyyy", "a narrow row keeps less of what is before");
         assert_eq!(around_match("", 9, "", BEFORE_MATCH), (String::new(), String::new(), String::new()), "a place past the line is no panic");
+        // A line a search cut after MAX_LINE characters, with the match beyond the cut: no text that does not lead up to it.
+        let cut: String = "é".repeat(MAX_LINE);
+        assert_eq!(around_match(&cut, MAX_LINE + 50, "x", BEFORE_MATCH), ("…".to_owned(), "x".to_owned(), String::new()));
+        // A match inside the kept part of a cut line: what follows is cut too, and says so.
+        assert_eq!(around_match(&cut, 3, "éé", 1), ("…é".to_owned(), "éé".to_owned(), format!("{}…", "é".repeat(MAX_LINE - 4))));
+        // A match cut short itself: nothing after it is taken for what follows it.
+        let long_match = "m".repeat(MAX_LINE);
+        assert_eq!(around_match(&long_match, 1, &long_match, BEFORE_MATCH), (String::new(), format!("{long_match}…"), String::new()));
     }
 
     #[test]

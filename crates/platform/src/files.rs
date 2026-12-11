@@ -147,16 +147,31 @@ mod imp {
         }
     }
 
-    /// Whether `path` is still the regular file (not a link) that `stamp` was taken of.
-    fn still(path: &Path, stamp: &FileStamp) -> bool {
-        fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && stamp_from(&m) == *stamp)
+    /// Whether `path` is still the regular file (not a link) that `read` was read from: the same stamp (on Unix that includes which file it
+    /// is, device and inode, and the inode's change time; elsewhere only the size and modification time, which a write can leave as they
+    /// were) and, opened and read again, the very same bytes. The bytes are what makes this hold where the stamp cannot tell.
+    fn still(path: &Path, read: &Loaded) -> bool {
+        if !fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && stamp_from(&m) == read.stamp) {
+            return false;
+        }
+        let Ok(mut file) = fs::File::open(path) else { return false };
+        // The handle's own metadata: the file opened is the one looked at (and not a link that took its place in between).
+        if !file.metadata().is_ok_and(|m| m.is_file() && stamp_from(&m) == read.stamp) {
+            return false;
+        }
+        let mut now = Vec::with_capacity(read.bytes.len());
+        // One byte more than was read, so a file that grew is noticed without reading all of it.
+        if (&mut file).take(read.bytes.len() as u64 + 1).read_to_end(&mut now).is_err() {
+            return false;
+        }
+        now == read.bytes
     }
 
     /// The real file system, except that the rename that puts the new bytes in place first looks at the file it replaces: if that is not
     /// the file that was read, it renames nothing (and says so), and the staging file is removed as after any failed rename.
     struct Checked<'a> {
         path: &'a Path,
-        stamp: &'a FileStamp,
+        read: &'a Loaded,
         changed: std::cell::Cell<bool>,
     }
 
@@ -168,7 +183,7 @@ mod imp {
             craft_atomic::RealFs.sync(file)
         }
         fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
-            if to != self.path || !still(self.path, self.stamp) {
+            if to != self.path || !still(self.path, self.read) {
                 self.changed.set(true);
                 return Err(io::Error::other("the file changed on disk since it was read"));
             }
@@ -188,22 +203,26 @@ mod imp {
         }
     }
 
-    /// Write a file atomically, as [`write_file`] does (its permissions are kept), but only if it is still the regular file `stamp` was
-    /// taken of: that is checked before the new bytes are staged and again just before they are renamed into place. A symbolic link is
-    /// never written through (a link that took the file's place is a change). Returns the stamp of the new file.
-    pub fn write_file_unless_changed(path: &Path, bytes: &[u8], stamp: &FileStamp) -> Result<FileStamp, super::UnlessChanged> {
-        write_checked(path, bytes, stamp, || {})
+    /// Write a file atomically, as [`write_file`] does (its permissions are kept), but only if it is still the regular file `read` was read
+    /// from, with the same stamp and the same bytes: that is checked before the new bytes are staged and again just before they are
+    /// renamed into place. A symbolic link is never written through (a link that took the file's place is a change). Returns the stamp of
+    /// the new file.
+    ///
+    /// Not promised: the last check and the rename are two steps (no file system offers a portable conditional replace), so a program
+    /// that writes the file in the moment between them can still have its write replaced. The window is the time of one rename.
+    pub fn write_file_unless_changed(path: &Path, bytes: &[u8], read: &Loaded) -> Result<FileStamp, super::UnlessChanged> {
+        write_checked(path, bytes, read, || {})
     }
 
     /// [`write_file_unless_changed`], with `between` run after the first look and before the new bytes are staged and renamed into place
     /// (for the tests: another program writing the file at the worst moment).
-    pub(super) fn write_checked(path: &Path, bytes: &[u8], stamp: &FileStamp, between: impl FnOnce()) -> Result<FileStamp, super::UnlessChanged> {
+    pub(super) fn write_checked(path: &Path, bytes: &[u8], read: &Loaded, between: impl FnOnce()) -> Result<FileStamp, super::UnlessChanged> {
         use super::UnlessChanged;
-        if !still(path, stamp) {
+        if !still(path, read) {
             return Err(UnlessChanged::Changed);
         }
         between();
-        let checked = Checked { path, stamp, changed: std::cell::Cell::new(false) };
+        let checked = Checked { path, read, changed: std::cell::Cell::new(false) };
         match craft_atomic::atomic_write_custom(&checked, craft_atomic::RenameRetry::platform(), path, bytes) {
             Ok(()) => stamp_of(path).map_err(UnlessChanged::Io),
             Err(_) if checked.changed.get() => Err(UnlessChanged::Changed),
@@ -242,7 +261,7 @@ mod imp {
         DiskChange::Missing
     }
 
-    pub fn write_file_unless_changed(_path: &Path, _bytes: &[u8], _stamp: &FileStamp) -> Result<FileStamp, super::UnlessChanged> {
+    pub fn write_file_unless_changed(_path: &Path, _bytes: &[u8], _read: &Loaded) -> Result<FileStamp, super::UnlessChanged> {
         Err(super::UnlessChanged::Io(io::Error::from(io::ErrorKind::Unsupported)))
     }
 }
@@ -388,14 +407,14 @@ mod tests {
         let path = dir.path().join("a.xml");
         fs::write(&path, b"old").expect("writes");
         let loaded = read_file(&path).expect("reads");
-        let stamp = write_file_unless_changed(&path, b"new", &loaded.stamp).expect("unchanged, so written");
+        let stamp = write_file_unless_changed(&path, b"new", &loaded).expect("unchanged, so written");
         assert_eq!((fs::read(&path).expect("reads"), stamp.len), (b"new".to_vec(), 3));
         // The stamp of the first read no longer describes the file.
-        assert!(matches!(write_file_unless_changed(&path, b"again", &loaded.stamp), Err(UnlessChanged::Changed)));
+        assert!(matches!(write_file_unless_changed(&path, b"again", &loaded), Err(UnlessChanged::Changed)));
         assert_eq!(fs::read(&path).expect("reads"), b"new");
         // Another program writes the file after it was looked at, just before the rename: the rename is not made, no staging file stays.
         let before = read_file(&path).expect("reads");
-        let raced = imp::write_checked(&path, b"mine", &before.stamp, || {
+        let raced = imp::write_checked(&path, b"mine", &before, || {
             std::thread::sleep(std::time::Duration::from_millis(30));
             fs::write(&path, b"theirs, longer").expect("writes");
         });
@@ -406,8 +425,17 @@ mod tests {
         // A file that is gone is a change too.
         let gone = read_file(&path).expect("reads");
         fs::remove_file(&path).expect("removes");
-        assert!(matches!(write_file_unless_changed(&path, b"x", &gone.stamp), Err(UnlessChanged::Changed)));
+        assert!(matches!(write_file_unless_changed(&path, b"x", &gone), Err(UnlessChanged::Changed)));
         assert!(!path.exists(), "and it is not created");
+        // Where the stamp cannot tell (on Windows a write can keep the size and the modification time), the bytes do: the same stamp
+        // with other bytes than the file has is a change.
+        fs::write(&path, b"abc").expect("writes");
+        let same_stamp = Loaded { bytes: b"xyz".to_vec(), stamp: crate::files::stamp_of(&path).expect("stamp") };
+        assert!(matches!(write_file_unless_changed(&path, b"new", &same_stamp), Err(UnlessChanged::Changed)));
+        assert_eq!(fs::read(&path).expect("reads"), b"abc");
+        // And a file that only grew past what was read.
+        let shorter = Loaded { bytes: b"ab".to_vec(), stamp: crate::files::stamp_of(&path).expect("stamp") };
+        assert!(matches!(write_file_unless_changed(&path, b"new", &shorter), Err(UnlessChanged::Changed)));
     }
 
     #[cfg(unix)]
@@ -419,14 +447,14 @@ mod tests {
         fs::write(&path, b"old").expect("writes");
         fs::set_permissions(&path, fs::Permissions::from_mode(0o750)).expect("chmod");
         let loaded = read_file(&path).expect("reads");
-        write_file_unless_changed(&path, b"new", &loaded.stamp).expect("writes");
+        write_file_unless_changed(&path, b"new", &loaded).expect("writes");
         assert_eq!(fs::metadata(&path).expect("stats").permissions().mode() & 0o777, 0o750);
         // A link put in the file's place, to a file with the very same stamp (the file itself, moved away): not written.
         let moved = dir.path().join("moved.sh");
         let now = read_file(&path).expect("reads");
         fs::rename(&path, &moved).expect("moves");
         std::os::unix::fs::symlink(&moved, &path).expect("links");
-        assert!(matches!(write_file_unless_changed(&path, b"through", &now.stamp), Err(UnlessChanged::Changed)));
+        assert!(matches!(write_file_unless_changed(&path, b"through", &now), Err(UnlessChanged::Changed)));
         assert_eq!(fs::read(&moved).expect("reads"), b"new");
     }
 
