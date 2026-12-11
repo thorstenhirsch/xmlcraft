@@ -1,9 +1,9 @@
 name: Conformance
 
-# The W3C XML conformance suite (xmlconf), the W3C XML Schema Test Suite (xsdtests), the JSON Schema Test Suite (jsonschema) and the YAML Test Suite (yaml) against XmlCraft, with the ratchets in
+# The W3C XML conformance suite (xmlconf), the W3C XML Schema Test Suite (xsdtests), the JSON Schema Test Suite (jsonschema), the YAML Test Suite (yaml) and KoSIT's XRechnung tests (einvoice) against XmlCraft, with the ratchets in
 # xtask/baselines/: a new failure fails the run, and so does a fixed test that is still listed. The suite is fetched (pinned by URL and SHA-256) into the ignored conformance/ directory, which is
 # why this is its own workflow: the gate in ci.yml skips it when it is not there. Weekly, by hand, and when a ratchet, a runner or
-# the code under test (the parser, the text layer, the DTD and schema engines) changes. More suites are added here as they land.
+# the code under test (the parser, the text layer, the DTD and schema engines, the e-invoice rules and their XPath engine) changes. More suites are added here as they land.
 on:
   workflow_dispatch:
   schedule:
@@ -16,6 +16,7 @@ on:
       - "xtask/Cargo.toml"
       - "xtask/src/main.rs"
       - "xtask/src/yaml*"
+      - "xtask/src/einvoice.rs"
       - "xtask/baselines/**"
       - "crates/syntax/**"
       - "crates/text/**"
@@ -30,6 +31,10 @@ on:
       - "crates/yaml-syntax/**"
       - "crates/resolve/**"
       - "crates/schemas/**"
+      - "crates/einvoice/**"
+      - "crates/schematron/**"
+      - "crates/query/**"
+      - "vendor/xee-interpreter/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/conformance.yml"
@@ -175,3 +180,30 @@ jobs:
       # any difference from xtask/baselines/yaml.txt.
       - name: YAML Test Suite
         run: cargo xtask conformance yaml --fetch --verbose
+
+  einvoice:
+    name: einvoice
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: v1-rust-conformance
+          key: ${{ hashFiles('Cargo.toml') }}
+          save-if: false
+
+      # KoSIT's XRechnung testsuite (release v2026-08-31) and the unit tests of the XRechnung Schematron (tag v2.6.0), both checked
+      # by SHA-256: prints how many testsuite instances pass every stage with every rule evaluated, and how many rules the unit tests'
+      # xmute instructions expect to fire or to stay quiet do so, and fails on any difference from xtask/baselines/einvoice.txt.
+      - name: KoSIT XRechnung tests
+        run: cargo xtask conformance einvoice --fetch --verbose

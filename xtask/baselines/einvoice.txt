@@ -1,0 +1,9 @@
+# einvoice tests XmlCraft does not pass yet, one check per line (valid: the testsuite instance; fires and quiet: the unit-test file, its xmute instruction and variant, and the rule; `not evaluated` when the engine could not evaluate it).
+# A new failure fails `cargo xtask conformance einvoice`; so does a test that now passes and is still listed.
+# Regenerate with `cargo xtask conformance einvoice --write`.
+fires | ubl-inv/ubl-inv-br-dex-01-extension_mime_code_test.xml | xmute 2.1 | BR-DE-21 | not evaluated
+fires | ubl-inv/ubl-inv-br-dex-01-extension_mime_code_test.xml | xmute 3 | BR-DE-21 | not evaluated
+valid | extension/04.05a-INVOICE_uncefact.xml
+valid | extension/05.01a-INVOICE_ubl.xml
+valid | technical-cases/cvd/02.01a-cvd_INVOICE_ubl.xml
+valid | technical-cases/cvd/02.01a-cvd_INVOICE_uncefact.xml
