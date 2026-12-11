@@ -11,6 +11,7 @@ on:
   pull_request:
     paths:
       - "xtask/src/conformance.rs"
+      - "xtask/src/gates.rs"
       - "xtask/src/xsdtests.rs"
       - "xtask/src/jsonschema.rs"
       - "xtask/Cargo.toml"
