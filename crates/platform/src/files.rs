@@ -19,7 +19,28 @@ pub enum DiskChange {
     Missing,
 }
 
-pub use imp::{changed_on_disk, read_file, stamp_of, write_file};
+/// Why [`write_file_unless_changed`] wrote nothing.
+#[derive(Debug)]
+pub enum UnlessChanged {
+    /// The file is not the one that was read any more (another program wrote it, replaced it or put a link in its place): it was left as
+    /// it is.
+    Changed,
+    /// The write failed (the file is as it was).
+    Io(std::io::Error),
+}
+
+impl std::fmt::Display for UnlessChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            UnlessChanged::Changed => f.write_str("the file changed on disk since it was read"),
+            UnlessChanged::Io(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for UnlessChanged {}
+
+pub use imp::{changed_on_disk, read_file, stamp_of, write_file, write_file_unless_changed};
 
 #[cfg(not(target_arch = "wasm32"))]
 mod imp {
@@ -125,6 +146,70 @@ mod imp {
             Err(_) => DiskChange::Missing,
         }
     }
+
+    /// Whether `path` is still the regular file (not a link) that `stamp` was taken of.
+    fn still(path: &Path, stamp: &FileStamp) -> bool {
+        fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && stamp_from(&m) == *stamp)
+    }
+
+    /// The real file system, except that the rename that puts the new bytes in place first looks at the file it replaces: if that is not
+    /// the file that was read, it renames nothing (and says so), and the staging file is removed as after any failed rename.
+    struct Checked<'a> {
+        path: &'a Path,
+        stamp: &'a FileStamp,
+        changed: std::cell::Cell<bool>,
+    }
+
+    impl craft_atomic::AtomicFs for Checked<'_> {
+        fn create_new(&self, path: &Path, permissions: craft_atomic::NewFilePermissions) -> io::Result<fs::File> {
+            craft_atomic::RealFs.create_new(path, permissions)
+        }
+        fn sync(&self, file: &fs::File) -> io::Result<()> {
+            craft_atomic::RealFs.sync(file)
+        }
+        fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+            if to != self.path || !still(self.path, self.stamp) {
+                self.changed.set(true);
+                return Err(io::Error::other("the file changed on disk since it was read"));
+            }
+            craft_atomic::RealFs.rename(from, to)
+        }
+        fn hard_link(&self, from: &Path, to: &Path) -> io::Result<()> {
+            craft_atomic::RealFs.hard_link(from, to)
+        }
+        fn remove(&self, path: &Path) -> io::Result<()> {
+            craft_atomic::RealFs.remove(path)
+        }
+        fn sync_dir(&self, dir: &Path) -> io::Result<()> {
+            craft_atomic::RealFs.sync_dir(dir)
+        }
+        fn set_permissions(&self, file: &fs::File, perms: fs::Permissions) -> io::Result<()> {
+            craft_atomic::RealFs.set_permissions(file, perms)
+        }
+    }
+
+    /// Write a file atomically, as [`write_file`] does (its permissions are kept), but only if it is still the regular file `stamp` was
+    /// taken of: that is checked before the new bytes are staged and again just before they are renamed into place. A symbolic link is
+    /// never written through (a link that took the file's place is a change). Returns the stamp of the new file.
+    pub fn write_file_unless_changed(path: &Path, bytes: &[u8], stamp: &FileStamp) -> Result<FileStamp, super::UnlessChanged> {
+        write_checked(path, bytes, stamp, || {})
+    }
+
+    /// [`write_file_unless_changed`], with `between` run after the first look and before the new bytes are staged and renamed into place
+    /// (for the tests: another program writing the file at the worst moment).
+    pub(super) fn write_checked(path: &Path, bytes: &[u8], stamp: &FileStamp, between: impl FnOnce()) -> Result<FileStamp, super::UnlessChanged> {
+        use super::UnlessChanged;
+        if !still(path, stamp) {
+            return Err(UnlessChanged::Changed);
+        }
+        between();
+        let checked = Checked { path, stamp, changed: std::cell::Cell::new(false) };
+        match craft_atomic::atomic_write_custom(&checked, craft_atomic::RenameRetry::platform(), path, bytes) {
+            Ok(()) => stamp_of(path).map_err(UnlessChanged::Io),
+            Err(_) if checked.changed.get() => Err(UnlessChanged::Changed),
+            Err(e) => Err(UnlessChanged::Io(e)),
+        }
+    }
 }
 
 /// On the web there are no files to open by path: every function says so.
@@ -155,6 +240,10 @@ mod imp {
 
     pub fn changed_on_disk(_path: &Path, _stamp: &FileStamp) -> DiskChange {
         DiskChange::Missing
+    }
+
+    pub fn write_file_unless_changed(_path: &Path, _bytes: &[u8], _stamp: &FileStamp) -> Result<FileStamp, super::UnlessChanged> {
+        Err(super::UnlessChanged::Io(io::Error::from(io::ErrorKind::Unsupported)))
     }
 }
 
@@ -291,6 +380,54 @@ mod tests {
         std::os::unix::fs::symlink(&b, &a).expect("links");
         std::os::unix::fs::symlink(&a, &b).expect("links");
         assert!(write_file(&a, b"x").is_err());
+    }
+
+    #[test]
+    fn a_write_unless_changed_writes_the_file_that_was_read_and_nothing_else() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("a.xml");
+        fs::write(&path, b"old").expect("writes");
+        let loaded = read_file(&path).expect("reads");
+        let stamp = write_file_unless_changed(&path, b"new", &loaded.stamp).expect("unchanged, so written");
+        assert_eq!((fs::read(&path).expect("reads"), stamp.len), (b"new".to_vec(), 3));
+        // The stamp of the first read no longer describes the file.
+        assert!(matches!(write_file_unless_changed(&path, b"again", &loaded.stamp), Err(UnlessChanged::Changed)));
+        assert_eq!(fs::read(&path).expect("reads"), b"new");
+        // Another program writes the file after it was looked at, just before the rename: the rename is not made, no staging file stays.
+        let before = read_file(&path).expect("reads");
+        let raced = imp::write_checked(&path, b"mine", &before.stamp, || {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            fs::write(&path, b"theirs, longer").expect("writes");
+        });
+        assert!(matches!(raced, Err(UnlessChanged::Changed)), "{raced:?}");
+        assert_eq!(fs::read(&path).expect("reads"), b"theirs, longer");
+        let names: Vec<_> = fs::read_dir(dir.path()).expect("lists").map(|e| e.expect("entry").file_name()).collect();
+        assert_eq!(names, vec![std::ffi::OsString::from("a.xml")]);
+        // A file that is gone is a change too.
+        let gone = read_file(&path).expect("reads");
+        fs::remove_file(&path).expect("removes");
+        assert!(matches!(write_file_unless_changed(&path, b"x", &gone.stamp), Err(UnlessChanged::Changed)));
+        assert!(!path.exists(), "and it is not created");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_write_unless_changed_keeps_the_permissions_and_never_writes_through_a_link() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("a.sh");
+        fs::write(&path, b"old").expect("writes");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o750)).expect("chmod");
+        let loaded = read_file(&path).expect("reads");
+        write_file_unless_changed(&path, b"new", &loaded.stamp).expect("writes");
+        assert_eq!(fs::metadata(&path).expect("stats").permissions().mode() & 0o777, 0o750);
+        // A link put in the file's place, to a file with the very same stamp (the file itself, moved away): not written.
+        let moved = dir.path().join("moved.sh");
+        let now = read_file(&path).expect("reads");
+        fs::rename(&path, &moved).expect("moves");
+        std::os::unix::fs::symlink(&moved, &path).expect("links");
+        assert!(matches!(write_file_unless_changed(&path, b"through", &now.stamp), Err(UnlessChanged::Changed)));
+        assert_eq!(fs::read(&moved).expect("reads"), b"new");
     }
 
     #[test]

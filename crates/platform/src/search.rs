@@ -1,12 +1,27 @@
 //! Find across the files of a folder: the files under it that a name pattern admits are read (the same size limit and decoding as
 //! opening one; a file that is not text is skipped) and searched with the matcher of the editor, so a text or a regular expression finds
-//! the same things here as in one document. Files are only read, never changed, and the folder is walked as [`crate::walk`] says
+//! the same things here as in one document. A file that is open in the editor is searched as it is there ([`OpenText`]), unsaved edits
+//! and all. Files are only read, never changed (replacing is [`crate::replace`]), and the folder is walked as [`crate::walk`] says
 //! (links are not followed). The search is bounded in files, hits and the text each hit shows.
 
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use xmlcraft_editor::find::{Matcher, Query, QueryError};
 use xmlcraft_engine::schemastore::glob_match;
+use xmlcraft_text::eol::Eol;
+
+/// A document that is open in the editor: its text is what is searched and replaced, not the file's bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenText {
+    /// The file it was opened from (as the editor holds it: the real path).
+    pub path: PathBuf,
+    pub text: String,
+    /// The line ending the document writes new lines with.
+    pub eol: Eol,
+    /// Which version of the document `text` is (the editor's state), so that edits worked out from it are only made to that version.
+    pub version: u64,
+}
 
 /// What to look for and where.
 #[derive(Clone, Debug)]
@@ -18,27 +33,65 @@ pub struct Options {
     pub max_files: usize,
     /// The most hits listed in all.
     pub max_hits: usize,
+    /// The documents open in the editor, searched instead of their files.
+    pub open: Vec<OpenText>,
 }
 
 impl Options {
     pub fn new(query: Query) -> Self {
-        Self { query, glob: String::new(), max_files: 5_000, max_hits: 2_000 }
+        Self { query, glob: String::new(), max_files: 5_000, max_hits: 2_000, open: Vec::new() }
+    }
+
+    /// Whether a file with this name is one to search.
+    pub(crate) fn admits(&self) -> impl Fn(&str) -> bool + '_ {
+        let patterns: Vec<&str> = self.glob.split([';', ',']).map(str::trim).filter(|p| !p.is_empty()).collect();
+        move |name: &str| patterns.is_empty() || patterns.iter().any(|p| glob_match(p, name))
+    }
+
+    /// The open document that is the file at `path`, if any: the same path, or the same file by its real path.
+    pub(crate) fn open_document(&self, path: &Path) -> Option<&OpenText> {
+        if self.open.is_empty() {
+            return None;
+        }
+        if let Some(open) = self.open.iter().find(|o| o.path == path) {
+            return Some(open);
+        }
+        let real = std::fs::canonicalize(path).ok()?;
+        self.open.iter().find(|o| o.path == real)
     }
 }
 
-/// One match: where it is (from 1; the column counts characters) and the line it is on (cut after [`MAX_LINE`] characters).
+/// One match: where it is (from 1; the column counts characters), the line it is on (cut after [`MAX_LINE`] characters) and what
+/// matched (cut the same way).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hit {
     pub line: usize,
     pub column: usize,
     pub text: String,
+    pub matched: String,
+    /// The match with a little of the text around it, so that what a replacement makes of it can be shown ([`preview`]) without the file.
+    window: Option<Window>,
 }
+
+/// A match and up to [`WINDOW_CONTEXT`] bytes on either side of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Window {
+    text: String,
+    at: Range<usize>,
+}
+
+/// How much of the text on either side of a match a hit keeps (bytes), for `\b`, `^` and `$` to see what they see in the file.
+const WINDOW_CONTEXT: usize = 64;
+/// The longest match a hit keeps for [`preview`] (bytes).
+const MAX_WINDOW_MATCH: usize = 4096;
 
 /// The hits of one file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileHits {
     pub path: PathBuf,
     pub hits: Vec<Hit>,
+    /// The file is open in the editor, and its text there was searched.
+    pub open: bool,
 }
 
 /// What the search found.
@@ -57,59 +110,128 @@ pub struct Found {
 /// The longest line shown with a hit, in characters.
 pub const MAX_LINE: usize = 200;
 
+/// The first `MAX_LINE` characters of `text`.
+pub(crate) fn cut(text: &str) -> String {
+    text.chars().take(MAX_LINE).collect()
+}
+
+/// Lines and columns of offsets in a text, asked for in increasing order and worked out in one pass.
+pub(crate) struct Lines<'t> {
+    text: &'t str,
+    line: usize,
+    line_start: usize,
+    scanned: usize,
+}
+
+impl<'t> Lines<'t> {
+    pub(crate) fn new(text: &'t str) -> Self {
+        Self { text, line: 1, line_start: 0, scanned: 0 }
+    }
+
+    /// The line (from 1), the column (from 1, in characters) and the line itself (without its ending) of `offset`, which is not before
+    /// the offset asked for last.
+    pub(crate) fn at(&mut self, offset: usize) -> (usize, usize, &'t str) {
+        let text = self.text;
+        if let Some(chunk) = text.get(self.scanned..offset) {
+            for (i, b) in chunk.bytes().enumerate() {
+                if b == b'\n' {
+                    self.line += 1;
+                    self.line_start = self.scanned + i + 1;
+                }
+            }
+            self.scanned = offset;
+        }
+        let column = text.get(self.line_start..offset).map_or(1, |s| s.chars().count() + 1);
+        let end = text.get(self.line_start..).and_then(|r| r.find('\n')).map_or(text.len(), |n| self.line_start + n);
+        (self.line, column, text.get(self.line_start..end).unwrap_or_default().trim_end_matches('\r'))
+    }
+}
+
+/// The byte offset of `line` and `column` (both from 1, the column in characters) in `text`, if the line has that many characters (a
+/// column just after the last character is the end of the line).
+pub(crate) fn offset_of(text: &str, line: usize, column: usize) -> Option<usize> {
+    let mut start = 0usize;
+    for _ in 1..line {
+        start = start.checked_add(text.get(start..)?.find('\n')?)?.checked_add(1)?;
+    }
+    let rest = text.get(start..)?;
+    let line_text = rest.split('\n').next().unwrap_or_default();
+    let steps = column.checked_sub(1)?;
+    let within = line_text.char_indices().map(|(i, _)| i).chain(std::iter::once(line_text.len())).nth(steps)?;
+    start.checked_add(within)
+}
+
+/// The window of a match, `None` for one longer than [`MAX_WINDOW_MATCH`].
+fn window(text: &str, range: &Range<usize>) -> Option<Window> {
+    if range.len() > MAX_WINDOW_MATCH {
+        return None;
+    }
+    let mut from = range.start.saturating_sub(WINDOW_CONTEXT);
+    while from > 0 && !text.is_char_boundary(from) {
+        from -= 1;
+    }
+    let mut to = range.end.saturating_add(WINDOW_CONTEXT).min(text.len());
+    while to < text.len() && !text.is_char_boundary(to) {
+        to += 1;
+    }
+    let around = text.get(from..to)?;
+    Some(Window { text: around.to_owned(), at: range.start.checked_sub(from)?..range.end.checked_sub(from)? })
+}
+
 /// The hits of `matcher` in `text`, at most `limit` (and whether there were more).
 pub fn hits_in(matcher: &Matcher, text: &str, limit: usize) -> (Vec<Hit>, bool) {
     let (ranges, more) = matcher.find_all(text, 0..text.len(), limit);
     let mut hits = Vec::with_capacity(ranges.len());
-    let (mut line, mut line_start, mut scanned) = (1usize, 0usize, 0usize);
+    let mut lines = Lines::new(text);
     for range in ranges {
-        // Count the line breaks between the last place looked at and this match.
-        if let Some(chunk) = text.get(scanned..range.start) {
-            for (i, b) in chunk.bytes().enumerate() {
-                if b == b'\n' {
-                    line += 1;
-                    line_start = scanned + i + 1;
-                }
-            }
-        }
-        scanned = range.start;
-        let column = text.get(line_start..range.start).map_or(1, |s| s.chars().count() + 1);
-        let end = text.get(line_start..).and_then(|r| r.find('\n')).map_or(text.len(), |n| line_start + n);
-        let shown: String = text.get(line_start..end).unwrap_or_default().trim_end_matches('\r').chars().take(MAX_LINE).collect();
-        hits.push(Hit { line, column, text: shown });
+        let (line, column, on) = lines.at(range.start);
+        let matched = text.get(range.clone()).map(cut).unwrap_or_default();
+        hits.push(Hit { line, column, text: cut(on), matched, window: window(text, &range) });
     }
     (hits, more)
+}
+
+/// What `replacement` makes of `hit`, a hit of `matcher` (in a regular-expression search `$1` and `${name}` are its groups, as replacing
+/// takes them), cut after [`MAX_LINE`] characters. `None` when that cannot be told from what the hit kept of the text (a very long match).
+/// What is replaced is always worked out again from the file as it is then; this is what the list shows.
+pub fn preview(matcher: &Matcher, hit: &Hit, replacement: &str) -> Option<String> {
+    let w = hit.window.as_ref()?;
+    let found = matcher.find(&w.text, w.at.start).filter(|found| *found == w.at)?;
+    Some(cut(&matcher.expand(&w.text, &found, replacement)))
 }
 
 /// Search the files under `root`.
 pub fn search_folder(root: &Path, options: &Options) -> Result<Found, QueryError> {
     let matcher = Matcher::new(&options.query)?;
-    let patterns: Vec<&str> = options.glob.split([';', ',']).map(str::trim).filter(|p| !p.is_empty()).collect();
-    let include = |name: &str| patterns.is_empty() || patterns.iter().any(|p| glob_match(p, name));
-    let walked = crate::walk::files(root, &include, options.max_files);
+    let walked = crate::walk::files(root, &options.admits(), options.max_files);
     let mut found = Found { truncated: walked.truncated, skipped: walked.unreadable, ..Found::default() };
     let mut total = 0usize;
     for path in &walked.files {
-        let Ok(loaded) = crate::files::read_file(path) else {
-            found.skipped += 1;
-            continue;
+        let open = options.open_document(path);
+        let read;
+        let text = match open {
+            Some(open) => open.text.as_str(),
+            None => match read_text(path) {
+                Ok(text) => {
+                    read = text;
+                    read.text.as_str()
+                }
+                Err(_) => {
+                    found.skipped += 1;
+                    continue;
+                }
+            },
         };
-        let decoded = xmlcraft_text::encoding::decode(&loaded.bytes, &xmlcraft_text::encoding::sniff(&loaded.bytes));
-        // A file that is not text (bytes that are not valid in its encoding, or NUL characters) has nothing to find.
-        if decoded.lossy || decoded.text.contains('\0') {
-            found.skipped += 1;
-            continue;
-        }
         found.searched += 1;
         let room = options.max_hits.saturating_sub(total);
         if room == 0 {
             found.truncated = true;
             break;
         }
-        let (hits, more) = hits_in(&matcher, &decoded.text, room);
+        let (hits, more) = hits_in(&matcher, text, room);
         total += hits.len();
         if !hits.is_empty() {
-            found.files.push(FileHits { path: path.clone(), hits });
+            found.files.push(FileHits { path: path.clone(), hits, open: open.is_some() });
         }
         if more {
             found.truncated = true;
@@ -117,6 +239,33 @@ pub fn search_folder(root: &Path, options: &Options) -> Result<Found, QueryError
         }
     }
     Ok(found)
+}
+
+/// A file read as text, as opening it reads it.
+pub(crate) struct TextFile {
+    pub(crate) loaded: crate::files::Loaded,
+    pub(crate) detected: xmlcraft_text::encoding::Detected,
+    pub(crate) text: String,
+}
+
+/// Why a file has no text to search.
+#[derive(Debug)]
+pub(crate) enum NoText {
+    Unreadable(std::io::Error),
+    /// Bytes that are not valid in its encoding, or NUL characters: not text.
+    NotText,
+}
+
+/// Read a file with the size limit and the decoding of opening one. A file with bytes that are not valid in its encoding or with NUL
+/// characters is not text.
+pub(crate) fn read_text(path: &Path) -> Result<TextFile, NoText> {
+    let loaded = crate::files::read_file(path).map_err(NoText::Unreadable)?;
+    let detected = xmlcraft_text::encoding::sniff(&loaded.bytes);
+    let decoded = xmlcraft_text::encoding::decode(&loaded.bytes, &detected);
+    if decoded.lossy || decoded.text.contains('\0') {
+        return Err(NoText::NotText);
+    }
+    Ok(TextFile { loaded, detected, text: decoded.text })
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -138,14 +287,8 @@ mod tests {
         let text = "first\r\n  é needle here\nthird needle needle\n";
         let (hits, more) = hits_in(&matcher, text, 10);
         assert!(!more);
-        assert_eq!(
-            hits,
-            [
-                Hit { line: 2, column: 5, text: "  é needle here".to_owned() },
-                Hit { line: 3, column: 7, text: "third needle needle".to_owned() },
-                Hit { line: 3, column: 14, text: "third needle needle".to_owned() },
-            ]
-        );
+        let places: Vec<(usize, usize, &str, &str)> = hits.iter().map(|h| (h.line, h.column, h.text.as_str(), h.matched.as_str())).collect();
+        assert_eq!(places, [(2, 5, "  é needle here", "needle"), (3, 7, "third needle needle", "needle"), (3, 14, "third needle needle", "needle")]);
         let (cut, more) = hits_in(&matcher, text, 2);
         assert_eq!((cut.len(), more), (2, true));
         let long = format!("{} needle", "x".repeat(500));
@@ -169,10 +312,32 @@ mod tests {
         options.glob = "*.xml; *.xsd".to_owned();
         let xml = search_folder(dir.path(), &options).expect("searches");
         assert_eq!(xml.files.iter().map(|f| f.hits.len()).sum::<usize>(), 2);
-        assert_eq!(xml.files[1].hits[0], Hit { line: 2, column: 1, text: "needle".to_owned() });
+        assert_eq!((xml.files[1].hits[0].line, xml.files[1].hits[0].column, xml.files[1].hits[0].text.as_str()), (2, 1, "needle"));
         let mut regex = Options::new(Query { pattern: "^ne+dle$".to_owned(), regex: true, case_sensitive: true, whole_word: false });
         regex.glob = "c.xml".to_owned();
         assert_eq!(search_folder(dir.path(), &regex).expect("searches").files.len(), 1, "^ and $ match at every line");
+    }
+
+    #[test]
+    fn a_file_open_in_the_editor_is_searched_as_it_is_there() {
+        let dir = tempfile::tempdir().expect("dir");
+        write(dir.path(), "a.xml", b"<a>saved</a>\n");
+        write(dir.path(), "b.xml", b"<b>saved</b>\n");
+        let real = std::fs::canonicalize(dir.path().join("a.xml")).expect("real path");
+        let mut options = Options::new(Query::text("unsaved"));
+        options.open = vec![OpenText { path: real, text: "<a>\n  unsaved</a>\n".to_owned(), eol: Eol::Lf, version: 1 }];
+        let found = search_folder(dir.path(), &options).expect("searches");
+        assert_eq!(found.files.len(), 1);
+        let (file, hit) = (&found.files[0], &found.files[0].hits[0]);
+        assert_eq!((file.path.file_name().and_then(|n| n.to_str()), file.open, hit.line, hit.column), (Some("a.xml"), true, 2, 3));
+        options.query = Query::text("saved");
+        let found = search_folder(dir.path(), &options).expect("searches");
+        assert_eq!(
+            found.files.iter().map(|f| (f.open, f.hits.len())).collect::<Vec<_>>(),
+            [(true, 1), (false, 1)],
+            "`unsaved` in a.xml, the file in b.xml"
+        );
+        assert_eq!(found.searched, 2);
     }
 
     #[test]

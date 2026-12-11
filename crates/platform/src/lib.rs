@@ -13,6 +13,8 @@
 //!   and the request builders use (on the web `send` says it is not available).
 //! - [`files`]: reading a file with a size limit, writing it atomically (a crash or a full disk leaves the old file whole), and noticing
 //!   that something else changed or removed it.
+//! - [`search`] and [`replace`]: Find and Replace in Files (the folder walked by [`walk`]); a file open in the editor is searched as it is
+//!   there, and its replacements come back as edits for its buffer instead of being written.
 
 pub mod client;
 #[cfg(not(target_arch = "wasm32"))]
@@ -24,6 +26,7 @@ pub mod http;
 pub mod network;
 pub mod proxy;
 pub mod recovery;
+pub mod replace;
 pub mod schema_files;
 pub mod search;
 pub mod walk;
