@@ -286,6 +286,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("xml.einvoice", "E-Rechnung…", TOOLS, None, Needs::Document, "receipt-text").sep(),
     c("xml.xbrl", "XBRL Facts…", TOOLS, None, Needs::Document, "rows-3"),
     c("edit.find_in_files", "Find in Files…", TOOLS, Some(Shortcut::cmd_shift("F")), Nothing, "search").sep(),
+    c("edit.replace_in_files", "Replace in Files…", TOOLS, None, Nothing, "replace"),
     c("view.palette", "Find tools and commands…", VIEW, Some(Shortcut::cmd("K")), Nothing, "search"),
     c("view.move_tab_left", "Move Tab Left", VIEW, Some(Shortcut::ctrl_shift("PageUp")), Needs::Document, "chevron-left"),
     c("view.move_tab_right", "Move Tab Right", VIEW, Some(Shortcut::ctrl_shift("PageDown")), Needs::Document, "chevron-right"),
@@ -510,7 +511,8 @@ mod tests {
                 "xml.soap_debugger",
                 "xml.einvoice",
                 "xml.xbrl",
-                "edit.find_in_files"
+                "edit.find_in_files",
+                "edit.replace_in_files"
             ]
         );
         // The separators group each menu by topic.

@@ -232,7 +232,10 @@ impl XmlCraftApp {
             "xml.schema_resolution" => self.show_schema_resolution(),
             "edit.quick_fix" => self.quick_fix_at_caret(),
             "edit.complete" => self.complete_at_caret(),
-            "edit.find_in_files" => self.open_search(),
+            "edit.find_in_files" => {
+                self.open_search();
+            }
+            "edit.replace_in_files" => self.open_replace_in_files(),
             "app.preferences" => {
                 // Not over a question that is being asked: its answer would be lost.
                 if self.dialog.is_none() {

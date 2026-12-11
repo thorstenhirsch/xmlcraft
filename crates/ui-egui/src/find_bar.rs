@@ -85,6 +85,27 @@ impl FindBar {
     }
 }
 
+/// The hint of a Replace field, for the way the search looks: `new text` for text, `new word` for whole words, and for a regular
+/// expression how to use its groups, from `matcher` (the pattern compiled, when it is valid): its first group by number (`hello $1`)
+/// or, when that one has a name, by name (`hello ${name}`); `new text` when it has none. The Search tool window and the find bar share it.
+pub(crate) fn replacement_hint(query: &Query, matcher: Option<&Matcher>) -> String {
+    let hello = |group: &str| fmt(tl!("hello {group}"), &[("group", group)]);
+    if !query.regex {
+        return if query.whole_word { tl!("new word") } else { tl!("new text") }.to_owned();
+    }
+    let Some(matcher) = matcher else { return hello("$1") };
+    match matcher.groups().first() {
+        None => tl!("new text").to_owned(),
+        Some(Some(name)) => hello(&format!("${{{name}}}")),
+        Some(None) => hello("$1"),
+    }
+}
+
+/// How a replacement refers to the groups of a regular expression (the regex crate's syntax), in one line.
+pub(crate) fn group_help() -> &'static str {
+    tl!("$1 · ${1} · ${name} group · $0 whole match · $$ a dollar sign")
+}
+
 impl XmlCraftApp {
     /// Show the bar (with the replace row when `replace`), put what is selected into the find box, and give it the keyboard.
     pub(crate) fn open_find(&mut self, replace: bool) {
@@ -280,13 +301,15 @@ impl XmlCraftApp {
                 }
             });
             if self.find.show_replace {
+                let query = self.find.current_query();
+                let hint = replacement_hint(&query, self.find.matcher().map(|m| m.as_ref()));
                 ui.horizontal(|ui| {
                     icons::paint(ui, egui::Rect::from_min_size(ui.cursor().min + vec2(0.0, 7.0), vec2(16.0, 16.0)), "replace", 15.0, t.text_muted);
                     ui.add_space(20.0);
                     let field = ui.add(
                         widgets::line(&mut self.find.replacement)
                             .id(egui::Id::unique("xmlcraft-find-replacement"))
-                            .hint_text(tl!("Replace with"))
+                            .hint_text(hint.as_str())
                             .desired_width(field_width),
                     );
                     widgets::name_for_assistive_technology(ui, &field, tl!("Replace with"));
@@ -337,6 +360,21 @@ enum Action {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_replace_hint_follows_the_search_mode_and_the_groups() {
+        let hint = |pattern: &str, regex, whole_word| {
+            let query = Query { pattern: pattern.to_owned(), regex, case_sensitive: true, whole_word };
+            replacement_hint(&query, Matcher::new(&query).ok().as_ref())
+        };
+        assert_eq!(hint("ab", false, false), "new text");
+        assert_eq!(hint("ab", false, true), "new word");
+        assert_eq!(hint(r"<(\w+)>", true, false), "hello $1");
+        assert_eq!(hint(r"<(?<tag>\w+)>(\d)", true, true), "hello ${tag}", "the first group, by its name");
+        assert_eq!(hint(r"<(\w+)(?<n>\d)", true, false), "hello $1", "the first group has no name");
+        assert_eq!(hint(r"\d+", true, false), "new text", "no groups to use");
+        assert_eq!(hint("(", true, false), "hello $1", "not valid yet: still how groups are used");
+    }
 
     #[test]
     #[allow(clippy::single_range_in_vec_init)] // a list of ranges with one range in it is what is being compared
