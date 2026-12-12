@@ -304,6 +304,7 @@ fn the_documentation_leaves_out_adjacent_and_nested_parts_and_only_its_own() {
         ),
     );
     let read = xmlcraft_xsd::read_with(&text, "/s/a.xsd", Some(XsdVersion::V1_1));
+    assert!(read.diagnostics.is_empty(), "{:?}", read.diagnostics);
     let document = read.document.expect("read");
     let docs: Vec<&str> = document.annotations.iter().flat_map(|a| &a.documentation).map(|d| d.text.as_str()).collect();
     assert_eq!(docs, ["abcde", "kept"]);

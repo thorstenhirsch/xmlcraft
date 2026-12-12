@@ -265,7 +265,7 @@ fn build(documents: &[String], set: &Path, version: XsdVersion) -> Option<Built>
             let location = xmlcraft_resolve::join(&set_location, only);
             (read_text(Path::new(&location))?, location)
         }
-        many => (composed(many, &set_location), xmlcraft_resolve::join(&set_location, "(the schema of the test)")),
+        many => (composed(many, &set_location, version), xmlcraft_resolve::join(&set_location, "(the schema of the test)")),
     };
     let loaded = load_with(&text, &location, &mut Files, Some(version));
     let assembly = assemble(&loaded);
@@ -283,14 +283,15 @@ fn build(documents: &[String], set: &Path, version: XsdVersion) -> Option<Built>
 /// namespace (or cannot be read: the load then says what is wrong with it), imported with its namespace otherwise. A document without a
 /// target namespace that another of them includes or redefines is left to that one: it takes that document's namespace there (a
 /// chameleon), and included here as well it would add its components a second time, in no namespace.
-fn composed(documents: &[String], set: &str) -> String {
+fn composed(documents: &[String], set: &str, version: XsdVersion) -> String {
     let escape = |v: &str| v.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;");
     let same = |location: &str| fs::canonicalize(location).map_or_else(|_| location.to_owned(), |p| p.to_string_lossy().into_owned());
     let read: Vec<(String, Option<xmlcraft_xsd::model::SchemaDocument>)> = documents
         .iter()
         .map(|document| {
             let location = xmlcraft_resolve::join(set, document);
-            let model = read_text(Path::new(&location)).and_then(|text| xmlcraft_xsd::read(&text, &location).document);
+            // Read as the load reads it: an include that 1.1 conditional inclusion takes out leaves nothing to include that document.
+            let model = read_text(Path::new(&location)).and_then(|text| xmlcraft_xsd::read_with(&text, &location, Some(version)).document);
             (location, model)
         })
         .collect();
@@ -540,6 +541,18 @@ mod tests {
         assert!(chameleon.errors.is_empty(), "{:?}", chameleon.errors);
         assert!(chameleon.schema.element_by_name(&QName::new(Some("urn:n"), "c")).is_some());
         assert!(chameleon.schema.element_by_name(&QName::new(None, "c")).is_none());
+        // An include that the version being tested leaves out (conditional inclusion) does not stand for the document it names.
+        std::fs::write(
+            dir.path().join("d/v.xsd"),
+            format!(
+                "<xs:schema {xs} xmlns:vc=\"http://www.w3.org/2007/XMLSchema-versioning\" targetNamespace=\"urn:v\">\
+                 <xs:include schemaLocation=\"c.xsd\" vc:maxVersion=\"1.1\"/></xs:schema>"
+            ),
+        )
+        .expect("v");
+        let left_out = build(&["../d/v.xsd".to_owned(), "../d/c.xsd".to_owned()], &set_file, XsdVersion::V1_1).expect("built");
+        assert!(left_out.errors.is_empty(), "{:?}", left_out.errors);
+        assert!(left_out.schema.element_by_name(&QName::new(None, "c")).is_some());
         // A document that is missing is a mistake of the schema, not a schema of the others only.
         let missing = build(&["../d/a.xsd".to_owned(), "../d/none.xsd".to_owned()], &set_file, XsdVersion::V1_0).expect("built");
         assert!(!missing.errors.is_empty());
