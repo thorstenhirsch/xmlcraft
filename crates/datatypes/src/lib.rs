@@ -23,6 +23,7 @@ mod temporal;
 mod types;
 mod uri;
 mod value;
+mod version;
 mod whitespace;
 
 pub use binary::{parse_base64, parse_hex, to_base64, to_hex};
@@ -37,4 +38,5 @@ pub use temporal::{Kind as TemporalKind, Temporal};
 pub use types::{Derivation, ExpandedName, NamespaceContext, NoNamespaces, Primitive, SimpleType, Variety, XSD_NAMESPACE};
 pub use uri::is_any_uri;
 pub use value::{QNameValue, Value};
+pub use version::XsdVersion;
 pub use whitespace::{Whitespace, collapse};

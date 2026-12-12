@@ -7,12 +7,13 @@
 use std::collections::HashSet;
 use std::ops::Range;
 
-use xmlcraft_datatypes::{collapse, is_any_uri, is_ncname};
+use xmlcraft_datatypes::{XsdVersion, collapse, is_any_uri, is_ncname};
 use xmlcraft_syntax::{Code, Diagnostic, parse};
 
 use crate::dom::{self, Attr, Dom, El};
 use crate::model::*;
 use crate::values;
+use crate::versioning;
 
 /// The namespace of the schema language.
 pub const XSD_NAMESPACE: &str = "http://www.w3.org/2001/XMLSchema";
@@ -24,15 +25,34 @@ pub struct Read {
     pub document: Option<SchemaDocument>,
     /// Well-formedness problems of the document, and the problems of the schema language found while reading it, by position.
     pub diagnostics: Vec<Diagnostic>,
+    /// The version of XML Schema the document was read by.
+    pub version: XsdVersion,
+    /// The version the document asks for ([`crate::asked_for`]), whatever it was read by.
+    pub asks_for: XsdVersion,
 }
 
-/// Read the schema document `text`, which was found at `location`.
+/// Read the schema document `text`, which was found at `location`, as XML Schema 1.0.
 pub fn read(text: &str, location: &str) -> Read {
+    read_with(text, location, Some(XsdVersion::V1_0))
+}
+
+/// Read the schema document `text`, which was found at `location`, by the version `version`; `None` reads it by the version it asks for
+/// ([`crate::asked_for`]: 1.1 when its `vc:minVersion` is above 1.0, else 1.0).
+pub fn read_with(text: &str, location: &str, version: Option<XsdVersion>) -> Read {
     let parsed = parse(text);
     let mut diagnostics: Vec<Diagnostic> = parsed.diagnostics().to_vec();
-    let dom = dom::build(&parsed.syntax());
+    let mut dom = dom::build(&parsed.syntax());
     if let Some(why) = dom.truncated {
         diagnostics.push(Diagnostic::new(Code::XsdLimit, 0..0, vec![why.to_owned()]));
+    }
+    let asks_for = versioning::asked_for(&dom);
+    let version = version.unwrap_or(asks_for);
+    let mut unsupported = Vec::new();
+    if version == XsdVersion::V1_1 {
+        unsupported = versioning::take_out_unsupported(&mut dom);
+        diagnostics.extend(
+            unsupported.iter().map(|u| Diagnostic::new(Code::XsdUnsupported11, u.span.clone(), vec![u.what.clone(), UNSUPPORTED_WHY.to_owned()])),
+        );
     }
     let mut reader = Reader { dom: &dom, diags: Vec::new(), ids: HashSet::new() };
     let document = reader.document();
@@ -41,11 +61,17 @@ pub fn read(text: &str, location: &str) -> Read {
     Read {
         document: document.map(|mut d| {
             d.location = location.to_owned();
+            d.unsupported = unsupported;
             d
         }),
         diagnostics,
+        version,
+        asks_for,
     }
 }
+
+/// What the reader says of an XSD 1.1 construct it does not support.
+const UNSUPPORTED_WHY: &str = "it is left out of the schema, and a document validated against the schema is not reported valid";
 
 /// What the children of an element may be: one slot after the other, each with the names it takes and how many.
 struct Slot {
@@ -290,6 +316,7 @@ impl<'a> Reader<'a> {
             id,
             annotations: Vec::new(),
             items: Vec::new(),
+            unsupported: Vec::new(),
         };
         if !el.text.trim().is_empty() {
             self.report(Code::XsdUnexpectedText, el.name_range.clone(), &["schema"]);

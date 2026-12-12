@@ -24,7 +24,7 @@ use xmlcraft_text::encoding::{decode, sniff};
 use xmlcraft_validate::validate_against_schema;
 use xmlcraft_xsd::dom::{self, Dom, El};
 use xmlcraft_xsd::schema::Schema;
-use xmlcraft_xsd::{LoadRequest, Loaded, SchemaLoader, assemble, load};
+use xmlcraft_xsd::{LoadRequest, Loaded, SchemaLoader, XsdVersion, assemble, load_with};
 
 use crate::conformance::{Tally, fetch_archive, read_baseline, suite_dir, write_baseline_of};
 use crate::gates::root;
@@ -45,6 +45,8 @@ struct Suite {
     tokens: Option<&'static [&'static str]>,
     /// The statuses of a test that is run.
     statuses: &'static [&'static str],
+    /// The version of XML Schema the schemas are read by, whatever they ask for.
+    version: XsdVersion,
 }
 
 /// The XML Schema Test Suite, release of 20 June 2007 (for XML Schema 1.0 second edition), as the W3C publishes it.
@@ -57,6 +59,7 @@ const XSDTESTS: Suite = Suite {
     folder: "xmlschema2006-11-06",
     tokens: None,
     statuses: &["accepted"],
+    version: XsdVersion::V1_0,
 };
 
 /// The version tokens of an XSD 1.1 processor (`common/xsts.xsd`): the version; full XPath 2.0 in conditional type assignment (the
@@ -77,6 +80,7 @@ const XSDTESTS11: Suite = Suite {
     folder: "xsdtests-7bc3365c652a322f3d762021b3879eb92dae7e30",
     tokens: Some(XSD11_TOKENS),
     statuses: &["accepted", "stable"],
+    version: XsdVersion::V1_1,
 };
 
 /// What a test is expected to give.
@@ -250,11 +254,11 @@ struct Built {
     errors: Vec<String>,
 }
 
-fn build(documents: &[String], set: &Path) -> Option<Built> {
+fn build(documents: &[String], set: &Path, version: XsdVersion) -> Option<Built> {
     let main = documents.first()?;
     let location = xmlcraft_resolve::join(&set.to_string_lossy(), main);
     let text = read_text(Path::new(&location))?;
-    let loaded = load(&text, &location, &mut Files);
+    let loaded = load_with(&text, &location, &mut Files, Some(version));
     let assembly = assemble(&loaded);
     let errors = loaded
         .diagnostics
@@ -336,7 +340,7 @@ fn run_suite(spec: &Suite, fetch: bool, write: bool, verbose: bool) -> Result<()
             }
             let outcome = catch_unwind(AssertUnwindSafe(|| {
                 let mut results: Vec<(&'static str, String, bool, String)> = Vec::new();
-                let built = group.schema.as_ref().and_then(|s| build(&s.documents, &set_path));
+                let built = group.schema.as_ref().and_then(|s| build(&s.documents, &set_path, spec.version));
                 if let (Some(test), Some(built)) = (&group.schema, &built) {
                     let problem = built.errors.first().cloned();
                     results.push(("schema", id.clone(), passed(test.expected, &problem), problem.unwrap_or_else(|| "no error".to_owned())));
@@ -568,7 +572,7 @@ mod tests {
     fn an_instance_with_a_problem_says_which() {
         let schema = {
             let text = "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\"><xs:element name=\"a\" type=\"xs:int\"/></xs:schema>";
-            let loaded = load(text, "mem:a.xsd", &mut xmlcraft_xsd::NoLoader);
+            let loaded = xmlcraft_xsd::load(text, "mem:a.xsd", &mut xmlcraft_xsd::NoLoader);
             assemble(&loaded).schema
         };
         assert_eq!(instance_problem(&schema, "<a>1</a>"), None);

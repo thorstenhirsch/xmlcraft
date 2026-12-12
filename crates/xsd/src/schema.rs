@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use xmlcraft_datatypes::{SimpleType, Value};
+use xmlcraft_datatypes::{SimpleType, Value, XsdVersion};
 
 use crate::model::{DerivationMethod, DerivationSet, IdentityKind, NamespaceConstraint, ProcessContents, QName};
 
@@ -217,6 +217,10 @@ pub struct Schema {
     pub(crate) builtin_count: usize,
     /// The compiled content model of each complex type with elements in it, by type number.
     pub(crate) models: Vec<Option<crate::compile::ContentModel>>,
+    /// The version of XML Schema the documents were read by.
+    pub version: XsdVersion,
+    /// The XSD 1.1 constructs the documents use that are not supported yet (left out of the schema): what each is and where.
+    pub unsupported: Vec<(String, Origin)>,
 }
 
 impl Schema {
@@ -303,7 +307,7 @@ impl Schema {
 }
 
 /// A schema that has only the built-in types: `anyType` and the simple types of the language.
-pub(crate) fn with_builtins(documents: Vec<String>) -> Schema {
+pub(crate) fn with_builtins(documents: Vec<String>, version: XsdVersion) -> Schema {
     use crate::model::DerivationSet;
     let mut schema = Schema {
         documents,
@@ -318,6 +322,8 @@ pub(crate) fn with_builtins(documents: Vec<String>) -> Schema {
         global_notations: HashMap::new(),
         builtin_count: 0,
         models: Vec::new(),
+        version,
+        unsupported: Vec::new(),
     };
     let xs = |local: &str| QName::new(Some(crate::XSD_NAMESPACE), local);
     schema.types.push(TypeEntry {

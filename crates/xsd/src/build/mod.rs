@@ -172,7 +172,7 @@ impl<'a> Builder<'a> {
     fn new(docs: &'a Documents) -> Self {
         Self {
             docs,
-            schema: crate::schema::with_builtins(docs.list.iter().map(|d| d.location.clone()).collect()),
+            schema: Self::empty_schema(docs),
             diags: Vec::new(),
             type_places: HashMap::new(),
             group_places: HashMap::new(),
@@ -199,6 +199,16 @@ impl<'a> Builder<'a> {
             renamed_types: Vec::new(),
             redefined_restrictions: Vec::new(),
         }
+    }
+
+    /// The schema before anything of the documents is in it: the built-in types of the version the documents were read by, and the XSD
+    /// 1.1 constructs they use that are not supported.
+    fn empty_schema(docs: &Documents) -> Schema {
+        let mut schema = crate::schema::with_builtins(docs.list.iter().map(|d| d.location.clone()).collect(), docs.version);
+        for (doc, loaded) in docs.list.iter().enumerate() {
+            schema.unsupported.extend(loaded.document.unsupported.iter().map(|u| (u.what.clone(), Self::origin(doc, &u.span))));
+        }
+        schema
     }
 
     pub(super) fn report(&mut self, doc: usize, code: Code, span: Range<usize>, args: &[&str]) {

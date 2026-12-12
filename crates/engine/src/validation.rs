@@ -14,8 +14,8 @@ use xmlcraft_dtd::{ResolvingSubsetLoader, SubsetLoader};
 use xmlcraft_resolve::{Buffers, Resolver, normalized};
 use xmlcraft_syntax::{Code, Diagnostic, Severity, SyntaxKind, SyntaxNode, parse};
 use xmlcraft_text::Buffer;
-use xmlcraft_validate::{SchemaOutcome, check_against_schema, schema_hints};
-use xmlcraft_xsd::{ResolvingLoader, SchemaLoader, assemble, load};
+use xmlcraft_validate::{SchemaOutcome, check_against_schema_with, schema_hints};
+use xmlcraft_xsd::{ResolvingLoader, SchemaLoader, XsdVersion, assemble, load_with};
 
 use crate::analysis::{MAX_ANALYSED_BYTES, Skipped};
 use crate::language::Language;
@@ -84,9 +84,40 @@ impl Validation {
     }
 }
 
+/// How a document is validated.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ValidationOptions {
+    /// The version of XML Schema a schema is read by: `None` (the default) is the version the schema asks for, which is 1.0 unless its
+    /// `vc:minVersion` is above 1.0; a plain 1.0 schema is never read as 1.1 unless this says so.
+    pub xsd_version: Option<XsdVersion>,
+}
+
+impl ValidationOptions {
+    /// The options with the XSD version written as `auto`, `1.0` or `1.1`; `None` for anything else.
+    pub fn with_xsd_version_named(name: &str) -> Option<Self> {
+        let xsd_version = match name.trim() {
+            "auto" => None,
+            other => Some(XsdVersion::from_name(other)?),
+        };
+        Some(Self { xsd_version })
+    }
+}
+
 /// Validate `text` (version `version` of a document at `location`, which relative identifiers in its DOCTYPE, or the locations of its
 /// schemas, are taken from; empty when it has none). `loader` reads the external parts of the DTD, `schemas` the schema documents.
 pub fn validate(text: &str, version: u64, location: &str, loader: &mut dyn SubsetLoader, schemas: &mut dyn SchemaLoader) -> Validation {
+    validate_with(text, version, location, loader, schemas, &ValidationOptions::default())
+}
+
+/// [`validate`] with `options`.
+pub fn validate_with(
+    text: &str,
+    version: u64,
+    location: &str,
+    loader: &mut dyn SubsetLoader,
+    schemas: &mut dyn SchemaLoader,
+    options: &ValidationOptions,
+) -> Validation {
     if text.len() > MAX_ANALYSED_BYTES {
         return Validation::skipped(version, Skipped::TooLarge);
     }
@@ -95,11 +126,11 @@ pub fn validate(text: &str, version: u64, location: &str, loader: &mut dyn Subse
     // A DOCTYPE is the document's own say; a schema is looked for only when there is none.
     let has_doctype = root.children().any(|c| c.kind() == SyntaxKind::Doctype);
     if !has_doctype && !schema_hints(&root).is_empty() {
-        return validate_with_schema(&root, parsed.diagnostics(), version, location, None, schemas);
+        return validate_with_schema(&root, parsed.diagnostics(), version, location, None, schemas, options);
     }
     // A document that names no grammar but is an electronic invoice of a syntax whose schema ships with XmlCraft is checked against that.
     if !has_doctype && let Some(schema) = implicit_schema(text) {
-        return validate_with_schema(&root, parsed.diagnostics(), version, location, Some(&schema), schemas);
+        return validate_with_schema(&root, parsed.diagnostics(), version, location, Some(&schema), schemas, options);
     }
     let found = xmlcraft_validate::check(&root, text, parsed.diagnostics(), location, loader);
     let well_formed = found.well_formedness.iter().all(|p| p.diagnostic.severity() != Severity::Error);
@@ -121,6 +152,11 @@ pub fn validate(text: &str, version: u64, location: &str, loader: &mut dyn Subse
 /// the other documents of the schema. Problems in the document itself have no [`ValidityProblem::file`]; those in another document name
 /// the location it was read from.
 pub fn check_schema(text: &str, version: u64, location: &str, schemas: &mut dyn SchemaLoader) -> Validation {
+    check_schema_with(text, version, location, schemas, &ValidationOptions::default())
+}
+
+/// [`check_schema`] with `options` (the version of XML Schema the schema is read by).
+pub fn check_schema_with(text: &str, version: u64, location: &str, schemas: &mut dyn SchemaLoader, options: &ValidationOptions) -> Validation {
     if text.len() > MAX_ANALYSED_BYTES {
         return Validation::skipped(version, Skipped::TooLarge);
     }
@@ -137,7 +173,7 @@ pub fn check_schema(text: &str, version: u64, location: &str, schemas: &mut dyn 
             invoice: None,
         };
     }
-    let documents = load(text, location, schemas);
+    let documents = load_with(text, location, schemas, options.xsd_version);
     let assembly = assemble(&documents);
     let problems = documents
         .diagnostics
@@ -180,8 +216,9 @@ fn validate_with_schema(
     location: &str,
     explicit: Option<&str>,
     schemas: &mut dyn SchemaLoader,
+    options: &ValidationOptions,
 ) -> Validation {
-    let found = check_against_schema(root, syntax, location, explicit, schemas);
+    let found = check_against_schema_with(root, syntax, location, explicit, schemas, options.xsd_version);
     match &found.outcome {
         SchemaOutcome::NotWellFormed => {
             Validation { version, verdict: Verdict::NotWellFormed, problems: Vec::new(), truncated: false, invoice: None }
@@ -546,6 +583,26 @@ mod tests {
         // The problem is at the element it is about.
         let at = invalid.problems[0].diagnostic.span.clone();
         assert_eq!(text.get(at), Some("id"));
+    }
+
+    #[test]
+    fn the_xsd_version_of_the_options_is_the_one_a_schema_is_read_by() {
+        let asserted = order_schema().replace("</xs:sequence>", "</xs:sequence><xs:assert test=\"id gt 0\"/>");
+        let mut schemas = Schemas(HashMap::from([("order.xsd", asserted)]));
+        let doc = named("<id>1</id>");
+        let with = |name: &str, schemas: &mut Schemas| {
+            let options = ValidationOptions::with_xsd_version_named(name).expect("a version");
+            validate_with(&doc, 1, "mem:doc.xml", &mut NoLoader, schemas, &options)
+        };
+        // `auto` reads this plain schema as 1.0, where `xs:assert` is a mistake of the schema.
+        let auto = with("auto", &mut schemas);
+        assert_eq!((auto.verdict, codes(&auto)), (Verdict::Invalid, vec![Code::XsdUnexpectedElement]));
+        assert_eq!(codes(&with("1.0", &mut schemas)), codes(&auto));
+        // As 1.1 the assertion is not checked, and so the document is not called valid.
+        let v11 = with("1.1", &mut schemas);
+        assert_eq!((v11.verdict, codes(&v11)), (Verdict::Invalid, vec![Code::CvcUnsupported11, Code::XsdUnsupported11]));
+        assert_eq!(ValidationOptions::with_xsd_version_named("1.2"), None);
+        assert_eq!(ValidationOptions::default().xsd_version, None);
     }
 
     #[test]
