@@ -291,3 +291,45 @@ fn a_max_occurs_in_an_all_group_that_is_no_number_is_a_mistake_and_not_1_1() {
     let documents = load(&text.replace("many", " 1 "), XsdVersion::V1_1);
     assert!(documents.diagnostics.is_empty(), "{:?}", documents.diagnostics);
 }
+
+#[test]
+fn the_documentation_leaves_out_adjacent_and_nested_parts_and_only_its_own() {
+    let later = "vc:minVersion=\"2.0\"";
+    let text = schema(
+        "",
+        &format!(
+            "<xs:annotation><xs:documentation>a<p {later}>x</p><p {later}>y</p>b<q>c<p {later}>z<p>deeper</p></p>d</q>e</xs:documentation>\
+             <xs:documentation>kept</xs:documentation></xs:annotation><xs:element name=\"e\"><xs:annotation><xs:appinfo {later}>gone\
+             </xs:appinfo><xs:documentation>f<p {later}/>g</xs:documentation></xs:annotation></xs:element>"
+        ),
+    );
+    let read = xmlcraft_xsd::read_with(&text, "/s/a.xsd", Some(XsdVersion::V1_1));
+    let document = read.document.expect("read");
+    let docs: Vec<&str> = document.annotations.iter().flat_map(|a| &a.documentation).map(|d| d.text.as_str()).collect();
+    assert_eq!(docs, ["abcde", "kept"]);
+    let element = document.items.iter().find_map(|i| match i {
+        xmlcraft_xsd::model::Item::Element(e) => Some(e),
+        _ => None,
+    });
+    let docs: Vec<&str> =
+        element.and_then(|e| e.annotation.as_ref()).map(|a| a.documentation.iter().map(|d| d.text.as_str()).collect()).unwrap_or_default();
+    assert_eq!(docs, ["fg"]);
+    // What is taken out as unsupported early in the document is found after what conditional inclusion took out later in it.
+    let text = schema(
+        "",
+        &format!(
+            "{}<xs:annotation><xs:documentation>h<p {later}>x</p>i</xs:documentation></xs:annotation>",
+            (0..5)
+                .map(|n| {
+                    format!(
+                        "<xs:complexType name=\"t{n}\"><xs:sequence/><xs:assert test=\"1\"><xs:annotation><xs:documentation>early</xs:documentation></xs:annotation></xs:assert>\
+                     </xs:complexType>"
+                )
+            })
+            .collect::<String>()
+        ),
+    );
+    let document = xmlcraft_xsd::read_with(&text, "/s/a.xsd", Some(XsdVersion::V1_1)).document.expect("read");
+    let docs: Vec<&str> = document.annotations.iter().flat_map(|a| &a.documentation).map(|d| d.text.as_str()).collect();
+    assert_eq!(docs, ["hi"]);
+}

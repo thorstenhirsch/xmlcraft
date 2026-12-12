@@ -128,6 +128,26 @@ fn a_chameleon_document_is_read_once_for_each_namespace_it_is_included_into() {
 }
 
 #[test]
+fn a_document_without_a_namespace_is_read_apart_for_a_schema_with_none_and_one_with_a_namespace() {
+    // The root (no namespace) includes c.xsd, and so does b.xsd (urn:b), which the root imports: c's components are in no namespace for
+    // the root and in urn:b for b, two copies, whichever comes first.
+    let mut files = Files::new(&[
+        ("/s/c.xsd", schema(None, "<xs:element name=\"c\"/>")),
+        ("/s/b.xsd", schema(Some("urn:b"), "<xs:include schemaLocation=\"c.xsd\"/>")),
+    ]);
+    for root in [
+        schema(None, "<xs:include schemaLocation=\"c.xsd\"/><xs:import namespace=\"urn:b\" schemaLocation=\"b.xsd\"/>"),
+        schema(None, "<xs:import namespace=\"urn:b\" schemaLocation=\"b.xsd\"/><xs:include schemaLocation=\"c.xsd\"/>"),
+    ] {
+        let docs = run(&root, &mut files);
+        assert!(docs.diagnostics.is_empty(), "{:?}", keys(&docs));
+        let mut copies: Vec<_> = docs.list.iter().filter(|d| d.location.ends_with("c.xsd")).map(|d| (d.namespace.clone(), d.chameleon)).collect();
+        copies.sort();
+        assert_eq!(copies, [(None, false), (Some("urn:b".to_owned()), true)]);
+    }
+}
+
+#[test]
 fn a_document_in_another_namespace_cannot_be_included() {
     let mut files = Files::new(&[("/s/b.xsd", schema(Some("urn:other"), ""))]);
     let docs = run(&schema(Some("urn:a"), "<xs:include schemaLocation=\"b.xsd\"/>"), &mut files);
