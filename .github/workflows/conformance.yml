@@ -1,6 +1,6 @@
 name: Conformance
 
-# The W3C XML conformance suite (xmlconf), the W3C XML Schema Test Suite (xsdtests), the JSON Schema Test Suite (jsonschema), the YAML Test Suite (yaml) and KoSIT's XRechnung tests (einvoice) against XmlCraft, with the ratchets in
+# The W3C XML conformance suite (xmlconf), the W3C XML Schema Test Suite (xsdtests for XSD 1.0, xsdtests11 for XSD 1.1), the JSON Schema Test Suite (jsonschema), the YAML Test Suite (yaml) and KoSIT's XRechnung tests (einvoice) against XmlCraft, with the ratchets in
 # xtask/baselines/: a new failure fails the run, and so does a fixed test that is still listed. The suite is fetched (pinned by URL and SHA-256) into the ignored conformance/ directory, which is
 # why this is its own workflow: the gate in ci.yml skips it when it is not there. Weekly, by hand, and when a ratchet, a runner or
 # the code under test (the parser, the text layer, the DTD and schema engines, the e-invoice rules and their XPath engine) changes. More suites are added here as they land.
@@ -10,15 +10,8 @@ on:
     - cron: "23 5 * * 1"
   pull_request:
     paths:
-      - "xtask/src/conformance.rs"
-      - "xtask/src/gates.rs"
-      - "xtask/src/xsdtests.rs"
-      - "xtask/src/jsonschema.rs"
-      - "xtask/Cargo.toml"
-      - "xtask/src/main.rs"
-      - "xtask/src/yaml*"
-      - "xtask/src/einvoice.rs"
-      - "xtask/baselines/**"
+      # Every runner is part of the one xtask binary, so any file of it (and every ratchet) can change what a run does.
+      - "xtask/**"
       - "crates/syntax/**"
       - "crates/text/**"
       - "crates/dtd/**"
@@ -124,6 +117,32 @@ jobs:
       # Prints the pass rate for schemas and for instances, by contributor, and fails on any difference from xtask/baselines/xsdtests.txt.
       - name: W3C XML Schema Test Suite
         run: cargo xtask conformance xsdtests --fetch --verbose
+
+  xsdtests11:
+    name: xsdtests11
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: v1-rust-conformance
+          key: ${{ hashFiles('Cargo.toml') }}
+          save-if: false
+
+      # The suite with the XSD 1.1 tests (w3c/xsdtests at a pinned commit, checked by SHA-256), run as an XSD 1.1 processor: prints the
+      # pass rate for schemas and for instances, by contributor, and fails on any difference from xtask/baselines/xsdtests11.txt.
+      - name: W3C XML Schema Test Suite (XSD 1.1)
+        run: cargo xtask conformance xsdtests11 --fetch --verbose
 
   jsonschema:
     name: jsonschema

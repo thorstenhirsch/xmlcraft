@@ -37,12 +37,13 @@ pub fn run(args: &[String]) -> Result<()> {
     match suite {
         Some("xmlconf") => xmlconf(fetch, write, verbose),
         Some("xsdtests") => crate::xsdtests::run(fetch, write, verbose),
+        Some("xsdtests11") => crate::xsdtests::run11(fetch, write, verbose),
         Some("jsonschema") => crate::jsonschema::run(fetch, write, verbose),
         Some("xquery") => crate::qt3::run(fetch, write, verbose),
         Some("yaml") => crate::yaml::run(fetch, write, verbose),
         Some("einvoice") => crate::einvoice::run(fetch, write, verbose),
-        Some(other) => bail!("unknown suite `{other}` (available: xmlconf, xsdtests, jsonschema, xquery, yaml, einvoice)"),
-        None => bail!("usage: cargo xtask conformance <xmlconf|xsdtests|jsonschema|xquery|yaml|einvoice> [--fetch] [--write] [--verbose]"),
+        Some(other) => bail!("unknown suite `{other}` (available: xmlconf, xsdtests, xsdtests11, jsonschema, xquery, yaml, einvoice)"),
+        None => bail!("usage: cargo xtask conformance <xmlconf|xsdtests|xsdtests11|jsonschema|xquery|yaml|einvoice> [--fetch] [--write] [--verbose]"),
     }
 }
 
