@@ -159,7 +159,6 @@ fn unsupported_attributes(el: &El, top: bool) -> &'static [&'static str] {
     match el.local.as_str() {
         "schema" => &["defaultAttributes", "xpathDefaultNamespace"],
         "complexType" => &["defaultAttributesApply"],
-        "any" | "anyAttribute" => &["notQName", "notNamespace"],
         "attribute" if top => &["inheritable"],
         "attribute" => &["inheritable", "targetNamespace"],
         "element" if !top => &["targetNamespace"],

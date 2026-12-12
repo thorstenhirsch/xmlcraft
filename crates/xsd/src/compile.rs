@@ -5,7 +5,10 @@
 
 use std::collections::{HashMap, HashSet};
 
-use xmlcraft_grammar::{Automaton, Name, NamespaceConstraint, Occurs, Particle as GParticle, State};
+use std::sync::Arc;
+
+use xmlcraft_datatypes::XsdVersion;
+use xmlcraft_grammar::{Automaton, Competition, Name, NamespaceConstraint, Occurs, Particle as GParticle, State, Wildcard as GWildcard};
 use xmlcraft_syntax::{Code, Diagnostic};
 
 use crate::loader::SourcedDiagnostic;
@@ -24,6 +27,9 @@ pub enum Symbol {
 pub struct ContentModel {
     matcher: Matcher,
     symbols: Vec<Symbol>,
+    /// XSD 1.1: the types of the elements the model declares, directly, in its groups or by substitution, by name (sorted): what an
+    /// element of the name that a wildcard takes must be substitutable for (the ·locally declared type·, Structures 1.1 §3.4.4.2).
+    declared: Vec<(Name, TypeId)>,
 }
 
 #[derive(Debug)]
@@ -50,6 +56,12 @@ pub struct Next<'a> {
 impl ContentModel {
     pub fn symbols(&self) -> &[Symbol] {
         &self.symbols
+    }
+
+    /// The type the model declares for elements called `name` (XSD 1.1 only; `None` read as 1.0).
+    pub fn declared_type(&self, name: &Name) -> Option<TypeId> {
+        let at = self.declared.binary_search_by(|(n, _)| n.cmp(name)).ok()?;
+        self.declared.get(at).map(|(_, t)| *t)
     }
 
     pub fn start(&self) -> ModelState {
@@ -187,7 +199,9 @@ impl AllGroup {
 
 /// The content models of all the complex types of `schema`, compiled; what is wrong with them is reported.
 pub(crate) fn compile(schema: &Schema) -> (Vec<Option<ContentModel>>, Vec<SourcedDiagnostic>) {
-    let mut compiler = Compiler { schema, members: members_of(schema), diagnostics: Vec::new() };
+    let mut defined: Vec<Name> = schema.global_elements.keys().map(name_of).collect();
+    defined.sort_unstable();
+    let mut compiler = Compiler { schema, members: members_of(schema), defined: Arc::from(defined), diagnostics: Vec::new() };
     let models = (0..schema.types.len()).map(|index| compiler.model_of(TypeId(index))).collect();
     (models, compiler.diagnostics)
 }
@@ -206,6 +220,8 @@ fn members_of(schema: &Schema) -> HashMap<ElementId, Vec<ElementId>> {
 struct Compiler<'s> {
     schema: &'s Schema,
     members: HashMap<ElementId, Vec<ElementId>>,
+    /// The names of the global elements, sorted: what `##defined` leaves out.
+    defined: Arc<[Name]>,
     diagnostics: Vec<SourcedDiagnostic>,
 }
 
@@ -214,6 +230,9 @@ struct Building {
     symbols: Vec<Symbol>,
     /// An `xs:all` group that is not the whole model was met.
     misplaced_all: bool,
+    /// The names of the elements the model declares, with their substitutes, sorted: what `##definedSibling` leaves out (built when
+    /// only when a wildcard of the model has it).
+    siblings: Option<Vec<Name>>,
 }
 
 impl Building {
@@ -243,12 +262,13 @@ impl Compiler<'_> {
             ContentType::Empty | ContentType::Simple(_) => return None,
         };
         let shown = entry.name.as_ref().map_or_else(|| "(anonymous type)".to_owned(), ToString::to_string);
-        let mut building = Building { symbols: Vec::new(), misplaced_all: false };
+        let mut building = Building { symbols: Vec::new(), misplaced_all: false, siblings: self.sibling_names(&content.particle) };
         let matcher = match &content.particle.term {
             Term::All(children) => Matcher::All(self.all_group(&mut building, children, content.particle.min == 0)),
             _ => {
                 let particle = self.particle(&mut building, &content.particle);
-                match Automaton::compile(&particle) {
+                let competition = if self.schema.version == XsdVersion::V1_1 { Competition::ElementWins } else { Competition::Forbidden };
+                match Automaton::compile_with(&particle, competition) {
                     Ok(automaton) => Matcher::Automaton(automaton),
                     Err(error) => {
                         self.report(type_id, Code::XsdLimit, &[&format!("the content model of '{shown}': {error}")]);
@@ -260,7 +280,8 @@ impl Compiler<'_> {
         if building.misplaced_all {
             self.report(type_id, Code::XsdComponent, &[&shown, "an xs:all group can only be the whole content model in XML Schema 1.0"]);
         }
-        let model = ContentModel { matcher, symbols: building.symbols };
+        let declared = if self.schema.version == XsdVersion::V1_1 { self.declared(&building.symbols) } else { Vec::new() };
+        let model = ContentModel { matcher, symbols: building.symbols, declared };
         self.check_model(type_id, &shown, &model);
         Some(model)
     }
@@ -337,12 +358,21 @@ impl Compiler<'_> {
                 if options.len() == 1 { options.remove(0) } else { GParticle::choice(options) }
             }
             Term::Wildcard(w) => {
-                let constraint = match &w.constraint {
+                let namespaces = match &w.constraint {
                     NamespaceSet::Any => NamespaceConstraint::Any,
-                    NamespaceSet::Not(target) => NamespaceConstraint::Other(target.clone()),
+                    NamespaceSet::Not(list) => NamespaceConstraint::Not(list.clone()),
                     NamespaceSet::List(list) => NamespaceConstraint::Set(list.clone()),
                 };
-                GParticle::wildcard(constraint, building.symbol(Symbol::Wildcard(w.clone())))
+                let mut wildcard = GWildcard::new(namespaces).except(w.not_names.iter().map(name_of));
+                if w.not_defined {
+                    wildcard = wildcard.except_shared(&self.defined);
+                }
+                if w.not_sibling
+                    && let Some(siblings) = &building.siblings
+                {
+                    wildcard = wildcard.except(siblings.iter().cloned());
+                }
+                GParticle::wildcard(wildcard, building.symbol(Symbol::Wildcard(w.clone())))
             }
             Term::Sequence(children) => GParticle::sequence(children.iter().map(|c| self.particle(building, c)).collect()),
             Term::Choice(children) => GParticle::choice(children.iter().map(|c| self.particle(building, c)).collect()),
@@ -352,6 +382,52 @@ impl Compiler<'_> {
             }
         };
         particle.occurring(occurs)
+    }
+
+    /// The names of the elements of `symbols` with their types, sorted, the first of each name (Element Declarations Consistent
+    /// makes them one).
+    fn declared(&self, symbols: &[Symbol]) -> Vec<(Name, TypeId)> {
+        let mut out: Vec<(Name, TypeId)> = symbols
+            .iter()
+            .filter_map(|s| match s {
+                Symbol::Element(id) => self.schema.elements.get(id.0).map(|e| (name_of(&e.name), e.type_id)),
+                Symbol::Wildcard(_) => None,
+            })
+            .collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out.dedup_by(|a, b| a.0 == b.0);
+        out
+    }
+
+    /// The names of the elements declared in the model `root`, directly, in its groups and by substitution (what `##definedSibling`
+    /// leaves out, XSD 1.1 §3.10.4.1 clause 3), sorted; `None` when no wildcard of the model leaves them out.
+    fn sibling_names(&self, root: &Particle) -> Option<Vec<Name>> {
+        let mut stack = vec![root];
+        let mut elements: Vec<ElementId> = Vec::new();
+        let mut wanted = false;
+        while let Some(p) = stack.pop() {
+            match &p.term {
+                Term::Element(id) => elements.push(*id),
+                Term::Wildcard(w) => wanted |= w.not_sibling,
+                Term::Sequence(children) | Term::Choice(children) | Term::All(children) => stack.extend(children.iter()),
+            }
+        }
+        if !wanted {
+            return None;
+        }
+        elements.sort_by_key(|e| e.0);
+        elements.dedup();
+        let mut names: Vec<Name> = Vec::new();
+        for id in elements {
+            for element in std::iter::once(id).chain(self.substitutes(id)) {
+                if let Some(decl) = self.schema.elements.get(element.0) {
+                    names.push(name_of(&decl.name));
+                }
+            }
+        }
+        names.sort_unstable();
+        names.dedup();
+        Some(names)
     }
 
     /// The elements that can take the place of the declared element `id`: the element itself, unless it is abstract, and the members
@@ -382,4 +458,8 @@ impl Compiler<'_> {
         out.sort_by_key(|e| e.0);
         out
     }
+}
+
+fn name_of(name: &crate::model::QName) -> Name {
+    Name { namespace: name.namespace.clone(), local: name.local.clone() }
 }

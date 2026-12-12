@@ -505,7 +505,7 @@ impl<'a> Builder<'a> {
 
 /// `anyType`'s content: any elements and text, as far as the schema says.
 pub(crate) fn any_type_complex() -> ComplexType {
-    let wildcard = SWildcard { constraint: crate::schema::NamespaceSet::Any, process_contents: ProcessContents::Lax };
+    let wildcard = SWildcard::new(crate::schema::NamespaceSet::Any, ProcessContents::Lax);
     ComplexType {
         abstract_: false,
         block: DerivationSet::default(),

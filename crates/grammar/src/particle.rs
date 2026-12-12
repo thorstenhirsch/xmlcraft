@@ -1,6 +1,6 @@
 //! The content model as written: a tree of particles with occurrence counts.
 
-use crate::name::{Name, NamespaceConstraint, Term};
+use crate::name::{Name, Term, Wildcard};
 
 /// How often a particle may occur: at least `min` times and at most `max` (`None`: without limit).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,8 +46,8 @@ impl Particle {
         Self { kind: ParticleKind::Term { term: Term::Element(name), token }, occurs: Occurs::ONCE }
     }
 
-    pub fn wildcard(constraint: NamespaceConstraint, token: usize) -> Self {
-        Self { kind: ParticleKind::Term { term: Term::Wildcard(constraint), token }, occurs: Occurs::ONCE }
+    pub fn wildcard(wildcard: impl Into<Wildcard>, token: usize) -> Self {
+        Self { kind: ParticleKind::Term { term: Term::Wildcard(wildcard.into()), token }, occurs: Occurs::ONCE }
     }
 
     pub fn sequence(items: Vec<Particle>) -> Self {

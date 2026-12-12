@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
-use xmlcraft_datatypes::{NamespaceContext, SimpleType, collapse};
+use xmlcraft_datatypes::{NamespaceContext, SimpleType, XsdVersion, collapse};
 use xmlcraft_grammar::Name;
 use xmlcraft_syntax::{Code, Diagnostic, is_xml_space};
 use xmlcraft_xsd::model::{ProcessContents, QName};
@@ -66,6 +66,8 @@ pub(crate) struct Frame<'s> {
     pub(crate) content: Content<'s>,
     /// The identity constraints the declaration has: the element is their context.
     pub(crate) constraints: &'s [ConstraintId],
+    /// The type that governs the element, when it has one.
+    pub(crate) type_id: Option<TypeId>,
     /// The attribute uses and the wildcard of the type, to find the type of an attribute.
     pub(crate) uses: Option<(&'s [AttributeUse], Option<&'s Wildcard>)>,
     pub(crate) runs: Vec<Run>,
@@ -87,6 +89,8 @@ pub(crate) struct Frame<'s> {
 /// What a child element is matched to.
 enum Selected {
     Declared(ElementId),
+    /// A wildcard took it, and it has this global declaration.
+    ByWildcard(ElementId),
     Lax,
     Skip,
 }
@@ -152,6 +156,7 @@ impl<'s> XsdValidator<'s> {
             content,
             constraints: &[],
             uses: None,
+            type_id: None,
             runs: Vec::new(),
             targets: Vec::new(),
             tables: HashMap::new(),
@@ -182,8 +187,9 @@ impl<'s> XsdValidator<'s> {
             self.push(name, shown, &range, Content::Skip);
             return;
         }
-        let id = match self.select(name, shown, &range) {
-            Selected::Declared(id) => id,
+        let (id, by_wildcard) = match self.select(name, shown, &range) {
+            Selected::Declared(id) => (id, false),
+            Selected::ByWildcard(id) => (id, true),
             Selected::Lax => return self.push(name, shown, &range, Content::Lax),
             Selected::Skip => return self.push(name, shown, &range, Content::Skip),
         };
@@ -205,6 +211,9 @@ impl<'s> XsdValidator<'s> {
             Some(a) => self.xsi_nil(decl, a, shown),
             None => false,
         };
+        if by_wildcard {
+            self.check_locally_declared_type(name, shown, &range, type_id);
+        }
         let Some(entry) = schema.type_entry(type_id) else { return self.push(name, shown, &range, Content::Skip) };
         let content = match &entry.kind {
             TypeKind::Simple(t) => {
@@ -242,6 +251,7 @@ impl<'s> XsdValidator<'s> {
             frame.nil = nil;
             frame.constraint = decl.value_constraint.as_ref();
             frame.constraints = &decl.identity_constraints;
+            frame.type_id = Some(type_id);
             frame.uses = match &entry.kind {
                 TypeKind::Complex(c) => Some((&c.attributes, c.attribute_wildcard.as_ref())),
                 TypeKind::Simple(_) => None,
@@ -301,7 +311,7 @@ impl<'s> XsdValidator<'s> {
                             Symbol::Element(id) => Selected::Declared(*id),
                             Symbol::Wildcard(w) => match (w.process_contents, schema.element_by_name(name)) {
                                 (ProcessContents::Skip, _) => Selected::Skip,
-                                (_, Some(id)) => Selected::Declared(id),
+                                (_, Some(id)) => Selected::ByWildcard(id),
                                 (ProcessContents::Lax, None) => Selected::Lax,
                                 (ProcessContents::Strict, None) => {
                                     self.report(Code::CvcWildcardNotDeclared, range.clone(), &[shown]);
@@ -322,12 +332,48 @@ impl<'s> XsdValidator<'s> {
         }
     }
 
+    /// XSD 1.1 (Element Locally Valid (Complex Type) clause 5, Structures §3.4.4.2): an element a wildcard took, with a declaration of
+    /// its own, must have a type its parent's type could have given an element of its name (the ·locally declared type·), or one
+    /// derived from it.
+    fn check_locally_declared_type(&mut self, name: &QName, shown: &str, range: &Range<usize>, governing: TypeId) {
+        let schema = self.schema;
+        if schema.version != XsdVersion::V1_1 {
+            return;
+        }
+        let Some(parent) = self.stack.last().and_then(|f| f.type_id) else { return };
+        let Some(local) = schema.locally_declared_type(parent, name) else { return };
+        if schema.derives_from(governing, local) {
+            return;
+        }
+        // A member of a union is substitutable for the union too (Type Derivation OK (Simple)); that is not followed here, so a union
+        // is given the benefit of the doubt.
+        if let Some(TypeKind::Simple(t)) = schema.type_entry(local).map(|e| &e.kind)
+            && t.member_types().is_some()
+        {
+            return;
+        }
+        let shown_type =
+            |id: TypeId| schema.type_entry(id).and_then(|e| e.name.as_ref()).map_or_else(|| "(anonymous type)".to_owned(), ToString::to_string);
+        let parent_shown = self.stack.last().map(|f| f.shown.clone()).unwrap_or_default();
+        let why = format!(
+            "its type '{}' is not derived from '{}', the type the content model of '{parent_shown}' declares for elements of this name",
+            shown_type(governing),
+            shown_type(local)
+        );
+        self.report(Code::CvcChildNotAllowed, range.clone(), &[shown, &why]);
+    }
+
     fn describe(&self, symbol: &Symbol) -> String {
         match symbol {
             Symbol::Element(id) => self.schema.element(*id).map_or_else(String::new, |e| e.name.to_string()),
             Symbol::Wildcard(w) => match &w.constraint {
                 NamespaceSet::Any => "any element".to_owned(),
-                NamespaceSet::Not(_) => "any element from another namespace".to_owned(),
+                // `##other`.
+                NamespaceSet::Not(list) if list.contains(&None) && list.len() <= 2 => "any element from another namespace".to_owned(),
+                NamespaceSet::Not(list) => {
+                    let spaces: Vec<String> = list.iter().map(|n| n.clone().unwrap_or_else(|| "no namespace".to_owned())).collect();
+                    format!("any element not from {}", spaces.join(" or "))
+                }
                 NamespaceSet::List(list) => {
                     let spaces: Vec<String> = list.iter().map(|n| n.clone().unwrap_or_else(|| "no namespace".to_owned())).collect();
                     format!("any element from {}", spaces.join(" or "))
@@ -415,7 +461,7 @@ impl<'s> XsdValidator<'s> {
                 }
                 continue;
             }
-            match wildcard.filter(|w| w.constraint.allows(attribute.name.namespace.as_deref())) {
+            match wildcard.filter(|w| schema.attribute_wildcard_allows(w, &attribute.name)) {
                 Some(w) => match (w.process_contents, schema.attribute_by_name(&attribute.name).and_then(|id| schema.attribute(id))) {
                     (ProcessContents::Skip, _) => {}
                     (_, Some(decl)) => self.attribute_value(attribute, decl, None, ns),

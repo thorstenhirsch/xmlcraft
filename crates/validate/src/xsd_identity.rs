@@ -189,7 +189,7 @@ impl<'s> XsdValidator<'s> {
         let declared = frame.uses.and_then(|(uses, wildcard)| {
             let used = uses.iter().find_map(|u| schema.attribute(u.attribute).filter(|d| d.name == attribute.name));
             used.or_else(|| {
-                let allowed: bool = wildcard.is_some_and(|w| w.constraint.allows(attribute.name.namespace.as_deref()));
+                let allowed: bool = wildcard.is_some_and(|w| schema.attribute_wildcard_allows(w, &attribute.name));
                 if allowed { schema.attribute_by_name(&attribute.name).and_then(|id| schema.attribute(id)) } else { None }
             })
         });

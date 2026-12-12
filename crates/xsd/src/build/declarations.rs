@@ -485,7 +485,7 @@ impl<'a> Builder<'a> {
             if let Some(w) = &inner.wildcard {
                 wildcard = match wildcard {
                     None => Some((w.clone(), group.span.clone())),
-                    Some((own, span)) => match intersect_wildcards(&own, w) {
+                    Some((own, span)) => match intersect_wildcards(&own, w, self.schema.version) {
                         Some(both) => Some((both, span)),
                         None => {
                             self.report(

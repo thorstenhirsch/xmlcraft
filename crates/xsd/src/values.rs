@@ -3,7 +3,7 @@
 use xmlcraft_datatypes::{collapse, is_any_uri, is_ncname};
 
 use crate::dom::Dom;
-use crate::model::{DerivationSet, Form, MaxOccurs, NamespaceConstraint, NamespaceToken, ProcessContents, QName};
+use crate::model::{DerivationSet, Form, MaxOccurs, NamespaceConstraint, NamespaceToken, NotQName, ProcessContents, QName};
 
 /// A non-negative integer that fits `u32`. (A larger one is taken as the largest, which no schema needs.)
 pub fn non_negative(value: &str) -> Result<u32, String> {
@@ -84,6 +84,13 @@ pub fn namespace_constraint(value: &str) -> Result<NamespaceConstraint, String> 
         "##other" => return Ok(NamespaceConstraint::Other),
         _ => {}
     }
+    namespace_list(&v).map(NamespaceConstraint::List)
+}
+
+/// A list of namespace names, `##local` and `##targetNamespace` (the `namespace` list of a wildcard, and XSD 1.1 `notNamespace`); it
+/// may not be empty.
+pub fn namespace_list(value: &str) -> Result<Vec<NamespaceToken>, String> {
+    let v = collapse(value);
     let mut tokens = Vec::new();
     for word in v.split(' ').filter(|w| !w.is_empty()) {
         tokens.push(match word {
@@ -98,7 +105,21 @@ pub fn namespace_constraint(value: &str) -> Result<NamespaceConstraint, String> 
     if tokens.is_empty() {
         return Err("it is empty".to_owned());
     }
-    Ok(NamespaceConstraint::List(tokens))
+    Ok(tokens)
+}
+
+/// XSD 1.1 `notQName` of the wildcard `at`: qualified names, `##defined`, and (`particle`: of `xs:any` only) `##definedSibling`.
+pub fn not_qname_list(dom: &Dom, at: usize, value: &str, particle: bool) -> Result<Vec<NotQName>, String> {
+    collapse(value)
+        .split(' ')
+        .filter(|w| !w.is_empty())
+        .map(|word| match word {
+            "##defined" => Ok(NotQName::Defined),
+            "##definedSibling" if particle => Ok(NotQName::DefinedSibling),
+            "##definedSibling" => Err("'##definedSibling' is for xs:any only".to_owned()),
+            _ => qname(dom, at, word).map(NotQName::Name),
+        })
+        .collect()
 }
 
 /// A qualified name written in an attribute of the element `at`: the prefix is looked up in the declarations in scope there. An

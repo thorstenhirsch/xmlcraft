@@ -93,11 +93,6 @@ fn what_1_1_adds_is_said_and_left_out_when_a_schema_is_read_as_1_1() {
             "<xs:complexType name=\"t\"><xs:all><xs:element name=\"a\" maxOccurs=\"3\"/></xs:all></xs:complexType>",
             "an element of an xs:all group that may occur more than once",
         ),
-        ("<xs:complexType name=\"t\"><xs:sequence><xs:any notQName=\"a\"/></xs:sequence></xs:complexType>", "the attribute 'notQName' of xs:any"),
-        (
-            "<xs:complexType name=\"t\"><xs:anyAttribute notNamespace=\"##local\"/></xs:complexType>",
-            "the attribute 'notNamespace' of xs:anyAttribute",
-        ),
         ("<xs:complexType name=\"t\" defaultAttributesApply=\"false\"/>", "the attribute 'defaultAttributesApply' of xs:complexType"),
         ("<xs:attribute name=\"a\" inheritable=\"true\"/>", "the attribute 'inheritable' of xs:attribute"),
         (
