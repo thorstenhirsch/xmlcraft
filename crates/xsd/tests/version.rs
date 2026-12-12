@@ -81,8 +81,6 @@ fn what_1_1_adds_is_said_and_left_out_when_a_schema_is_read_as_1_1() {
             "xs:assertion",
         ),
         ("<xs:element name=\"e\"><xs:alternative test=\"@a\" type=\"xs:int\"/></xs:element>", "xs:alternative"),
-        ("<xs:complexType name=\"t\"><xs:openContent><xs:any/></xs:openContent><xs:sequence/></xs:complexType>", "xs:openContent"),
-        ("<xs:defaultOpenContent><xs:any/></xs:defaultOpenContent><xs:element name=\"e\"/>", "xs:defaultOpenContent"),
         ("<xs:override schemaLocation=\"o.xsd\"/><xs:element name=\"e\"/>", "xs:override"),
         ("<xs:complexType name=\"t\" defaultAttributesApply=\"false\"/>", "the attribute 'defaultAttributesApply' of xs:complexType"),
         ("<xs:attribute name=\"a\" inheritable=\"true\"/>", "the attribute 'inheritable' of xs:attribute"),

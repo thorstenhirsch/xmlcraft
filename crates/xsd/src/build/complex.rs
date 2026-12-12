@@ -2,8 +2,10 @@
 
 use xmlcraft_datatypes::{XsdVersion, restrict};
 
+use super::restriction;
 use super::wildcards::union_wildcards;
 use super::*;
+use crate::schema::OpenContent;
 
 /// What the definition of a complex type comes to.
 struct Parts {
@@ -31,7 +33,7 @@ impl<'a> Builder<'a> {
         let document = self.document(doc)?;
         let (block_default, final_default) = (document.document.block_default, document.document.final_default);
         let derivations = |d: DerivationSet| DerivationSet { extension: d.extension, restriction: d.restriction, ..DerivationSet::default() };
-        let parts = match &def.content {
+        let mut parts = match &def.content {
             ComplexContentDef::Implicit { particle, attributes } => {
                 let content = self.explicit_content(doc, particle.as_ref(), def.mixed.unwrap_or(false), id);
                 let set = self.attribute_set(doc, attributes);
@@ -44,6 +46,10 @@ impl<'a> Builder<'a> {
                 self.simple_content(doc, def, &shown, *method, base.as_ref()?, inline_base.as_deref(), facets, attributes)?
             }
         };
+        if self.schema.version == XsdVersion::V1_1 && !matches!(def.content, ComplexContentDef::Simple { .. }) {
+            parts.content = self.with_open_content(doc, def, parts.content);
+            self.check_open_content(doc, &def.span, &shown, parts.method, parts.base, &parts.content);
+        }
         self.check_one_id(doc, &def.span, &shown, &parts.attributes);
         let complex = ComplexType {
             abstract_: def.abstract_.unwrap_or(false),
@@ -70,11 +76,11 @@ impl<'a> Builder<'a> {
     fn explicit_content(&mut self, doc: usize, particle: Option<&'a Particle>, mixed: bool, scope: TypeId) -> ContentType {
         match particle.and_then(|p| self.particle(doc, p, Some(scope))) {
             Some(p) if !Self::vacuous(&p) => {
-                let content = Content { particle: p };
+                let content = Content::of(p);
                 if mixed { ContentType::Mixed(content) } else { ContentType::ElementOnly(content) }
             }
             // No elements: the type is empty, or has only text.
-            _ if mixed => ContentType::Mixed(Content { particle: SParticle { min: 1, max: Some(1), term: STerm::Sequence(Vec::new()) } }),
+            _ if mixed => ContentType::Mixed(Content::of(SParticle { min: 1, max: Some(1), term: STerm::Sequence(Vec::new()) })),
             _ => ContentType::Empty,
         }
     }
@@ -238,7 +244,8 @@ impl<'a> Builder<'a> {
                 SParticle { min: 1, max: Some(1), term: STerm::Sequence(vec![base_content.particle.clone(), SParticle { term, ..own_particle }]) }
             }
         };
-        let joined = Content { particle: joined };
+        // The open content of the base stays (clause 4.2.3).
+        let joined = Content { particle: joined, open: base_content.open.clone() };
         if base_mixed { ContentType::Mixed(joined) } else { ContentType::ElementOnly(joined) }
     }
 
@@ -314,6 +321,65 @@ impl<'a> Builder<'a> {
         let set = self.attribute_set(doc, attributes);
         let (uses, wildcard) = self.derive_attributes(doc, &def.span, method, &base, set);
         Some(Parts { base: base.id, method, content: ContentType::Simple(text), attributes: uses, wildcard })
+    }
+
+    /// XSD 1.1: the content type with the open content of the type's `openContent`, or of the document's `defaultOpenContent` (which
+    /// applies to an empty content only with `appliesToEmpty`), on top of what it has (Structures 1.1 §3.4.2.3.3 clauses 5 and 6).
+    /// An extension keeps its base's open content; a wildcard of its own is joined to that by union.
+    fn with_open_content(&mut self, doc: usize, def: &'a ComplexTypeDef, explicit: ContentType) -> ContentType {
+        let default = self.document(doc).and_then(|d| d.document.default_open_content.as_ref());
+        let empty = matches!(explicit, ContentType::Empty);
+        let (element, is_default) = match (&def.open_content, default) {
+            (Some(own), _) => (&**own, false),
+            (None, Some(default)) if !empty || default.applies_to_empty => (default, true),
+            _ => return explicit,
+        };
+        // Mode none has no wildcard (one it has anyway was reported).
+        let mode = element.mode;
+        let (false, Some(w)) = (mode == OpenContentMode::None, element.wildcard.as_ref()) else { return explicit };
+        let mut wildcard = if is_default && !self.default_open_checked.insert(doc) { self.wildcard_unchecked(doc, w) } else { self.wildcard(doc, w) };
+        let (mut content, mixed) = match explicit {
+            ContentType::Empty => (Content::of(SParticle { min: 1, max: Some(1), term: STerm::Sequence(Vec::new()) }), false),
+            ContentType::ElementOnly(c) => (c, false),
+            ContentType::Mixed(c) => (c, true),
+            simple @ ContentType::Simple(_) => return simple,
+        };
+        if let Some(inherited) = &content.open
+            && let Some(both) = union_wildcards(&wildcard, &inherited.wildcard, XsdVersion::V1_1)
+        {
+            wildcard = both;
+        }
+        content.open = Some(OpenContent { mode, wildcard });
+        if mixed { ContentType::Mixed(content) } else { ContentType::ElementOnly(content) }
+    }
+
+    /// The open content of a derived type against its base's. An extension: Derivation Valid (Extension) 1.4.3.2.2.3 (1.4.3.2.2.4 holds by construction: the wildcard of an
+    /// extension's open content is joined to its base's).
+    /// A restriction must accept no more than its base, open content included (Content type restricts, §3.4.6.4); the particle rules
+    /// that check restrictions do not see open content, so only what is plain from the two open contents alone is checked: when both
+    /// have one, the restriction's wildcard lets in no more than the base's, and validates what it lets in no less strictly.
+    fn check_open_content(&mut self, doc: usize, span: &Range<usize>, shown: &str, method: DerivationMethod, base: TypeId, own: &ContentType) {
+        let open_of = |content: &ContentType| match content {
+            ContentType::ElementOnly(c) | ContentType::Mixed(c) => c.open.clone(),
+            ContentType::Empty | ContentType::Simple(_) => None,
+        };
+        let Some(TypeKind::Complex(b)) = self.schema.types.get(base.0).map(|t| &t.kind) else { return };
+        let (Some(base_open), Some(own_open)) = (open_of(&b.content), open_of(own)) else { return };
+        let (code, why) = match method {
+            DerivationMethod::Extension if own_open.mode == OpenContentMode::Suffix && base_open.mode != OpenContentMode::Suffix => {
+                (Code::XsdComponent, "its open content is a suffix, and the open content of its base is interleaved")
+            }
+            DerivationMethod::Restriction if !restriction::wildcard_subset(&own_open.wildcard, &base_open.wildcard) => {
+                (Code::XsdRestriction, "the wildcard of its open content allows more than that of its base")
+            }
+            DerivationMethod::Restriction
+                if restriction::strength(own_open.wildcard.process_contents) < restriction::strength(base_open.wildcard.process_contents) =>
+            {
+                (Code::XsdRestriction, "the wildcard of its open content validates less strictly than that of its base")
+            }
+            _ => return,
+        };
+        self.report(doc, code, span.clone(), &[shown, why]);
     }
 
     /// A type can have one attribute of type ID at most.

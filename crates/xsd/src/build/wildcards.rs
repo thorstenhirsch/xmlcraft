@@ -16,21 +16,27 @@ impl Builder<'_> {
     /// The wildcard `w` of a definition in document `doc`. A name `notQName` leaves out that is in a namespace the wildcard does not
     /// allow anyway is a mistake (Wildcard Properties Correct 4, XSD 1.1 §3.10.6.1).
     pub(super) fn wildcard(&mut self, doc: usize, w: &model::Wildcard) -> Wildcard {
+        let out = self.wildcard_unchecked(doc, w);
+        for name in &out.not_names {
+            if !out.constraint.allows(name.namespace.as_deref()) {
+                self.report(
+                    doc,
+                    Code::XsdComponent,
+                    w.span.clone(),
+                    &["wildcard", &format!("notQName leaves out '{name}', whose namespace the wildcard does not allow anyway")],
+                );
+            }
+        }
+        out
+    }
+
+    /// The wildcard `w`, without reporting its mistakes.
+    pub(super) fn wildcard_unchecked(&self, doc: usize, w: &model::Wildcard) -> Wildcard {
         let target = self.namespace_of(doc);
         let mut out = Wildcard::new(NamespaceSet::from_constraint(&w.namespace, target.as_deref()), w.process_contents);
         for item in &w.not_qname {
             match item {
-                NotQName::Name(name) => {
-                    if !out.constraint.allows(name.namespace.as_deref()) {
-                        self.report(
-                            doc,
-                            Code::XsdComponent,
-                            w.span.clone(),
-                            &["wildcard", &format!("notQName leaves out '{name}', whose namespace the wildcard does not allow anyway")],
-                        );
-                    }
-                    out.not_names.push(name.clone());
-                }
+                NotQName::Name(name) => out.not_names.push(name.clone()),
                 NotQName::Defined => out.not_defined = true,
                 NotQName::DefinedSibling => out.not_sibling = true,
             }

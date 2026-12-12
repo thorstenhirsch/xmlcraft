@@ -326,6 +326,7 @@ impl<'a> Reader<'a> {
             annotations: Vec::new(),
             items: Vec::new(),
             unsupported: Vec::new(),
+            default_open_content: None,
         };
         if !el.text.trim().is_empty() {
             self.report(Code::XsdUnexpectedText, el.name_range.clone(), &["schema"]);
@@ -343,7 +344,11 @@ impl<'a> Reader<'a> {
                     let a = self.annotation(c);
                     doc.annotations.push(a);
                 }
-                "include" | "import" | "redefine" if declarations_started => {
+                // XSD 1.1: once, after the includes, imports and redefinitions and before the declarations.
+                "defaultOpenContent" if self.version == XsdVersion::V1_1 && !declarations_started && doc.default_open_content.is_none() => {
+                    doc.default_open_content = Some(self.open_content(c, true));
+                }
+                "include" | "import" | "redefine" if declarations_started || doc.default_open_content.is_some() => {
                     self.report(Code::XsdUnexpectedElement, child.name_range.clone(), &[&child.local, "schema"]);
                 }
                 "include" => doc.items.extend(self.include(c).map(Item::Include)),
@@ -601,6 +606,7 @@ impl Reader<'_> {
             &[
                 ANNOTATION,
                 Slot { names: &["simpleContent", "complexContent"], min: 0, max: 1, needs: "" },
+                self.open_content_slot(),
                 PARTICLE_SLOT,
                 ATTRIBUTE_SLOT,
                 ANY_ATTRIBUTE_SLOT,
@@ -612,22 +618,78 @@ impl Reader<'_> {
         let mixed = self.value(i, "mixed", values::boolean);
         let block = self.value(i, "block", |v| values::derivation_set(v, &["extension", "restriction"]));
         let final_ = self.value(i, "final", |v| values::derivation_set(v, &["extension", "restriction"]));
+        let mut open_content = None;
         let content = match found[1].first().and_then(|&c| self.el(c).map(|e| (c, e.local.as_str()))) {
             Some((c, kind)) => {
                 // Nothing may follow `simpleContent` or `complexContent` but its own children.
-                for extra in found[2].iter().chain(&found[3]).chain(&found[4]) {
+                for extra in found[2].iter().chain(&found[3]).chain(&found[4]).chain(&found[5]) {
                     if let (Some(e), Some(parent)) = (self.el(*extra), self.el(i)) {
                         self.report(Code::XsdUnexpectedElement, e.name_range.clone(), &[&e.local, &parent.local]);
                     }
                 }
-                if kind == "simpleContent" { self.simple_content(c) } else { self.complex_content(c) }
+                if kind == "simpleContent" {
+                    self.simple_content(c)
+                } else {
+                    let (content, open) = self.complex_content(c);
+                    open_content = open.map(Box::new);
+                    content
+                }
             }
             None => {
-                let particle = found[2].first().and_then(|&c| self.particle(c, false));
-                ComplexContentDef::Implicit { particle, attributes: self.attribute_uses(&found[3], &found[4]) }
+                open_content = found[2].first().map(|&c| Box::new(self.open_content(c, false)));
+                let particle = found[3].first().and_then(|&c| self.particle(c, false));
+                ComplexContentDef::Implicit { particle, attributes: self.attribute_uses(&found[4], &found[5]) }
             }
         };
-        ComplexTypeDef { name, abstract_, mixed, block, final_, content, annotation, span: self.el(i).map_or(0..0, |e| e.range.clone()), name_span }
+        ComplexTypeDef {
+            name,
+            abstract_,
+            mixed,
+            block,
+            final_,
+            content,
+            open_content,
+            annotation,
+            span: self.el(i).map_or(0..0, |e| e.range.clone()),
+            name_span,
+        }
+    }
+
+    /// Where `openContent` may be: in XSD 1.1, before the model group; XSD 1.0 has none (a slot nothing fills).
+    fn open_content_slot(&self) -> Slot {
+        match self.version {
+            XsdVersion::V1_0 => Slot { names: &[], min: 0, max: 0, needs: "" },
+            XsdVersion::V1_1 => Slot { names: &["openContent"], min: 0, max: 1, needs: "" },
+        }
+    }
+
+    /// XSD 1.1 `openContent` (`default`: `defaultOpenContent`). Complex Type Definition Representation OK 3 and 4: a mode other than
+    /// none needs an `any`, and none has none.
+    fn open_content(&mut self, i: usize, default: bool) -> OpenContentDef {
+        self.attrs(i, if default { &["mode", "appliesToEmpty"] } else { &["mode"] });
+        let found = self.sequence(i, &[ANNOTATION, Slot { names: &["any"], min: usize::from(default), max: 1, needs: "an any" }]);
+        self.annotation_of(&found[0]);
+        let mode = self
+            .value(i, "mode", |v| match collapse(v).as_str() {
+                "interleave" => Ok(OpenContentMode::Interleave),
+                "suffix" => Ok(OpenContentMode::Suffix),
+                "none" if !default => Ok(OpenContentMode::None),
+                other => Err(format!("'{other}' is not {}", if default { "interleave or suffix" } else { "none, interleave or suffix" })),
+            })
+            .unwrap_or(OpenContentMode::Interleave);
+        let applies_to_empty = default && self.value(i, "appliesToEmpty", values::boolean).unwrap_or(false);
+        let wildcard = found[1].first().map(|&c| self.wildcard(c, false, true));
+        let span = self.el(i).map_or(0..0, |e| e.range.clone());
+        match (mode, &wildcard) {
+            (OpenContentMode::None, Some(_)) => {
+                self.report(Code::XsdComponent, span.clone(), &["xs:openContent", "with the mode none it cannot have an xs:any"]);
+            }
+            (OpenContentMode::Interleave | OpenContentMode::Suffix, None) if !default => {
+                self.report(Code::XsdMissingContent, span.clone(), &["openContent", "an any"]);
+            }
+            _ => {}
+        }
+        OpenContentDef { mode, applies_to_empty, wildcard, span }
     }
 
     fn method_of(&self, c: usize) -> Option<DerivationMethod> {
@@ -669,29 +731,32 @@ impl Reader<'_> {
         ComplexContentDef::Simple { method, base, inline_base, facets, attributes }
     }
 
-    fn complex_content(&mut self, i: usize) -> ComplexContentDef {
+    /// `complexContent`, and the `openContent` of its derivation.
+    fn complex_content(&mut self, i: usize) -> (ComplexContentDef, Option<OpenContentDef>) {
         self.attrs(i, &["mixed"]);
         let mixed = self.value(i, "mixed", values::boolean);
         let found =
             self.sequence(i, &[ANNOTATION, Slot { names: &["restriction", "extension"], min: 1, max: 1, needs: "a restriction or an extension" }]);
         self.annotation_of(&found[0]);
         let Some(&c) = found[1].first() else {
-            return ComplexContentDef::Complex {
+            let empty = ComplexContentDef::Complex {
                 method: DerivationMethod::Extension,
                 base: None,
                 mixed,
                 particle: None,
                 attributes: AttributeUses::default(),
             };
+            return (empty, None);
         };
         let method = self.method_of(c).unwrap_or(DerivationMethod::Extension);
         self.attrs(c, &["base"]);
-        let f = self.sequence(c, &[ANNOTATION, PARTICLE_SLOT, ATTRIBUTE_SLOT, ANY_ATTRIBUTE_SLOT]);
+        let f = self.sequence(c, &[ANNOTATION, self.open_content_slot(), PARTICLE_SLOT, ATTRIBUTE_SLOT, ANY_ATTRIBUTE_SLOT]);
         self.annotation_of(&f[0]);
         self.require(c, "base");
         let base = self.qname_attr(c, "base");
-        let particle = f[1].first().and_then(|&p| self.particle(p, false));
-        ComplexContentDef::Complex { method, base, mixed, particle, attributes: self.attribute_uses(&f[2], &f[3]) }
+        let open = f[1].first().map(|&o| self.open_content(o, false));
+        let particle = f[2].first().and_then(|&p| self.particle(p, false));
+        (ComplexContentDef::Complex { method, base, mixed, particle, attributes: self.attribute_uses(&f[3], &f[4]) }, open)
     }
 
     fn attribute_uses(&mut self, uses: &[usize], wildcard: &[usize]) -> AttributeUses {
@@ -711,7 +776,7 @@ impl Reader<'_> {
                 _ => {}
             }
         }
-        out.wildcard = wildcard.first().map(|&c| Box::new(self.wildcard(c, false)));
+        out.wildcard = wildcard.first().map(|&c| Box::new(self.wildcard(c, false, false)));
         out
     }
 
@@ -769,16 +834,18 @@ impl Reader<'_> {
             }
             "any" => {
                 let (min, max) = self.occurs(i);
-                (min, max, Term::Any(self.wildcard(i, true)))
+                (min, max, Term::Any(self.wildcard(i, true, true)))
             }
             _ => return None,
         };
         Some(Particle { min_occurs, max_occurs, term, span })
     }
 
-    fn wildcard(&mut self, i: usize, particle: bool) -> Wildcard {
+    /// `xs:any` or `xs:anyAttribute`. `occurs`: it may have `minOccurs` and `maxOccurs` (an `xs:any` that is a particle); `element`: it
+    /// is a wildcard of elements (`##definedSibling` is for those only).
+    fn wildcard(&mut self, i: usize, occurs: bool, element: bool) -> Wildcard {
         let v1_1 = self.version == XsdVersion::V1_1;
-        let allowed: &[&str] = match (particle, v1_1) {
+        let allowed: &[&str] = match (occurs, v1_1) {
             (true, false) => &["namespace", "processContents", "minOccurs", "maxOccurs"],
             (false, false) => &["namespace", "processContents"],
             (true, true) => &["namespace", "notNamespace", "notQName", "processContents", "minOccurs", "maxOccurs"],
@@ -800,8 +867,7 @@ impl Reader<'_> {
             }
         }
         let dom = self.dom;
-        let not_qname =
-            if v1_1 { self.value(i, "notQName", |v| values::not_qname_list(dom, i, v, particle)).unwrap_or_default() } else { Vec::new() };
+        let not_qname = if v1_1 { self.value(i, "notQName", |v| values::not_qname_list(dom, i, v, element)).unwrap_or_default() } else { Vec::new() };
         let process_contents = self.value(i, "processContents", values::process_contents).unwrap_or(ProcessContents::Strict);
         Wildcard {
             namespace: namespace.unwrap_or(NamespaceConstraint::Any),

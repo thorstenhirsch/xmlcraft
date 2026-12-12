@@ -12,6 +12,7 @@ use xmlcraft_grammar::{Automaton, Competition, Name, NamespaceConstraint, Occurs
 use xmlcraft_syntax::{Code, Diagnostic};
 
 use crate::loader::SourcedDiagnostic;
+use crate::model::OpenContentMode;
 use crate::schema::{ContentType, ElementId, NamespaceSet, Particle, Schema, Term, TypeId, TypeKind, Wildcard};
 
 /// What a particle of a compiled content model stands for: the token an automaton step gives back is an index into
@@ -30,6 +31,8 @@ pub struct ContentModel {
     /// XSD 1.1: the types of the elements the model declares, directly, in its groups or by substitution, by name (sorted): what an
     /// element of the name that a wildcard takes must be substitutable for (the ·locally declared type·, Structures 1.1 §3.4.4.2).
     declared: Vec<(Name, TypeId)>,
+    /// XSD 1.1 open content: the mode, the wildcard as it matches, and its token.
+    open: Option<(OpenContentMode, GWildcard, usize)>,
 }
 
 #[derive(Debug)]
@@ -40,7 +43,14 @@ enum Matcher {
 
 /// Where a read of the children has got to.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ModelState {
+pub struct ModelState {
+    at: At,
+    /// The suffix of an open content has begun: only its wildcard takes elements now.
+    suffix: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum At {
     Automaton(State),
     All(AllState),
 }
@@ -65,59 +75,78 @@ impl ContentModel {
     }
 
     pub fn start(&self) -> ModelState {
-        match &self.matcher {
-            Matcher::Automaton(a) => ModelState::Automaton(a.start()),
-            Matcher::All(a) => ModelState::All(a.start()),
-        }
+        let at = match &self.matcher {
+            Matcher::Automaton(a) => At::Automaton(a.start()),
+            Matcher::All(a) => At::All(a.start()),
+        };
+        ModelState { at, suffix: false }
     }
 
-    /// Read the child element `name`: the state after it and what took it, or `None` when it cannot come here.
+    /// Read the child element `name`: the state after it and what took it, or `None` when it cannot come here. The particles take it
+    /// if they can; otherwise the wildcard of the open content, if there is one and it lets the element in (Element Sequence Locally
+    /// Valid (Complex Content), Structures 1.1 §3.4.4.3), and with the mode suffix the particles take no more after that.
     pub fn step(&self, state: &ModelState, name: &Name) -> Option<(ModelState, &Symbol)> {
-        match (&self.matcher, state) {
-            (Matcher::Automaton(a), ModelState::Automaton(s)) => {
-                let step = a.step(s, name)?;
-                Some((ModelState::Automaton(step.state), self.symbols.get(step.token)?))
+        if !state.suffix {
+            let taken = match (&self.matcher, &state.at) {
+                (Matcher::Automaton(a), At::Automaton(s)) => a.step(s, name).map(|step| (At::Automaton(step.state), step.token)),
+                (Matcher::All(a), At::All(s)) => a.step(s, name).map(|(next, token)| (At::All(next), token)),
+                _ => None,
+            };
+            if let Some((at, token)) = taken {
+                return Some((ModelState { at, suffix: false }, self.symbols.get(token)?));
             }
-            (Matcher::All(a), ModelState::All(s)) => {
-                let (next, token) = a.step(s, name)?;
-                Some((ModelState::All(next), self.symbols.get(token)?))
-            }
-            _ => None,
         }
+        let (mode, wildcard, token) = self.open.as_ref()?;
+        if !wildcard.allows(name) {
+            return None;
+        }
+        let next = ModelState { at: state.at.clone(), suffix: state.suffix || *mode == OpenContentMode::Suffix };
+        Some((next, self.symbols.get(*token)?))
     }
 
     /// Can the content end here?
     pub fn is_accepting(&self, state: &ModelState) -> bool {
-        match (&self.matcher, state) {
-            (Matcher::Automaton(a), ModelState::Automaton(s)) => a.is_accepting(s),
-            (Matcher::All(a), ModelState::All(s)) => a.is_accepting(s),
+        match (&self.matcher, &state.at) {
+            (Matcher::Automaton(a), At::Automaton(s)) => a.is_accepting(s),
+            (Matcher::All(a), At::All(s)) => a.is_accepting(s),
             _ => false,
         }
     }
 
     /// The shortest run of elements that finishes what was read: empty when the content is complete, `None` when nothing finishes it.
-    /// In an `xs:all` group it is the first option of each slot still to be filled that is required.
+    /// In an `xs:all` group it is the first option of each particle as often as it is still needed. (The open content is never needed.)
     pub fn shortest_completion(&self, state: &ModelState) -> Option<Vec<&Symbol>> {
-        match (&self.matcher, state) {
-            (Matcher::Automaton(a), ModelState::Automaton(s)) => {
+        if state.suffix {
+            return self.is_accepting(state).then(Vec::new);
+        }
+        match (&self.matcher, &state.at) {
+            (Matcher::Automaton(a), At::Automaton(s)) => {
                 Some(a.shortest_completion(s)?.into_iter().filter_map(|symbol| self.symbols.get(symbol.token)).collect())
             }
-            (Matcher::All(a), ModelState::All(s)) => Some(a.required_tokens(s)?.into_iter().filter_map(|token| self.symbols.get(token)).collect()),
+            (Matcher::All(a), At::All(s)) => Some(a.required_tokens(s)?.into_iter().filter_map(|token| self.symbols.get(token)).collect()),
             _ => None,
         }
     }
 
-    /// What may come next.
+    /// What may come next: what the particles take, and the wildcard of the open content.
     pub fn expected(&self, state: &ModelState) -> Vec<Next<'_>> {
-        match (&self.matcher, state) {
-            (Matcher::Automaton(a), ModelState::Automaton(s)) => {
-                a.expected(s).into_iter().filter_map(|e| Some(Next { symbol: self.symbols.get(e.token)?, mandatory: e.mandatory })).collect()
+        let mut out: Vec<Next<'_>> = if state.suffix {
+            Vec::new()
+        } else {
+            match (&self.matcher, &state.at) {
+                (Matcher::Automaton(a), At::Automaton(s)) => {
+                    a.expected(s).into_iter().filter_map(|e| Some(Next { symbol: self.symbols.get(e.token)?, mandatory: e.mandatory })).collect()
+                }
+                (Matcher::All(a), At::All(s)) => {
+                    a.expected(s).into_iter().filter_map(|(token, mandatory)| Some(Next { symbol: self.symbols.get(token)?, mandatory })).collect()
+                }
+                _ => Vec::new(),
             }
-            (Matcher::All(a), ModelState::All(s)) => {
-                a.expected(s).into_iter().filter_map(|(token, mandatory)| Some(Next { symbol: self.symbols.get(token)?, mandatory })).collect()
-            }
-            _ => Vec::new(),
+        };
+        if let Some(symbol) = self.open.as_ref().and_then(|(_, _, token)| self.symbols.get(*token)) {
+            out.push(Next { symbol, mandatory: false });
         }
+        out
     }
 }
 
@@ -342,7 +371,11 @@ impl Compiler<'_> {
             ContentType::Empty | ContentType::Simple(_) => return None,
         };
         let shown = entry.name.as_ref().map_or_else(|| "(anonymous type)".to_owned(), ToString::to_string);
-        let mut building = Building { symbols: Vec::new(), misplaced_all: false, siblings: self.sibling_names(&content.particle) };
+        let mut building = Building {
+            symbols: Vec::new(),
+            misplaced_all: false,
+            siblings: self.sibling_names(&content.particle, content.open.as_ref().map(|o| &o.wildcard)),
+        };
         let matcher = match &content.particle.term {
             Term::All(children) => Matcher::All(self.all_group(&mut building, children, content.particle.min == 0)),
             _ => {
@@ -365,7 +398,11 @@ impl Compiler<'_> {
             self.report(type_id, Code::XsdComponent, &[&shown, why]);
         }
         let declared = if self.schema.version == XsdVersion::V1_1 { self.declared(&building.symbols) } else { Vec::new() };
-        let model = ContentModel { matcher, symbols: building.symbols, declared };
+        let open = content.open.as_ref().map(|o| {
+            let wildcard = self.grammar_wildcard(&building, &o.wildcard);
+            (o.mode, wildcard, building.symbol(Symbol::Wildcard(o.wildcard.clone())))
+        });
+        let model = ContentModel { matcher, symbols: building.symbols, declared, open };
         self.check_model(type_id, &shown, &model);
         Some(model)
     }
@@ -495,10 +532,10 @@ impl Compiler<'_> {
 
     /// The names of the elements declared in the model `root`, directly, in its groups and by substitution (what `##definedSibling`
     /// leaves out, XSD 1.1 §3.10.4.1 clause 3), sorted; `None` when no wildcard of the model leaves them out.
-    fn sibling_names(&self, root: &Particle) -> Option<Vec<Name>> {
+    fn sibling_names(&self, root: &Particle, open: Option<&Wildcard>) -> Option<Vec<Name>> {
         let mut stack = vec![root];
         let mut elements: Vec<ElementId> = Vec::new();
-        let mut wanted = false;
+        let mut wanted = open.is_some_and(|w| w.not_sibling);
         while let Some(p) = stack.pop() {
             match &p.term {
                 Term::Element(id) => elements.push(*id),
