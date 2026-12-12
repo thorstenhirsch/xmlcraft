@@ -100,6 +100,8 @@ pub struct SchemaDocument {
     /// the model; a document validated against the schema is told that it was not fully checked.
     /// XSD 1.1 `defaultOpenContent`.
     pub default_open_content: Option<OpenContentDef>,
+    /// XSD 1.1 `defaultAttributes`: the attribute group the complex types of the document have.
+    pub default_attributes: Option<AttributeGroupRef>,
     pub unsupported: Vec<Unsupported>,
 }
 
@@ -116,6 +118,8 @@ pub enum Item {
     Include(Include),
     Import(Import),
     Redefine(Redefine),
+    /// XSD 1.1 `xs:override`: its children replace the definitions of the same kind and name in the documents it reaches.
+    Override(Redefine),
     SimpleType(SimpleTypeDef),
     ComplexType(ComplexTypeDef),
     Group(GroupDef),
@@ -252,6 +256,8 @@ pub struct ComplexTypeDef {
     pub content: ComplexContentDef,
     /// XSD 1.1 `openContent`, of the type or of its `complexContent` derivation.
     pub open_content: Option<Box<OpenContentDef>>,
+    /// XSD 1.1 `defaultAttributesApply` (absent: true).
+    pub default_attributes_apply: Option<bool>,
     pub annotation: Option<Annotation>,
     pub span: Span,
     pub name_span: Span,

@@ -49,7 +49,7 @@ impl<'a> Builder<'a> {
     pub(super) fn simple_type(&mut self, doc: usize, def: &'a SimpleTypeDef, name: Option<QName>, slot: Option<TypeId>) -> Option<TypeId> {
         let shown = name.as_ref().map_or_else(|| "(anonymous type)".to_owned(), ToString::to_string);
         let origin = Some(Self::origin(doc, &def.span));
-        let default_final = self.document(doc).map(|d| d.document.final_default).unwrap_or_default();
+        let default_final = self.defaults(doc, def.span.start).map(|d| d.final_default).unwrap_or_default();
         let final_ = def.final_.unwrap_or(DerivationSet { extension: false, substitution: false, ..default_final });
         let ename = name.as_ref().map(expanded);
         match &def.kind {

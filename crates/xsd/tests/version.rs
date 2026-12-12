@@ -81,7 +81,6 @@ fn what_1_1_adds_is_said_and_left_out_when_a_schema_is_read_as_1_1() {
             "xs:assertion",
         ),
         ("<xs:element name=\"e\"><xs:alternative test=\"@a\" type=\"xs:int\"/></xs:element>", "xs:alternative"),
-        ("<xs:override schemaLocation=\"o.xsd\"/><xs:element name=\"e\"/>", "xs:override"),
         ("<xs:attribute name=\"a\" inheritable=\"true\"/>", "the attribute 'inheritable' of xs:attribute"),
     ];
     for (body, what) in cases {

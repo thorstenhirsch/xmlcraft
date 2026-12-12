@@ -30,13 +30,13 @@ impl<'a> Builder<'a> {
         let shown = name.as_ref().map_or_else(|| "(anonymous type)".to_owned(), ToString::to_string);
         let origin = Self::origin(doc, &def.span);
         let id = slot.unwrap_or_else(|| self.reserve_type(origin.clone()));
-        let document = self.document(doc)?;
-        let (block_default, final_default) = (document.document.block_default, document.document.final_default);
+        let document = self.defaults(doc, def.span.start)?;
+        let (block_default, final_default) = (document.block_default, document.final_default);
         let derivations = |d: DerivationSet| DerivationSet { extension: d.extension, restriction: d.restriction, ..DerivationSet::default() };
         let mut parts = match &def.content {
             ComplexContentDef::Implicit { particle, attributes } => {
                 let content = self.explicit_content(doc, particle.as_ref(), def.mixed.unwrap_or(false), id);
-                let set = self.attribute_set(doc, attributes);
+                let set = self.attribute_set(doc, attributes, self.default_group(doc, def));
                 Parts { base: self.any_type(), method: DerivationMethod::Restriction, content, attributes: set.uses, wildcard: set.wildcard }
             }
             ComplexContentDef::Complex { method, base, mixed, particle, attributes } => {
@@ -176,7 +176,7 @@ impl<'a> Builder<'a> {
                 return None;
             }
         };
-        let set = self.attribute_set(doc, attributes);
+        let set = self.attribute_set(doc, attributes, self.default_group(doc, def));
         let content = match method {
             DerivationMethod::Restriction => self.explicit_content(doc, particle, mixed.unwrap_or(false), id),
             DerivationMethod::Extension => self.extended_content(doc, &def.span, shown, id, &base.content, mixed, particle),
@@ -318,16 +318,27 @@ impl<'a> Builder<'a> {
                 }
             }
         }
-        let set = self.attribute_set(doc, attributes);
+        let set = self.attribute_set(doc, attributes, self.default_group(doc, def));
         let (uses, wildcard) = self.derive_attributes(doc, &def.span, method, &base, set);
         Some(Parts { base: base.id, method, content: ContentType::Simple(text), attributes: uses, wildcard })
+    }
+
+    /// XSD 1.1 `defaultAttributes`: the attribute group the type `def` has after its own references (Structures 1.1 §3.4.2.4 and
+    /// §3.4.2.5), unless it says `defaultAttributesApply="false"`; with the document it is written in.
+    fn default_group(&self, doc: usize, def: &'a ComplexTypeDef) -> Option<(usize, &'a AttributeGroupRef)> {
+        if self.schema.version != XsdVersion::V1_1 || def.default_attributes_apply == Some(false) {
+            return None;
+        }
+        let context = self.context_doc(doc, def.span.start);
+        Some((context, self.document(context)?.document.default_attributes.as_ref()?))
     }
 
     /// XSD 1.1: the content type with the open content of the type's `openContent`, or of the document's `defaultOpenContent` (which
     /// applies to an empty content only with `appliesToEmpty`), on top of what it has (Structures 1.1 §3.4.2.3.3 clauses 5 and 6).
     /// An extension keeps its base's open content; a wildcard of its own is joined to that by union.
     fn with_open_content(&mut self, doc: usize, def: &'a ComplexTypeDef, explicit: ContentType) -> ContentType {
-        let default = self.document(doc).and_then(|d| d.document.default_open_content.as_ref());
+        let context = self.context_doc(doc, def.span.start);
+        let default = self.document(context).and_then(|d| d.document.default_open_content.as_ref());
         let empty = matches!(explicit, ContentType::Empty);
         let (element, is_default) = match (&def.open_content, default) {
             (Some(own), _) => (&**own, false),

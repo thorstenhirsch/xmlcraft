@@ -142,7 +142,7 @@ fn unsupported_element(child: &El) -> Option<String> {
         return None;
     }
     match child.local.as_str() {
-        "assert" | "assertion" | "alternative" | "override" => Some(format!("xs:{}", child.local)),
+        "assert" | "assertion" | "alternative" => Some(format!("xs:{}", child.local)),
         _ => None,
     }
 }

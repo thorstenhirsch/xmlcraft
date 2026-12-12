@@ -96,11 +96,11 @@ impl<'a> Builder<'a> {
     pub(super) fn element_decl(&mut self, doc: usize, e: &'a ElementDecl, scope: Option<TypeId>, slot: Option<ElementId>) -> Option<ElementId> {
         let name = e.name.as_deref()?;
         let global = slot.is_some();
-        let document = self.document(doc)?;
+        let document = self.defaults(doc, e.span.start)?;
         let qname = if let Some(namespace) = &e.target_namespace {
             // XSD 1.1: a local declaration names its own.
             QName { namespace: namespace.clone(), local: name.to_owned() }
-        } else if global || e.form.unwrap_or(document.document.element_form_default) == Form::Qualified {
+        } else if global || e.form.unwrap_or(document.element_form_default) == Form::Qualified {
             self.named(doc, name)
         } else {
             QName { namespace: None, local: name.to_owned() }
@@ -140,8 +140,8 @@ impl<'a> Builder<'a> {
             (None, None) => substitution_group.and_then(|head_id| self.schema.elements.get(head_id.0)).map(|h| h.type_id),
         }
         .unwrap_or_else(|| self.any_type());
-        let defaults = document.document.block_default;
-        let finals = document.document.final_default;
+        let defaults = document.block_default;
+        let finals = document.final_default;
         let decl = s::ElementDecl {
             name: qname,
             type_id,
@@ -410,10 +410,10 @@ impl<'a> Builder<'a> {
     /// Build the attribute declaration `a`, global or local to a type.
     fn attribute_decl(&mut self, doc: usize, a: &'a AttributeDecl, global: bool) -> Option<AttributeId> {
         let name = a.name.as_deref()?;
-        let document = self.document(doc)?;
+        let document = self.defaults(doc, a.span.start)?;
         let qname = if let Some(namespace) = &a.target_namespace {
             QName { namespace: namespace.clone(), local: name.to_owned() }
-        } else if global || a.form.unwrap_or(document.document.attribute_form_default) == Form::Qualified {
+        } else if global || a.form.unwrap_or(document.attribute_form_default) == Form::Qualified {
             self.named(doc, name)
         } else {
             QName { namespace: None, local: name.to_owned() }
@@ -481,15 +481,21 @@ impl<'a> Builder<'a> {
     }
 
     /// The attribute uses and the wildcard an attribute list gives, attribute groups expanded.
-    pub(super) fn attribute_set(&mut self, doc: usize, uses: &'a AttributeUses) -> AttributeSet {
+    /// The attributes of `uses`, and of `default_group` (XSD 1.1 `defaultAttributes`, with the document it is written in) after them.
+    pub(super) fn attribute_set(
+        &mut self,
+        doc: usize,
+        uses: &'a AttributeUses,
+        default_group: Option<(usize, &'a AttributeGroupRef)>,
+    ) -> AttributeSet {
         let mut set = AttributeSet::default();
         let mut wildcard = uses.wildcard.as_ref().map(|w| (self.wildcard(doc, w), w.span.clone()));
         for a in &uses.attributes {
             self.add_attribute(doc, a, &mut set);
         }
-        for group in &uses.groups {
-            let Some(inner) = self.attribute_group(doc, &group.reference) else { continue };
-            self.merge_uses(doc, &group.span, &mut set, &inner);
+        for (at, group) in uses.groups.iter().map(|g| (doc, g)).chain(default_group) {
+            let Some(inner) = self.attribute_group(at, &group.reference) else { continue };
+            self.merge_uses(at, &group.span, &mut set, &inner);
             if let Some(w) = &inner.wildcard {
                 wildcard = match wildcard {
                     None => Some((w.clone(), group.span.clone())),
@@ -497,7 +503,7 @@ impl<'a> Builder<'a> {
                         Some(both) => Some((both, span)),
                         None => {
                             self.report(
-                                doc,
+                                at,
                                 Code::XsdComponent,
                                 group.span.clone(),
                                 &["attribute wildcard", "the wildcards of the attribute groups have no intersection that can be written"],
@@ -577,7 +583,7 @@ impl<'a> Builder<'a> {
         }
         self.progress.insert(key.clone());
         self.depth += 1;
-        let set = Rc::new(self.attribute_set(place.0, &def.uses));
+        let set = Rc::new(self.attribute_set(place.0, &def.uses, None));
         self.depth -= 1;
         self.progress.remove(&key);
         self.attribute_group_memo.insert(name, Some(set.clone()));
