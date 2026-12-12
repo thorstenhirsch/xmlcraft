@@ -221,3 +221,139 @@ fn an_all_group_extends_an_all_group() {
     // Particle Valid (Extension) 3.1: the same minOccurs.
     assert_eq!(schema_errors(&s(" minOccurs=\"0\""), XsdVersion::V1_1), [Code::XsdComponent]);
 }
+
+/// A schema without a target namespace: `prelude` comes first (a `defaultOpenContent`), then the body.
+fn plain(prelude: &str, body: &str) -> String {
+    format!("<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\">{prelude}{body}</xs:schema>")
+}
+
+#[test]
+fn open_content_interleaves_the_elements_of_its_wildcard() {
+    let s = plain(
+        "",
+        "<xs:element name=\"r\"><xs:complexType><xs:openContent><xs:any namespace=\"urn:x\" processContents=\"skip\"/></xs:openContent>\
+         <xs:sequence><xs:element name=\"a\"/><xs:element name=\"b\"/></xs:sequence></xs:complexType></xs:element>",
+    );
+    assert_eq!(v11(&s, "<r xmlns:x=\"urn:x\"><x:o/><a/><x:o/><x:p/><b/><x:o/></r>"), []);
+    // The model still has to be complete, in its order, and the wildcard lets in only its namespaces.
+    assert_eq!(v11(&s, "<r xmlns:x=\"urn:x\"><x:o/><a/></r>"), [Code::CvcContentIncomplete]);
+    assert_eq!(v11(&s, "<r><b/><a/></r>"), [Code::CvcChildNotAllowed]);
+    assert_eq!(v11(&s, "<r><a/><o/><b/></r>"), [Code::CvcChildNotAllowed]);
+    // The particles take an element first: a second 'a' is not open content.
+    let any = s.replace("namespace=\"urn:x\"", "namespace=\"##any\"");
+    assert_eq!(v11(&any, "<r><a/><o/><b/></r>"), []);
+    assert_eq!(v11(&any, "<r><a/><a/><b/></r>"), []);
+    // ##definedSibling leaves out the elements of the model.
+    let not_siblings = any.replace("namespace=\"##any\"", "namespace=\"##any\" notQName=\"##definedSibling\"");
+    assert_eq!(v11(&not_siblings, "<r><a/><o/><b/></r>"), []);
+    assert_eq!(v11(&not_siblings, "<r><a/><a/><b/></r>"), [Code::CvcChildNotAllowed]);
+    // With the mode none there is no open content.
+    let none =
+        s.replace("<xs:openContent><xs:any namespace=\"urn:x\" processContents=\"skip\"/></xs:openContent>", "<xs:openContent mode=\"none\"/>");
+    assert_eq!(v11(&none, "<r xmlns:x=\"urn:x\"><a/><x:o/><b/></r>"), [Code::CvcChildNotAllowed]);
+}
+
+#[test]
+fn open_content_as_a_suffix_comes_after_the_model() {
+    let s = plain(
+        "",
+        "<xs:element name=\"r\"><xs:complexType><xs:openContent mode=\"suffix\"><xs:any processContents=\"skip\"/></xs:openContent>\
+         <xs:sequence><xs:element name=\"a\"/><xs:element name=\"b\" minOccurs=\"0\"/></xs:sequence></xs:complexType></xs:element>",
+    );
+    assert_eq!(v11(&s, "<r><a/><b/><o/><b/></r>"), []);
+    assert_eq!(v11(&s, "<r><a/><o/></r>"), []);
+    // Once the suffix has begun, the model takes nothing: the wildcard takes the 'a' too, and the model is left short.
+    assert_eq!(v11(&s, "<r><o/><a/></r>"), [Code::CvcContentIncomplete]);
+    assert_eq!(v11(&s, "<r><a/><o/><a/></r>"), []);
+    let strict = s.replace("<xs:sequence>", "<xs:sequence><xs:element name=\"z\"/>");
+    assert_eq!(v11(&strict, "<r><z/><o/><a/></r>"), [Code::CvcContentIncomplete]);
+}
+
+#[test]
+fn default_open_content_applies_to_the_types_of_its_document() {
+    let default = "<xs:defaultOpenContent mode=\"interleave\"><xs:any processContents=\"skip\"/></xs:defaultOpenContent>";
+    let body = "<xs:element name=\"r\"><xs:complexType><xs:sequence><xs:element name=\"a\"/></xs:sequence></xs:complexType></xs:element>\
+                <xs:element name=\"e\"><xs:complexType/></xs:element>";
+    let s = plain(default, body);
+    assert_eq!(v11(&s, "<r><o/><a/><o/></r>"), []);
+    // Not to a type with empty content, unless appliesToEmpty.
+    assert_eq!(v11(&s, "<e><o/></e>"), [Code::CvcChildNotAllowed]);
+    let to_empty = plain(&default.replace("mode=", "appliesToEmpty=\"true\" mode="), body);
+    assert_eq!(v11(&to_empty, "<e><o/></e>"), []);
+    // A type's own openContent replaces it, mode none included.
+    let own = plain(default, &body.replace("<xs:sequence>", "<xs:openContent mode=\"none\"/><xs:sequence>"));
+    assert_eq!(v11(&own, "<r><o/><a/></r>"), [Code::CvcChildNotAllowed]);
+    let narrower = plain(
+        default,
+        &body.replace("<xs:sequence>", "<xs:openContent><xs:any namespace=\"urn:x\" processContents=\"skip\"/></xs:openContent><xs:sequence>"),
+    );
+    assert_eq!(v11(&narrower, "<r xmlns:x=\"urn:x\"><x:o/><a/></r>"), []);
+    assert_eq!(v11(&narrower, "<r><o/><a/></r>"), [Code::CvcChildNotAllowed]);
+    // XSD 1.0 has no open content: reading it is a mistake.
+    assert!(!schema_errors(&s, XsdVersion::V1_0).is_empty());
+}
+
+#[test]
+fn an_extension_keeps_and_widens_the_open_content_of_its_base() {
+    let s = |own: &str| {
+        plain(
+            "",
+            &format!(
+                "<xs:complexType name=\"base\"><xs:openContent mode=\"suffix\"><xs:any namespace=\"urn:x\" processContents=\"skip\"/>\
+                 </xs:openContent><xs:sequence><xs:element name=\"a\"/></xs:sequence></xs:complexType><xs:element name=\"r\"><xs:complexType>\
+                 <xs:complexContent><xs:extension base=\"base\">{own}<xs:sequence><xs:element name=\"b\"/></xs:sequence></xs:extension>\
+                 </xs:complexContent></xs:complexType></xs:element>"
+            ),
+        )
+    };
+    // Inherited: a suffix of urn:x.
+    assert_eq!(v11(&s(""), "<r xmlns:x=\"urn:x\"><a/><b/><x:o/></r>"), []);
+    assert_eq!(v11(&s(""), "<r xmlns:x=\"urn:x\"><a/><x:o/><b/></r>"), [Code::CvcChildNotAllowed]);
+    // Its own wildcard is joined to the base's.
+    let wider = s("<xs:openContent mode=\"interleave\"><xs:any namespace=\"urn:y\" processContents=\"skip\"/></xs:openContent>");
+    assert_eq!(v11(&wider, "<r xmlns:x=\"urn:x\" xmlns:y=\"urn:y\"><a/><x:o/><y:o/><b/></r>"), []);
+    // An interleaved base cannot be extended by a suffix (Derivation Valid (Extension) 1.4.3.2.2.3).
+    let flipped = s("<xs:openContent mode=\"interleave\"><xs:any processContents=\"skip\"/></xs:openContent>")
+        .replacen("mode=\"suffix\"", "mode=\"interleave\"", 1)
+        .replacen("mode=\"interleave\"><xs:any processContents", "mode=\"suffix\"><xs:any processContents", 1);
+    assert_eq!(schema_errors(&flipped, XsdVersion::V1_1), [Code::XsdComponent]);
+}
+
+#[test]
+fn the_schema_constraints_of_open_content() {
+    let s = |open: &str| plain("", &format!("<xs:complexType name=\"c\">{open}<xs:sequence/></xs:complexType>"));
+    // Complex Type Definition Representation OK 3 and 4.
+    assert_eq!(schema_errors(&s("<xs:openContent/>"), XsdVersion::V1_1), [Code::XsdMissingContent]);
+    assert_eq!(schema_errors(&s("<xs:openContent mode=\"none\"><xs:any/></xs:openContent>"), XsdVersion::V1_1), [Code::XsdComponent]);
+    assert_eq!(schema_errors(&s("<xs:openContent mode=\"sometimes\"><xs:any/></xs:openContent>"), XsdVersion::V1_1), [Code::XsdBadValue]);
+    // defaultOpenContent needs its any, and has no mode none.
+    let d = |default: &str| plain(default, "<xs:element name=\"e\"/>");
+    assert!(!schema_errors(&d("<xs:defaultOpenContent/>"), XsdVersion::V1_1).is_empty());
+    assert_eq!(schema_errors(&d("<xs:defaultOpenContent mode=\"none\"><xs:any/></xs:defaultOpenContent>"), XsdVersion::V1_1), [Code::XsdBadValue]);
+    // A mistake in its wildcard is reported once, however many types it serves.
+    let types = "<xs:complexType name=\"a\"><xs:sequence><xs:element name=\"e\"/></xs:sequence></xs:complexType>\
+                 <xs:complexType name=\"b\"><xs:sequence><xs:element name=\"e\"/></xs:sequence></xs:complexType>";
+    let wrong = plain("<xs:defaultOpenContent><xs:any namespace=\"urn:x\" notQName=\"no\"/></xs:defaultOpenContent>", types);
+    assert_eq!(schema_errors(&wrong, XsdVersion::V1_1), [Code::XsdComponent]);
+    // It comes before the declarations, once.
+    let late = plain("<xs:element name=\"e\"/>", "<xs:defaultOpenContent><xs:any/></xs:defaultOpenContent>");
+    assert_eq!(schema_errors(&late, XsdVersion::V1_1), [Code::XsdUnexpectedElement]);
+}
+
+#[test]
+fn a_restriction_lets_in_no_more_by_its_open_content_than_its_base() {
+    let s = |own: &str| {
+        plain(
+            "",
+            &format!(
+                "<xs:complexType name=\"base\"><xs:openContent><xs:any namespace=\"urn:x\" processContents=\"lax\"/></xs:openContent>\
+                 <xs:sequence><xs:element name=\"a\" maxOccurs=\"2\"/></xs:sequence></xs:complexType><xs:complexType name=\"r\"><xs:complexContent>\
+                 <xs:restriction base=\"base\"><xs:openContent><xs:any {own}/></xs:openContent><xs:sequence><xs:element name=\"a\"/>\
+                 </xs:sequence></xs:restriction></xs:complexContent></xs:complexType>"
+            ),
+        )
+    };
+    assert_eq!(schema_errors(&s("namespace=\"urn:x\" processContents=\"strict\""), XsdVersion::V1_1), []);
+    assert_eq!(schema_errors(&s("namespace=\"urn:x urn:y\" processContents=\"lax\""), XsdVersion::V1_1), [Code::XsdRestriction]);
+    assert_eq!(schema_errors(&s("namespace=\"urn:x\" processContents=\"skip\""), XsdVersion::V1_1), [Code::XsdRestriction]);
+}

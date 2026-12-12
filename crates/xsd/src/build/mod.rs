@@ -121,6 +121,8 @@ pub(super) struct Builder<'a> {
     renamed_types: Vec<(TypeId, QName)>,
     /// Redefining groups and attribute groups that must be restrictions of the originals.
     redefined_restrictions: Vec<redefine::RedefinedRestriction>,
+    /// The documents whose `defaultOpenContent` wildcard was checked (once, however many types it serves).
+    default_open_checked: HashSet<usize>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -198,6 +200,7 @@ impl<'a> Builder<'a> {
             self_references: HashMap::new(),
             renamed_types: Vec::new(),
             redefined_restrictions: Vec::new(),
+            default_open_checked: HashSet::new(),
         }
     }
 
@@ -509,7 +512,7 @@ pub(crate) fn any_type_complex() -> ComplexType {
     ComplexType {
         abstract_: false,
         block: DerivationSet::default(),
-        content: ContentType::Mixed(Content { particle: SParticle { min: 0, max: None, term: STerm::Wildcard(wildcard.clone()) } }),
+        content: ContentType::Mixed(Content::of(SParticle { min: 0, max: None, term: STerm::Wildcard(wildcard.clone()) })),
         attributes: Vec::new(),
         attribute_wildcard: Some(wildcard),
     }

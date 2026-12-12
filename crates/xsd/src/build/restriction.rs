@@ -82,7 +82,7 @@ fn wide(max: Option<u32>) -> Option<u64> {
 }
 
 /// How strictly a wildcard has what it lets in validated (strict over lax over skip).
-fn strength(p: ProcessContents) -> u8 {
+pub(super) fn strength(p: ProcessContents) -> u8 {
     match p {
         ProcessContents::Strict => 2,
         ProcessContents::Lax => 1,

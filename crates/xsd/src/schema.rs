@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use xmlcraft_datatypes::{SimpleType, Value, XsdVersion};
 
-use crate::model::{DerivationMethod, DerivationSet, IdentityKind, NamespaceConstraint, ProcessContents, QName};
+use crate::model::{DerivationMethod, DerivationSet, IdentityKind, NamespaceConstraint, OpenContentMode, ProcessContents, QName};
 
 /// Where a component was written: the document (an index into [`Schema::documents`]) and the byte range.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -126,10 +126,26 @@ pub enum ContentType {
     Mixed(Content),
 }
 
-/// A content model: the particle as written (group references expanded), and compiled to an automaton.
+/// A content model: the particle as written (group references expanded), and (XSD 1.1) the open content around it.
 #[derive(Clone, Debug)]
 pub struct Content {
     pub particle: Particle,
+    pub open: Option<OpenContent>,
+}
+
+impl Content {
+    /// A content model of the particle, without open content.
+    pub fn of(particle: Particle) -> Self {
+        Self { particle, open: None }
+    }
+}
+
+/// XSD 1.1 open content: elements its wildcard lets in may come among the elements of the content model (interleave) or after
+/// them (suffix), where the model itself does not take them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenContent {
+    pub mode: OpenContentMode,
+    pub wildcard: Wildcard,
 }
 
 #[derive(Clone, Debug)]

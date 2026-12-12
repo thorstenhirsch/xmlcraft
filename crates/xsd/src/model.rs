@@ -98,6 +98,8 @@ pub struct SchemaDocument {
     pub items: Vec<Item>,
     /// The XSD 1.1 constructs of the document (read as 1.1) that are not supported yet: what each is and where. They are left out of
     /// the model; a document validated against the schema is told that it was not fully checked.
+    /// XSD 1.1 `defaultOpenContent`.
+    pub default_open_content: Option<OpenContentDef>,
     pub unsupported: Vec<Unsupported>,
 }
 
@@ -248,9 +250,33 @@ pub struct ComplexTypeDef {
     pub block: Option<DerivationSet>,
     pub final_: Option<DerivationSet>,
     pub content: ComplexContentDef,
+    /// XSD 1.1 `openContent`, of the type or of its `complexContent` derivation.
+    pub open_content: Option<Box<OpenContentDef>>,
     pub annotation: Option<Annotation>,
     pub span: Span,
     pub name_span: Span,
+}
+
+/// How an open content lets in the elements of its wildcard (XSD 1.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenContentMode {
+    /// None: the type has no open content (only `openContent`).
+    None,
+    /// Anywhere among the elements of the content model.
+    Interleave,
+    /// After them.
+    Suffix,
+}
+
+/// XSD 1.1 `openContent`, or the `defaultOpenContent` of a schema document.
+#[derive(Clone, Debug)]
+pub struct OpenContentDef {
+    pub mode: OpenContentMode,
+    /// `appliesToEmpty` (of `defaultOpenContent`; false for `openContent`).
+    pub applies_to_empty: bool,
+    /// The `any` it holds; none with the mode none (or when it was left out, which was reported).
+    pub wildcard: Option<Wildcard>,
+    pub span: Span,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
