@@ -342,7 +342,8 @@ impl<'a> Generator<'a> {
             .filter(|id| !self.path.contains(id))
             .filter(|&id| {
                 self.schema.is_global(id)
-                    && self.schema.element(id).is_some_and(|e| !e.abstract_ && wildcard.constraint.allows(e.name.namespace.as_deref()))
+                    && !wildcard.not_defined
+                    && self.schema.element(id).is_some_and(|e| !e.abstract_ && wildcard.allows_name(&e.name))
                     && self.height(id) != INFINITE
             })
             .min_by_key(|&id| self.height(id));
@@ -354,7 +355,7 @@ impl<'a> Generator<'a> {
                 if self.nodes > MAX_NODES {
                     return Err(SampleError::TooLarge);
                 }
-                out.push(placeholder(&wildcard.constraint));
+                out.push(placeholder(wildcard));
             }
             None => self.warnings.push("A wildcard needs an element, and none is declared that it allows.".to_owned()),
         }
@@ -365,15 +366,22 @@ impl<'a> Generator<'a> {
 /// The namespace the placeholder element of a wildcard is put in when the wildcard lets in any.
 const PLACEHOLDER_NAMESPACE: &str = "urn:example:extension";
 
-/// An element no schema declares, in a namespace the wildcard lets in.
-fn placeholder(constraint: &NamespaceSet) -> Node {
-    let namespace = match constraint {
+/// An element no schema declares, with a name the wildcard lets in.
+fn placeholder(wildcard: &Wildcard) -> Node {
+    let namespace = match &wildcard.constraint {
         NamespaceSet::Any => Some(PLACEHOLDER_NAMESPACE),
-        // Anything but the target namespace (and no namespace): the placeholder's own, unless that is the one left out.
-        NamespaceSet::Not(excluded) if excluded.as_deref() == Some(PLACEHOLDER_NAMESPACE) => Some("urn:example:other"),
-        NamespaceSet::Not(_) => Some(PLACEHOLDER_NAMESPACE),
+        // Anything but some namespaces: the placeholder's own, unless that is one left out.
+        NamespaceSet::Not(excluded) => {
+            [PLACEHOLDER_NAMESPACE, "urn:example:other"].into_iter().find(|n| !excluded.iter().any(|e| e.as_deref() == Some(*n)))
+        }
         // The first namespace that is listed; if only no namespace is, none.
         NamespaceSet::List(list) => list.iter().find_map(|n| n.as_deref()),
     };
-    Node::new(QName::new(namespace, "extension"))
+    // A name `notQName` does not leave out (it lists finitely many).
+    let name = (0..=wildcard.not_names.len())
+        .map(|i| if i == 0 { "extension".to_owned() } else { format!("extension{i}") })
+        .map(|local| QName::new(namespace, &local))
+        .find(|name| wildcard.allows_name(name))
+        .unwrap_or_else(|| QName::new(namespace, "extension"));
+    Node::new(name)
 }

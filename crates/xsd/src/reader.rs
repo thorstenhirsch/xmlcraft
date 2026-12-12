@@ -58,7 +58,7 @@ pub fn read_with(text: &str, location: &str, version: Option<XsdVersion>) -> Rea
         );
     }
     let facet_slot = if version == XsdVersion::V1_1 { FACET_SLOT_1_1 } else { FACET_SLOT };
-    let mut reader = Reader { dom: &dom, diags: Vec::new(), ids: HashSet::new(), facet_slot };
+    let mut reader = Reader { dom: &dom, diags: Vec::new(), ids: HashSet::new(), facet_slot, version };
     let document = reader.document();
     diagnostics.extend(reader.diags);
     diagnostics.sort_by_key(|d| (d.span.start, d.span.end));
@@ -96,6 +96,8 @@ struct Reader<'a> {
     ids: HashSet<String>,
     /// The facets of the version the document is read by.
     facet_slot: Slot,
+    /// The version the document is read by.
+    version: XsdVersion,
 }
 
 fn is_xs(el: &El) -> bool {
@@ -709,7 +711,7 @@ impl Reader<'_> {
                 _ => {}
             }
         }
-        out.wildcard = wildcard.first().map(|&c| self.wildcard(c, false));
+        out.wildcard = wildcard.first().map(|&c| Box::new(self.wildcard(c, false)));
         out
     }
 
@@ -770,14 +772,39 @@ impl Reader<'_> {
     }
 
     fn wildcard(&mut self, i: usize, particle: bool) -> Wildcard {
-        self.attrs(i, if particle { &["namespace", "processContents", "minOccurs", "maxOccurs"] } else { &["namespace", "processContents"] });
+        let v1_1 = self.version == XsdVersion::V1_1;
+        let allowed: &[&str] = match (particle, v1_1) {
+            (true, false) => &["namespace", "processContents", "minOccurs", "maxOccurs"],
+            (false, false) => &["namespace", "processContents"],
+            (true, true) => &["namespace", "notNamespace", "notQName", "processContents", "minOccurs", "maxOccurs"],
+            (false, true) => &["namespace", "notNamespace", "notQName", "processContents"],
+        };
+        self.attrs(i, allowed);
         let found = self.sequence(i, &[ANNOTATION]);
         self.annotation_of(&found[0]);
-        let namespace = self.value(i, "namespace", values::namespace_constraint).unwrap_or(NamespaceConstraint::Any);
+        // An empty `namespace` list allows no namespace at all; XSD 1.1 says so (the empty enumeration), 1.0 is read as before.
+        let empty = v1_1 && self.attr(i, "namespace").is_some_and(|a| collapse(&a.value).is_empty());
+        let mut namespace =
+            if empty { Some(NamespaceConstraint::List(Vec::new())) } else { self.value(i, "namespace", values::namespace_constraint) };
+        if v1_1 {
+            // Wildcard Representation OK (XSD 1.1 §3.10.3): not both.
+            if let (Some(_), Some(a)) = (self.attr(i, "namespace"), self.attr(i, "notNamespace")) {
+                self.report(Code::XsdConflict, a.name_range.clone(), &["namespace", "notNamespace"]);
+            } else if let Some(tokens) = self.value(i, "notNamespace", values::namespace_list) {
+                namespace = Some(NamespaceConstraint::Not(tokens));
+            }
+        }
+        let dom = self.dom;
+        let not_qname =
+            if v1_1 { self.value(i, "notQName", |v| values::not_qname_list(dom, i, v, particle)).unwrap_or_default() } else { Vec::new() };
         let process_contents = self.value(i, "processContents", values::process_contents).unwrap_or(ProcessContents::Strict);
-        Wildcard { namespace, process_contents, span: self.el(i).map_or(0..0, |e| e.range.clone()) }
+        Wildcard {
+            namespace: namespace.unwrap_or(NamespaceConstraint::Any),
+            process_contents,
+            not_qname,
+            span: self.el(i).map_or(0..0, |e| e.range.clone()),
+        }
     }
-
     fn group_def(&mut self, i: usize) -> GroupDef {
         self.attrs(i, &["name"]);
         let found =

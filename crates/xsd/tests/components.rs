@@ -113,7 +113,7 @@ fn a_type_has_the_content_its_particles_describe() {
         panic!("not a choice")
     };
     let Term::Wildcard(w) = &choice[1].term else { panic!("not a wildcard") };
-    assert_eq!(w.constraint, NamespaceSet::Not(Some(NS.to_owned())));
+    assert_eq!(w.constraint, NamespaceSet::Not(vec![None, Some(NS.to_owned())]));
     // The type is derived from anyType, by restriction.
     let id = a.schema.type_by_name(&QName::new(Some(NS), "plain")).expect("plain");
     let entry = a.schema.type_entry(id).expect("an entry");

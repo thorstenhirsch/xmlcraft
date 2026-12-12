@@ -281,7 +281,7 @@ pub enum ComplexContentDef {
 pub struct AttributeUses {
     pub attributes: Vec<AttributeDecl>,
     pub groups: Vec<AttributeGroupRef>,
-    pub wildcard: Option<Wildcard>,
+    pub wildcard: Option<Box<Wildcard>>,
 }
 
 #[derive(Clone, Debug)]
@@ -425,7 +425,19 @@ pub enum NamespaceConstraint {
     Any,
     /// `##other`: any namespace but the target namespace (and not no namespace).
     Other,
+    /// XSD 1.1 `notNamespace`: any namespace but those listed.
+    Not(Vec<NamespaceToken>),
     List(Vec<NamespaceToken>),
+}
+
+/// One item of a wildcard's `notQName` (XSD 1.1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotQName {
+    Name(QName),
+    /// `##defined`: the names of the global declarations.
+    Defined,
+    /// `##definedSibling`: the names of the elements declared in the content model the wildcard is in.
+    DefinedSibling,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -439,6 +451,8 @@ pub enum ProcessContents {
 pub struct Wildcard {
     pub namespace: NamespaceConstraint,
     pub process_contents: ProcessContents,
+    /// XSD 1.1 `notQName`: the names it does not let in.
+    pub not_qname: Vec<NotQName>,
     pub span: Span,
 }
 

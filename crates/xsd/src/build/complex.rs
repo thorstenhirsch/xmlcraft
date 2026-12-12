@@ -130,7 +130,7 @@ impl<'a> Builder<'a> {
                     self.push_use(doc, span, &mut merged, own);
                 }
                 let wildcard = match (set.wildcard, &base.wildcard) {
-                    (Some(own), Some(inherited)) => union_wildcards(&own, inherited).or_else(|| {
+                    (Some(own), Some(inherited)) => union_wildcards(&own, inherited, self.schema.version).or_else(|| {
                         self.report(
                             doc,
                             Code::XsdComponent,

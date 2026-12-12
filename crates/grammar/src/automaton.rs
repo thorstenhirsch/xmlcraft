@@ -116,9 +116,21 @@ struct Index {
     wildcards: Vec<u32>,
 }
 
+/// What happens when an element particle and a wildcard particle can both take an element.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Competition {
+    /// The model is not deterministic (XML 1.0, XML Schema 1.0).
+    #[default]
+    Forbidden,
+    /// The element particle takes it (XML Schema 1.1, Structures §3.8.4.2: a validation path attributes an element to a wildcard only
+    /// when no element particle could take it there). Two element particles, or two wildcards, still may not compete.
+    ElementWins,
+}
+
 /// A content model, compiled.
 #[derive(Clone, Debug)]
 pub struct Automaton {
+    competition: Competition,
     leaves: Vec<Leaf>,
     /// The leaf each position is an occurrence of.
     leaf_of: Vec<u32>,
@@ -380,6 +392,11 @@ impl Builder {
 impl Automaton {
     /// Compile a content model.
     pub fn compile(particle: &Particle) -> Result<Self, CompileError> {
+        Self::compile_with(particle, Competition::Forbidden)
+    }
+
+    /// Compile a content model in which element and wildcard particles compete as `competition` says.
+    pub fn compile_with(particle: &Particle, competition: Competition) -> Result<Self, CompileError> {
         let mut expander = Expander { leaves: Vec::new() };
         let (re, _) = expander.expand(particle, 0)?;
         let mut builder = Builder { follow: Vec::new(), leaf_of: Vec::new(), work: 0 };
@@ -466,7 +483,7 @@ impl Automaton {
                 Follow::new(items, &leaf_of, &leaves)
             })
             .collect();
-        Ok(Self { leaves, leaf_of, start, follow, accepting, nullable: whole.nullable })
+        Ok(Self { leaves, leaf_of, start, follow, accepting, nullable: whole.nullable, competition })
     }
 
     /// The number of positions (occurrences of elements and wildcards once the counts are unrolled).
@@ -518,6 +535,11 @@ impl Automaton {
         }
         next.sort_unstable();
         next.dedup();
+        if self.competition == Competition::ElementWins
+            && next.iter().any(|&p| self.leaf(p).is_some_and(|leaf| matches!(leaf.term, Term::Element(_))))
+        {
+            next.retain(|&p| self.leaf(p).is_some_and(|leaf| matches!(leaf.term, Term::Element(_))));
+        }
         let token = self.leaf(*next.first()?)?.token;
         Some(Step { state: State { at_start: false, positions: next }, token })
     }
@@ -641,7 +663,9 @@ impl Automaton {
         for &w in &wildcards {
             let term = &self.leaf(w)?.term;
             for &p in items {
-                if p != w && self.leaf(p).is_some_and(|other| term.overlaps(&other.term)) {
+                let element_wins = self.competition == Competition::ElementWins;
+                if p != w && self.leaf(p).is_some_and(|other| term.overlaps(&other.term) && !(element_wins && matches!(other.term, Term::Element(_))))
+                {
                     return ambiguity(w.min(p), w.max(p));
                 }
             }

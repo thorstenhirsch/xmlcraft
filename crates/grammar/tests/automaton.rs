@@ -1,6 +1,8 @@
 //! Content-model automata: stepping, what is expected, how to finish, determinism, counts and limits.
 
-use xmlcraft_grammar::{Ambiguity, Automaton, CompileError, MAX_DEPTH, MAX_POSITIONS, Name, NamespaceConstraint, Occurs, Particle, State, Term};
+use xmlcraft_grammar::{
+    Ambiguity, Automaton, Competition, CompileError, MAX_DEPTH, MAX_POSITIONS, Name, NamespaceConstraint, Occurs, Particle, State, Term, Wildcard,
+};
 
 fn el(name: &str, token: usize) -> Particle {
     Particle::element(Name::local(name), token)
@@ -196,9 +198,9 @@ fn wildcards_take_the_elements_of_the_namespaces_they_let_in() {
     };
     let any = wildcard(NamespaceConstraint::Any);
     assert_eq!((takes(&any, None), takes(&any, Some("urn:a"))), (Some(1), Some(1)));
-    let other = wildcard(NamespaceConstraint::Other(Some("urn:t".to_owned())));
+    let other = wildcard(NamespaceConstraint::Not(vec![None, Some("urn:t".to_owned())]));
     assert_eq!((takes(&other, None), takes(&other, Some("urn:t")), takes(&other, Some("urn:a"))), (None, None, Some(1)));
-    let other_of_none = wildcard(NamespaceConstraint::Other(None));
+    let other_of_none = wildcard(NamespaceConstraint::Not(vec![None]));
     assert_eq!((takes(&other_of_none, None), takes(&other_of_none, Some("urn:a"))), (None, Some(1)));
     let set = wildcard(NamespaceConstraint::Set(vec![None, Some("urn:a".to_owned())]));
     assert_eq!((takes(&set, None), takes(&set, Some("urn:a")), takes(&set, Some("urn:b"))), (Some(1), Some(1), None));
@@ -206,14 +208,14 @@ fn wildcards_take_the_elements_of_the_namespaces_they_let_in() {
     assert_eq!(takes(&nothing, None), None);
     // What is expected says a wildcard is a wildcard.
     let head = any.step(&any.start(), &Name::local("head")).expect("head").state;
-    assert!(matches!(any.expected(&head).first().map(|e| e.term), Some(Term::Wildcard(NamespaceConstraint::Any))));
+    assert!(matches!(any.expected(&head).first().map(|e| e.term), Some(Term::Wildcard(w)) if w.namespaces == NamespaceConstraint::Any));
 }
 
 #[test]
 fn long_lists_are_looked_up_by_name() {
     // `(e0 | e1 | … | e199 | ##other)*`
     let mut items: Vec<Particle> = (0..200).map(|i| el(&format!("e{i}"), i)).collect();
-    items.push(Particle::wildcard(NamespaceConstraint::Other(None), 1000));
+    items.push(Particle::wildcard(NamespaceConstraint::Not(vec![None]), 1000));
     let m = compile(&Particle::choice(items).occurring(Occurs::ZERO_OR_MORE));
     let mut state = m.start();
     for (name, token) in [("e0", 0), ("e199", 199), ("e57", 57), ("e57", 57)] {
@@ -285,4 +287,55 @@ fn a_deterministic_model_is_at_one_position() {
     let state = m.step(&m.start(), &Name::local("a")).expect("steps").state;
     assert_eq!(state.alternatives(), 2);
     assert!(accepts(&m, &["a", "a", "a", "b"]) && !accepts(&m, &["a", "a"]) && accepts(&m, &["a", "b"]));
+}
+
+#[test]
+fn a_wildcard_can_leave_out_namespaces_and_names() {
+    let n = |s: &str| Some(s.to_owned());
+    let not = NamespaceConstraint::Not(vec![n("urn:t")]);
+    // Unlike `##other`, a `notNamespace` list without `##local` lets in no namespace.
+    assert!(not.allows(None) && not.allows(Some("urn:a")) && !not.allows(Some("urn:t")));
+    let w = Wildcard::new(not).except([Name::local("b"), Name::local("a"), Name::local("b")]);
+    assert_eq!(w.excepted(), &[Name::local("a"), Name::local("b")]);
+    assert!(w.allows(&Name::local("c")) && !w.allows(&Name::local("a")) && !w.allows(&Name::new(Some("urn:t"), "c")));
+    let m = compile(&Particle::wildcard(w, 3).occurring(Occurs::ZERO_OR_MORE));
+    assert_eq!(m.step(&m.start(), &Name::local("c")).map(|s| s.token), Some(3));
+    assert_eq!(m.step(&m.start(), &Name::local("b")).map(|s| s.token), None);
+    // Two `not` lists always share namespaces; a `not` list and a set share those the list leaves in.
+    assert!(NamespaceConstraint::Not(vec![None]).overlaps(&NamespaceConstraint::Not(vec![n("urn:a")])));
+    assert!(!NamespaceConstraint::Not(vec![None, n("urn:a")]).overlaps(&NamespaceConstraint::Set(vec![None, n("urn:a")])));
+    assert!(NamespaceConstraint::Not(vec![None]).overlaps(&NamespaceConstraint::Set(vec![None, n("urn:a")])));
+    // A wildcard that leaves out the element's name does not compete with it.
+    let a_or_any_else = Particle::choice(vec![el("a", 0), Particle::wildcard(Wildcard::new(NamespaceConstraint::Any).except([Name::local("a")]), 1)]);
+    assert!(compile(&a_or_any_else).check_deterministic().is_ok());
+}
+
+#[test]
+fn in_xsd_1_1_an_element_particle_wins_over_a_wildcard() {
+    // `(##any?, a)`: in 1.0 the two compete; in 1.1 an `a` is the element's, so `a a` is not valid (Structures §3.8.4.1.1, note).
+    let model = Particle::sequence(vec![Particle::wildcard(NamespaceConstraint::Any, 9).occurring(Occurs::OPTIONAL), el("a", 0)]);
+    assert!(Automaton::compile(&model).expect("compiles").check_deterministic().is_err());
+    let m = Automaton::compile_with(&model, Competition::ElementWins).expect("compiles");
+    assert!(m.check_deterministic().is_ok());
+    let first = m.step(&m.start(), &Name::local("a")).expect("a");
+    assert_eq!(first.token, 0);
+    assert!(m.is_accepting(&first.state));
+    assert!(m.step(&first.state, &Name::local("a")).is_none());
+    // Something else goes to the wildcard.
+    let x = m.step(&m.start(), &Name::local("x")).expect("x");
+    assert_eq!(x.token, 9);
+    assert!(accepts(&m, &["x", "a"]));
+    // In 1.0 both are taken: the step is to two positions.
+    let old = Automaton::compile(&model).expect("compiles");
+    assert_eq!(old.step(&old.start(), &Name::local("a")).map(|s| s.state.alternatives()), Some(2));
+    // Two wildcards still compete.
+    let two = Particle::choice(vec![Particle::wildcard(NamespaceConstraint::Any, 1), Particle::wildcard(NamespaceConstraint::Not(vec![None]), 2)]);
+    assert!(Automaton::compile_with(&two, Competition::ElementWins).expect("compiles").check_deterministic().is_err());
+    // And two elements.
+    assert!(
+        Automaton::compile_with(&Particle::choice(vec![el("a", 0), el("a", 1)]), Competition::ElementWins)
+            .expect("compiles")
+            .check_deterministic()
+            .is_err()
+    );
 }

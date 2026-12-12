@@ -46,19 +46,39 @@ pub struct TypeEntry {
     pub origin: Option<Origin>,
 }
 
-/// A wildcard with its namespace constraint as a set of namespaces.
+/// A wildcard with its namespace constraint as a set of namespaces, and (XSD 1.1) the names it does not let in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Wildcard {
     pub constraint: NamespaceSet,
     pub process_contents: ProcessContents,
+    /// The names it does not let in (`notQName`), sorted and without repeats.
+    pub not_names: Vec<QName>,
+    /// `##defined`: it does not let in a name a global declaration has (of an element for an element wildcard, of an attribute for an
+    /// attribute wildcard).
+    pub not_defined: bool,
+    /// `##definedSibling`: it does not let in a name an element declaration of the content model it is in has.
+    pub not_sibling: bool,
 }
 
-/// The namespaces a wildcard allows: any, anything but the given one (and no namespace), or a list.
+impl Wildcard {
+    /// A wildcard that leaves out no names.
+    pub fn new(constraint: NamespaceSet, process_contents: ProcessContents) -> Self {
+        Self { constraint, process_contents, not_names: Vec::new(), not_defined: false, not_sibling: false }
+    }
+
+    /// Whether the namespace constraint and the names it leaves out let in `name` (Wildcard allows Expanded Name, XSD 1.1 §3.10.4.2);
+    /// `##defined` and `##definedSibling` are the caller's to check.
+    pub fn allows_name(&self, name: &QName) -> bool {
+        self.constraint.allows(name.namespace.as_deref()) && self.not_names.binary_search(name).is_err()
+    }
+}
+
+/// The namespaces a wildcard allows: any, any but those listed, or those listed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NamespaceSet {
     Any,
-    /// Any namespace except this one (`None`: the absent namespace is excluded too) and no namespace.
-    Not(Option<String>),
+    /// Any namespace except these (`None` is no namespace). `##other` is the target namespace and no namespace.
+    Not(Vec<Option<String>>),
     /// These namespaces (`None` is no namespace).
     List(Vec<Option<String>>),
 }
@@ -67,7 +87,7 @@ impl NamespaceSet {
     pub fn allows(&self, namespace: Option<&str>) -> bool {
         match self {
             Self::Any => true,
-            Self::Not(excluded) => namespace.is_some() && namespace != excluded.as_deref(),
+            Self::Not(excluded) => !excluded.iter().any(|n| n.as_deref() == namespace),
             Self::List(list) => list.iter().any(|n| n.as_deref() == namespace),
         }
     }
@@ -75,19 +95,21 @@ impl NamespaceSet {
     /// The set from the `namespace` attribute of a wildcard written in a document whose target namespace is `target`.
     pub fn from_constraint(constraint: &NamespaceConstraint, target: Option<&str>) -> Self {
         use crate::model::NamespaceToken;
+        let namespace = |t: &NamespaceToken| match t {
+            NamespaceToken::Uri(u) => Some(u.clone()),
+            NamespaceToken::Local => None,
+            NamespaceToken::TargetNamespace => target.map(str::to_owned),
+        };
+        // A set: each namespace once, in the order written.
+        fn set(items: impl IntoIterator<Item = Option<String>>) -> Vec<Option<String>> {
+            let mut seen = std::collections::HashSet::new();
+            items.into_iter().filter(|n| seen.insert(n.clone())).collect()
+        }
         match constraint {
             NamespaceConstraint::Any => Self::Any,
-            NamespaceConstraint::Other => Self::Not(target.map(str::to_owned)),
-            NamespaceConstraint::List(tokens) => Self::List(
-                tokens
-                    .iter()
-                    .map(|t| match t {
-                        NamespaceToken::Uri(u) => Some(u.clone()),
-                        NamespaceToken::Local => None,
-                        NamespaceToken::TargetNamespace => target.map(str::to_owned),
-                    })
-                    .collect(),
-            ),
+            NamespaceConstraint::Other => Self::Not(set([None, target.map(str::to_owned)])),
+            NamespaceConstraint::List(tokens) => Self::List(set(tokens.iter().map(namespace))),
+            NamespaceConstraint::Not(tokens) => Self::Not(set(tokens.iter().map(namespace))),
         }
     }
 }
@@ -242,9 +264,32 @@ impl Schema {
         self.global_attributes.get(name).copied()
     }
 
+    /// Whether the attribute wildcard `w` lets in an attribute called `name` (Item Valid (Wildcard), XSD 1.1 §3.10.4.1: its namespaces,
+    /// the names it leaves out, and with `##defined` the names of the global attributes).
+    pub fn attribute_wildcard_allows(&self, w: &Wildcard, name: &QName) -> bool {
+        w.allows_name(name) && !(w.not_defined && self.global_attributes.contains_key(name))
+    }
+
     /// The compiled content model of a complex type with element-only or mixed content; none for other types.
     pub fn content_model(&self, id: TypeId) -> Option<&crate::compile::ContentModel> {
         self.models.get(id.0).and_then(Option::as_ref)
+    }
+
+    /// The ·locally declared type· of an element called `name` in the complex type `ctd` (XSD 1.1 Structures §3.4.4.2): the type of the
+    /// elements of that name its content model declares, or else its base type's; none for `xs:anyType`.
+    pub fn locally_declared_type(&self, ctd: TypeId, name: &QName) -> Option<TypeId> {
+        let name = xmlcraft_grammar::Name { namespace: name.namespace.clone(), local: name.local.clone() };
+        let mut at = ctd;
+        for _ in 0..=self.types.len() {
+            if at == TypeId(0) {
+                return None;
+            }
+            if let Some(found) = self.content_model(at).and_then(|m| m.declared_type(&name)) {
+                return Some(found);
+            }
+            at = self.types.get(at.0)?.base?;
+        }
+        None
     }
 
     /// Does the type `t` come from `base` by any chain of derivations (or is it `base`)?

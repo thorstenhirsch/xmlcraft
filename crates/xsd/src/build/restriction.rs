@@ -91,14 +91,24 @@ fn strength(p: ProcessContents) -> u8 {
 }
 
 /// Does every namespace `sub` allows, `sup` allow too?
-pub(super) fn namespace_subset(sub: &NamespaceSet, sup: &NamespaceSet) -> bool {
+fn namespace_subset(sub: &NamespaceSet, sup: &NamespaceSet) -> bool {
     match (sub, sup) {
         (_, NamespaceSet::Any) => true,
         (NamespaceSet::Any, _) => false,
-        (NamespaceSet::Not(a), NamespaceSet::Not(b)) => b.is_none() || a == b,
+        (NamespaceSet::Not(a), NamespaceSet::Not(b)) => b.iter().all(|n| a.contains(n)),
         (NamespaceSet::Not(_), NamespaceSet::List(_)) => false,
         (NamespaceSet::List(list), sup) => list.iter().all(|n| sup.allows(n.as_deref())),
     }
+}
+
+/// Wildcard Subset (XSD 1.1 §3.10.6.2): `sub` allows no namespace `sup` does not, and leaves out every name `sup` leaves out (a name of
+/// `sup`'s `notQName` is not allowed by `sub`; `##defined` and `##definedSibling` of `sup` are in `sub` too). XSD 1.0 wildcards leave
+/// out no names, so for them this is the subset of the namespaces.
+pub(super) fn wildcard_subset(sub: &s_decl::Wildcard, sup: &s_decl::Wildcard) -> bool {
+    namespace_subset(&sub.constraint, &sup.constraint)
+        && sup.not_names.iter().all(|n| !sub.allows_name(n))
+        && (!sup.not_defined || sub.not_defined)
+        && (!sup.not_sibling || sub.not_sibling)
 }
 
 /// The rules of restriction over the components of a schema.
@@ -230,9 +240,11 @@ impl<'s> Checker<'s> {
         match (&r.term, &b.term) {
             (T::Element(re), T::Element(be)) => self.name_and_type(r, *re, b, *be),
             (T::Element(re), T::Wildcard(w)) => {
-                let namespace = self.schema.element(*re).and_then(|e| e.name.namespace.clone());
-                if !w.constraint.allows(namespace.as_deref()) {
-                    return Err(not(format!("the element '{}' is not in a namespace the wildcard of the base allows", self.element_name(*re))));
+                if !self.schema.element(*re).is_some_and(|e| w.allows_name(&e.name)) {
+                    return Err(not(format!(
+                        "the element '{}' is not in a namespace the wildcard of the base allows, or has a name it leaves out",
+                        self.element_name(*re)
+                    )));
                 }
                 self.occurs(r, b, &format!("the element '{}'", self.element_name(*re)))
             }
@@ -243,8 +255,8 @@ impl<'s> Checker<'s> {
             }
             (T::Wildcard(rw), T::Wildcard(bw)) => {
                 self.occurs(r, b, "the wildcard")?;
-                if !namespace_subset(&rw.constraint, &bw.constraint) {
-                    return Err(not("the wildcard allows namespaces the wildcard of the base does not".to_owned()));
+                if !wildcard_subset(rw, bw) {
+                    return Err(not("the wildcard allows namespaces or names the wildcard of the base does not".to_owned()));
                 }
                 if strength(rw.process_contents) < strength(bw.process_contents) {
                     return Err(not("the wildcard validates less strictly than the wildcard of the base".to_owned()));
@@ -582,7 +594,7 @@ impl<'s> Checker<'s> {
                     }
                 }
                 None => {
-                    let allowed = b.1.is_some_and(|w| w.constraint.allows(decl.name.namespace.as_deref()));
+                    let allowed = b.1.is_some_and(|w| w.allows_name(&decl.name));
                     if !allowed {
                         return Err(not(format!("{shown} is not in the base, and no wildcard of the base lets it in")));
                     }
@@ -600,8 +612,8 @@ impl<'s> Checker<'s> {
             let Some(base) = b.1 else {
                 return Err(not("it has an attribute wildcard, and its base has none".to_owned()));
             };
-            if !namespace_subset(&own.constraint, &base.constraint) {
-                return Err(not("its attribute wildcard allows namespaces the base's does not".to_owned()));
+            if !wildcard_subset(own, base) {
+                return Err(not("its attribute wildcard allows namespaces or names the base's does not".to_owned()));
             }
             if !base_is_any_type && strength(own.process_contents) < strength(base.process_contents) {
                 return Err(not("its attribute wildcard validates less strictly than the base's".to_owned()));
