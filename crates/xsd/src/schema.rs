@@ -335,17 +335,16 @@ pub(crate) fn with_builtins(documents: Vec<String>, version: XsdVersion) -> Sche
         origin: None,
     });
     schema.global_types.insert(xs("anyType"), TypeId(0));
-    for local in SimpleType::builtin_names() {
-        let Some(arc) = SimpleType::builtin(local) else { continue };
+    for local in SimpleType::builtin_names_in(version) {
+        let Some(arc) = SimpleType::builtin_in(local, version) else { continue };
         let id = TypeId(schema.types.len());
-        schema.types.push(TypeEntry {
-            name: Some(xs(local)),
-            kind: TypeKind::Simple(arc),
-            base: None,
-            derivation: None,
-            final_: DerivationSet::default(),
-            origin: None,
-        });
+        // `xs:error` (XSD 1.1) is final for every derivation (Part 1 §3.16.7.3).
+        let final_ = if local == "error" && version == XsdVersion::V1_1 {
+            DerivationSet { extension: true, restriction: true, substitution: false, list: true, union: true }
+        } else {
+            DerivationSet::default()
+        };
+        schema.types.push(TypeEntry { name: Some(xs(local)), kind: TypeKind::Simple(arc), base: None, derivation: None, final_, origin: None });
         schema.global_types.insert(xs(local), id);
     }
     // The bases: a built-in type's base is the built-in type its definition names; `anySimpleType` is derived from `anyType`.

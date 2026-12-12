@@ -1,6 +1,6 @@
 # XmlCraft parity with the leading commercial XML editors
 
-> **Last reviewed:** 2026-12-11 · **Last updated:** 2026-12-11 · **Change:** M10.12: Replace in Files (Tools ▸ Replace in Files…, the Search window's Replace field with mode-dependent hints and group help, per-hit, per-file and Replace all with a confirmation; `files_replace`); `editor.find-in-files` stays partial with new evidence and a new Missing list. Before that, M9.21: the first third-party measurement of the e-invoice rules, KoSIT's XRechnung tests (`cargo xtask conformance einvoice`: testsuite 2026-08-31 valid 82 of 86, the XRechnung Schematron 2.6.0 unit tests' rules reported 952 of 954 and kept quiet 839 of 839), after one engine fix (a predicate giving several nodes was XPTY0004; vendored patch 11), which also fixes 8 QT3 predicate tests (91.23% → 91.27%); no feature changes status. Before that: `query.xquery` stays partial with XQuery library modules across files (M7.25), a Context for `.xq` documents (M7.26) and completion, hover and Go to Definition in queries (M7.27; also in `query.xpath-completion` and `editor.hover-info`); QT3 90.69% → 91.23% (module import is in scope now); no feature changes status (23 shipped and 135 partial of 192 counted, 47.1% weighted). What moved before it is in the revision history. · **Target:** the leading commercial XML editors (public documentation)
+> **Last reviewed:** 2026-12-12 · **Last updated:** 2026-12-12 · **Change:** M10.13: XSD 1.1, slice 1 (the version switch, conditional inclusion, the 1.1 built-in types and lexical spaces); the new suite `cargo xtask conformance xsdtests11` measures it, 96.79% → 97.67%; `xsd.version-1-1` planned → partial (136 partial, 47.4% weighted). Before that, M10.12: Replace in Files (Tools ▸ Replace in Files…, the Search window's Replace field with mode-dependent hints and group help, per-hit, per-file and Replace all with a confirmation; `files_replace`); `editor.find-in-files` stays partial with new evidence and a new Missing list. Before that, M9.21: the first third-party measurement of the e-invoice rules, KoSIT's XRechnung tests (`cargo xtask conformance einvoice`: testsuite 2026-08-31 valid 82 of 86, the XRechnung Schematron 2.6.0 unit tests' rules reported 952 of 954 and kept quiet 839 of 839), after one engine fix (a predicate giving several nodes was XPTY0004; vendored patch 11), which also fixes 8 QT3 predicate tests (91.23% → 91.27%); no feature changes status. Before that: `query.xquery` stays partial with XQuery library modules across files (M7.25), a Context for `.xq` documents (M7.26) and completion, hover and Go to Definition in queries (M7.27; also in `query.xpath-completion` and `editor.hover-info`); QT3 90.69% → 91.23% (module import is in scope now); no feature changes status (23 shipped and 135 partial of 192 counted, 47.1% weighted). What moved before it is in the revision history. · **Target:** the leading commercial XML editors (public documentation)
 
 The authoritative assessment of how close XmlCraft is to the leading commercial XML editors. [ROADMAP.md](../ROADMAP.md) summarizes it and [gaps.md](gaps.md) lists every shortfall.
 
@@ -10,11 +10,12 @@ The authoritative assessment of how close XmlCraft is to the leading commercial 
 
 | | Value | Kind |
 |---|---|---|
-| **Feature breadth**, unweighted | **12.0%** shipped, 47.1% with partial counted half (23 shipped + 135 partial of 192 counted; 63 P0, 64 P1, 56 P2, 9 P3) | measured (`cargo xtask parity` arithmetic, 2026-12-07) |
+| **Feature breadth**, unweighted | **12.0%** shipped, 47.4% with partial counted half (23 shipped + 136 partial of 192 counted; 63 P0, 64 P1, 56 P2, 9 P3) | measured (`cargo xtask parity` arithmetic, 2026-12-12) |
 | Must-have (P0) features | 22.2% shipped, 59.5% weighted (14 shipped + 47 partial of 63) | measured |
 | W3C xmlconf, not-well-formed | **100%** (1017 of 1017 applicable tests) | measured (`cargo xtask conformance xmlconf`, 2026-10-28) |
 | W3C xmlconf, valid and invalid | **100%** (721 of 721 valid, 227 of 227 invalid): a valid document has no well-formedness or validity error, an invalid one is well-formed and has at least one validity error (which one is not compared; 73 of the 227 are documents with no DOCTYPE, invalid because there is nothing to validate against) | measured (same run) |
 | W3C xsdtests (XSD 1.0) | **99.1%** (38,089 of 38,438 accepted tests: schemas 98.5%, instances 99.4%) | measured (`cargo xtask conformance xsdtests`, 2026-12-07) |
+| W3C xsdtests (XSD 1.1, w3c/xsdtests at 7bc3365) | **97.7%** (40,419 of 41,382 accepted and stable tests for a 1.1 processor: schemas 97.3%, instances 97.9%) | measured (`cargo xtask conformance xsdtests11`, 2026-12-12) |
 | W3C QT3 (XQuery 3.1, `prod/` and `fn/`, cases in scope) | **91.3%** (18,891 of 20,699; fn 89.28%, prod 93.02%; 2,643 skipped as out of scope) | measured (`cargo xtask conformance xquery`, 2026-12-11) |
 | YAML Test Suite (data-2022-01-17, 402 cases) | **100%** of each check: 308 of 308 valid cases read with no error, 94 of 94 invalid ones reported, 279 of 279 cases with `in.json` read to its data (256 one-document, 23 multi-document or empty), 402 of 402 with every place between characters; the event stream is not compared | measured (`cargo xtask conformance yaml`, 2026-12-06) |
 | KoSIT XRechnung tests (testsuite 2026-08-31, 86 valid invoices; XRechnung Schematron 2.6.0 unit tests, 1,108 xmute instructions) | testsuite **95.3%** valid (82 of 86: every stage passes, every rule evaluated); unit tests: the rule an instruction says must fire is reported **99.8%** (952 of 954), the rule it says must stay quiet is quiet **100%** (839 of 839); 2 not evaluated | measured (`cargo xtask conformance einvoice`, 2026-12-11) |
@@ -39,6 +40,22 @@ The authoritative assessment of how close XmlCraft is to the leading commercial 
 | **All** | **13519 of 13727 (98.5%)** | **24570 of 24711 (99.4%)** |
 
 The 349 that fail are listed in `xtask/baselines/xsdtests.txt` (682 before `xs:redefine` was applied and restrictions were checked against their bases, M3.19 and M3.20); a new failure fails the run, and so does one that is fixed and still listed. Three of them are verdicts of the suite that the specification contradicts (`mgO013` and its instance, `particlesZ001`). What they are is in [gaps.md](gaps.md) (gap 21).
+
+## W3C XML Schema Test Suite for XSD 1.1 (xsdtests11, w3c/xsdtests)
+
+`cargo xtask conformance xsdtests11 [--fetch]` runs the working group's suite as it stands in the `w3c/xsdtests` repository, pinned to commit `7bc3365c652a322f3d762021b3879eb92dae7e30` by URL and SHA-256 (W3C Document License; fetched into `conformance/`, never committed), the way `xsdtests` runs the 2007 release, with the schema read as XSD 1.1 (`load_with(…, Some(V1_1))`). The suite's version tokens (xsts.xsd) choose the tests: a test set, group or test with a `version` attribute is run when one of its tokens is one this processor has (`1.1`, `full-xpath-in-CTA`, `comments-and-PIs-excluded`, `CTR-all-compile`, `XML-1.0`, `XML-1.0-5e`, `Unicode_6.0.0`), and of several `expected` verdicts the one for those tokens is taken, else the one with no version. Tests whose status is neither accepted nor stable, or that are neither valid nor invalid, are left out (353 with the ones for other versions). Passing is judged as for `xsdtests`; a construct that is not supported yet makes every instance invalid (`cvc.unsupported-1-1`), so a test that expects valid fails rather than passing by accident.
+
+| Contributor | Schema tests | Instance tests |
+|---|---:|---:|
+| NIST (datatypes) | 3953 of 3953 | 19217 of 19217 |
+| Microsoft | 9451 of 9653 | 4558 of 4646 |
+| Sun | 672 of 677 | 901 of 917 |
+| IBM | 441 of 515 | 273 of 404 |
+| Saxonica | 372 of 504 | 555 of 870 |
+| Oracle | 9 of 9 | 17 of 17 |
+| **All** | **14898 of 15311 (97.3%)** | **25521 of 26071 (97.9%)** |
+
+Before slice 1 (M10.13), with the schema read as 1.0, it was 96.79% (40,053 of 41,382; 1,329 failures); the version switch made it 97.28% and conditional inclusion with the 1.1 built-in types 97.67%. The 963 that fail are listed in `xtask/baselines/xsdtests11.txt`: about 320 in the test sets of the features of slice 2 (wildcards, open content, `xs:all`, `xs:override`, default attributes), about 170 in those of slice 3 (assertions and type alternatives), about 90 on ID and IDREF, and the rest shared with the 1.0 gaps (gap 21). What is missing is in [gaps.md](gaps.md) (gap 9).
 
 ## JSON Schema Test Suite (release 1.039, required tests)
 
@@ -150,6 +167,7 @@ The baseline is empty. How the 359 not-well-formed tests that needed the DTD clo
 
 ## Revision history
 
+- 2026-12-12: M10.13: the xsdtests11 row and section (XSD 1.1 slice 1: 96.79% before, 97.67% after; 963 known failures); `xsd.version-1-1` planned → partial; 23 shipped and 136 partial of 192 counted, 47.1% → 47.4% weighted.
 - 2026-12-11: M10.12: Replace in Files (`xmlcraft_platform::replace`, `files_replace`, `edit.replace_in_files`); open documents are searched as they are in the editor; `editor.find-in-files` stays partial (notes and evidence updated, Missing: escapes and case conversion in replacements, a whole-file preview, undo for closed files, leaving single hits out)
 - 2026-12-11: M9.21: KoSIT's XRechnung tests are measured (`cargo xtask conformance einvoice`: the testsuite 2026-08-31, 82 of 86 valid; the XRechnung Schematron 2.6.0 unit tests, 952 of 954 named rules reported and 839 of 839 kept quiet), after the predicate fix (vendored patch 11; 70 of 86 before), which also passes 8 QT3 predicate tests (91.23% → 91.27%, 18,891 of 20,699); the headline row, the section paragraph, the notes of `einvoice.xrechnung-ubl`, `einvoice.xrechnung-cii` and `einvoice.en16931`; no feature changes status.
 - 2026-12-07: M7.25–M7.27: XQuery library modules across files, a Context for `.xq` documents, completion, hover and Go to Definition in queries; `query.xquery`, `query.xpath-completion` and `editor.hover-info` stay partial with new notes and evidence; QT3 90.69% → 91.23% (module import in scope: the runner gives the test sets' modules to the query; 111 tests pass that did not); one status line.

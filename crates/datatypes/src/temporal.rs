@@ -14,6 +14,7 @@ use std::cmp::Ordering;
 use chrono::{Datelike, NaiveDate, TimeDelta, Timelike};
 
 use crate::decimal::Decimal;
+use crate::version::XsdVersion;
 
 /// Which of the eight types a value belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -50,6 +51,8 @@ pub struct Temporal {
     second: Decimal,
     /// The offset from UTC in minutes, `Some(0)` for `Z`.
     offset: Option<i32>,
+    /// Read by XSD 1.1, whose years are astronomical (`0000` is 1 BCE, `-0001` is 2 BCE): the canonical form writes the year that way.
+    astronomical_years: bool,
 }
 
 /// The properties compared, in order of significance.
@@ -126,8 +129,9 @@ impl Cursor<'_> {
         }
     }
 
-    /// `-?` and at least four digits (no leading zero beyond four); not zero.
-    fn year(&mut self) -> Option<i64> {
+    /// `-?` and at least four digits (no leading zero beyond four); not zero in XSD 1.0. In XSD 1.1 a year is astronomical (`0000` is
+    /// 1 BCE): it is turned into the year as the values here count them (no year 0, 1 BCE is `-1`).
+    fn year(&mut self, astronomical_years: bool) -> Option<i64> {
         let negative = self.eat(b'-');
         let start = self.at;
         while self.peek().is_some_and(|b| b.is_ascii_digit()) {
@@ -138,7 +142,12 @@ impl Cursor<'_> {
             return None;
         }
         let value: i64 = std::str::from_utf8(digits).ok()?.parse().ok()?;
-        (value != 0).then_some(if negative { -value } else { value })
+        let signed = if negative { -value } else { value };
+        if astronomical_years {
+            // The fragment is read as a decimal (Part 2 §D.3.1), so `-0000` is the year 0000 as well.
+            return Some(from_astronomical(signed));
+        }
+        (value != 0).then_some(signed)
     }
 
     /// `ss` or `ss.s+`.
@@ -180,8 +189,14 @@ impl Cursor<'_> {
 }
 
 impl Temporal {
-    /// Read `lexical` as a value of `kind`.
+    /// Read `lexical` as a value of `kind`, as XSD 1.0 reads it.
     pub fn parse(kind: Kind, lexical: &str) -> Option<Self> {
+        Self::parse_in(kind, lexical, XsdVersion::V1_0)
+    }
+
+    /// Read `lexical` as a value of `kind`, as `version` reads it: XSD 1.1 counts years astronomically (`0000` is 1 BCE).
+    pub fn parse_in(kind: Kind, lexical: &str, version: XsdVersion) -> Option<Self> {
+        let astronomical_years = version == XsdVersion::V1_1;
         let mut c = Cursor { bytes: lexical.as_bytes(), at: 0 };
         let mut v = Self {
             kind,
@@ -195,6 +210,7 @@ impl Temporal {
             minute: 0,
             second: Decimal::zero(),
             offset: None,
+            astronomical_years,
         };
         let time_of_day = |c: &mut Cursor<'_>| -> Option<(u8, u8, Decimal)> {
             let hour = c.two()?;
@@ -205,7 +221,7 @@ impl Temporal {
         };
         match kind {
             Kind::DateTime | Kind::Date | Kind::GYearMonth | Kind::GYear => {
-                v.year = c.year()?;
+                v.year = c.year(astronomical_years)?;
                 if kind != Kind::GYear {
                     c.expect(b'-')?;
                     v.month = c.two()?;
@@ -333,8 +349,9 @@ impl Temporal {
     /// The canonical lexical representation.
     pub fn canonical(&self) -> String {
         let year = || {
-            let magnitude = self.year.unsigned_abs();
-            format!("{}{magnitude:04}", if self.year < 0 { "-" } else { "" })
+            let year = if self.astronomical_years { astronomical(self.year) } else { self.year };
+            let magnitude = year.unsigned_abs();
+            format!("{}{magnitude:04}", if year < 0 { "-" } else { "" })
         };
         let second = || {
             let text = self.second.to_string();

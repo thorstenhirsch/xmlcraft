@@ -974,11 +974,11 @@ title = "XSD 1.1: assertions, alternatives, openContent, override"
 area = "D"
 tier = "P2"
 milestone = "M10"
-status = "planned"
+status = "partial"
 commands = []
-tools = []
-evidence = []
-notes = ""
+tools = ["xml_validate", "schema_check"]
+evidence = ["crates/xsd/tests/version.rs::a_schema_is_read_as_1_1_only_when_its_min_version_is_above_1_0", "crates/xsd/tests/version.rs::what_1_1_adds_is_said_and_left_out_when_a_schema_is_read_as_1_1", "crates/xsd/tests/version_foundations.rs::type_and_facet_availability_are_those_of_this_processor", "crates/xsd/tests/version_foundations.rs::explicit_timezone_is_read_as_1_1_and_not_as_1_0", "crates/datatypes/tests/version.rs::the_year_0000_is_1_bce_in_1_1_and_not_a_year_in_1_0", "crates/validate/tests/xsd_version.rs::a_schema_with_what_1_1_adds_and_is_not_checked_does_not_call_a_document_valid", "crates/automation/tests/validate.rs::the_xsd_version_is_the_one_the_schema_asks_for_or_the_one_given"]
+notes = "M10.13, slice 1 of XSD 1.1 (the foundations). Measured by `cargo xtask conformance xsdtests11` (w3c/xsdtests at 7bc3365, the tests for an XSD 1.1 processor, accepted and stable): 97.67% (40,419 of 41,382; 96.79% before the slice), ratcheted in `xtask/baselines/xsdtests11.txt`. A schema is read as 1.1 when its schema element's `vc:minVersion` is above 1.0, or when the person asks (`xml_validate` and `schema_check` take `xsd_version`: auto, 1.0 or 1.1; `xmlcraft-cli validate --xsd-version`); a plain schema is never switched, and 1.0 reads exactly as before (xsdtests unchanged). Read as 1.1: conditional inclusion (Part 1 §4.2.2: `vc:minVersion`, `vc:maxVersion`, `vc:typeAvailable`, `vc:typeUnavailable`, `vc:facetAvailable`, `vc:facetUnavailable`, with every position kept); the built-in types `anyAtomicType`, `error`, `dateTimeStamp`, `yearMonthDuration`, `dayTimeDuration`; the `explicitTimezone` facet; year 0000 (astronomical years), `+INF`, any string as `anyURI`; the special types not restricted, listed or united. What 1.1 adds and is not supported yet is reported as `xsd.unsupported-1-1` where it is written and left out, and a document validated against such a schema gets `cvc.unsupported-1-1` and is never reported valid. Missing: `xs:assert` and `xs:assertion` (XPath 2.0 on the instance, to be injected from the query layer), `xs:alternative` (conditional type assignment), `xs:openContent` and `xs:defaultOpenContent`, `xs:override`, the relaxed `xs:all` (wildcards, group references, maxOccurs above 1), `notQName` and `notNamespace`, `defaultAttributes`, `inheritable`, local `targetNamespace`, the changed ID and IDREF rules, `precisionDecimal`; no choice of version in the app's window (it follows the schema)."
 
 [[feature]]
 id = "xsd.refactoring"

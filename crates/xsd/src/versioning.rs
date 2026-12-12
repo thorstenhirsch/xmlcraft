@@ -6,11 +6,13 @@
 //! XSD 1.0 document and a document validated against the schema is told it was not fully checked. Later slices of the 1.1 work replace
 //! the taking out with reading.
 
-use xmlcraft_datatypes::{Decimal, XsdVersion, collapse};
+use xmlcraft_datatypes::{Decimal, SimpleType, XsdVersion, collapse};
+use xmlcraft_syntax::{Code, Diagnostic};
 
 use crate::dom::{Dom, El};
-use crate::model::Unsupported;
+use crate::model::{FacetKind, QName, Unsupported};
 use crate::reader::XSD_NAMESPACE;
+use crate::values::qname_list;
 
 /// The namespace of the version control attributes (`vc:minVersion` and the others).
 pub const VC_NAMESPACE: &str = "http://www.w3.org/2007/XMLSchema-versioning";
@@ -43,6 +45,84 @@ pub fn asked_for(dom: &Dom) -> XsdVersion {
         Some(min) if min > one => XsdVersion::V1_1,
         _ => XsdVersion::V1_0,
     }
+}
+
+/// Whether a type is "automatically known" to an XSD 1.1 processor here: the built-in types (`vc:typeAvailable`).
+fn type_known(name: &QName) -> bool {
+    name.namespace.as_deref() == Some(XSD_NAMESPACE) && (name.local == "anyType" || SimpleType::builtin_in(&name.local, XsdVersion::V1_1).is_some())
+}
+
+/// Whether a facet is known here (`vc:facetAvailable`): every facet of XSD 1.1. That includes `assertion`, which is not supported yet:
+/// what a schema gives for a processor that has it is kept, and then taken out as unsupported, so that a document is not reported valid
+/// because the schema had something else to say to a processor without it.
+fn facet_known(name: &QName) -> bool {
+    name.namespace.as_deref() == Some(XSD_NAMESPACE) && (FacetKind::from_local(&name.local).is_some() || name.local == "assertion")
+}
+
+/// Whether conditional inclusion leaves out the element `at` (XSD 1.1 Part 1 §4.2.2, the version being 1.1). A `vc` attribute whose
+/// value is not of its type is a mistake of the schema (Conditional Inclusion Constraints): it is reported, and does not decide.
+fn left_out(dom: &Dom, at: usize, problems: &mut Vec<Diagnostic>) -> bool {
+    let Some(el) = dom.elements.get(at) else { return false };
+    // The version of this processor, V; "1.1" is a decimal, so this is never None.
+    let Some(v) = Decimal::parse("1.1") else { return false };
+    let mut out = false;
+    for attr in el.attrs.iter().filter(|a| a.namespace.as_deref() == Some(VC_NAMESPACE)) {
+        let mut bad = |why: String| problems.push(Diagnostic::new(Code::XsdBadValue, attr.value_range.clone(), vec![attr.qname.clone(), why]));
+        let not_decimal = || format!("'{}' is not a decimal", attr.value);
+        match attr.local.as_str() {
+            "minVersion" => match version_number(&attr.value) {
+                Some(min) => out |= v < min,
+                None => bad(not_decimal()),
+            },
+            "maxVersion" => match version_number(&attr.value) {
+                Some(max) => out |= v >= max,
+                None => bad(not_decimal()),
+            },
+            local @ ("typeAvailable" | "typeUnavailable" | "facetAvailable" | "facetUnavailable") => match qname_list(dom, at, &attr.value) {
+                Ok(names) => {
+                    let known: fn(&QName) -> bool = if local.starts_with("type") { type_known } else { facet_known };
+                    out |= if local.ends_with("Unavailable") { names.iter().all(known) } else { !names.iter().all(known) };
+                }
+                Err(why) => bad(why),
+            },
+            // Others are allowed (a later version may add them), and say nothing here.
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Conditional inclusion (XSD 1.1 Part 1 §4.2.2): take the elements that a processor of XSD 1.1 is to ignore out of `dom`, with all
+/// they hold. When the `schema` element itself is ignored, only its `targetNamespace`, `vc:minVersion` and `vc:maxVersion` stay, and
+/// nothing in it. What is left is where it was written. The diagnostics are the `vc` attributes whose values are not of their types.
+pub(crate) fn include_conditionally(dom: &mut Dom) -> Vec<Diagnostic> {
+    let mut problems = Vec::new();
+    let Some(root) = dom.root() else { return problems };
+    if left_out(dom, root, &mut problems) {
+        if let Some(el) = dom.elements.get_mut(root) {
+            el.attrs.retain(|a| match a.namespace.as_deref() {
+                None => a.local == "targetNamespace",
+                Some(ns) => ns == VC_NAMESPACE && matches!(a.local.as_str(), "minVersion" | "maxVersion"),
+            });
+            el.children.clear();
+        }
+        return problems;
+    }
+    let mut stack = vec![root];
+    let mut visits = 0usize;
+    while let Some(at) = stack.pop() {
+        visits = visits.saturating_add(1);
+        if visits > MAX_VISITS {
+            break;
+        }
+        let children = dom.elements.get(at).map(|el| el.children.clone()).unwrap_or_default();
+        let kept: Vec<usize> = children.into_iter().filter(|&c| !left_out(dom, c, &mut problems)).collect();
+        stack.extend(kept.iter().rev());
+        if let Some(el) = dom.elements.get_mut(at) {
+            el.children = kept;
+        }
+    }
+    problems
 }
 
 /// An element XSD 1.1 adds that is not supported yet, as a child of `parent`: what it is.
@@ -86,7 +166,7 @@ pub(crate) fn take_out_unsupported(dom: &mut Dom) -> Vec<Unsupported> {
     let mut stack = vec![(root, false)];
     let mut visits = 0usize;
     while let Some((at, top)) = stack.pop() {
-        visits += 1;
+        visits = visits.saturating_add(1);
         if visits > MAX_VISITS {
             break;
         }

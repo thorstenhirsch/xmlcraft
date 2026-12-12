@@ -20,6 +20,8 @@ pub enum ViolationKind {
     MaxExclusive,
     TotalDigits,
     FractionDigits,
+    /// `explicitTimezone` (XSD 1.1).
+    ExplicitTimezone,
 }
 
 impl ViolationKind {
@@ -39,6 +41,7 @@ impl ViolationKind {
             Self::MaxExclusive => "cvc-maxExclusive-valid",
             Self::TotalDigits => "cvc-totalDigits-valid",
             Self::FractionDigits => "cvc-fractionDigits-valid",
+            Self::ExplicitTimezone => "cvc-explicitTimezone-valid",
         }
     }
 }

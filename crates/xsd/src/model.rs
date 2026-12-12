@@ -186,6 +186,8 @@ pub enum FacetKind {
     Enumeration,
     WhiteSpace,
     Pattern,
+    /// XSD 1.1.
+    ExplicitTimezone,
 }
 
 impl FacetKind {
@@ -203,6 +205,7 @@ impl FacetKind {
             "enumeration" => Self::Enumeration,
             "whiteSpace" => Self::WhiteSpace,
             "pattern" => Self::Pattern,
+            "explicitTimezone" => Self::ExplicitTimezone,
             _ => return None,
         })
     }
@@ -221,6 +224,7 @@ impl FacetKind {
             Self::Enumeration => "enumeration",
             Self::WhiteSpace => "whiteSpace",
             Self::Pattern => "pattern",
+            Self::ExplicitTimezone => "explicitTimezone",
         }
     }
 }

@@ -9,12 +9,14 @@ use crate::binary::{parse_base64, parse_hex};
 use crate::decimal::Decimal;
 use crate::duration::Duration;
 use crate::error::{Violation, ViolationKind};
+use crate::facets::ExplicitTimezone;
 use crate::facets::{Facets, Fixed};
 use crate::name::split_qname;
 use crate::number::{parse_double, parse_float};
 use crate::temporal::{Kind, Temporal};
 use crate::uri::is_any_uri;
 use crate::value::{QNameValue, Value};
+use crate::version::XsdVersion;
 use crate::whitespace::Whitespace;
 
 /// The namespace of the built-in types.
@@ -183,9 +185,16 @@ pub struct SimpleType {
     pub(crate) derivation: Derivation,
     pub(crate) base: Option<Arc<SimpleType>>,
     pub(crate) facets: Facets,
+    /// The version of XML Schema whose lexical spaces the type has (that of the built-in types it is made from).
+    pub(crate) version: XsdVersion,
 }
 
 impl SimpleType {
+    /// The version of XML Schema whose built-in types this one is made from.
+    pub fn version(&self) -> XsdVersion {
+        self.version
+    }
+
     pub fn name(&self) -> Option<&ExpandedName> {
         self.name.as_ref()
     }
@@ -307,7 +316,9 @@ impl SimpleType {
         for step in steps.iter().rev() {
             step.facets.check_patterns(&normalised).map_err(|v| step.lexical_if_builtin(&normalised, v))?;
         }
-        let value = parse_primitive(primitive, &normalised, ns)
+        // The lexical space is the primitive type's, of the version it comes from.
+        let version = self.version;
+        let value = parse_primitive(primitive, &normalised, ns, version)
             .ok_or_else(|| Violation::new(ViolationKind::Lexical, format!("'{normalised}' is not a valid {}", self.describe())))?;
         for step in steps.iter().rev() {
             step.facets.check_value(&value)?;
@@ -360,6 +371,10 @@ impl SimpleType {
             }
         }
         let Some(value) = found else {
+            if members.is_empty() {
+                // `xs:error` (XSD 1.1): a union of nothing, which no value is valid for.
+                return Err(Violation::new(ViolationKind::Union, format!("'{lexical}' is not valid: {} has no values", self.describe())));
+            }
             return Err(Violation::new(ViolationKind::Union, format!("'{lexical}' is valid for none of the member types ({})", reasons.join("; "))));
         };
         for step in steps.iter().rev() {
@@ -368,20 +383,34 @@ impl SimpleType {
         Ok(value)
     }
 
-    /// A built-in type by its local name (`string`, `positiveInteger`, `anySimpleType`, …).
+    /// A built-in type of XSD 1.0 by its local name (`string`, `positiveInteger`, `anySimpleType`, …).
     pub fn builtin(local: &str) -> Option<Arc<SimpleType>> {
-        builtins().get(local).cloned()
+        Self::builtin_in(local, XsdVersion::V1_0)
     }
 
-    /// The local names of the built-in types.
+    /// The local names of the built-in types of XSD 1.0.
     pub fn builtin_names() -> Vec<&'static str> {
-        let mut names: Vec<&'static str> = builtins().keys().copied().collect();
+        Self::builtin_names_in(XsdVersion::V1_0)
+    }
+
+    /// A built-in type of `version` by its local name. XSD 1.1 has `anyAtomicType` (the base of the primitive types), `error` (no
+    /// values), `dateTimeStamp`, `yearMonthDuration` and `dayTimeDuration` besides those of 1.0, and its lexical spaces differ (years
+    /// are astronomical, `+INF` is a float, an `anyURI` is any string).
+    pub fn builtin_in(local: &str, version: XsdVersion) -> Option<Arc<SimpleType>> {
+        builtins(version).get(local).cloned()
+    }
+
+    /// The local names of the built-in types of `version`.
+    pub fn builtin_names_in(version: XsdVersion) -> Vec<&'static str> {
+        let mut names: Vec<&'static str> = builtins(version).keys().copied().collect();
         names.sort_unstable();
         names
     }
 }
 
-fn parse_primitive(primitive: Primitive, text: &str, ns: &dyn NamespaceContext) -> Option<Value> {
+fn parse_primitive(primitive: Primitive, text: &str, ns: &dyn NamespaceContext, version: XsdVersion) -> Option<Value> {
+    let v11 = version == XsdVersion::V1_1;
+    let temporal = |kind: Kind| Temporal::parse_in(kind, text, version).map(Value::Temporal);
     Some(match primitive {
         Primitive::AnySimple | Primitive::String => Value::String(text.to_owned()),
         Primitive::Boolean => Value::Boolean(match text {
@@ -390,20 +419,24 @@ fn parse_primitive(primitive: Primitive, text: &str, ns: &dyn NamespaceContext) 
             _ => return None,
         }),
         Primitive::Decimal => Value::Decimal(Decimal::parse(text)?),
+        // XSD 1.1 adds `+INF` to the lexical spaces of float and double.
+        Primitive::Float if v11 && text == "+INF" => Value::Float(f32::INFINITY),
+        Primitive::Double if v11 && text == "+INF" => Value::Double(f64::INFINITY),
         Primitive::Float => Value::Float(parse_float(text)?),
         Primitive::Double => Value::Double(parse_double(text)?),
         Primitive::Duration => Value::Duration(Duration::parse(text)?),
-        Primitive::DateTime => Value::Temporal(Temporal::parse(Kind::DateTime, text)?),
-        Primitive::Time => Value::Temporal(Temporal::parse(Kind::Time, text)?),
-        Primitive::Date => Value::Temporal(Temporal::parse(Kind::Date, text)?),
-        Primitive::GYearMonth => Value::Temporal(Temporal::parse(Kind::GYearMonth, text)?),
-        Primitive::GYear => Value::Temporal(Temporal::parse(Kind::GYear, text)?),
-        Primitive::GMonthDay => Value::Temporal(Temporal::parse(Kind::GMonthDay, text)?),
-        Primitive::GDay => Value::Temporal(Temporal::parse(Kind::GDay, text)?),
-        Primitive::GMonth => Value::Temporal(Temporal::parse(Kind::GMonth, text)?),
+        Primitive::DateTime => temporal(Kind::DateTime)?,
+        Primitive::Time => temporal(Kind::Time)?,
+        Primitive::Date => temporal(Kind::Date)?,
+        Primitive::GYearMonth => temporal(Kind::GYearMonth)?,
+        Primitive::GYear => temporal(Kind::GYear)?,
+        Primitive::GMonthDay => temporal(Kind::GMonthDay)?,
+        Primitive::GDay => temporal(Kind::GDay)?,
+        Primitive::GMonth => temporal(Kind::GMonth)?,
         Primitive::HexBinary => Value::HexBinary(parse_hex(text)?),
         Primitive::Base64Binary => Value::Base64Binary(parse_base64(text)?),
-        Primitive::AnyUri => is_any_uri(text).then(|| Value::AnyUri(text.to_owned()))?,
+        // In XSD 1.1 the lexical space of anyURI is every string (of characters XML allows, which a document's text already is).
+        Primitive::AnyUri => (v11 || is_any_uri(text)).then(|| Value::AnyUri(text.to_owned()))?,
         Primitive::QName | Primitive::Notation => {
             let (prefix, local) = split_qname(text)?;
             let namespace = match prefix {
@@ -416,10 +449,14 @@ fn parse_primitive(primitive: Primitive, text: &str, ns: &dyn NamespaceContext) 
     })
 }
 
-/// The built-in types, made once.
-fn builtins() -> &'static HashMap<&'static str, Arc<SimpleType>> {
-    static BUILTINS: OnceLock<HashMap<&'static str, Arc<SimpleType>>> = OnceLock::new();
-    BUILTINS.get_or_init(build_builtins)
+/// The built-in types of a version, made once.
+fn builtins(version: XsdVersion) -> &'static HashMap<&'static str, Arc<SimpleType>> {
+    static BUILTINS_1_0: OnceLock<HashMap<&'static str, Arc<SimpleType>>> = OnceLock::new();
+    static BUILTINS_1_1: OnceLock<HashMap<&'static str, Arc<SimpleType>>> = OnceLock::new();
+    match version {
+        XsdVersion::V1_0 => BUILTINS_1_0.get_or_init(|| build_builtins(XsdVersion::V1_0)),
+        XsdVersion::V1_1 => BUILTINS_1_1.get_or_init(|| build_builtins(XsdVersion::V1_1)),
+    }
 }
 
 fn patterns(sources: &[&str]) -> Vec<Pattern> {
@@ -431,7 +468,7 @@ fn decimal_bound(text: &str) -> Option<Value> {
     Decimal::parse(text).map(Value::Decimal)
 }
 
-fn build_builtins() -> HashMap<&'static str, Arc<SimpleType>> {
+fn build_builtins(version: XsdVersion) -> HashMap<&'static str, Arc<SimpleType>> {
     let mut all: HashMap<&'static str, Arc<SimpleType>> = HashMap::new();
     let any = Arc::new(SimpleType {
         name: Some(ExpandedName::xsd("anySimpleType")),
@@ -439,15 +476,42 @@ fn build_builtins() -> HashMap<&'static str, Arc<SimpleType>> {
         derivation: Derivation::Primitive,
         base: None,
         facets: Facets::default(),
+        version,
     });
     all.insert("anySimpleType", any.clone());
+    // XSD 1.1: `anyAtomicType` is between `anySimpleType` and the primitive types (its values are any string, as `anySimpleType`'s), and
+    // `error` is a union of no types, which no value is valid for.
+    let primitive_base = if version == XsdVersion::V1_1 {
+        let atomic = Arc::new(SimpleType {
+            name: Some(ExpandedName::xsd("anyAtomicType")),
+            variety: Variety::Atomic(Primitive::AnySimple),
+            derivation: Derivation::Restriction,
+            base: Some(any.clone()),
+            facets: Facets::default(),
+            version,
+        });
+        all.insert("anyAtomicType", atomic.clone());
+        let error = SimpleType {
+            name: Some(ExpandedName::xsd("error")),
+            variety: Variety::Union(Vec::new()),
+            derivation: Derivation::Union,
+            base: Some(any.clone()),
+            facets: Facets::default(),
+            version,
+        };
+        all.insert("error", Arc::new(error));
+        atomic
+    } else {
+        any.clone()
+    };
     for primitive in Primitive::all().into_iter().skip(1) {
         let t = SimpleType {
             name: Some(ExpandedName::xsd(primitive.name())),
             variety: Variety::Atomic(primitive),
             derivation: Derivation::Primitive,
-            base: Some(any.clone()),
+            base: Some(primitive_base.clone()),
             facets: Facets::default(),
+            version,
         };
         all.insert(primitive.name(), Arc::new(t));
     }
@@ -455,7 +519,7 @@ fn build_builtins() -> HashMap<&'static str, Arc<SimpleType>> {
     let mut derive = |name: &'static str, base: &str, facets: Facets| {
         let Some(base) = all.get(base).cloned() else { return };
         let variety = base.variety.clone();
-        let t = SimpleType { name: Some(ExpandedName::xsd(name)), variety, derivation: Derivation::Restriction, base: Some(base), facets };
+        let t = SimpleType { name: Some(ExpandedName::xsd(name)), variety, derivation: Derivation::Restriction, base: Some(base), facets, version };
         all.insert(name, Arc::new(t));
     };
     let ws = |w: Whitespace| Facets { white_space: Some(w), ..Facets::default() };
@@ -496,6 +560,20 @@ fn build_builtins() -> HashMap<&'static str, Arc<SimpleType>> {
     derive("unsignedShort", "unsignedInt", range(None, Some("65535")));
     derive("unsignedByte", "unsignedShort", range(None, Some("255")));
     derive("positiveInteger", "nonNegativeInteger", range(Some("1"), None));
+    if version == XsdVersion::V1_1 {
+        // XSD 1.1 Part 2 §3.4.26–3.4.28.
+        derive("yearMonthDuration", "duration", pattern(&["[^DT]*"]));
+        derive("dayTimeDuration", "duration", pattern(&["[^YM]*(T.*)?"]));
+        derive(
+            "dateTimeStamp",
+            "dateTime",
+            Facets {
+                explicit_timezone: Some(ExplicitTimezone::Required),
+                fixed: Fixed { explicit_timezone: true, ..Fixed::default() },
+                ..Facets::default()
+            },
+        );
+    }
     // The list types: one item type, at least one item.
     for (name, item) in [("NMTOKENS", "NMTOKEN"), ("IDREFS", "IDREF"), ("ENTITIES", "ENTITY")] {
         let Some(item) = all.get(item).cloned() else { continue };
@@ -505,6 +583,7 @@ fn build_builtins() -> HashMap<&'static str, Arc<SimpleType>> {
             derivation: Derivation::List,
             base: all.get("anySimpleType").cloned(),
             facets: Facets { min_length: Some(1), ..Facets::default() },
+            version,
         };
         all.insert(name, Arc::new(t));
     }
