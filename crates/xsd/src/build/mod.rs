@@ -6,6 +6,7 @@
 
 mod complex;
 mod declarations;
+mod overrides;
 mod particles;
 mod redefine;
 mod restriction;
@@ -123,6 +124,9 @@ pub(super) struct Builder<'a> {
     redefined_restrictions: Vec<redefine::RedefinedRestriction>,
     /// The documents whose `defaultOpenContent` wildcard was checked (once, however many types it serves).
     default_open_checked: HashSet<usize>,
+    /// XSD 1.1: the replacements an override made, by the document they are written in and their span, with the overridden document
+    /// whose defaults they take.
+    override_contexts: Vec<(usize, Range<usize>, usize)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -201,6 +205,7 @@ impl<'a> Builder<'a> {
             renamed_types: Vec::new(),
             redefined_restrictions: Vec::new(),
             default_open_checked: HashSet::new(),
+            override_contexts: Vec::new(),
         }
     }
 
@@ -269,7 +274,7 @@ impl<'a> Builder<'a> {
         let top = self.docs.list.get(place.0)?.document.items.get(place.1)?;
         match (top, place.2) {
             (_, None) => Some(top),
-            (Item::Redefine(r), Some(inner)) => r.items.get(inner),
+            (Item::Redefine(r) | Item::Override(r), Some(inner)) => r.items.get(inner),
             _ => None,
         }
     }
@@ -279,9 +284,21 @@ impl<'a> Builder<'a> {
     fn register(&mut self) {
         let docs = self.docs;
         let mut redefinitions = Vec::new();
-        for (doc, loaded) in docs.list.iter().enumerate() {
+        let replacements = self.override_replacements();
+        let mut replaced: HashSet<Place> = HashSet::new();
+        for (doc_index, loaded) in docs.list.iter().enumerate() {
             for (index, item) in loaded.document.items.iter().enumerate() {
-                let place = (doc, index, None);
+                // XSD 1.1: what an override puts in its place.
+                let (doc, place, item) = self.standing(&replacements, doc_index, (doc_index, index, None), item);
+                // A replacement that stands for definitions in two documents is one component.
+                if place != (doc_index, index, None) && !replaced.insert(place) {
+                    continue;
+                }
+                if place != (doc_index, index, None)
+                    && let Some(span) = overrides::span_of(item)
+                {
+                    self.override_contexts.push((doc, span, doc_index));
+                }
                 match item {
                     Item::SimpleType(SimpleTypeDef { name: Some(name), name_span, span, .. })
                     | Item::ComplexType(ComplexTypeDef { name: Some(name), name_span, span, .. }) => {
@@ -317,6 +334,7 @@ impl<'a> Builder<'a> {
                     Item::Element(e) => self.register_element(doc, place, e),
                     Item::Attribute(a) => self.register_attribute(doc, place, a),
                     Item::Redefine(r) => redefinitions.extend(self.redefinitions_of(doc, index, r)),
+                    Item::Override(o) => self.check_override(doc, o),
                     Item::Notation(NotationDef { name: Some(name), name_span, .. }) => {
                         let qname = self.named(doc, name);
                         if !claim(&mut self.notation_places, &qname, place) {

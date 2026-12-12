@@ -301,7 +301,9 @@ fn composed(documents: &[String], set: &str, version: XsdVersion) -> String {
         .flat_map(|(location, model)| {
             model.items.iter().filter_map(move |item| match item {
                 xmlcraft_xsd::model::Item::Include(i) => Some(same(&xmlcraft_resolve::join(location, &i.schema_location))),
-                xmlcraft_xsd::model::Item::Redefine(r) => Some(same(&xmlcraft_resolve::join(location, &r.schema_location))),
+                xmlcraft_xsd::model::Item::Redefine(r) | xmlcraft_xsd::model::Item::Override(r) => {
+                    Some(same(&xmlcraft_resolve::join(location, &r.schema_location)))
+                }
                 _ => None,
             })
         })

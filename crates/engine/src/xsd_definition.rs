@@ -198,7 +198,7 @@ impl Index {
                         .or_insert((location.clone(), definition.name_span.clone()));
                 }
             }
-            Item::Redefine(redefinition) => {
+            Item::Redefine(redefinition) | Item::Override(redefinition) => {
                 for item in &redefinition.items {
                     self.add_item(document, item);
                 }
@@ -234,7 +234,7 @@ fn references_in_item(item: &Item, out: &mut Vec<Reference>) {
         Item::AttributeGroup(definition) => references_in_uses(&definition.uses, out),
         Item::Element(definition) => references_in_element(definition, out),
         Item::Attribute(definition) => references_in_attribute(definition, out),
-        Item::Redefine(redefinition) => {
+        Item::Redefine(redefinition) | Item::Override(redefinition) => {
             for item in &redefinition.items {
                 references_in_item(item, out);
             }

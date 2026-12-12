@@ -439,3 +439,79 @@ fn a_default_id_is_an_id() {
     assert_eq!(v11(s, "<r><n a=\"x\"><id/></n><n a=\"y\"><id>p1</id></n></r>"), [Code::CvcDuplicateId]);
     assert_eq!(v11(s, "<r><n/><n a=\"q1\"/></r>"), [Code::CvcDuplicateId]);
 }
+
+/// Documents by location, for a schema of several.
+struct Files(Vec<(&'static str, String)>);
+
+impl xmlcraft_xsd::SchemaLoader for Files {
+    fn load(&mut self, request: &xmlcraft_xsd::LoadRequest<'_>) -> Result<xmlcraft_xsd::Loaded, String> {
+        let location = request.location.ok_or("no location")?;
+        let (name, text) = self.0.iter().find(|(name, _)| *name == location).ok_or("not there")?;
+        Ok(xmlcraft_xsd::Loaded { text: text.clone(), location: (*name).to_owned() })
+    }
+}
+
+/// The errors of the schema whose root document is `root`, the others in `files`, and what is wrong with `xml` against it.
+fn several(root: &str, files: &[(&'static str, &str)], xml: &str) -> (Vec<Code>, Vec<Code>) {
+    let mut loader = Files(files.iter().map(|(n, t)| (*n, (*t).to_owned())).collect());
+    let documents = load_with(root, "root.xsd", &mut loader, Some(XsdVersion::V1_1));
+    let assembly = assemble(&documents);
+    let errors = documents
+        .diagnostics
+        .iter()
+        .chain(&assembly.diagnostics)
+        .filter(|d| d.diagnostic.severity() == Severity::Error)
+        .map(|d| d.diagnostic.code)
+        .collect();
+    let parsed = parse(xml);
+    (errors, validate_against_schema(&parsed.syntax(), &assembly.schema).into_iter().map(|d| d.code).collect())
+}
+
+#[test]
+fn an_override_replaces_definitions_in_the_documents_it_reaches() {
+    let old = plain(
+        "<xs:include schemaLocation=\"inc.xsd\"/>",
+        "<xs:complexType name=\"name\"><xs:sequence><xs:element name=\"first\"/></xs:sequence></xs:complexType>\
+         <xs:element name=\"addressee\" type=\"name\"/>",
+    );
+    let inc = plain("", "<xs:simpleType name=\"code\"><xs:restriction base=\"xs:int\"/></xs:simpleType><xs:element name=\"c\" type=\"code\"/>");
+    let root = |children: &str| plain(&format!("<xs:override schemaLocation=\"old.xsd\">{children}</xs:override>"), "");
+    let files = [("old.xsd", old.as_str()), ("inc.xsd", inc.as_str())];
+    let given = "<xs:complexType name=\"name\"><xs:sequence><xs:element name=\"given\"/></xs:sequence></xs:complexType>";
+    // The type of the overridden document's element is the overriding one.
+    assert_eq!(several(&root(given), &files, "<addressee><given/></addressee>"), (vec![], vec![]));
+    assert_eq!(several(&root(given), &files, "<addressee><first/></addressee>").1, [Code::CvcChildNotAllowed]);
+    // It reaches what that document includes.
+    let code = "<xs:simpleType name=\"code\"><xs:restriction base=\"xs:string\"/></xs:simpleType>";
+    assert_eq!(several(&root(code), &files, "<c>x</c>"), (vec![], vec![]));
+    assert_eq!(several(&root(""), &files, "<c>x</c>").1, [Code::CvcInvalidValue]);
+    // A child that replaces nothing is no component; two of one name are a mistake; a simple type does not replace a complex one.
+    let nothing = "<xs:element name=\"new\"/>";
+    assert_eq!(several(&root(nothing), &files, "<new/>").1, [Code::CvcNotDeclared]);
+    assert_eq!(several(&root(&format!("{given}{given}")), &files, "<addressee><given/></addressee>").0, [Code::XsdDuplicateComponent]);
+    // One that replaces a definition in two of the documents is one component (the two copies of it are the same).
+    let twice = plain("<xs:include schemaLocation=\"inc.xsd\"/>", "<xs:element name=\"c\"/>");
+    let files_twice = [("old.xsd", twice.as_str()), ("inc.xsd", inc.as_str())];
+    assert_eq!(several(&root("<xs:element name=\"c\" type=\"xs:date\"/>"), &files_twice, "<c>2026-12-13</c>"), (vec![], vec![]));
+    let simple = "<xs:simpleType name=\"name\"><xs:restriction base=\"xs:string\"/></xs:simpleType>";
+    assert_eq!(several(&root(simple), &files, "<addressee><first/></addressee>"), (vec![], vec![]));
+}
+
+#[test]
+fn an_override_through_an_override_gives_way_and_takes_the_defaults_of_where_it_goes() {
+    let a = plain("", "<xs:element name=\"e\" type=\"xs:int\"/>");
+    let b = plain("<xs:override schemaLocation=\"a.xsd\"><xs:element name=\"e\" type=\"xs:boolean\"/></xs:override>", "");
+    let root = |e: &str| plain(&format!("<xs:override schemaLocation=\"b.xsd\">{e}</xs:override>"), "");
+    let files = [("a.xsd", a.as_str()), ("b.xsd", b.as_str())];
+    // B's replacement stands where C has none; C's wins over B's.
+    assert_eq!(several(&root(""), &files, "<e>true</e>"), (vec![], vec![]));
+    assert_eq!(several(&root("<xs:element name=\"e\" type=\"xs:date\"/>"), &files, "<e>2026-12-13</e>"), (vec![], vec![]));
+    assert_eq!(several(&root("<xs:element name=\"e\" type=\"xs:date\"/>"), &files, "<e>true</e>").1, [Code::CvcInvalidValue]);
+    // The replacement takes the defaults of the overridden document (§F.2): here its defaultOpenContent, not the root's.
+    let old = "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\"><xs:defaultOpenContent><xs:any processContents=\"skip\"/>\
+               </xs:defaultOpenContent><xs:complexType name=\"t\"><xs:sequence><xs:element name=\"a\"/></xs:sequence></xs:complexType>\
+               <xs:element name=\"r\" type=\"t\"/></xs:schema>";
+    let new = "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\"><xs:override schemaLocation=\"old.xsd\"><xs:complexType name=\"t\">\
+               <xs:sequence><xs:element name=\"b\"/></xs:sequence></xs:complexType></xs:override></xs:schema>";
+    assert_eq!(several(new, &[("old.xsd", old)], "<r><o/><b/></r>"), (vec![], vec![]));
+}

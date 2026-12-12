@@ -58,16 +58,7 @@ pub fn read_with(text: &str, location: &str, version: Option<XsdVersion>) -> Rea
         );
     }
     let facet_slot = if version == XsdVersion::V1_1 { FACET_SLOT_1_1 } else { FACET_SLOT };
-    let mut reader = Reader {
-        dom: &dom,
-        diags: Vec::new(),
-        ids: HashSet::new(),
-        facet_slot,
-        version,
-        default_attributes: None,
-        target_namespace: None,
-        restricting: false,
-    };
+    let mut reader = Reader { dom: &dom, diags: Vec::new(), ids: HashSet::new(), facet_slot, version, target_namespace: None, restricting: false };
     let document = reader.document();
     diagnostics.extend(reader.diags);
     diagnostics.sort_by_key(|d| (d.span.start, d.span.end));
@@ -107,8 +98,6 @@ struct Reader<'a> {
     facet_slot: Slot,
     /// The version the document is read by.
     version: XsdVersion,
-    /// XSD 1.1 `defaultAttributes` of the `schema` element: the attribute group every complex type of the document refers to.
-    default_attributes: Option<QRef>,
     /// The `targetNamespace` of the `schema` element.
     target_namespace: Option<String>,
     /// What is read is in a `restriction` (of a base other than `xs:anyType`) of the nearest `complexType`: where a local
@@ -322,7 +311,6 @@ impl<'a> Reader<'a> {
         let mut allowed = vec!["targetNamespace", "version", "elementFormDefault", "attributeFormDefault", "blockDefault", "finalDefault"];
         if self.version == XsdVersion::V1_1 {
             allowed.push("defaultAttributes");
-            self.default_attributes = self.qname_attr(root, "defaultAttributes");
         }
         self.attrs(root, &allowed);
         let target_namespace = self.attr(root, "targetNamespace").map(|a| collapse(&a.value));
@@ -354,7 +342,14 @@ impl<'a> Reader<'a> {
             items: Vec::new(),
             unsupported: Vec::new(),
             default_open_content: None,
+            default_attributes: None,
         };
+        if self.version == XsdVersion::V1_1
+            && let Some(reference) = self.qname_attr(root, "defaultAttributes")
+        {
+            let span = reference.span.clone();
+            doc.default_attributes = Some(AttributeGroupRef { reference, span });
+        }
         if !el.text.trim().is_empty() {
             self.report(Code::XsdUnexpectedText, el.name_range.clone(), &["schema"]);
         }
@@ -375,12 +370,13 @@ impl<'a> Reader<'a> {
                 "defaultOpenContent" if self.version == XsdVersion::V1_1 && !declarations_started && doc.default_open_content.is_none() => {
                     doc.default_open_content = Some(self.open_content(c, true));
                 }
-                "include" | "import" | "redefine" if declarations_started || doc.default_open_content.is_some() => {
+                "include" | "import" | "redefine" | "override" if declarations_started || doc.default_open_content.is_some() => {
                     self.report(Code::XsdUnexpectedElement, child.name_range.clone(), &[&child.local, "schema"]);
                 }
                 "include" => doc.items.extend(self.include(c).map(Item::Include)),
                 "import" => doc.items.push(Item::Import(self.import(c))),
                 "redefine" => doc.items.extend(self.redefine(c).map(Item::Redefine)),
+                "override" if self.version == XsdVersion::V1_1 => doc.items.extend(self.override_(c).map(Item::Override)),
                 "simpleType" => {
                     declarations_started = true;
                     doc.items.push(Item::SimpleType(self.simple_type(c, true)));
@@ -432,6 +428,35 @@ impl<'a> Reader<'a> {
         let namespace = self.uri_attr(i, "namespace");
         let schema_location = self.uri_attr(i, "schemaLocation");
         Import { namespace, schema_location, span: self.el(i).map_or(0..0, |e| e.range.clone()) }
+    }
+
+    /// XSD 1.1 `xs:override` (Structures 1.1 §4.2.5): like `xs:redefine`, of any named top-level component.
+    fn override_(&mut self, i: usize) -> Option<Redefine> {
+        self.attrs(i, &["schemaLocation"]);
+        let location = self.uri_attr(i, "schemaLocation");
+        self.require(i, "schemaLocation");
+        let mut items = Vec::new();
+        for c in self.xs_children(i) {
+            let Some(child) = self.el(c) else { continue };
+            if !is_xs(child) {
+                self.report(Code::XsdUnexpectedElement, child.name_range.clone(), &[&child.qname, "override"]);
+                continue;
+            }
+            match child.local.as_str() {
+                "annotation" => {
+                    self.annotation(c);
+                }
+                "simpleType" => items.push(Item::SimpleType(self.simple_type(c, true))),
+                "complexType" => items.push(Item::ComplexType(self.complex_type(c, true))),
+                "group" => items.push(Item::Group(self.group_def(c))),
+                "attributeGroup" => items.push(Item::AttributeGroup(self.attribute_group_def(c))),
+                "element" => items.push(Item::Element(self.element(c, true))),
+                "attribute" => items.push(Item::Attribute(self.attribute(c, true))),
+                "notation" => items.push(Item::Notation(self.notation(c))),
+                other => self.report(Code::XsdUnexpectedElement, child.name_range.clone(), &[other, "override"]),
+            }
+        }
+        Some(Redefine { schema_location: location?, items, span: self.el(i)?.range.clone() })
     }
 
     fn redefine(&mut self, i: usize) -> Option<Redefine> {
@@ -651,9 +676,9 @@ impl Reader<'_> {
         let mixed = self.value(i, "mixed", values::boolean);
         let block = self.value(i, "block", |v| values::derivation_set(v, &["extension", "restriction"]));
         let final_ = self.value(i, "final", |v| values::derivation_set(v, &["extension", "restriction"]));
-        let applies = self.version == XsdVersion::V1_1 && self.value(i, "defaultAttributesApply", values::boolean).unwrap_or(true);
+        let default_attributes_apply = if self.version == XsdVersion::V1_1 { self.value(i, "defaultAttributesApply", values::boolean) } else { None };
         let mut open_content = None;
-        let mut content = match found[1].first().and_then(|&c| self.el(c).map(|e| (c, e.local.as_str()))) {
+        let content = match found[1].first().and_then(|&c| self.el(c).map(|e| (c, e.local.as_str()))) {
             Some((c, kind)) => {
                 // Nothing may follow `simpleContent` or `complexContent` but its own children.
                 for extra in found[2].iter().chain(&found[3]).chain(&found[4]).chain(&found[5]) {
@@ -676,15 +701,6 @@ impl Reader<'_> {
             }
         };
         self.restricting = restricting;
-        // The default attribute group comes after the type's own references (Structures 1.1 §3.4.2.4 and §3.4.2.5).
-        if applies && let Some(reference) = self.default_attributes.clone() {
-            let span = reference.span.clone();
-            match &mut content {
-                ComplexContentDef::Implicit { attributes, .. }
-                | ComplexContentDef::Complex { attributes, .. }
-                | ComplexContentDef::Simple { attributes, .. } => attributes.groups.push(AttributeGroupRef { reference, span }),
-            }
-        }
         ComplexTypeDef {
             name,
             abstract_,
@@ -693,6 +709,7 @@ impl Reader<'_> {
             final_,
             content,
             open_content,
+            default_attributes_apply,
             annotation,
             span: self.el(i).map_or(0..0, |e| e.range.clone()),
             name_span,

@@ -20,6 +20,8 @@ pub enum LoadKind {
     Include,
     Import,
     Redefine,
+    /// XSD 1.1 `xs:override`.
+    Override,
 }
 
 /// A document that is asked for.
@@ -95,6 +97,8 @@ pub struct LoadedDocument {
     pub includes: Vec<usize>,
     /// Its `xs:redefine`s that loaded a document: the index of the redefine among its items, and the document it redefines.
     pub redefines: Vec<(usize, usize)>,
+    /// Its `xs:override`s that loaded a document: the index of the override among its items, and the document it overrides.
+    pub overrides: Vec<(usize, usize)>,
     /// The version of XML Schema the document asks for with `vc:minVersion` (it is read by [`Documents::version`] whatever it asks).
     pub asks_for: XsdVersion,
 }
@@ -151,6 +155,7 @@ pub fn load_with(text: &str, location: &str, loader: &mut dyn SchemaLoader, vers
         imports: Vec::new(),
         includes: Vec::new(),
         redefines: Vec::new(),
+        overrides: Vec::new(),
         asks_for,
     });
     let mut next = 0;
@@ -189,6 +194,14 @@ fn pending(doc: &LoadedDocument, from: usize) -> Vec<Pending> {
                 from,
                 item: item_index,
                 kind: LoadKind::Redefine,
+                namespace: None,
+                location: Some(r.schema_location.clone()),
+                span: r.span.clone(),
+            }),
+            Item::Override(r) => found.push(Pending {
+                from,
+                item: item_index,
+                kind: LoadKind::Override,
                 namespace: None,
                 location: Some(r.schema_location.clone()),
                 span: r.span.clone(),
@@ -288,6 +301,7 @@ fn resolve_one(
         imports: Vec::new(),
         includes: Vec::new(),
         redefines: Vec::new(),
+        overrides: Vec::new(),
         asks_for: result.asks_for,
     });
     link(out, &request, index);
@@ -297,7 +311,7 @@ fn resolve_one(
 /// The mistake is reported when they do not agree.
 fn namespaces_agree(out: &mut Documents, request: &Pending, location: &str, target: Option<&String>, from_target: Option<&String>) -> bool {
     match request.kind {
-        LoadKind::Include | LoadKind::Redefine => {
+        LoadKind::Include | LoadKind::Redefine | LoadKind::Override => {
             if target.is_some() && target != from_target {
                 report(out, request.from, Code::XsdIncludeNamespace, request.span.clone(), &[location, target.map_or("", String::as_str)]);
                 return false;
@@ -319,7 +333,7 @@ fn namespaces_agree(out: &mut Documents, request: &Pending, location: &str, targ
     true
 }
 
-/// Record that the document `from` includes (or redefines) `to`.
+/// Record that the document `from` includes (or redefines, or overrides) `to`.
 fn link(out: &mut Documents, request: &Pending, to: usize) {
     if request.kind != LoadKind::Import
         && let Some(from) = out.list.get_mut(request.from)
@@ -332,5 +346,10 @@ fn link(out: &mut Documents, request: &Pending, to: usize) {
         && let Some(from) = out.list.get_mut(request.from)
     {
         from.redefines.push((request.item, to));
+    }
+    if request.kind == LoadKind::Override
+        && let Some(from) = out.list.get_mut(request.from)
+    {
+        from.overrides.push((request.item, to));
     }
 }
