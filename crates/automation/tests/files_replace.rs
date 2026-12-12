@@ -1,8 +1,6 @@
 //! `files_replace`, through the tool table: a preview changes nothing, `apply` writes the files and changes an open document in its
 //! buffer (one undo step, unsaved), and nothing outside the root is written, however it is reached.
 
-use std::path::Path;
-
 use serde_json::{Value, json};
 use xmlcraft_automation::{Automation, Content, ToolError};
 
@@ -171,6 +169,7 @@ fn a_folder_that_does_not_exist_as_spelled_is_refused() {
     // started from and is accepted; the rule (the folder is what the spelling means on that system) is the same.
     #[cfg(unix)]
     {
+        use std::path::Path;
         for apply in [false, true] {
             let args = |folder: &Path| json!({ "folder": folder, "pattern": "old", "replacement": "new", "apply": apply });
             assert!(call(&mut free, "files_replace", args(&missing)).is_err(), "no root, apply {apply}");
