@@ -2,6 +2,8 @@
 
 use std::rc::Rc;
 
+use xmlcraft_datatypes::XsdVersion;
+
 use super::wildcards::intersect_wildcards;
 use super::*;
 use crate::schema as s;
@@ -95,7 +97,10 @@ impl<'a> Builder<'a> {
         let name = e.name.as_deref()?;
         let global = slot.is_some();
         let document = self.document(doc)?;
-        let qname = if global || e.form.unwrap_or(document.document.element_form_default) == Form::Qualified {
+        let qname = if let Some(namespace) = &e.target_namespace {
+            // XSD 1.1: a local declaration names its own.
+            QName { namespace: namespace.clone(), local: name.to_owned() }
+        } else if global || e.form.unwrap_or(document.document.element_form_default) == Form::Qualified {
             self.named(doc, name)
         } else {
             QName { namespace: None, local: name.to_owned() }
@@ -193,7 +198,8 @@ impl<'a> Builder<'a> {
         fixed: bool,
         ty: &Arc<SimpleType>,
     ) -> Option<s::ValueConstraint> {
-        if ty.is_derived_from_builtin("ID") {
+        // XSD 1.0 only (Element Declaration Properties Correct 5, Attribute Declaration Properties Correct 3); 1.1 dropped the rule.
+        if self.schema.version == XsdVersion::V1_0 && ty.is_derived_from_builtin("ID") {
             self.report(
                 doc,
                 Code::XsdValueConstraint,
@@ -405,7 +411,9 @@ impl<'a> Builder<'a> {
     fn attribute_decl(&mut self, doc: usize, a: &'a AttributeDecl, global: bool) -> Option<AttributeId> {
         let name = a.name.as_deref()?;
         let document = self.document(doc)?;
-        let qname = if global || a.form.unwrap_or(document.document.attribute_form_default) == Form::Qualified {
+        let qname = if let Some(namespace) = &a.target_namespace {
+            QName { namespace: namespace.clone(), local: name.to_owned() }
+        } else if global || a.form.unwrap_or(document.document.attribute_form_default) == Form::Qualified {
             self.named(doc, name)
         } else {
             QName { namespace: None, local: name.to_owned() }

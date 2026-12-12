@@ -58,7 +58,16 @@ pub fn read_with(text: &str, location: &str, version: Option<XsdVersion>) -> Rea
         );
     }
     let facet_slot = if version == XsdVersion::V1_1 { FACET_SLOT_1_1 } else { FACET_SLOT };
-    let mut reader = Reader { dom: &dom, diags: Vec::new(), ids: HashSet::new(), facet_slot, version };
+    let mut reader = Reader {
+        dom: &dom,
+        diags: Vec::new(),
+        ids: HashSet::new(),
+        facet_slot,
+        version,
+        default_attributes: None,
+        target_namespace: None,
+        restricting: false,
+    };
     let document = reader.document();
     diagnostics.extend(reader.diags);
     diagnostics.sort_by_key(|d| (d.span.start, d.span.end));
@@ -98,6 +107,18 @@ struct Reader<'a> {
     facet_slot: Slot,
     /// The version the document is read by.
     version: XsdVersion,
+    /// XSD 1.1 `defaultAttributes` of the `schema` element: the attribute group every complex type of the document refers to.
+    default_attributes: Option<QRef>,
+    /// The `targetNamespace` of the `schema` element.
+    target_namespace: Option<String>,
+    /// What is read is in a `restriction` (of a base other than `xs:anyType`) of the nearest `complexType`: where a local
+    /// declaration may name another target namespace (XSD 1.1).
+    restricting: bool,
+}
+
+/// A derivation is a restriction of a type other than `xs:anyType`: where a local declaration may name another target namespace.
+fn restricts_a_type(method: DerivationMethod, base: Option<&QRef>) -> bool {
+    method == DerivationMethod::Restriction && !base.is_some_and(|b| b.name.namespace.as_deref() == Some(XSD_NAMESPACE) && b.name.local == "anyType")
 }
 
 fn is_xs(el: &El) -> bool {
@@ -298,8 +319,14 @@ impl<'a> Reader<'a> {
             self.report(Code::XsdNotASchema, el.name_range.clone(), &[&el.qname]);
             return None;
         }
-        self.attrs(root, &["targetNamespace", "version", "elementFormDefault", "attributeFormDefault", "blockDefault", "finalDefault"]);
+        let mut allowed = vec!["targetNamespace", "version", "elementFormDefault", "attributeFormDefault", "blockDefault", "finalDefault"];
+        if self.version == XsdVersion::V1_1 {
+            allowed.push("defaultAttributes");
+            self.default_attributes = self.qname_attr(root, "defaultAttributes");
+        }
+        self.attrs(root, &allowed);
         let target_namespace = self.attr(root, "targetNamespace").map(|a| collapse(&a.value));
+        self.target_namespace.clone_from(&target_namespace);
         if let Some(a) = self.attr(root, "targetNamespace")
             && (target_namespace.as_deref() == Some("") || !is_any_uri(&collapse(&a.value)))
         {
@@ -600,7 +627,11 @@ impl Reader<'_> {
     // ---- complex types ----
 
     fn complex_type(&mut self, i: usize, top: bool) -> ComplexTypeDef {
-        self.attrs(i, if top { &["name", "abstract", "mixed", "final", "block"] } else { &["mixed"] });
+        let mut allowed = if top { vec!["name", "abstract", "mixed", "final", "block"] } else { vec!["mixed"] };
+        if self.version == XsdVersion::V1_1 {
+            allowed.push("defaultAttributesApply");
+        }
+        self.attrs(i, &allowed);
         let found = self.sequence(
             i,
             &[
@@ -612,14 +643,17 @@ impl Reader<'_> {
                 ANY_ATTRIBUTE_SLOT,
             ],
         );
+        // A restriction around this type is not around its declarations.
+        let restricting = std::mem::replace(&mut self.restricting, false);
         let annotation = self.annotation_of(&found[0]);
         let (name, name_span) = if top { self.name_attr(i, true) } else { (None, self.el(i).map_or(0..0, |e| e.name_range.clone())) };
         let abstract_ = self.value(i, "abstract", values::boolean);
         let mixed = self.value(i, "mixed", values::boolean);
         let block = self.value(i, "block", |v| values::derivation_set(v, &["extension", "restriction"]));
         let final_ = self.value(i, "final", |v| values::derivation_set(v, &["extension", "restriction"]));
+        let applies = self.version == XsdVersion::V1_1 && self.value(i, "defaultAttributesApply", values::boolean).unwrap_or(true);
         let mut open_content = None;
-        let content = match found[1].first().and_then(|&c| self.el(c).map(|e| (c, e.local.as_str()))) {
+        let mut content = match found[1].first().and_then(|&c| self.el(c).map(|e| (c, e.local.as_str()))) {
             Some((c, kind)) => {
                 // Nothing may follow `simpleContent` or `complexContent` but its own children.
                 for extra in found[2].iter().chain(&found[3]).chain(&found[4]).chain(&found[5]) {
@@ -641,6 +675,16 @@ impl Reader<'_> {
                 ComplexContentDef::Implicit { particle, attributes: self.attribute_uses(&found[4], &found[5]) }
             }
         };
+        self.restricting = restricting;
+        // The default attribute group comes after the type's own references (Structures 1.1 §3.4.2.4 and §3.4.2.5).
+        if applies && let Some(reference) = self.default_attributes.clone() {
+            let span = reference.span.clone();
+            match &mut content {
+                ComplexContentDef::Implicit { attributes, .. }
+                | ComplexContentDef::Complex { attributes, .. }
+                | ComplexContentDef::Simple { attributes, .. } => attributes.groups.push(AttributeGroupRef { reference, span }),
+            }
+        }
         ComplexTypeDef {
             name,
             abstract_,
@@ -727,7 +771,9 @@ impl Reader<'_> {
         let base = self.qname_attr(c, "base");
         let inline_base = found[1].first().map(|&s| Box::new(self.simple_type(s, false)));
         let facets = found[2].iter().filter_map(|&f| self.facet(f)).collect();
+        let outer = std::mem::replace(&mut self.restricting, restricts_a_type(method, base.as_ref()));
         let attributes = self.attribute_uses(&found[3], &found[4]);
+        self.restricting = outer;
         ComplexContentDef::Simple { method, base, inline_base, facets, attributes }
     }
 
@@ -754,9 +800,13 @@ impl Reader<'_> {
         self.annotation_of(&f[0]);
         self.require(c, "base");
         let base = self.qname_attr(c, "base");
+        let outer = self.restricting;
+        self.restricting = restricts_a_type(method, base.as_ref());
         let open = f[1].first().map(|&o| self.open_content(o, false));
         let particle = f[2].first().and_then(|&p| self.particle(p, false));
-        (ComplexContentDef::Complex { method, base, mixed, particle, attributes: self.attribute_uses(&f[3], &f[4]) }, open)
+        let attributes = self.attribute_uses(&f[3], &f[4]);
+        self.restricting = outer;
+        (ComplexContentDef::Complex { method, base, mixed, particle, attributes }, open)
     }
 
     fn attribute_uses(&mut self, uses: &[usize], wildcard: &[usize]) -> AttributeUses {
@@ -897,13 +947,33 @@ impl Reader<'_> {
 
     // ---- elements and attributes ----
 
+    /// The attributes of a local declaration, `all` with `targetNamespace` last: without it in XSD 1.0.
+    fn local_attributes<'s>(&self, all: &'s [&'s str]) -> &'s [&'s str] {
+        match (self.version, all.split_last()) {
+            (XsdVersion::V1_0, Some((_, rest))) => rest,
+            _ => all,
+        }
+    }
+
     fn element(&mut self, i: usize, top: bool) -> ElementDecl {
         self.attrs(
             i,
             if top {
                 &["name", "type", "substitutionGroup", "default", "fixed", "nillable", "abstract", "block", "final"]
             } else {
-                &["name", "ref", "type", "default", "fixed", "nillable", "block", "form", "minOccurs", "maxOccurs"]
+                self.local_attributes(&[
+                    "name",
+                    "ref",
+                    "type",
+                    "default",
+                    "fixed",
+                    "nillable",
+                    "block",
+                    "form",
+                    "minOccurs",
+                    "maxOccurs",
+                    "targetNamespace",
+                ])
             },
         );
         let found = self.sequence(
@@ -965,6 +1035,7 @@ impl Reader<'_> {
             block: self.value(i, "block", |v| values::derivation_set(v, &["extension", "restriction", "substitution"])),
             final_: if top { self.value(i, "final", |v| values::derivation_set(v, &["extension", "restriction"])) } else { None },
             form: if top { None } else { self.value(i, "form", values::form) },
+            target_namespace: if top { None } else { self.local_target_namespace(i, "xs:element") },
             identity_constraints,
             annotation,
             span: self.el(i).map_or(0..0, |e| e.range.clone()),
@@ -973,7 +1044,14 @@ impl Reader<'_> {
     }
 
     fn attribute(&mut self, i: usize, top: bool) -> AttributeDecl {
-        self.attrs(i, if top { &["name", "type", "default", "fixed"] } else { &["name", "ref", "type", "use", "default", "fixed", "form"] });
+        self.attrs(
+            i,
+            if top {
+                &["name", "type", "default", "fixed"]
+            } else {
+                self.local_attributes(&["name", "ref", "type", "use", "default", "fixed", "form", "targetNamespace"])
+            },
+        );
         let found = self.sequence(i, &[ANNOTATION, SIMPLE_TYPE_SLOT]);
         let annotation = self.annotation_of(&found[0]);
         let has_ref = !top && self.attr(i, "ref").is_some();
@@ -1032,10 +1110,40 @@ impl Reader<'_> {
             default,
             fixed,
             form: if top { None } else { self.value(i, "form", values::form) },
+            target_namespace: if top { None } else { self.local_target_namespace(i, "xs:attribute") },
             annotation,
             span: self.el(i).map_or(0..0, |e| e.range.clone()),
             name_span,
         }
+    }
+
+    /// XSD 1.1 `targetNamespace` of the local declaration `i` (`what`: element or attribute), `Some(None)` when it is empty. Element
+    /// Declaration Representation OK 4 and Attribute Declaration Representation OK 6: it needs a name and no form, and a namespace
+    /// other than the document's only in a restriction of a type other than `xs:anyType`.
+    fn local_target_namespace(&mut self, i: usize, what: &str) -> Option<Option<String>> {
+        if self.version != XsdVersion::V1_1 {
+            return None;
+        }
+        let a = self.attr(i, "targetNamespace")?;
+        let value = collapse(&a.value);
+        if !value.is_empty() && !is_any_uri(&value) {
+            self.report(Code::XsdBadValue, a.value_range.clone(), &["targetNamespace", &format!("'{value}' is not a URI reference")]);
+        }
+        if self.attr(i, "name").is_none() {
+            self.report(Code::XsdComponent, a.name_range.clone(), &[what, "with a targetNamespace it needs a name"]);
+        }
+        if let Some(form) = self.attr(i, "form") {
+            self.report(Code::XsdConflict, form.name_range.clone(), &["form", "targetNamespace"]);
+        }
+        let namespace = (!value.is_empty()).then_some(value);
+        if namespace != self.target_namespace && !self.restricting {
+            self.report(
+                Code::XsdComponent,
+                a.value_range.clone(),
+                &[what, "it can name a namespace other than the schema's only in a restriction of a complex type (of a base other than xs:anyType)"],
+            );
+        }
+        Some(namespace)
     }
 
     fn identity_constraint(&mut self, i: usize) -> Option<IdentityConstraintDef> {

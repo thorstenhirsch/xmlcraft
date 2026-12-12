@@ -340,6 +340,8 @@ pub struct AttributeDecl {
     pub default: Option<ValueConstraint>,
     pub fixed: Option<ValueConstraint>,
     pub form: Option<Form>,
+    /// XSD 1.1 `targetNamespace` of a local declaration (`Some(None)`: written empty, no namespace).
+    pub target_namespace: Option<Option<String>>,
     pub annotation: Option<Annotation>,
     pub span: Span,
     pub name_span: Span,
@@ -399,6 +401,8 @@ pub struct ElementDecl {
     pub block: Option<DerivationSet>,
     pub final_: Option<DerivationSet>,
     pub form: Option<Form>,
+    /// XSD 1.1 `targetNamespace` of a local declaration (`Some(None)`: written empty, no namespace).
+    pub target_namespace: Option<Option<String>>,
     pub identity_constraints: Vec<IdentityConstraintDef>,
     pub annotation: Option<Annotation>,
     pub span: Span,

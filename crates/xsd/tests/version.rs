@@ -82,12 +82,7 @@ fn what_1_1_adds_is_said_and_left_out_when_a_schema_is_read_as_1_1() {
         ),
         ("<xs:element name=\"e\"><xs:alternative test=\"@a\" type=\"xs:int\"/></xs:element>", "xs:alternative"),
         ("<xs:override schemaLocation=\"o.xsd\"/><xs:element name=\"e\"/>", "xs:override"),
-        ("<xs:complexType name=\"t\" defaultAttributesApply=\"false\"/>", "the attribute 'defaultAttributesApply' of xs:complexType"),
         ("<xs:attribute name=\"a\" inheritable=\"true\"/>", "the attribute 'inheritable' of xs:attribute"),
-        (
-            "<xs:complexType name=\"t\"><xs:sequence><xs:element name=\"a\" targetNamespace=\"urn:x\"/></xs:sequence></xs:complexType>",
-            "the attribute 'targetNamespace' of xs:element",
-        ),
     ];
     for (body, what) in cases {
         let text = schema("", body);

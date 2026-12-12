@@ -147,15 +147,11 @@ fn unsupported_element(child: &El) -> Option<String> {
     }
 }
 
-/// The attributes XSD 1.1 adds to an element and that are not supported yet. `top` says whether the element is a child of `schema`
-/// (a local element or attribute declaration may name its `targetNamespace` in 1.1).
-fn unsupported_attributes(el: &El, top: bool) -> &'static [&'static str] {
+/// The attributes XSD 1.1 adds to an element and that are not supported yet.
+fn unsupported_attributes(el: &El) -> &'static [&'static str] {
     match el.local.as_str() {
-        "schema" => &["defaultAttributes", "xpathDefaultNamespace"],
-        "complexType" => &["defaultAttributesApply"],
-        "attribute" if top => &["inheritable"],
-        "attribute" => &["inheritable", "targetNamespace"],
-        "element" if !top => &["targetNamespace"],
+        "schema" => &["xpathDefaultNamespace"],
+        "attribute" => &["inheritable"],
         "selector" | "field" => &["xpathDefaultNamespace"],
         "unique" | "key" | "keyref" => &["ref"],
         _ => &[],
@@ -167,9 +163,9 @@ fn unsupported_attributes(el: &El, top: bool) -> &'static [&'static str] {
 pub(crate) fn take_out_unsupported(dom: &mut Dom) -> Vec<Unsupported> {
     let mut found = Vec::new();
     let Some(root) = dom.root() else { return found };
-    let mut stack = vec![(root, false)];
+    let mut stack = vec![root];
     let mut visits = 0usize;
-    while let Some((at, top)) = stack.pop() {
+    while let Some(at) = stack.pop() {
         visits = visits.saturating_add(1);
         if visits > MAX_VISITS {
             break;
@@ -179,7 +175,7 @@ pub(crate) fn take_out_unsupported(dom: &mut Dom) -> Vec<Unsupported> {
             continue;
         }
         // The attributes.
-        let names = unsupported_attributes(el, top);
+        let names = unsupported_attributes(el);
         let mut dropped_attributes = Vec::new();
         for a in el.attrs.iter().filter(|a| a.namespace.is_none() && names.contains(&a.local.as_str())) {
             dropped_attributes.push(Unsupported { what: format!("the attribute '{}' of xs:{}", a.local, el.local), span: a.name_range.clone() });
@@ -197,8 +193,7 @@ pub(crate) fn take_out_unsupported(dom: &mut Dom) -> Vec<Unsupported> {
                 None => kept.push(c),
             }
         }
-        let child_is_top = el.local == "schema";
-        stack.extend(kept.iter().rev().map(|&c| (c, child_is_top)));
+        stack.extend(kept.iter().rev());
         if let Some(el) = dom.elements.get_mut(at) {
             if !dropped_attributes.is_empty() {
                 el.attrs.retain(|a| !(a.namespace.is_none() && names.contains(&a.local.as_str())));
