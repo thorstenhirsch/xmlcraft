@@ -10,7 +10,7 @@ use xmlcraft_datatypes::{Decimal, SimpleType, XsdVersion, collapse};
 use xmlcraft_syntax::{Code, Diagnostic};
 
 use crate::dom::{Dom, El};
-use crate::model::{FacetKind, QName, Unsupported};
+use crate::model::{FacetKind, MaxOccurs, QName, Unsupported};
 use crate::reader::XSD_NAMESPACE;
 use crate::values::qname_list;
 
@@ -105,6 +105,8 @@ pub(crate) fn include_conditionally(dom: &mut Dom) -> Vec<Diagnostic> {
                 Some(ns) => ns == VC_NAMESPACE && matches!(a.local.as_str(), "minVersion" | "maxVersion"),
             });
             el.children.clear();
+            let deep = el.deep.clone();
+            dom.removed_text.push(deep);
         }
         return problems;
     }
@@ -116,7 +118,16 @@ pub(crate) fn include_conditionally(dom: &mut Dom) -> Vec<Diagnostic> {
             break;
         }
         let children = dom.elements.get(at).map(|el| el.children.clone()).unwrap_or_default();
-        let kept: Vec<usize> = children.into_iter().filter(|&c| !left_out(dom, c, &mut problems)).collect();
+        let mut kept = Vec::with_capacity(children.len());
+        for c in children {
+            if left_out(dom, c, &mut problems) {
+                if let Some(deep) = dom.elements.get(c).map(|el| el.deep.clone()) {
+                    dom.removed_text.push(deep);
+                }
+            } else {
+                kept.push(c);
+            }
+        }
         stack.extend(kept.iter().rev());
         if let Some(el) = dom.elements.get_mut(at) {
             el.children = kept;
@@ -187,17 +198,29 @@ pub(crate) fn take_out_unsupported(dom: &mut Dom) -> Vec<Unsupported> {
             && is_xs(parent)
             && parent.local == "all"
             && let Some(max) = el.attrs.iter().find(|a| a.namespace.is_none() && a.local == "maxOccurs")
-            && !matches!(collapse(&max.value).as_str(), "0" | "1")
+            // Only a value that is one and above 1; one that is not a value at all is the reader's to report.
+            && crate::values::max_occurs(&max.value).is_ok_and(|occurs| match occurs {
+                MaxOccurs::Bounded(n) => n > 1,
+                MaxOccurs::Unbounded => true,
+            })
         {
             many_in_all =
                 Some(Unsupported { what: "an element of an xs:all group that may occur more than once".to_owned(), span: max.name_range.clone() });
         }
         // The children.
         let mut kept = Vec::new();
+        let mut removed_text = Vec::new();
         let mut dropped_children = Vec::new();
         for &c in &el.children {
-            match dom.elements.get(c).and_then(|child| unsupported_element(el, child).map(|what| (what, child.name_range.clone()))) {
-                Some((what, span)) => dropped_children.push(Unsupported { what, span }),
+            match dom
+                .elements
+                .get(c)
+                .and_then(|child| unsupported_element(el, child).map(|what| (what, child.name_range.clone(), child.deep.clone())))
+            {
+                Some((what, span, deep)) => {
+                    dropped_children.push(Unsupported { what, span });
+                    removed_text.push(deep);
+                }
                 None => kept.push(c),
             }
         }
@@ -212,6 +235,7 @@ pub(crate) fn take_out_unsupported(dom: &mut Dom) -> Vec<Unsupported> {
             }
             el.children = kept;
         }
+        dom.removed_text.extend(removed_text);
         found.extend(dropped_attributes);
         found.extend(many_in_all);
         found.extend(dropped_children);

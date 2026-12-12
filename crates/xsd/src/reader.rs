@@ -283,7 +283,7 @@ impl<'a> Reader<'a> {
 
     /// The text of an element and its descendants.
     fn deep_text(&self, i: usize) -> String {
-        self.el(i).and_then(|e| self.dom.all_text.get(e.deep.clone())).unwrap_or_default().to_owned()
+        self.dom.deep_text(i)
     }
 
     // ---- the document ----
