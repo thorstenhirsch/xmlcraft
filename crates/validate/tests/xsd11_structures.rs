@@ -147,3 +147,77 @@ fn wildcards_combine_by_the_1_1_rules() {
     );
     assert_eq!(schema_errors(&restricted, XsdVersion::V1_1), [Code::XsdRestriction]);
 }
+
+#[test]
+fn an_all_group_counts_its_particles() {
+    let s = schema(
+        "<xs:element name=\"r\"><xs:complexType><xs:all><xs:element name=\"a\" form=\"qualified\" minOccurs=\"2\" maxOccurs=\"3\"/>\
+         <xs:element name=\"b\" form=\"qualified\" minOccurs=\"0\" maxOccurs=\"unbounded\"/></xs:all></xs:complexType></xs:element>",
+    );
+    assert!(schema_errors(&s, XsdVersion::V1_0).contains(&Code::XsdComponent), "1.0 allows an element of an all group once");
+    let doc = |body: &str| format!("<t:r xmlns:t=\"urn:t\">{body}</t:r>");
+    assert_eq!(v11(&s, &doc("<t:a/><t:b/><t:b/><t:a/>")), []);
+    assert_eq!(v11(&s, &doc("<t:b/><t:a/><t:a/><t:a/>")), []);
+    assert_eq!(v11(&s, &doc("<t:a/><t:b/>")), [Code::CvcContentIncomplete]);
+    assert_eq!(v11(&s, &doc("<t:a/><t:a/><t:a/><t:a/>")), [Code::CvcChildNotAllowed]);
+    // What finishes the content: the second `a`.
+    let assembly = assemble(&load_with(&s, "/s/r.xsd", &mut NoLoader, Some(XsdVersion::V1_1)));
+    let r = assembly.schema.element_by_name(&xmlcraft_xsd::model::QName::new(Some("urn:t"), "r")).expect("r");
+    let model = assembly.schema.content_model(assembly.schema.element(r).expect("r").type_id).expect("a model");
+    let a = xmlcraft_grammar::Name::new(Some("urn:t"), "a");
+    let (after_one, _) = model.step(&model.start(), &a).expect("takes a");
+    assert_eq!(model.shortest_completion(&after_one).map(|c| c.len()), Some(1));
+    assert_eq!(model.shortest_completion(&model.start()).map(|c| c.len()), Some(2));
+}
+
+#[test]
+fn an_all_group_takes_wildcards_and_all_groups_by_reference() {
+    // The example of Structures 1.1 §3.8.4.1.3: `a` is the element's until it has one, then the wildcard's.
+    let s = "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\"><xs:element name=\"r\"><xs:complexType><xs:all>\
+        <xs:any processContents=\"skip\"/><xs:element name=\"a\"/></xs:all></xs:complexType></xs:element></xs:schema>";
+    assert_eq!(v11(s, "<r><a/><a/></r>"), []);
+    assert_eq!(v11(s, "<r><x/><a/></r>"), []);
+    assert_eq!(v11(s, "<r><a/></r>"), [Code::CvcContentIncomplete]);
+    assert_eq!(v11(s, "<r><x/><y/></r>"), [Code::CvcChildNotAllowed]);
+    // A group of an all group, referenced once, adds its particles.
+    let g = "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\"><xs:group name=\"g\"><xs:all><xs:element name=\"b\"/>\
+        <xs:element name=\"c\" minOccurs=\"0\"/></xs:all></xs:group><xs:element name=\"r\"><xs:complexType><xs:all>\
+        <xs:element name=\"a\"/><xs:group ref=\"g\"/></xs:all></xs:complexType></xs:element></xs:schema>";
+    assert_eq!(v11(g, "<r><c/><b/><a/></r>"), []);
+    assert_eq!(v11(g, "<r><a/></r>"), [Code::CvcContentIncomplete]);
+    // A group of a sequence, or one that occurs more than once, cannot be in an all group.
+    let seq =
+        g.replace("<xs:group name=\"g\"><xs:all>", "<xs:group name=\"g\"><xs:sequence>").replace("</xs:all></xs:group>", "</xs:sequence></xs:group>");
+    assert_eq!(schema_errors(&seq, XsdVersion::V1_1), [Code::XsdComponent]);
+    let twice = g.replace("<xs:group ref=\"g\"/>", "<xs:group ref=\"g\" minOccurs=\"0\"/>");
+    assert_eq!(schema_errors(&twice, XsdVersion::V1_1), [Code::XsdComponent]);
+}
+
+#[test]
+fn particles_of_an_all_group_may_not_compete() {
+    let two = |a: &str, b: &str| {
+        format!(
+            "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\"><xs:complexType name=\"c\"><xs:all>{a}{b}</xs:all></xs:complexType></xs:schema>"
+        )
+    };
+    assert_eq!(schema_errors(&two("<xs:element name=\"a\"/>", "<xs:element name=\"a\"/>"), XsdVersion::V1_1), [Code::XsdAmbiguous]);
+    assert_eq!(schema_errors(&two("<xs:any/>", "<xs:any namespace=\"##local\"/>"), XsdVersion::V1_1), [Code::XsdAmbiguous]);
+    assert_eq!(schema_errors(&two("<xs:any namespace=\"urn:a\"/>", "<xs:any namespace=\"##local\"/>"), XsdVersion::V1_1), []);
+}
+
+#[test]
+fn an_all_group_extends_an_all_group() {
+    let s = |min: &str| {
+        format!(
+            "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\"><xs:complexType name=\"base\"><xs:all><xs:element name=\"a\"/>\
+             </xs:all></xs:complexType><xs:element name=\"r\"><xs:complexType><xs:complexContent><xs:extension base=\"base\">\
+             <xs:all{min}><xs:element name=\"b\"/></xs:all></xs:extension></xs:complexContent></xs:complexType></xs:element></xs:schema>"
+        )
+    };
+    // One all group of both, in any order; 1.0 cannot put an all group after another.
+    assert_eq!(v11(&s(""), "<r><b/><a/></r>"), []);
+    assert_eq!(v11(&s(""), "<r><b/></r>"), [Code::CvcContentIncomplete]);
+    assert!(schema_errors(&s(""), XsdVersion::V1_0).contains(&Code::XsdComponent));
+    // Particle Valid (Extension) 3.1: the same minOccurs.
+    assert_eq!(schema_errors(&s(" minOccurs=\"0\""), XsdVersion::V1_1), [Code::XsdComponent]);
+}

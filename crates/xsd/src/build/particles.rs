@@ -2,6 +2,8 @@
 
 use std::rc::Rc;
 
+use xmlcraft_datatypes::XsdVersion;
+
 use super::*;
 
 impl<'a> Builder<'a> {
@@ -42,14 +44,44 @@ impl<'a> Builder<'a> {
             Term::Choice(children) => STerm::Choice(self.particles(doc, children, scope)),
             Term::All(children) => {
                 let built = self.particles(doc, children, scope);
-                if built.iter().any(|c| c.max.is_none_or(|m| m > 1)) {
-                    self.report(doc, Code::XsdComponent, p.span.clone(), &["xs:all", "an element in it may occur at most once"]);
-                }
-                STerm::All(built)
+                STerm::All(self.all_particles(doc, &p.span, built))
             }
             Term::Any(w) => STerm::Wildcard(self.wildcard(doc, w)),
         };
         Some(SParticle { min: p.min_occurs, max, term })
+    }
+
+    /// The particles of an `xs:all` group (All Group Limited, Structures 1.1 §3.8.6.2). XSD 1.0: elements that occur at most once.
+    /// XSD 1.1: elements and wildcards, each as often as it says, and the particles of a referenced all group that occurs once, which
+    /// become this group's own; any other model group is a mistake and is left out.
+    fn all_particles(&mut self, doc: usize, span: &Range<usize>, built: Vec<SParticle>) -> Vec<SParticle> {
+        if self.schema.version == XsdVersion::V1_0 {
+            if built.iter().any(|c| c.max.is_none_or(|m| m > 1)) {
+                self.report(doc, Code::XsdComponent, span.clone(), &["xs:all", "an element in it may occur at most once"]);
+            }
+            return built;
+        }
+        let mut out = Vec::with_capacity(built.len());
+        let mut misplaced = false;
+        for child in built {
+            match child.term {
+                STerm::Element(_) | STerm::Wildcard(_) => out.push(child),
+                // A group reference: its all group was checked when it was built, so its particles are elements and wildcards.
+                STerm::All(inner) if child.min == 1 && child.max == Some(1) => out.extend(inner),
+                // One that occurs no times is no particle at all.
+                _ if child.max == Some(0) => {}
+                _ => misplaced = true,
+            }
+        }
+        if misplaced {
+            self.report(
+                doc,
+                Code::XsdComponent,
+                span.clone(),
+                &["xs:all", "it can hold only elements, wildcards and references to all groups that occur exactly once"],
+            );
+        }
+        out
     }
 
     fn particles(&mut self, doc: usize, list: &'a [Particle], scope: Option<TypeId>) -> Vec<SParticle> {
