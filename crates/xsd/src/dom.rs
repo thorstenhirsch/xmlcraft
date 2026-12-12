@@ -56,20 +56,28 @@ pub struct Dom {
     /// The tree was cut off because of a limit, and which.
     pub truncated: Option<&'static str>,
     /// The parts of [`Dom::all_text`] that belong to elements taken out of the tree after it was built (XSD 1.1 pre-processing): not
-    /// the text of any element that is left. Disjoint; in no order.
+    /// the text of any element that is left. Disjoint; in order of position after [`Dom::sort_removed_text`].
     pub removed_text: Vec<Range<usize>>,
 }
 
 impl Dom {
-    /// The text of element `at` and what is in it, without what was taken out of it ([`Dom::removed_text`]).
+    /// Put [`Dom::removed_text`] in order, once the elements are taken out, for [`Dom::deep_text`].
+    pub fn sort_removed_text(&mut self) {
+        self.removed_text.sort_by_key(|r| (r.start, r.end));
+    }
+
+    /// The text of element `at` and what is in it, without what was taken out of it ([`Dom::removed_text`], which
+    /// [`Dom::sort_removed_text`] has put in order): a binary search finds the first part taken out inside it, and only the parts inside
+    /// it are looked at.
     pub fn deep_text(&self, at: usize) -> String {
         let Some(deep) = self.elements.get(at).map(|e| e.deep.clone()) else { return String::new() };
-        let mut cut: Vec<&Range<usize>> = self.removed_text.iter().filter(|r| r.start >= deep.start && r.end <= deep.end).collect();
-        cut.sort_by_key(|r| r.start);
+        let first = self.removed_text.partition_point(|r| r.start < deep.start);
         let mut out = String::new();
         let mut from = deep.start;
-        for r in cut {
-            if r.start >= from {
+        for r in self.removed_text.get(first..).unwrap_or_default().iter().take_while(|r| r.start < deep.end) {
+            // (Disjoint and in order, so each starts at or after the end of the one before; a part that reaches past the element is
+            // not one of its descendants and is not cut.)
+            if r.start >= from && r.end <= deep.end {
                 out.push_str(self.all_text.get(from..r.start).unwrap_or_default());
                 from = r.end;
             }

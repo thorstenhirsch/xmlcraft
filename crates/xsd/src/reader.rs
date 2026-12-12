@@ -52,6 +52,7 @@ pub fn read_with(text: &str, location: &str, version: Option<XsdVersion>) -> Rea
         // Conditional inclusion comes first: what it leaves out is not the schema's, supported or not.
         diagnostics.extend(versioning::include_conditionally(&mut dom));
         unsupported = versioning::take_out_unsupported(&mut dom);
+        dom.sort_removed_text();
         diagnostics.extend(
             unsupported.iter().map(|u| Diagnostic::new(Code::XsdUnsupported11, u.span.clone(), vec![u.what.clone(), UNSUPPORTED_WHY.to_owned()])),
         );

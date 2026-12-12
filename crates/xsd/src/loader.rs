@@ -241,12 +241,14 @@ fn resolve_one(
             return;
         }
     };
-    // A document that is there already is not read again: a document with a target namespace once, one without that is included into
-    // a namespace once per namespace.
+    // A document that is there already is not read again: a document with a target namespace once, one without once per namespace it
+    // is in (the namespace of what includes or redefines it, none when it is imported or included where there is none). Its copy in no
+    // namespace is not the one a schema with a namespace includes, nor the other way round.
     let identity = loader.identity(&loaded.location);
-    let known = by_location
-        .get(&identity)
-        .and_then(|list| list.iter().copied().find(|&i| out.list.get(i).is_some_and(|d| !d.chameleon || d.namespace == from_namespace)));
+    let wanted = if request.kind == LoadKind::Import { None } else { from_namespace.clone() };
+    let known = by_location.get(&identity).and_then(|list| {
+        list.iter().copied().find(|&i| out.list.get(i).is_some_and(|d| d.document.target_namespace.is_some() || d.namespace == wanted))
+    });
     if let Some(existing) = known {
         let target = out.list.get(existing).and_then(|d| d.document.target_namespace.clone());
         if namespaces_agree(out, &request, &loaded.location, target.as_ref(), from_target.as_ref()) {

@@ -280,17 +280,37 @@ fn build(documents: &[String], set: &Path, version: XsdVersion) -> Option<Built>
 }
 
 /// A schema document that brings in each of `documents` (relative to `set`, the test set's location): included when it has no target
-/// namespace (or cannot be read: the load then says what is wrong with it), imported with its namespace otherwise.
+/// namespace (or cannot be read: the load then says what is wrong with it), imported with its namespace otherwise. A document without a
+/// target namespace that another of them includes or redefines is left to that one: it takes that document's namespace there (a
+/// chameleon), and included here as well it would add its components a second time, in no namespace.
 fn composed(documents: &[String], set: &str) -> String {
     let escape = |v: &str| v.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;");
+    let same = |location: &str| fs::canonicalize(location).map_or_else(|_| location.to_owned(), |p| p.to_string_lossy().into_owned());
+    let read: Vec<(String, Option<xmlcraft_xsd::model::SchemaDocument>)> = documents
+        .iter()
+        .map(|document| {
+            let location = xmlcraft_resolve::join(set, document);
+            let model = read_text(Path::new(&location)).and_then(|text| xmlcraft_xsd::read(&text, &location).document);
+            (location, model)
+        })
+        .collect();
+    let referenced: BTreeSet<String> = read
+        .iter()
+        .filter_map(|(location, model)| model.as_ref().map(|m| (location, m)))
+        .flat_map(|(location, model)| {
+            model.items.iter().filter_map(move |item| match item {
+                xmlcraft_xsd::model::Item::Include(i) => Some(same(&xmlcraft_resolve::join(location, &i.schema_location))),
+                xmlcraft_xsd::model::Item::Redefine(r) => Some(same(&xmlcraft_resolve::join(location, &r.schema_location))),
+                _ => None,
+            })
+        })
+        .collect();
     let mut out = String::from("<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\">");
-    for document in documents {
-        let location = xmlcraft_resolve::join(set, document);
-        let namespace =
-            read_text(Path::new(&location)).and_then(|text| xmlcraft_xsd::read(&text, &location).document).and_then(|d| d.target_namespace);
-        match namespace {
-            Some(ns) => out.push_str(&format!("<xs:import namespace=\"{}\" schemaLocation=\"{}\"/>", escape(&ns), escape(&location))),
-            None => out.push_str(&format!("<xs:include schemaLocation=\"{}\"/>", escape(&location))),
+    for (location, model) in &read {
+        match model.as_ref().and_then(|m| m.target_namespace.as_ref()) {
+            Some(ns) => out.push_str(&format!("<xs:import namespace=\"{}\" schemaLocation=\"{}\"/>", escape(ns), escape(location))),
+            None if model.is_some() && referenced.contains(&same(location)) => {}
+            None => out.push_str(&format!("<xs:include schemaLocation=\"{}\"/>", escape(location))),
         }
     }
     out.push_str("</xs:schema>");
@@ -508,6 +528,18 @@ mod tests {
         assert!(both.schema.element_by_name(&a).is_some() && both.schema.element_by_name(&b).is_some());
         let first = build(&["../d/a.xsd".to_owned()], &set_file, XsdVersion::V1_0).expect("built");
         assert!(first.schema.element_by_name(&b).is_none());
+        // A document without a namespace that another listed one includes is that one's chameleon, and not also a schema in no
+        // namespace.
+        std::fs::write(dir.path().join("d/c.xsd"), format!("<xs:schema {xs}><xs:element name=\"c\"/></xs:schema>")).expect("c");
+        std::fs::write(
+            dir.path().join("d/n.xsd"),
+            format!("<xs:schema {xs} targetNamespace=\"urn:n\"><xs:include schemaLocation=\"c.xsd\"/></xs:schema>"),
+        )
+        .expect("n");
+        let chameleon = build(&["../d/n.xsd".to_owned(), "../d/c.xsd".to_owned()], &set_file, XsdVersion::V1_0).expect("built");
+        assert!(chameleon.errors.is_empty(), "{:?}", chameleon.errors);
+        assert!(chameleon.schema.element_by_name(&QName::new(Some("urn:n"), "c")).is_some());
+        assert!(chameleon.schema.element_by_name(&QName::new(None, "c")).is_none());
         // A document that is missing is a mistake of the schema, not a schema of the others only.
         let missing = build(&["../d/a.xsd".to_owned(), "../d/none.xsd".to_owned()], &set_file, XsdVersion::V1_0).expect("built");
         assert!(!missing.errors.is_empty());
