@@ -107,6 +107,10 @@ fn explicit_timezone_requires_prohibits_or_allows_the_offset() {
     assert!(restrict(&prohibited, None, &timezone("required", false), &NoNamespaces).is_err());
     assert!(restrict(&optional, None, &timezone("required", false), &NoNamespaces).is_ok());
     let fixed = restrict(&date, None, &timezone("optional", true), &NoNamespaces).expect("a facet of date");
+    // Said again without `fixed`, it stays fixed.
+    let again = restrict(&fixed, None, &timezone("optional", false), &NoNamespaces).expect("the same value");
+    assert!(again.facets().fixed.explicit_timezone);
+    assert!(restrict(&again, None, &timezone("required", false), &NoNamespaces).is_err());
     let errors = restrict(&fixed, None, &timezone("prohibited", false), &NoNamespaces).expect_err("fixed");
     assert!(errors.iter().any(|e| e.contains("fixes")), "{errors:?}");
 }
@@ -182,4 +186,28 @@ fn an_any_uri_is_any_string_in_1_1() {
     for lexical in ["%zz", "a#b#c"] {
         assert!(!ok(&v10("anyURI"), lexical), "{lexical}");
     }
+    // A control character is not one XML allows as it stands: refused in both.
+    for lexical in ["a\u{0}b", "a\u{7}b", "a\u{85}b"] {
+        assert!(!ok(&v11("anyURI"), lexical) && !ok(&v10("anyURI"), lexical), "{lexical:?}");
+    }
+}
+
+#[test]
+fn the_version_that_read_a_date_is_not_part_of_its_equality_or_hash() {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    let hash = |t: &Temporal| {
+        let mut h = DefaultHasher::new();
+        t.hash(&mut h);
+        h.finish()
+    };
+    let old = Temporal::parse_in(TemporalKind::Date, "2026-12-12Z", XsdVersion::V1_0).expect("a date");
+    let new = Temporal::parse_in(TemporalKind::Date, "2026-12-12Z", XsdVersion::V1_1).expect("a date");
+    assert_eq!(old, new);
+    assert_eq!(hash(&old), hash(&new));
+    // 2 BCE as each version writes it.
+    let old = Temporal::parse_in(TemporalKind::Date, "-0002-01-01", XsdVersion::V1_0).expect("a date");
+    let new = Temporal::parse_in(TemporalKind::Date, "-0001-01-01", XsdVersion::V1_1).expect("a date");
+    assert_eq!(old, new);
+    assert_eq!(hash(&old), hash(&new));
 }

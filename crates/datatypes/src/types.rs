@@ -435,8 +435,9 @@ fn parse_primitive(primitive: Primitive, text: &str, ns: &dyn NamespaceContext, 
         Primitive::GMonth => temporal(Kind::GMonth)?,
         Primitive::HexBinary => Value::HexBinary(parse_hex(text)?),
         Primitive::Base64Binary => Value::Base64Binary(parse_base64(text)?),
-        // In XSD 1.1 the lexical space of anyURI is every string (of characters XML allows, which a document's text already is).
-        Primitive::AnyUri => (v11 || is_any_uri(text)).then(|| Value::AnyUri(text.to_owned()))?,
+        // In XSD 1.1 the lexical space of anyURI is every string of characters XML allows (a control character comes from a reference or
+        // from a caller, not from text XML allows as it stands, and is refused as in 1.0).
+        Primitive::AnyUri => (!text.chars().any(char::is_control) && (v11 || is_any_uri(text))).then(|| Value::AnyUri(text.to_owned()))?,
         Primitive::QName | Primitive::Notation => {
             let (prefix, local) = split_qname(text)?;
             let namespace = match prefix {

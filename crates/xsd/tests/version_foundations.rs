@@ -261,3 +261,33 @@ fn the_values_of_a_1_1_schema_are_read_as_1_1() {
     let a = assemble(&load(&text, XsdVersion::V1_0));
     assert_eq!(assembly_codes(&a), [Code::XsdFacetProblem, Code::XsdFacetProblem]);
 }
+
+#[test]
+fn the_documentation_keeps_none_of_the_text_of_what_is_left_out() {
+    let text = schema(
+        "",
+        "<xs:annotation><xs:documentation>kept <p vc:minVersion=\"2.0\">for later</p>and kept</xs:documentation></xs:annotation>\
+         <xs:element name=\"e\"/>",
+    );
+    let read = xmlcraft_xsd::read_with(&text, "/s/a.xsd", Some(XsdVersion::V1_1));
+    let document = read.document.expect("read");
+    let docs: Vec<&str> = document.annotations.iter().flat_map(|a| &a.documentation).map(|d| d.text.as_str()).collect();
+    assert_eq!(docs, ["kept and kept"]);
+    // As 1.0 it is all there.
+    let read = xmlcraft_xsd::read_with(&text, "/s/a.xsd", Some(XsdVersion::V1_0));
+    let document = read.document.expect("read");
+    let docs: Vec<&str> = document.annotations.iter().flat_map(|a| &a.documentation).map(|d| d.text.as_str()).collect();
+    assert_eq!(docs, ["kept for laterand kept"]);
+}
+
+#[test]
+fn a_max_occurs_in_an_all_group_that_is_no_number_is_a_mistake_and_not_1_1() {
+    let text = schema("", "<xs:complexType name=\"t\"><xs:all><xs:element name=\"a\" maxOccurs=\"many\"/></xs:all></xs:complexType>");
+    let documents = load(&text, XsdVersion::V1_1);
+    assert_eq!(codes(&documents), [(Code::XsdBadValue, Severity::Error)]);
+    // One that is a number above 1 is 1.1, and not supported yet.
+    let documents = load(&text.replace("many", "unbounded"), XsdVersion::V1_1);
+    assert_eq!(codes(&documents), [(Code::XsdUnsupported11, Severity::Warning)]);
+    let documents = load(&text.replace("many", " 1 "), XsdVersion::V1_1);
+    assert!(documents.diagnostics.is_empty(), "{:?}", documents.diagnostics);
+}

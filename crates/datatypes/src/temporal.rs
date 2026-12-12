@@ -38,8 +38,9 @@ const DEFAULT_YEAR: i64 = 1972;
 /// A time zone offset may be as large as this, in minutes (`14:00`).
 const MAX_OFFSET: i32 = 14 * 60;
 
-/// A date or time value.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+/// A date or time value. `==` and the hash compare the properties as they are stored (so `10:00:00Z` and `11:00:00+01:00` differ; the
+/// equality of the schema language is [`Temporal::equals`]); which version read the value is not one of them.
+#[derive(Clone, Debug)]
 pub struct Temporal {
     kind: Kind,
     /// The year as the schema language counts them: there is no year 0, 1 BCE is `-1`.
@@ -53,6 +54,28 @@ pub struct Temporal {
     offset: Option<i32>,
     /// Read by XSD 1.1, whose years are astronomical (`0000` is 1 BCE, `-0001` is 2 BCE): the canonical form writes the year that way.
     astronomical_years: bool,
+}
+
+impl Temporal {
+    /// The stored properties, without the version that read them.
+    #[allow(clippy::type_complexity)]
+    fn stored(&self) -> (Kind, i64, u8, u8, u8, u8, &Decimal, Option<i32>) {
+        (self.kind, self.year, self.month, self.day, self.hour, self.minute, &self.second, self.offset)
+    }
+}
+
+impl PartialEq for Temporal {
+    fn eq(&self, other: &Self) -> bool {
+        self.stored() == other.stored()
+    }
+}
+
+impl Eq for Temporal {}
+
+impl std::hash::Hash for Temporal {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.stored().hash(state);
+    }
 }
 
 /// The properties compared, in order of significance.

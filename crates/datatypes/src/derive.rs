@@ -271,7 +271,8 @@ pub fn restrict(
                         _ => {}
                     }
                     facets.explicit_timezone = Some(value);
-                    facets.fixed.explicit_timezone = setting.fixed;
+                    // A fixed facet stays fixed when a restriction says it again.
+                    facets.fixed.explicit_timezone = setting.fixed || basis.explicit_timezone.is_some_and(|(_, fixed)| fixed);
                 }
                 None => errors.push(format!("explicitTimezone: '{}' is not required, prohibited or optional", setting.value)),
             }

@@ -55,9 +55,29 @@ pub struct Dom {
     pub unbound: Vec<(String, Range<usize>)>,
     /// The tree was cut off because of a limit, and which.
     pub truncated: Option<&'static str>,
+    /// The parts of [`Dom::all_text`] that belong to elements taken out of the tree after it was built (XSD 1.1 pre-processing): not
+    /// the text of any element that is left. Disjoint; in no order.
+    pub removed_text: Vec<Range<usize>>,
 }
 
 impl Dom {
+    /// The text of element `at` and what is in it, without what was taken out of it ([`Dom::removed_text`]).
+    pub fn deep_text(&self, at: usize) -> String {
+        let Some(deep) = self.elements.get(at).map(|e| e.deep.clone()) else { return String::new() };
+        let mut cut: Vec<&Range<usize>> = self.removed_text.iter().filter(|r| r.start >= deep.start && r.end <= deep.end).collect();
+        cut.sort_by_key(|r| r.start);
+        let mut out = String::new();
+        let mut from = deep.start;
+        for r in cut {
+            if r.start >= from {
+                out.push_str(self.all_text.get(from..r.start).unwrap_or_default());
+                from = r.end;
+            }
+        }
+        out.push_str(self.all_text.get(from..deep.end).unwrap_or_default());
+        out
+    }
+
     pub fn root(&self) -> Option<usize> {
         (!self.elements.is_empty()).then_some(0)
     }

@@ -2,7 +2,7 @@
 //! through a [`SchemaLoader`], assembled, and the document validated against it.
 
 use xmlcraft_syntax::{Diagnostic, Severity, SyntaxNode};
-use xmlcraft_xsd::{Assembly, LoadKind, LoadRequest, SchemaLoader, SourcedDiagnostic, XSD_NAMESPACE, XsdVersion, assemble, load_with};
+use xmlcraft_xsd::{Assembly, LoadKind, LoadRequest, Loaded, SchemaLoader, SourcedDiagnostic, XSD_NAMESPACE, XsdVersion, assemble, load_with};
 
 use crate::xsd_document::{SchemaHint, schema_hints, validate_against_schema};
 
@@ -136,10 +136,12 @@ pub fn load_hinted_with(
                 })
                 .collect();
             let wrapper = format!("<xs:schema xmlns:xs=\"{XSD_NAMESPACE}\">{imports}</xs:schema>");
-            let first = load_with(&wrapper, location, loader, version);
-            // The wrapper asks for nothing; a schema it imports may ask for 1.1, and then all of them are read again as 1.1.
+            // The wrapper asks for nothing; a schema it imports may ask for 1.1, and then all of them are read again as 1.1. The second
+            // reading gets what the first one fetched from the first one, so it costs the loader (and its budget) nothing twice.
+            let mut replay = Replay { inner: loader, seen: Vec::new() };
+            let first = load_with(&wrapper, location, &mut replay, version);
             let asks_for_1_1 = version.is_none() && first.list.iter().skip(1).any(|d| d.asks_for == XsdVersion::V1_1);
-            if asks_for_1_1 { load_with(&wrapper, location, loader, Some(XsdVersion::V1_1)) } else { first }
+            if asks_for_1_1 { load_with(&wrapper, location, &mut replay, Some(XsdVersion::V1_1)) } else { first }
         }
     };
     let mut assembly = assemble(&documents);
@@ -147,6 +149,43 @@ pub fn load_hinted_with(
     problems.append(&mut assembly.diagnostics);
     let sources = documents.list.iter().map(|d| d.location.clone()).collect();
     Ok(LoadedSchema { assembly, problems, sources, hints })
+}
+
+/// A loader that remembers what it was asked and what it answered, so that a second reading of the same schema asks the loader
+/// underneath only for what the first did not. (The answers are as many as the loader underneath gave, which its own limits bound.)
+struct Replay<'a> {
+    inner: &'a mut dyn SchemaLoader,
+    seen: Vec<(Asked, Result<Loaded, String>)>,
+}
+
+/// A request, owned: what it asks for and from where.
+#[derive(PartialEq, Eq)]
+struct Asked {
+    kind: LoadKind,
+    namespace: Option<String>,
+    location: Option<String>,
+    base: String,
+}
+
+impl SchemaLoader for Replay<'_> {
+    fn load(&mut self, request: &LoadRequest<'_>) -> Result<Loaded, String> {
+        let asked = Asked {
+            kind: request.kind,
+            namespace: request.namespace.map(str::to_owned),
+            location: request.location.map(str::to_owned),
+            base: request.base.to_owned(),
+        };
+        if let Some((_, answer)) = self.seen.iter().find(|(a, _)| *a == asked) {
+            return answer.clone();
+        }
+        let answer = self.inner.load(request);
+        self.seen.push((asked, answer.clone()));
+        answer
+    }
+
+    fn identity(&self, location: &str) -> String {
+        self.inner.identity(location)
+    }
 }
 
 /// Check a parsed document against a schema. `explicit` is the location of the schema to use (relative to `location`, the place the

@@ -2,8 +2,8 @@
 //! reported valid, and is said once at the root element.
 
 use xmlcraft_syntax::{Code, Severity, parse};
-use xmlcraft_validate::validate_against_schema;
-use xmlcraft_xsd::{NoLoader, XsdVersion, assemble, load_with};
+use xmlcraft_validate::{SchemaHint, load_hinted_with, validate_against_schema};
+use xmlcraft_xsd::{LoadRequest, Loaded, NoLoader, SchemaLoader, XsdVersion, assemble, load_with};
 
 const ASSERTED: &str = "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\">\
     <xs:element name=\"r\"><xs:complexType><xs:sequence><xs:element name=\"a\" minOccurs=\"0\"/></xs:sequence>\
@@ -58,4 +58,42 @@ fn a_document_is_checked_by_the_built_in_types_of_its_schemas_version() {
     assert_eq!(check("<r><at>2026-12-12T10:00:00Z</at><on>0000-02-29</on><for>P1DT2H</for></r>"), []);
     assert_eq!(check("<r><at>2026-12-12T10:00:00</at><on>2026-12-12</on><for>P1D</for></r>"), [Code::CvcInvalidValue]);
     assert_eq!(check("<r><at>2026-12-12T10:00:00Z</at><on>2026-12-12</on><for>P1M</for></r>"), [Code::CvcInvalidValue]);
+}
+
+/// A loader that gives out at most `left` documents more, as a resolver with a budget does.
+struct Budgeted {
+    left: usize,
+    asked: usize,
+}
+
+impl SchemaLoader for Budgeted {
+    fn load(&mut self, request: &LoadRequest<'_>) -> Result<Loaded, String> {
+        self.asked += 1;
+        if self.left == 0 {
+            return Err("the budget is spent".to_owned());
+        }
+        self.left -= 1;
+        let location = request.location.unwrap_or_default();
+        let (namespace, attributes) = if location == "a.xsd" { ("urn:a", "vc:minVersion=\"1.1\"") } else { ("urn:b", "") };
+        let text = format!(
+            "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\" xmlns:vc=\"http://www.w3.org/2007/XMLSchema-versioning\" \
+             targetNamespace=\"{namespace}\" {attributes}><xs:element name=\"e\" type=\"xs:dateTimeStamp\" vc:minVersion=\"1.1\"/>\
+             <xs:element name=\"e\" type=\"xs:dateTime\" vc:maxVersion=\"1.1\"/></xs:schema>"
+        );
+        Ok(Loaded { text, location: format!("/s/{location}") })
+    }
+}
+
+#[test]
+fn reading_several_schemas_again_as_1_1_costs_the_loader_nothing_more() {
+    let hints = vec![
+        SchemaHint { namespace: Some("urn:a".to_owned()), location: "a.xsd".to_owned() },
+        SchemaHint { namespace: Some("urn:b".to_owned()), location: "b.xsd".to_owned() },
+    ];
+    // Just enough for the two documents once.
+    let mut loader = Budgeted { left: 2, asked: 0 };
+    let loaded = load_hinted_with(hints, "/d/doc.xml", &mut loader, None).expect("a schema");
+    assert_eq!(loaded.assembly.schema.version, XsdVersion::V1_1, "one of them asks for 1.1");
+    assert!(loaded.problems.is_empty(), "{:?}", loaded.problems.iter().map(|p| p.diagnostic.message()).collect::<Vec<_>>());
+    assert_eq!(loader.asked, 2, "each document is asked for once");
 }

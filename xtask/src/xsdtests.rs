@@ -254,10 +254,19 @@ struct Built {
     errors: Vec<String>,
 }
 
+/// The schema of a test is made from all the documents its `schemaDocument` elements list (xsts.xsd, `schemaTest`: "The schema for the
+/// test is constructed from the set"). One is the root of the load; several are put together by a schema document made here, with no
+/// target namespace, that includes each one without a target namespace and imports each one with one.
 fn build(documents: &[String], set: &Path, version: XsdVersion) -> Option<Built> {
-    let main = documents.first()?;
-    let location = xmlcraft_resolve::join(&set.to_string_lossy(), main);
-    let text = read_text(Path::new(&location))?;
+    let set_location = set.to_string_lossy();
+    let (text, location) = match documents {
+        [] => return None,
+        [only] => {
+            let location = xmlcraft_resolve::join(&set_location, only);
+            (read_text(Path::new(&location))?, location)
+        }
+        many => (composed(many, &set_location), xmlcraft_resolve::join(&set_location, "(the schema of the test)")),
+    };
     let loaded = load_with(&text, &location, &mut Files, Some(version));
     let assembly = assemble(&loaded);
     let errors = loaded
@@ -268,6 +277,24 @@ fn build(documents: &[String], set: &Path, version: XsdVersion) -> Option<Built>
         .map(|d| format!("{}: {}", d.diagnostic.code.key(), d.diagnostic.message()))
         .collect();
     Some(Built { schema: assembly.schema, errors })
+}
+
+/// A schema document that brings in each of `documents` (relative to `set`, the test set's location): included when it has no target
+/// namespace (or cannot be read: the load then says what is wrong with it), imported with its namespace otherwise.
+fn composed(documents: &[String], set: &str) -> String {
+    let escape = |v: &str| v.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;");
+    let mut out = String::from("<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\">");
+    for document in documents {
+        let location = xmlcraft_resolve::join(set, document);
+        let namespace =
+            read_text(Path::new(&location)).and_then(|text| xmlcraft_xsd::read(&text, &location).document).and_then(|d| d.target_namespace);
+        match namespace {
+            Some(ns) => out.push_str(&format!("<xs:import namespace=\"{}\" schemaLocation=\"{}\"/>", escape(&ns), escape(&location))),
+            None => out.push_str(&format!("<xs:include schemaLocation=\"{}\"/>", escape(&location))),
+        }
+    }
+    out.push_str("</xs:schema>");
+    out
 }
 
 /// The first problem of an instance against a schema, or none.
@@ -438,6 +465,8 @@ fn run_suite(spec: &Suite, fetch: bool, write: bool, verbose: bool) -> Result<()
 
 #[cfg(test)]
 mod tests {
+    use xmlcraft_xsd::model::QName;
+
     use super::*;
 
     const SET: &str = r#"<testSet xmlns="http://www.w3.org/XML/2004/xml-schema-test-suite/" xmlns:xlink="http://www.w3.org/1999/xlink" name="s">
@@ -455,6 +484,34 @@ mod tests {
         <schemaTest name="s3"><schemaDocument xlink:href="../d/y.xsd"/><expected validity="valid"/><current status="disputedTest" date="2005-01-01"/></schemaTest>
       </testGroup>
     </testSet>"#;
+
+    #[test]
+    fn the_schema_of_a_test_is_made_from_every_document_it_lists() {
+        let dir = tempfile::tempdir().expect("dir");
+        let set = dir.path().join("meta");
+        std::fs::create_dir_all(&set).expect("meta");
+        std::fs::create_dir_all(dir.path().join("d")).expect("d");
+        let xs = "xmlns:xs=\"http://www.w3.org/2001/XMLSchema\"";
+        std::fs::write(dir.path().join("d/a.xsd"), format!("<xs:schema {xs} targetNamespace=\"urn:a\"><xs:element name=\"a\"/></xs:schema>"))
+            .expect("a");
+        // Each document declares an element of its own: the schema has both.
+        std::fs::write(
+            dir.path().join("d/b.xsd"),
+            format!("<xs:schema {xs}><xs:element name=\"b\"><xs:complexType><xs:sequence><xs:any namespace=\"urn:a\"/></xs:sequence></xs:complexType></xs:element></xs:schema>"),
+        )
+        .expect("b");
+        let set_file = set.join("s.testSet");
+        let both = build(&["../d/a.xsd".to_owned(), "../d/b.xsd".to_owned()], &set_file, XsdVersion::V1_0).expect("built");
+        assert!(both.errors.is_empty(), "{:?}", both.errors);
+        let a = QName::new(Some("urn:a"), "a");
+        let b = QName::new(None, "b");
+        assert!(both.schema.element_by_name(&a).is_some() && both.schema.element_by_name(&b).is_some());
+        let first = build(&["../d/a.xsd".to_owned()], &set_file, XsdVersion::V1_0).expect("built");
+        assert!(first.schema.element_by_name(&b).is_none());
+        // A document that is missing is a mistake of the schema, not a schema of the others only.
+        let missing = build(&["../d/a.xsd".to_owned(), "../d/none.xsd".to_owned()], &set_file, XsdVersion::V1_0).expect("built");
+        assert!(!missing.errors.is_empty());
+    }
 
     #[test]
     fn groups_that_depend_on_the_file_system_are_left_out_and_nothing_else() {
