@@ -87,6 +87,7 @@ fn nothing_outside_the_root_is_written() {
         std::os::unix::fs::symlink(outside.path().join("a.xml"), dir.path().join("link.xml")).expect("links");
         let through = call(&mut a, "files_replace", json!({ "folder": "out", "pattern": "old", "replacement": "new", "apply": true }));
         assert!(through.is_err(), "the folder resolves outside the root: {through:?}");
+        assert!(call(&mut a, "files_find", json!({ "folder": "out", "pattern": "old" })).is_err(), "files_find: the same");
         let walked = call(&mut a, "files_replace", json!({ "folder": ".", "pattern": "old", "replacement": "new", "apply": true })).expect("runs");
         assert_eq!(walked["replacements"], 1, "only a.xml inside the root: the links are not followed");
     }
@@ -166,14 +167,21 @@ fn a_folder_that_does_not_exist_as_spelled_is_refused() {
     let through_sub = dir.path().join("sub").join("..");
     let mut free = Automation::new();
     let mut rooted = Automation::with_root(dir.path()).expect("root");
-    for apply in [false, true] {
-        let args = |folder: &Path| json!({ "folder": folder, "pattern": "old", "replacement": "new", "apply": apply });
-        assert!(call(&mut free, "files_replace", args(&missing)).is_err(), "no root, apply {apply}");
-        assert!(call(&mut rooted, "files_replace", args(Path::new("missing/.."))).is_err(), "root, apply {apply}");
-        assert_eq!(text(&dir.path().join("a.xml")), saved);
+    // On Windows the path layer itself collapses `missing\..` before it looks at the disk, so there that spelling means the folder it
+    // started from and is accepted; the rule (the folder is what the spelling means on that system) is the same.
+    #[cfg(unix)]
+    {
+        for apply in [false, true] {
+            let args = |folder: &Path| json!({ "folder": folder, "pattern": "old", "replacement": "new", "apply": apply });
+            assert!(call(&mut free, "files_replace", args(&missing)).is_err(), "no root, apply {apply}");
+            assert!(call(&mut rooted, "files_replace", args(Path::new("missing/.."))).is_err(), "root, apply {apply}");
+            assert_eq!(text(&dir.path().join("a.xml")), saved);
+        }
+        assert!(call(&mut free, "files_find", json!({ "folder": missing, "pattern": "old" })).is_err(), "files_find too");
+        assert!(call(&mut rooted, "files_find", json!({ "folder": "missing/..", "pattern": "old" })).is_err());
     }
-    assert!(call(&mut free, "files_find", json!({ "folder": missing, "pattern": "old" })).is_err(), "files_find too");
-    assert!(call(&mut rooted, "files_find", json!({ "folder": "missing/..", "pattern": "old" })).is_err());
+    #[cfg(not(unix))]
+    let _ = &missing;
     // Folders that are there, however spelled.
     let found = call(&mut free, "files_find", json!({ "folder": through_sub, "pattern": "old" })).expect("sub/.. is the folder");
     assert_eq!(found["hits"], 1);
