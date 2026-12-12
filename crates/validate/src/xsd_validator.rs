@@ -478,6 +478,13 @@ impl<'s> XsdValidator<'s> {
             {
                 self.report(Code::CvcAttributeRequired, name_range.clone(), &[shown, &decl.name.to_string()]);
             }
+            // An attribute that is not there but has a default or fixed value has it, an ID too.
+            if !here
+                && let Some(decl) = schema.attribute(u.attribute)
+                && let Some(c) = u.value_constraint.as_ref().or(decl.value_constraint.as_ref())
+            {
+                self.track_ids(&decl.type_, &c.lexical, name_range);
+            }
         }
     }
 
@@ -620,8 +627,12 @@ impl<'s> XsdValidator<'s> {
         ns: &dyn NamespaceContext,
     ) {
         let what = format!("the element '{shown}'");
-        // An element with no text takes the default or the fixed value of its declaration.
-        if text.is_empty() && constraint.is_some() {
+        // An element with no text takes the default or the fixed value of its declaration, which is an ID if its type says so (XSD 1.1
+        // allows a value constraint on an ID).
+        if text.is_empty()
+            && let Some(c) = constraint
+        {
+            self.track_ids(ty, &c.lexical, at);
             return;
         }
         match ty.validate(text, ns) {

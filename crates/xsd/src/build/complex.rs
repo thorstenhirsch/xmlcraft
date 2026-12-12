@@ -382,8 +382,11 @@ impl<'a> Builder<'a> {
         self.report(doc, code, span.clone(), &[shown, why]);
     }
 
-    /// A type can have one attribute of type ID at most.
+    /// A type can have one attribute of type ID at most (XSD 1.0 only: Complex Type Definition Properties Correct 5, which 1.1 dropped).
     fn check_one_id(&mut self, doc: usize, span: &Range<usize>, shown: &str, uses: &[SAttributeUse]) {
+        if self.schema.version != XsdVersion::V1_0 {
+            return;
+        }
         let ids = uses.iter().filter(|u| self.schema.attributes.get(u.attribute.0).is_some_and(|d| d.type_.is_derived_from_builtin("ID"))).count();
         if ids > 1 {
             self.report(doc, Code::XsdComponent, span.clone(), &[shown, "it has more than one attribute of type ID"]);

@@ -357,3 +357,85 @@ fn a_restriction_lets_in_no_more_by_its_open_content_than_its_base() {
     assert_eq!(schema_errors(&s("namespace=\"urn:x urn:y\" processContents=\"lax\""), XsdVersion::V1_1), [Code::XsdRestriction]);
     assert_eq!(schema_errors(&s("namespace=\"urn:x\" processContents=\"skip\""), XsdVersion::V1_1), [Code::XsdRestriction]);
 }
+
+#[test]
+fn default_attributes_are_added_to_every_complex_type_that_does_not_say_no() {
+    let s = |apply: &str| {
+        format!(
+            "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\" xmlns:t=\"urn:t\" targetNamespace=\"urn:t\" defaultAttributes=\"t:common\">\
+             <xs:attributeGroup name=\"common\"><xs:attribute name=\"lang\" use=\"required\"/><xs:anyAttribute namespace=\"urn:x\" \
+             processContents=\"skip\"/></xs:attributeGroup><xs:element name=\"r\"><xs:complexType{apply}><xs:sequence>\
+             <xs:element name=\"s\" form=\"qualified\"><xs:complexType><xs:simpleContent><xs:extension base=\"xs:string\"/>\
+             </xs:simpleContent></xs:complexType></xs:element></xs:sequence></xs:complexType></xs:element></xs:schema>"
+        )
+    };
+    // The type of 'r' and that of 's' (simple content) both have them.
+    assert_eq!(v11(&s(""), "<t:r xmlns:t=\"urn:t\" xmlns:x=\"urn:x\" lang=\"en\" x:o=\"1\"><t:s lang=\"de\">x</t:s></t:r>"), []);
+    assert_eq!(v11(&s(""), "<t:r xmlns:t=\"urn:t\" lang=\"en\"><t:s>x</t:s></t:r>"), [Code::CvcAttributeRequired]);
+    // defaultAttributesApply="false" leaves them out.
+    let off = s(" defaultAttributesApply=\"false\"");
+    assert_eq!(v11(&off, "<t:r xmlns:t=\"urn:t\"><t:s lang=\"de\">x</t:s></t:r>"), []);
+    assert_eq!(v11(&off, "<t:r xmlns:t=\"urn:t\" lang=\"en\"><t:s lang=\"de\">x</t:s></t:r>"), [Code::CvcAttributeNotAllowed]);
+    // The group must exist.
+    let missing = s("").replace("defaultAttributes=\"t:common\"", "defaultAttributes=\"t:nothing\"");
+    assert!(schema_errors(&missing, XsdVersion::V1_1).contains(&Code::XsdUnresolved));
+    // XSD 1.0 has neither attribute.
+    assert!(!schema_errors(&s(""), XsdVersion::V1_0).is_empty());
+}
+
+#[test]
+fn a_local_declaration_can_name_its_target_namespace() {
+    let s = |own: &str| {
+        format!(
+            "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\" xmlns:t=\"urn:t\" targetNamespace=\"urn:t\">\
+             <xs:complexType name=\"base\"><xs:sequence><xs:any namespace=\"##any\" processContents=\"skip\" minOccurs=\"0\"/></xs:sequence>\
+             <xs:anyAttribute namespace=\"##any\" processContents=\"skip\"/></xs:complexType>\
+             <xs:element name=\"r\"><xs:complexType><xs:complexContent><xs:restriction base=\"t:base\"><xs:sequence>{own}</xs:sequence>\
+             <xs:attribute name=\"a\" targetNamespace=\"urn:o\"/></xs:restriction></xs:complexContent></xs:complexType></xs:element></xs:schema>"
+        )
+    };
+    let other = s("<xs:element name=\"e\" targetNamespace=\"urn:o\" minOccurs=\"0\"/>");
+    assert_eq!(v11(&other, "<t:r xmlns:t=\"urn:t\" xmlns:o=\"urn:o\" o:a=\"1\"><o:e/></t:r>"), []);
+    assert_eq!(v11(&other, "<t:r xmlns:t=\"urn:t\" a=\"1\"/>"), [Code::CvcAttributeNotAllowed]);
+    // An empty one is no namespace (and differs from the schema's).
+    let none = s("<xs:element name=\"e\" targetNamespace=\"\" minOccurs=\"0\"/>");
+    assert_eq!(v11(&none, "<t:r xmlns:t=\"urn:t\"><e/></t:r>"), []);
+    // Element Declaration Representation OK 4: a name, no form; another namespace only in a restriction.
+    assert!(schema_errors(&s("<xs:element ref=\"t:r\" targetNamespace=\"urn:t\"/>"), XsdVersion::V1_1).contains(&Code::XsdComponent));
+    assert_eq!(
+        schema_errors(&s("<xs:element name=\"e\" form=\"qualified\" targetNamespace=\"urn:t\" minOccurs=\"0\"/>"), XsdVersion::V1_1),
+        [Code::XsdConflict]
+    );
+    // The restriction must be of the nearest complex type: not of one around it.
+    let nested = s("<xs:element name=\"e\" minOccurs=\"0\"><xs:complexType><xs:sequence><xs:element name=\"f\" targetNamespace=\"urn:o\"/>\
+                    </xs:sequence></xs:complexType></xs:element>");
+    assert_eq!(schema_errors(&nested, XsdVersion::V1_1), [Code::XsdComponent]);
+    let free = "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\" targetNamespace=\"urn:t\"><xs:complexType name=\"c\"><xs:sequence>\
+                <xs:element name=\"e\" targetNamespace=\"urn:o\"/></xs:sequence></xs:complexType></xs:schema>";
+    assert_eq!(schema_errors(free, XsdVersion::V1_1), [Code::XsdComponent]);
+    // Its own namespace may be named anywhere; 1.0 has no such attribute.
+    assert_eq!(schema_errors(&free.replace("urn:o", "urn:t"), XsdVersion::V1_1), []);
+    assert!(!schema_errors(&free.replace("urn:o", "urn:t"), XsdVersion::V1_0).is_empty());
+}
+
+#[test]
+fn an_id_may_have_a_value_constraint_and_a_type_more_than_one_id_in_1_1() {
+    let s = "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\"><xs:element name=\"r\"><xs:complexType>\
+             <xs:attribute name=\"a\" type=\"xs:ID\" fixed=\"x1\"/><xs:attribute name=\"b\" type=\"xs:ID\"/></xs:complexType></xs:element></xs:schema>";
+    assert_eq!(v11(s, "<r a=\"x1\" b=\"y\"/>"), []);
+    assert_eq!(v11(s, "<r a=\"x2\"/>"), [Code::CvcFixedValue]);
+    // Both rules stay in 1.0.
+    let errors = schema_errors(s, XsdVersion::V1_0);
+    assert!(errors.contains(&Code::XsdValueConstraint) && errors.contains(&Code::XsdComponent), "{errors:?}");
+}
+
+#[test]
+fn a_default_id_is_an_id() {
+    let s = "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\"><xs:element name=\"r\"><xs:complexType><xs:sequence>\
+             <xs:element name=\"n\" maxOccurs=\"unbounded\"><xs:complexType><xs:sequence><xs:element name=\"id\" type=\"xs:ID\" \
+             default=\"p1\" minOccurs=\"0\"/></xs:sequence><xs:attribute name=\"a\" type=\"xs:ID\" default=\"q1\"/></xs:complexType>\
+             </xs:element></xs:sequence></xs:complexType></xs:element></xs:schema>";
+    assert_eq!(v11(s, "<r><n a=\"x\"><id/></n><n a=\"y\"><id>p2</id></n></r>"), []);
+    assert_eq!(v11(s, "<r><n a=\"x\"><id/></n><n a=\"y\"><id>p1</id></n></r>"), [Code::CvcDuplicateId]);
+    assert_eq!(v11(s, "<r><n/><n a=\"q1\"/></r>"), [Code::CvcDuplicateId]);
+}

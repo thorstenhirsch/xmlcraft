@@ -151,7 +151,6 @@ msMeta/IdentityConstraint_w3c.xml#idI024
 msMeta/IdentityConstraint_w3c.xml#idJ029
 msMeta/IdentityConstraint_w3c.xml#idJ033
 msMeta/IdentityConstraint_w3c.xml#idZ011_a/idZ011_a.i
-msMeta/IdentityConstraint_w3c.xml#idZ012/idZ012.i
 msMeta/ModelGroups_w3c.xml#mgAb003
 msMeta/ModelGroups_w3c.xml#mgAb004
 msMeta/ModelGroups_w3c.xml#mgAb006
