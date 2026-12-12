@@ -1,8 +1,9 @@
 //! What `xmlcraft-cli` does: parse the command line, then run it.
 //!
 //! - `check FILE… [--root DIR] [--json]`: check the files for well-formedness; the problems are printed as `file:line:column: severity: message`.
-//! - `validate FILE… [--schema FILE] [--root DIR] [--json]`: check the files for well-formedness and, when they are well-formed, validity against
-//!   their DTD, or against the XML Schema they name (`xsi:schemaLocation`) or `--schema` gives; the problems are printed as
+//! - `validate FILE… [--schema FILE] [--xsd-version auto|1.0|1.1] [--root DIR] [--json]`: check the files for well-formedness and, when they are
+//!   well-formed, validity against their DTD, or against the XML Schema they name (`xsi:schemaLocation`) or `--schema` gives, read by the XSD
+//!   version `--xsd-version` says (`auto`, the default: 1.1 when the schema's `vc:minVersion` asks for it, else 1.0); the problems are printed as
 //!   `file:line:column: severity: message` (a problem in an external text of the DTD, or in a schema document, names that file).
 //! - `infer FILE… [--dtd] [--layout russian-doll|salami-slice|venetian-blind] [--no-types] [--no-enumerations] [--bounded] [--out DIR [--force]]
 //!   [--root DIR]`: generate an XML Schema (or a DTD) from the documents. One file is printed to standard output; with `--out` the files are written
@@ -36,7 +37,7 @@ use xmlcraft_automation::{Automation, Content, Network};
 
 pub const USAGE: &str = "Usage:
   xmlcraft-cli check FILE|DIR... [--root DIR] [--json]
-  xmlcraft-cli validate FILE|DIR... [--schema FILE] [--root DIR] [--json]
+  xmlcraft-cli validate FILE|DIR... [--schema FILE] [--xsd-version auto|1.0|1.1] [--root DIR] [--json]
   xmlcraft-cli infer FILE... [--dtd] [--layout russian-doll|salami-slice|venetian-blind] [--no-types] [--no-enumerations] [--bounded]
                        [--out DIR [--force]] [--root DIR]
   xmlcraft-cli sample SCHEMA [--element NAME] [--no-optional] [--repeat N] [--rotate] [--named] [--max-depth N] [--kind xsd|dtd]
@@ -69,6 +70,8 @@ pub enum Command {
         files: Vec<String>,
         /// An XML Schema to validate against, instead of the DTD or the schema the documents name.
         schema: Option<String>,
+        /// The version of XML Schema the schema is read by (`auto`, `1.0`, `1.1`); `None` is `auto`.
+        xsd_version: Option<String>,
         root: Option<PathBuf>,
         json: bool,
     },
@@ -203,6 +206,12 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             let root = take_option(&mut rest, "--root")?.map(PathBuf::from);
             // Only `validate` has a schema to give; for `check` the option stays in `rest` and is refused below.
             let schema = if command == "validate" { take_option(&mut rest, "--schema")? } else { None };
+            let xsd_version = if command == "validate" { take_option(&mut rest, "--xsd-version")? } else { None };
+            if let Some(version) = &xsd_version
+                && !matches!(version.as_str(), "auto" | "1.0" | "1.1")
+            {
+                return Err(format!("--xsd-version is auto, 1.0 or 1.1, not {version:?}"));
+            }
             let json = take_flag(&mut rest, "--json");
             if let Some(flag) = rest.iter().find(|a| a.starts_with("--")) {
                 return Err(format!("unknown option {flag}"));
@@ -210,7 +219,11 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             if rest.is_empty() {
                 return Err(format!("{command} needs at least one file"));
             }
-            Ok(if command == "check" { Command::Check { files: rest, root, json } } else { Command::Validate { files: rest, schema, root, json } })
+            Ok(if command == "check" {
+                Command::Check { files: rest, root, json }
+            } else {
+                Command::Validate { files: rest, schema, xsd_version, root, json }
+            })
         }
         "infer" => {
             let root = take_option(&mut rest, "--root")?.map(PathBuf::from);
@@ -419,8 +432,10 @@ pub fn execute(command: Command, out: &mut impl Write, err: &mut impl Write) -> 
                 },
             }
         }
-        Command::Check { files, root, json } => check("xml_wellformed", &files, None, root, json, out, err),
-        Command::Validate { files, schema, root, json } => check("xml_validate", &files, schema.as_deref(), root, json, out, err),
+        Command::Check { files, root, json } => check("xml_wellformed", &files, None, None, root, json, out, err),
+        Command::Validate { files, schema, xsd_version, root, json } => {
+            check("xml_validate", &files, schema.as_deref(), xsd_version.as_deref(), root, json, out, err)
+        }
         Command::Sample { file, options, out: target, force, root } => sample(&file, options, target.as_deref(), force, root, out, err),
         Command::Infer { files, options, out: dir, force, root } => infer(&files, options, dir.as_deref(), force, root, out, err),
         Command::Format { file, options, root, mode } => format_file(&file, options, root, mode, out, err),
@@ -577,7 +592,17 @@ fn expand_folders(files: &[String], root: Option<&Path>, err: &mut impl Write) -
 
 /// `check` and `validate`: every file through `xml_wellformed` or `xml_validate`. A folder is checked file by file. Exit 1 if any file has an error or cannot be read, or, for
 /// `validate`, has no schema or DTD to be valid against, or a schema with errors.
-fn check(tool: &str, files: &[String], schema: Option<&str>, root: Option<PathBuf>, as_json: bool, out: &mut impl Write, err: &mut impl Write) -> u8 {
+#[allow(clippy::too_many_arguments)]
+fn check(
+    tool: &str,
+    files: &[String],
+    schema: Option<&str>,
+    xsd_version: Option<&str>,
+    root: Option<PathBuf>,
+    as_json: bool,
+    out: &mut impl Write,
+    err: &mut impl Write,
+) -> u8 {
     let schema = match schema.map(|s| schema_path(s, root.as_ref())).transpose() {
         Ok(schema) => schema,
         Err(e) => return fail(err, &e),
@@ -595,6 +620,9 @@ fn check(tool: &str, files: &[String], schema: Option<&str>, root: Option<PathBu
         let mut arguments = json!({ "path": file });
         if let (Some(schema), Some(map)) = (&schema, arguments.as_object_mut()) {
             map.insert("schema".into(), json!(schema));
+        }
+        if let (Some(version), Some(map)) = (xsd_version, arguments.as_object_mut()) {
+            map.insert("xsd_version".into(), json!(version));
         }
         match automation.call(tool, &arguments) {
             Ok(content) => {
@@ -1115,22 +1143,22 @@ mod tests {
         let good = path("good.xml", "<!DOCTYPE r [<!ELEMENT r EMPTY>]><r/>");
         let bad = path("bad.xml", "<!DOCTYPE r [<!ELEMENT r EMPTY>]>\n<r>text</r>");
         let external = path("external.xml", "<!DOCTYPE r SYSTEM \"r.dtd\">\n<r><a/></r>");
-        let (code, out, _) = run(Command::Validate { files: vec![good.clone()], schema: None, root: None, json: false });
+        let (code, out, _) = run(Command::Validate { files: vec![good.clone()], schema: None, xsd_version: None, root: None, json: false });
         assert_eq!((code, out.trim()), (0, format!("{good}: valid").as_str()));
-        let (code, out, _) = run(Command::Validate { files: vec![bad.clone()], schema: None, root: None, json: false });
+        let (code, out, _) = run(Command::Validate { files: vec![bad.clone()], schema: None, xsd_version: None, root: None, json: false });
         assert_eq!(code, 1);
         assert!(out.contains(&format!("{bad}:2:4: error: The element 'r' is declared EMPTY, but it has content.")), "{out}");
         // A well-formedness check does not look at validity.
         assert_eq!(run(Command::Check { files: vec![bad.clone()], root: None, json: false }).0, 0);
         // A problem in the DTD's own file is named by that file and its line.
-        let (code, out, _) = run(Command::Validate { files: vec![external], schema: None, root: None, json: false });
+        let (code, out, _) = run(Command::Validate { files: vec![external], schema: None, xsd_version: None, root: None, json: false });
         assert_eq!(code, 1);
         assert!(out.contains("r.dtd:3:") && out.contains("must be #IMPLIED or #REQUIRED"), "{out}");
-        let (code, out, _) = run(Command::Validate { files: vec![bad], schema: None, root: None, json: true });
+        let (code, out, _) = run(Command::Validate { files: vec![bad], schema: None, xsd_version: None, root: None, json: true });
         assert_eq!((code, serde_json::from_str::<Value>(&out).expect("JSON")[0]["result"]["valid"].clone()), (1, json!(false)));
         assert_eq!(
             parse(&args("validate a.xml --json")),
-            Ok(Command::Validate { files: vec!["a.xml".into()], schema: None, root: None, json: true })
+            Ok(Command::Validate { files: vec!["a.xml".into()], schema: None, xsd_version: None, root: None, json: true })
         );
         assert!(parse(&args("validate")).expect_err("no file").contains("validate needs at least one file"));
     }
@@ -1151,7 +1179,9 @@ mod tests {
         let bad = path("bad.xml", "<r>\n  <a>one</a>\n</r>");
         let named =
             path("named.xml", r#"<r xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="r.xsd"><a>x</a></r>"#);
-        let validate = |files: Vec<String>, schema: Option<String>, root: Option<PathBuf>, json| run(Command::Validate { files, schema, root, json });
+        let validate = |files: Vec<String>, schema: Option<String>, root: Option<PathBuf>, json| {
+            run(Command::Validate { files, schema, xsd_version: None, root, json })
+        };
         let (code, out, _) = validate(vec![good.clone()], Some(xsd.clone()), None, false);
         assert_eq!((code, out.trim()), (0, format!("{good}: valid").as_str()));
         let (code, out, _) = validate(vec![bad.clone()], Some(xsd.clone()), None, false);
@@ -1193,10 +1223,54 @@ mod tests {
         // Only `validate` takes a schema.
         assert_eq!(
             parse(&args("validate a.xml --schema s.xsd --root r")),
-            Ok(Command::Validate { files: vec!["a.xml".into()], schema: Some("s.xsd".into()), root: Some("r".into()), json: false })
+            Ok(Command::Validate {
+                files: vec!["a.xml".into()],
+                schema: Some("s.xsd".into()),
+                xsd_version: None,
+                root: Some("r".into()),
+                json: false
+            })
         );
         assert!(parse(&args("check a.xml --schema s.xsd")).expect_err("check has no schema").contains("unknown option --schema"));
         assert!(parse(&args("validate a.xml --schema")).expect_err("needs a value").contains("--schema needs a value"));
+    }
+
+    #[test]
+    fn validate_reads_a_schema_by_the_xsd_version_given() {
+        assert_eq!(
+            parse(&args("validate a.xml --xsd-version 1.1")),
+            Ok(Command::Validate { files: vec!["a.xml".into()], schema: None, xsd_version: Some("1.1".into()), root: None, json: false })
+        );
+        assert!(parse(&args("validate a.xml --xsd-version 2")).expect_err("not a version").contains("auto, 1.0 or 1.1"));
+        assert!(parse(&args("check a.xml --xsd-version 1.1")).expect_err("check reads no schema").contains("unknown option --xsd-version"));
+        let dir = tempfile::tempdir().expect("temp dir");
+        let write = |name: &str, text: &str| {
+            let p = dir.path().join(name);
+            std::fs::write(&p, text).expect("writes");
+            p.to_str().expect("utf-8").to_owned()
+        };
+        let xsd = write(
+            "a.xsd",
+            "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\"><xs:element name=\"a\"><xs:complexType><xs:sequence/>\
+             <xs:assert test=\"true()\"/></xs:complexType></xs:element></xs:schema>",
+        );
+        let doc = write("a.xml", "<a/>");
+        let run_with = |version: Option<&str>| {
+            run(Command::Validate {
+                files: vec![doc.clone()],
+                schema: Some(xsd.clone()),
+                xsd_version: version.map(str::to_owned),
+                root: None,
+                json: false,
+            })
+        };
+        // As 1.0 the assertion is a mistake of the schema; as 1.1 it is not checked, and the document is not called valid either way.
+        let (code, out, _) = run_with(None);
+        assert_eq!(code, 1, "{out}");
+        assert!(out.contains("not allowed"), "{out}");
+        let (code, out, _) = run_with(Some("1.1"));
+        assert_eq!(code, 1, "{out}");
+        assert!(out.contains("not fully checked") && !out.contains(": valid"), "{out}");
     }
 
     #[test]

@@ -96,6 +96,17 @@ pub struct SchemaDocument {
     pub annotations: Vec<Annotation>,
     /// The includes, imports, redefinitions and the top-level declarations, in the order they were written.
     pub items: Vec<Item>,
+    /// The XSD 1.1 constructs of the document (read as 1.1) that are not supported yet: what each is and where. They are left out of
+    /// the model; a document validated against the schema is told that it was not fully checked.
+    pub unsupported: Vec<Unsupported>,
+}
+
+/// A construct of XSD 1.1 that the schema uses and that is not supported yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unsupported {
+    /// What it is, for messages (`xs:assert`, the attribute `notQName`, …).
+    pub what: String,
+    pub span: Span,
 }
 
 #[derive(Clone, Debug)]

@@ -101,6 +101,8 @@ pub struct XsdValidator<'s> {
     idrefs: Vec<(String, Range<usize>)>,
     diagnostics: Vec<Diagnostic>,
     limit_reported: bool,
+    /// That the schema uses XSD 1.1 that is not checked has been said.
+    unsupported_reported: bool,
 }
 
 impl<'s> XsdValidator<'s> {
@@ -113,7 +115,29 @@ impl<'s> XsdValidator<'s> {
             idrefs: Vec::new(),
             diagnostics: Vec::new(),
             limit_reported: false,
+            unsupported_reported: false,
         }
+    }
+
+    /// A schema that uses what XSD 1.1 adds and is not supported yet cannot say a document is valid: that is said once, at the root
+    /// element (whose name is at `range`), with what it uses.
+    fn unchecked(&mut self, range: &Range<usize>) {
+        if self.schema.unsupported.is_empty() || self.unsupported_reported {
+            return;
+        }
+        self.unsupported_reported = true;
+        let mut what: Vec<&str> = Vec::new();
+        for (name, _) in &self.schema.unsupported {
+            if !what.contains(&name.as_str()) {
+                what.push(name);
+            }
+        }
+        let more = what.len().saturating_sub(LISTED);
+        let mut listed = what.iter().take(LISTED).copied().collect::<Vec<_>>().join(", ");
+        if more > 0 {
+            listed.push_str(&format!(" and {more} more"));
+        }
+        self.report(Code::CvcUnsupported11, range.clone(), &[&listed]);
     }
 
     pub(crate) fn report(&mut self, code: Code, range: Range<usize>, args: &[&str]) {
@@ -141,6 +165,9 @@ impl<'s> XsdValidator<'s> {
 
     /// The start of an element. `range` is where its name is written, `ns` the namespace declarations in scope at the element.
     pub fn start_element(&mut self, name: &QName, shown: &str, range: Range<usize>, attributes: &[XsdAttribute<'_>], ns: &dyn NamespaceContext) {
+        if self.stack.is_empty() {
+            self.unchecked(&range);
+        }
         self.open(name, shown, &range, attributes, ns);
         self.identity_start(&range, attributes, ns);
     }

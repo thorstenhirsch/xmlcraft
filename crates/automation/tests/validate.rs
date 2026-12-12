@@ -453,3 +453,45 @@ fn an_ambiguous_content_model_is_a_problem_of_the_schema() {
     assert!(result["schema_errors"].as_u64().is_some_and(|n| n > 0), "{result}");
     assert!(codes(&result).iter().any(|c| c.contains("unique-particle-attribution")), "{result}");
 }
+
+/// The order schema with an assertion (XSD 1.1, not supported yet); `vc` is what its `schema` element says of the version.
+fn asserted(vc: &str) -> String {
+    format!(
+        "<xs:schema xmlns:xs=\"{XS}\" xmlns:vc=\"http://www.w3.org/2007/XMLSchema-versioning\" {vc}><xs:element name=\"order\"><xs:complexType>\
+         <xs:sequence><xs:element name=\"id\" type=\"xs:int\"/></xs:sequence><xs:assert test=\"id gt 0\"/></xs:complexType></xs:element></xs:schema>"
+    )
+}
+
+#[test]
+fn the_xsd_version_is_the_one_the_schema_asks_for_or_the_one_given() {
+    let dir = tempfile::tempdir().expect("dir");
+    let plain = write(dir.path(), "plain.xsd", &asserted(""));
+    let asks = write(dir.path(), "asks.xsd", &asserted("vc:minVersion=\"1.1\""));
+    let mut a = Automation::with_root(dir.path()).expect("root");
+    let doc = "<order><id>1</id></order>";
+    // A plain schema is read as 1.0 unless asked: `xs:assert` is then a mistake of the schema.
+    for args in [json!({ "text": doc, "schema": plain }), json!({ "text": doc, "schema": plain, "xsd_version": "auto" })] {
+        let result = call(&mut a, args).expect("runs");
+        assert_eq!(result["xsd_version"], "1.0", "{result}");
+        assert!(codes(&result).contains(&"xsd.unexpected-element".to_owned()), "{result}");
+    }
+    // Read as 1.1 (asked for by the schema, or by the call), the assertion is said to be unsupported and the document is not valid.
+    for args in [json!({ "text": doc, "schema": asks }), json!({ "text": doc, "schema": plain, "xsd_version": "1.1" })] {
+        let result = call(&mut a, args).expect("runs");
+        assert_eq!(
+            (result["xsd_version"].clone(), result["valid"].clone(), result["schema_errors"].clone()),
+            (json!("1.1"), json!(false), json!(0)),
+            "{result}"
+        );
+        assert_eq!(codes(&result), ["cvc.unsupported-1-1", "xsd.unsupported-1-1"], "{result}");
+    }
+    // A schema that asks for 1.1 can still be read as 1.0 when that is asked for.
+    let result = call(&mut a, json!({ "text": doc, "schema": asks, "xsd_version": "1.0" })).expect("runs");
+    assert_eq!(result["xsd_version"], "1.0", "{result}");
+    // Anything else is refused, saying what is allowed.
+    for bad in [json!("1.2"), json!("")] {
+        let error = call(&mut a, json!({ "text": doc, "schema": plain, "xsd_version": bad })).expect_err("refused");
+        assert!(error.to_string().contains("1.1"), "{error}");
+    }
+    assert!(call(&mut a, json!({ "text": doc, "schema": plain, "xsd_version": 1.1 })).is_err(), "a number is not a version name");
+}

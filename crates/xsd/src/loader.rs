@@ -9,8 +9,10 @@ use std::collections::HashMap;
 
 use xmlcraft_syntax::{Code, Diagnostic};
 
+use xmlcraft_datatypes::XsdVersion;
+
 use crate::model::{Item, SchemaDocument};
-use crate::reader::read;
+use crate::reader::read_with;
 
 /// What kind of reference asks for a document.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,6 +95,8 @@ pub struct LoadedDocument {
     pub includes: Vec<usize>,
     /// Its `xs:redefine`s that loaded a document: the index of the redefine among its items, and the document it redefines.
     pub redefines: Vec<(usize, usize)>,
+    /// The version of XML Schema the document asks for with `vc:minVersion` (it is read by [`Documents::version`] whatever it asks).
+    pub asks_for: XsdVersion,
 }
 
 /// The documents of one schema, and what is wrong with them.
@@ -101,6 +105,8 @@ pub struct Documents {
     /// The root document first, then the others in the order they were reached.
     pub list: Vec<LoadedDocument>,
     pub diagnostics: Vec<SourcedDiagnostic>,
+    /// The version of XML Schema every document was read by: the one asked for, or the one the root document asks for.
+    pub version: XsdVersion,
 }
 
 /// A request found in a document, for the work list.
@@ -114,12 +120,21 @@ struct Pending {
     span: std::ops::Range<usize>,
 }
 
-/// Read the root document `text` (found at `location`) and everything it refers to.
+/// Read the root document `text` (found at `location`) and everything it refers to, by the version of XML Schema the root document asks
+/// for (1.1 when its `vc:minVersion` is above 1.0, else 1.0).
 pub fn load(text: &str, location: &str, loader: &mut dyn SchemaLoader) -> Documents {
+    load_with(text, location, loader, None)
+}
+
+/// [`load`] by the version `version` of XML Schema; `None` is the version the root document asks for. Every document of the schema is
+/// read by the same version.
+pub fn load_with(text: &str, location: &str, loader: &mut dyn SchemaLoader, version: Option<XsdVersion>) -> Documents {
     let mut out = Documents::default();
     let mut by_location: HashMap<String, Vec<usize>> = HashMap::new();
     let mut total = text.len();
-    let first = read(text, location);
+    let first = read_with(text, location, version);
+    out.version = first.version;
+    let asks_for = first.asks_for;
     let Some(root) = first.document else {
         out.diagnostics.extend(first.diagnostics.into_iter().map(|diagnostic| SourcedDiagnostic { source: 0, diagnostic }));
         return out;
@@ -136,6 +151,7 @@ pub fn load(text: &str, location: &str, loader: &mut dyn SchemaLoader) -> Docume
         imports: Vec::new(),
         includes: Vec::new(),
         redefines: Vec::new(),
+        asks_for,
     });
     let mut next = 0;
     while next < out.list.len() {
@@ -247,7 +263,7 @@ fn resolve_one(
         report(out, request.from, Code::XsdTooManyDocuments, request.span.clone(), &[&format!("at most {MAX_TOTAL_BYTES} bytes are read")]);
         return;
     }
-    let result = read(&loaded.text, &loaded.location);
+    let result = read_with(&loaded.text, &loaded.location, Some(out.version));
     let Some(document) = result.document else {
         report(out, request.from, Code::XsdNotASchemaDocument, request.span.clone(), &[&loaded.location]);
         return;
@@ -270,6 +286,7 @@ fn resolve_one(
         imports: Vec::new(),
         includes: Vec::new(),
         redefines: Vec::new(),
+        asks_for: result.asks_for,
     });
     link(out, &request, index);
 }

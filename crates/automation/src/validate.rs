@@ -7,10 +7,11 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 use xmlcraft_dtd::DtdDiagnostic;
+use xmlcraft_engine::validation::ValidationOptions;
 use xmlcraft_resolve::{Buffers, FileAccess, Resolver, normalized};
 use xmlcraft_syntax::{Diagnostic, Severity, SyntaxKind, SyntaxNode, parse};
 use xmlcraft_text::Buffer;
-use xmlcraft_validate::{SchemaOutcome, check, check_against_schema, schema_hints};
+use xmlcraft_validate::{SchemaOutcome, check, check_against_schema_with, schema_hints};
 use xmlcraft_xsd::ResolvingLoader;
 
 use crate::documents::{fail, json_result, position_json, severity_name, source, source_properties};
@@ -27,7 +28,8 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             title: "Validate against a DTD or an XML Schema",
             description: "Check a document (an open document `id`, a file `path`, or `text`) for well-formedness and, when it is well-formed, validity. With `schema` (a path of a \
                       schema document, relative paths from the folder of the document) or, in a document with no DOCTYPE, the schema its root element names with \
-                      `xsi:schemaLocation` / `xsi:noNamespaceSchemaLocation`, it is validated against that XML Schema 1.0 (an electronic invoice in UBL 2.1 that names none is checked against the UBL schema that ships with the app; the schema documents it includes and imports \
+                      `xsi:schemaLocation` / `xsi:noNamespaceSchemaLocation`, it is validated against that XML Schema (by the version `xsd_version` says: `auto`, the default, reads a schema as XSD 1.1 only when its `vc:minVersion` asks for it, \
+                      and as 1.0 otherwise; what XSD 1.1 adds and is not supported yet is reported, and a document is then not reported valid) (an electronic invoice in UBL 2.1 that names none is checked against the UBL schema that ships with the app; the schema documents it includes and imports \
                       are found as files, in the open documents, or among the schemas that ship with the app); otherwise against the DTD its DOCTYPE declares: the internal \
                       subset and the external subset and parameter entities that are files. Nothing is downloaded. A document with neither has nothing to be valid against. \
                       Returns the counts and the problems with their position and message; `kind` says whether a problem is about well-formedness, validity or the schema \
@@ -49,10 +51,10 @@ pub(crate) fn tools() -> Vec<ToolDef> {
                           defined, a derivation is allowed, and so on). Relative locations are taken from the folder of the schema, and the documents \
                           it names are found among the open documents, the schemas that ship with the app, the catalogs and files through the root \
                           confinement; nothing is downloaded unless the session works online. A schema that is not well-formed is not assembled: \
-                          its syntax problems are returned (`kind` well-formedness). Returns `valid`, the counts, and the problems with their position and the file they are in.",
+                          its syntax problems are returned (`kind` well-formedness). `xsd_version` (`auto`, `1.0` or `1.1`) is the version of XML Schema it is read by. Returns `valid`, the counts, and the problems with their position and the file they are in.",
             input_schema: json!({
                 "type": "object",
-                "properties": source_properties(),
+                "properties": schema_check_properties(),
                 "additionalProperties": false,
             }),
             read_only: true,
@@ -63,7 +65,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
 }
 
 fn validate_properties() -> Value {
-    let mut properties = source_properties();
+    let mut properties = schema_check_properties();
     if let Some(map) = properties.as_object_mut() {
         map.insert(
             "schema".into(),
@@ -71,6 +73,33 @@ fn validate_properties() -> Value {
         );
     }
     properties
+}
+
+fn schema_check_properties() -> Value {
+    let mut properties = source_properties();
+    if let Some(map) = properties.as_object_mut() {
+        map.insert(
+            "xsd_version".into(),
+            json!({
+                "type": "string",
+                "enum": ["auto", "1.0", "1.1"],
+                "description": "The version of XML Schema the schema is read by: `auto` (the default) is 1.1 when the schema's `vc:minVersion` asks for more than 1.0, else 1.0",
+            }),
+        );
+    }
+    properties
+}
+
+/// The `xsd_version` of a call: `auto` when it is not given.
+fn validation_options(args: &Value) -> Result<ValidationOptions> {
+    match args.get("xsd_version") {
+        None | Some(Value::Null) => Ok(ValidationOptions::default()),
+        Some(Value::String(name)) => match ValidationOptions::with_xsd_version_named(name) {
+            Some(options) => Ok(options),
+            None => fail(format!("xsd_version '{name}' is not one of auto, 1.0 and 1.1")),
+        },
+        Some(_) => fail("xsd_version must be a string: auto, 1.0 or 1.1"),
+    }
 }
 
 /// The files a schema may be read from: the ones the root confinement lets through.
@@ -114,6 +143,7 @@ impl Buffers for OpenDocuments {
 }
 
 fn schema_check(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
+    let options = validation_options(args)?;
     let source = source(a, args)?;
     if source.language != xmlcraft_engine::language::Language::Xml {
         return fail("schema_check reads an XML Schema document, which is XML");
@@ -124,7 +154,7 @@ fn schema_check(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
     let resolver = schema_resolver(a);
     let mut loader = ResolvingLoader::new(&resolver);
     let location = source.path.as_deref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-    let found = xmlcraft_engine::validation::check_schema(&source.text, 0, &location, &mut loader);
+    let found = xmlcraft_engine::validation::check_schema_with(&source.text, 0, &location, &mut loader, &options);
     let own = Buffer::from_text(&source.text);
     let read: Vec<(String, Buffer)> = loader.read.iter().map(|(location, text)| (location.clone(), Buffer::from_text(text))).collect();
     let problems: Vec<Value> = found
@@ -153,6 +183,7 @@ fn schema_check(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
 }
 
 fn xml_validate(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
+    let options = validation_options(args)?;
     let source = source(a, args)?;
     if source.text.len() > xmlcraft_engine::analysis::MAX_ANALYSED_BYTES {
         return fail("the text is too large to analyse");
@@ -162,11 +193,11 @@ fn xml_validate(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
     let root = parsed.syntax();
     let has_doctype = root.children().any(|c| c.kind() == SyntaxKind::Doctype);
     if schema.is_some() || (!has_doctype && !schema_hints(&root).is_empty()) {
-        return validate_against_schema(a, &source, &root, parsed.diagnostics(), schema);
+        return validate_against_schema(a, &source, &root, parsed.diagnostics(), schema, &options);
     }
     // An electronic invoice that names no grammar is checked against the schema that ships for its syntax (as the window does).
     if !has_doctype && let Some(implicit) = xmlcraft_engine::validation::implicit_schema(&source.text) {
-        return validate_against_schema(a, &source, &root, parsed.diagnostics(), Some(&implicit));
+        return validate_against_schema(a, &source, &root, parsed.diagnostics(), Some(&implicit), &options);
     }
     // The external parts of the DTD are found the way a schema's documents are: open documents, the catalogs, the DTDs that ship with
     // the app, and files through the root confinement; nothing is downloaded.
@@ -278,12 +309,13 @@ fn validate_against_schema(
     root: &SyntaxNode,
     syntax: &[Diagnostic],
     schema: Option<&str>,
+    options: &ValidationOptions,
 ) -> Result<Vec<Content>> {
     let location = source.path.as_deref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
     let resolver = schema_resolver(a);
     let mut loader = ResolvingLoader::new(&resolver);
     // A schema given by a relative path is taken from the folder of the document, as the ones the document names are.
-    let found = check_against_schema(root, syntax, &location, schema, &mut loader);
+    let found = check_against_schema_with(root, syntax, &location, schema, &mut loader, options.xsd_version);
     let own = Buffer::from_text(&source.text);
     let buffers: Vec<Option<Buffer>> =
         found.sources.iter().map(|l| loader.read.iter().find(|(read, _)| read == l).map(|(_, text)| Buffer::from_text(text))).collect();
@@ -311,6 +343,7 @@ fn validate_against_schema(
         "warnings": found.well_formedness.iter().chain(&found.validity).filter(|d| d.severity() == Severity::Warning).count(),
         "schema_errors": found.schema_errors(),
         "schemas": found.sources,
+        "xsd_version": found.xsd_version.map(|v| v.name()),
         "note": note,
         "problems": problems.iter().take(MAX_PROBLEMS).collect::<Vec<_>>(),
         "truncated": problems.len() > MAX_PROBLEMS,

@@ -82,3 +82,15 @@ fn a_schema_that_is_not_well_formed_says_what_is_wrong_with_its_syntax() {
     assert!(problem["line"].as_u64().is_some(), "{result}");
     assert!(result["errors"].as_u64().is_some_and(|n| n > 0), "{result}");
 }
+
+#[test]
+fn a_schema_is_checked_by_the_xsd_version_asked_for() {
+    let mut a = Automation::new();
+    let text = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:complexType name="t"><xs:sequence/><xs:assert test="1"/></xs:complexType></xs:schema>"#;
+    let as_1_0 = call(&mut a, json!({ "text": text })).expect("runs");
+    assert_eq!(as_1_0["valid"], false, "{as_1_0}");
+    let as_1_1 = call(&mut a, json!({ "text": text, "xsd_version": "1.1" })).expect("runs");
+    assert_eq!((as_1_1["valid"].clone(), as_1_1["warnings"].clone()), (json!(true), json!(1)), "{as_1_1}");
+    assert_eq!(as_1_1["problems"][0]["code"], "xsd.unsupported-1-1", "{as_1_1}");
+    assert!(call(&mut a, json!({ "text": text, "xsd_version": "2.0" })).is_err());
+}
