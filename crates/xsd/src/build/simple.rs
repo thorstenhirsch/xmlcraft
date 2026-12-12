@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use xmlcraft_datatypes::{FacetSpec, Setting, SimpleType, list_of, restrict, union_of};
+use xmlcraft_datatypes::{FacetSpec, Setting, SimpleType, XSD_NAMESPACE, XsdVersion, list_of, restrict, union_of};
 use xmlcraft_syntax::Code;
 
 use super::{Builder, Scope, expanded};
@@ -30,6 +30,17 @@ impl<'a> Builder<'a> {
         self.schema.types.get(id.0).map(|t| t.final_).unwrap_or_default()
     }
 
+    /// In a schema read as XSD 1.1, the name of `id` when it is one of the special types (`anySimpleType`, `anyAtomicType`), which no
+    /// type a schema defines restricts, lists or has as a member (Part 2 §2.4).
+    fn special_1_1(&self, id: TypeId) -> Option<String> {
+        if self.schema.version != XsdVersion::V1_1 {
+            return None;
+        }
+        let name = self.schema.types.get(id.0).and_then(|t| t.name.as_ref())?;
+        (name.namespace.as_deref() == Some(XSD_NAMESPACE) && matches!(name.local.as_str(), "anySimpleType" | "anyAtomicType"))
+            .then(|| format!("xs:{}", name.local))
+    }
+
     fn type_name_of(&self, id: TypeId) -> String {
         self.schema.types.get(id.0).and_then(|t| t.name.as_ref()).map(ToString::to_string).unwrap_or_else(|| "(anonymous type)".to_owned())
     }
@@ -44,6 +55,11 @@ impl<'a> Builder<'a> {
         match &def.kind {
             SimpleTypeKind::Restriction { base, inline_base, facets } => {
                 let (base_id, base_arc) = self.simple_from(doc, base.as_ref(), inline_base.as_deref())?;
+                // XSD 1.1 (Part 2 §3.2.1.3 and §3.2.2.3): a type a schema defines does not restrict anySimpleType or anyAtomicType.
+                if let Some(special) = self.special_1_1(base_id) {
+                    self.report(doc, Code::XsdDerivationNotAllowed, def.span.clone(), &[&shown, &format!("no type may restrict '{special}'")]);
+                    return None;
+                }
                 if self.type_final(base_id).restriction {
                     let base_name = self.type_name_of(base_id);
                     self.report(doc, Code::XsdDerivationNotAllowed, def.span.clone(), &[&shown, &format!("'{base_name}' is final for restriction")]);
@@ -72,6 +88,16 @@ impl<'a> Builder<'a> {
             }
             SimpleTypeKind::List { item_type, inline_item } => {
                 let (item_id, item_arc) = self.simple_from(doc, item_type.as_ref(), inline_item.as_deref())?;
+                // XSD 1.1 (Part 2 §2.4.2.2): the item type of a list is not one of the special types.
+                if let Some(special) = self.special_1_1(item_id) {
+                    self.report(
+                        doc,
+                        Code::XsdDerivationNotAllowed,
+                        def.span.clone(),
+                        &[&shown, &format!("'{special}' cannot be the item type of a list")],
+                    );
+                    return None;
+                }
                 if self.type_final(item_id).list {
                     self.report(doc, Code::XsdDerivationNotAllowed, def.span.clone(), &[&shown, "its item type is final for list"]);
                 }
@@ -96,6 +122,17 @@ impl<'a> Builder<'a> {
                         missing = true;
                         continue;
                     };
+                    // XSD 1.1 (Part 2 §2.4.2.3): no special type is a member of a union.
+                    if let Some(special) = self.special_1_1(id) {
+                        self.report(
+                            doc,
+                            Code::XsdDerivationNotAllowed,
+                            reference.span.clone(),
+                            &[&shown, &format!("'{special}' cannot be a member of a union")],
+                        );
+                        missing = true;
+                        continue;
+                    }
                     if self.type_final(id).union {
                         self.report(
                             doc,
@@ -150,6 +187,7 @@ impl<'a> Builder<'a> {
                 FacetKind::MaxExclusive => &mut spec.max_exclusive,
                 FacetKind::MinExclusive => &mut spec.min_exclusive,
                 FacetKind::MinInclusive => &mut spec.min_inclusive,
+                FacetKind::ExplicitTimezone => &mut spec.explicit_timezone,
                 FacetKind::Pattern => {
                     spec.patterns.push(facet.value.clone());
                     continue;

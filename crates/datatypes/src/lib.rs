@@ -31,7 +31,7 @@ pub use decimal::Decimal;
 pub use derive::{FacetSpec, Setting, list_of, restrict, union_of};
 pub use duration::Duration;
 pub use error::{Violation, ViolationKind};
-pub use facets::{Facets, Fixed};
+pub use facets::{ExplicitTimezone, Facets, Fixed};
 pub use name::{is_language, is_name, is_name_char, is_name_start_char, is_ncname, is_nmtoken, split_qname};
 pub use number::{double_canonical, float_canonical, parse_double, parse_float};
 pub use temporal::{Kind as TemporalKind, Temporal};

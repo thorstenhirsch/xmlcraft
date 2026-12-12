@@ -7,9 +7,10 @@ use std::sync::Arc;
 use xmlcraft_pattern::Pattern;
 
 use crate::decimal::Decimal;
-use crate::facets::{Facets, Fixed};
+use crate::facets::{ExplicitTimezone, Facets, Fixed};
 use crate::types::{Derivation, ExpandedName, NamespaceContext, Primitive, SimpleType, Variety};
 use crate::value::Value;
+use crate::version::XsdVersion;
 use crate::whitespace::Whitespace;
 
 /// A facet as a schema writes it: the value and whether it is `fixed`.
@@ -44,6 +45,8 @@ pub struct FacetSpec {
     pub min_inclusive: Option<Setting>,
     pub patterns: Vec<String>,
     pub enumeration: Vec<String>,
+    /// `explicitTimezone` (XSD 1.1): `required`, `prohibited` or `optional`.
+    pub explicit_timezone: Option<Setting>,
 }
 
 /// The facets in effect for a type: the last step that sets each one.
@@ -59,6 +62,7 @@ struct Effective {
     max_exclusive: Option<(Value, bool)>,
     min_exclusive: Option<(Value, bool)>,
     min_inclusive: Option<(Value, bool)>,
+    explicit_timezone: Option<(ExplicitTimezone, bool)>,
 }
 
 fn effective(t: &SimpleType) -> Effective {
@@ -82,6 +86,8 @@ fn effective(t: &SimpleType) -> Effective {
         max_exclusive: bound(|f| f.max_exclusive.as_ref(), |x| x.max_exclusive),
         min_exclusive: bound(|f| f.min_exclusive.as_ref(), |x| x.min_exclusive),
         min_inclusive: bound(|f| f.min_inclusive.as_ref(), |x| x.min_inclusive),
+        explicit_timezone: find(&|f| f.explicit_timezone.is_some())
+            .and_then(|s| s.facets.explicit_timezone.map(|e| (e, s.facets.fixed.explicit_timezone))),
     }
 }
 
@@ -93,6 +99,8 @@ struct Applies {
     bounds: bool,
     digits: bool,
     white_space: bool,
+    /// `explicitTimezone`: the date and time types.
+    timezone: bool,
 }
 
 fn applies(variety: &Variety) -> Applies {
@@ -125,9 +133,20 @@ fn applies(variety: &Variety) -> Applies {
             ),
             digits: *p == Primitive::Decimal,
             white_space: true,
+            timezone: matches!(
+                p,
+                Primitive::DateTime
+                    | Primitive::Time
+                    | Primitive::Date
+                    | Primitive::GYearMonth
+                    | Primitive::GYear
+                    | Primitive::GMonthDay
+                    | Primitive::GDay
+                    | Primitive::GMonth
+            ),
         },
-        Variety::List(_) => Applies { length: true, bounds: false, digits: false, white_space: true },
-        Variety::Union(_) => Applies { length: false, bounds: false, digits: false, white_space: false },
+        Variety::List(_) => Applies { length: true, bounds: false, digits: false, white_space: true, timezone: false },
+        Variety::Union(_) => Applies { length: false, bounds: false, digits: false, white_space: false, timezone: false },
     }
 }
 
@@ -234,6 +253,31 @@ pub fn restrict(
         }
     }
 
+    // `explicitTimezone` (XSD 1.1 only): a base that requires or prohibits the offset keeps it so (timezone valid restriction), and a
+    // fixed one stays.
+    if let Some(setting) = &spec.explicit_timezone {
+        if base.version != XsdVersion::V1_1 {
+            errors.push("explicitTimezone is a facet of XML Schema 1.1, not 1.0".to_owned());
+        } else if !allowed.timezone {
+            refuse("explicitTimezone", &mut errors);
+        } else {
+            match ExplicitTimezone::from_name(setting.value.trim()) {
+                Some(value) => {
+                    match basis.explicit_timezone {
+                        Some((was, _)) if was != ExplicitTimezone::Optional && was != value => {
+                            errors.push(format!("explicitTimezone: the base type's is '{}', which cannot be changed", was.name()))
+                        }
+                        Some((was, true)) if was != value => errors.push(format!("explicitTimezone: the base type fixes it to '{}'", was.name())),
+                        _ => {}
+                    }
+                    facets.explicit_timezone = Some(value);
+                    facets.fixed.explicit_timezone = setting.fixed;
+                }
+                None => errors.push(format!("explicitTimezone: '{}' is not required, prohibited or optional", setting.value)),
+            }
+        }
+    }
+
     // Constraints between the facets, with the base type's.
     fixed_unchanged(&mut errors, "length", length, basis.length);
     fixed_unchanged(&mut errors, "minLength", min_length, basis.min_length);
@@ -328,7 +372,14 @@ pub fn restrict(
     if !errors.is_empty() {
         return Err(errors);
     }
-    Ok(Arc::new(SimpleType { name, variety: base.variety.clone(), derivation: Derivation::Restriction, base: Some(base.clone()), facets }))
+    Ok(Arc::new(SimpleType {
+        name,
+        variety: base.variety.clone(),
+        derivation: Derivation::Restriction,
+        base: Some(base.clone()),
+        facets,
+        version: base.version,
+    }))
 }
 
 fn split<T>(value: Option<(T, bool)>) -> (Option<T>, bool) {
@@ -360,8 +411,16 @@ pub fn list_of(item: &Arc<SimpleType>, name: Option<ExpandedName>) -> Result<Arc
     if holds_a_list {
         return Err(vec![format!("the item type {} is or contains a list: a list does not hold lists", describe(item))]);
     }
-    let any = SimpleType::builtin("anySimpleType");
-    Ok(Arc::new(SimpleType { name, variety: Variety::List(item.clone()), derivation: Derivation::List, base: any, facets: Facets::default() }))
+    let version = item.version;
+    let any = SimpleType::builtin_in("anySimpleType", version);
+    Ok(Arc::new(SimpleType {
+        name,
+        variety: Variety::List(item.clone()),
+        derivation: Derivation::List,
+        base: any,
+        facets: Facets::default(),
+        version,
+    }))
 }
 
 /// A union type of `members`, which are tried in order.
@@ -369,6 +428,15 @@ pub fn union_of(members: &[Arc<SimpleType>], name: Option<ExpandedName>) -> Resu
     if members.is_empty() {
         return Err(vec!["a union type needs at least one member type".to_owned()]);
     }
-    let any = SimpleType::builtin("anySimpleType");
-    Ok(Arc::new(SimpleType { name, variety: Variety::Union(members.to_vec()), derivation: Derivation::Union, base: any, facets: Facets::default() }))
+    // (The members are of one schema, so of one version; the latest is taken if they were not.)
+    let version = members.iter().map(|m| m.version).max().unwrap_or_default();
+    let any = SimpleType::builtin_in("anySimpleType", version);
+    Ok(Arc::new(SimpleType {
+        name,
+        variety: Variety::Union(members.to_vec()),
+        derivation: Derivation::Union,
+        base: any,
+        facets: Facets::default(),
+        version,
+    }))
 }

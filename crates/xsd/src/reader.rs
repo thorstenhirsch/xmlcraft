@@ -49,12 +49,15 @@ pub fn read_with(text: &str, location: &str, version: Option<XsdVersion>) -> Rea
     let version = version.unwrap_or(asks_for);
     let mut unsupported = Vec::new();
     if version == XsdVersion::V1_1 {
+        // Conditional inclusion comes first: what it leaves out is not the schema's, supported or not.
+        diagnostics.extend(versioning::include_conditionally(&mut dom));
         unsupported = versioning::take_out_unsupported(&mut dom);
         diagnostics.extend(
             unsupported.iter().map(|u| Diagnostic::new(Code::XsdUnsupported11, u.span.clone(), vec![u.what.clone(), UNSUPPORTED_WHY.to_owned()])),
         );
     }
-    let mut reader = Reader { dom: &dom, diags: Vec::new(), ids: HashSet::new() };
+    let facet_slot = if version == XsdVersion::V1_1 { FACET_SLOT_1_1 } else { FACET_SLOT };
+    let mut reader = Reader { dom: &dom, diags: Vec::new(), ids: HashSet::new(), facet_slot };
     let document = reader.document();
     diagnostics.extend(reader.diags);
     diagnostics.sort_by_key(|d| (d.span.start, d.span.end));
@@ -74,6 +77,7 @@ pub fn read_with(text: &str, location: &str, version: Option<XsdVersion>) -> Rea
 const UNSUPPORTED_WHY: &str = "it is left out of the schema, and a document validated against the schema is not reported valid";
 
 /// What the children of an element may be: one slot after the other, each with the names it takes and how many.
+#[derive(Clone, Copy)]
 struct Slot {
     names: &'static [&'static str],
     min: usize,
@@ -89,6 +93,8 @@ struct Reader<'a> {
     dom: &'a Dom,
     diags: Vec<Diagnostic>,
     ids: HashSet<String>,
+    /// The facets of the version the document is read by.
+    facet_slot: Slot,
 }
 
 fn is_xs(el: &El) -> bool {
@@ -455,8 +461,26 @@ const FACETS: &[&str] = &[
     "pattern",
 ];
 
+/// The facets of XSD 1.1 that are read (`assertion` is not supported yet, and is taken out before the document is read).
+const FACETS_1_1: &[&str] = &[
+    "minExclusive",
+    "minInclusive",
+    "maxExclusive",
+    "maxInclusive",
+    "totalDigits",
+    "fractionDigits",
+    "length",
+    "minLength",
+    "maxLength",
+    "enumeration",
+    "whiteSpace",
+    "pattern",
+    "explicitTimezone",
+];
+
 const SIMPLE_TYPE_SLOT: Slot = Slot { names: &["simpleType"], min: 0, max: 1, needs: "" };
 const FACET_SLOT: Slot = Slot { names: FACETS, min: 0, max: MANY, needs: "" };
+const FACET_SLOT_1_1: Slot = Slot { names: FACETS_1_1, min: 0, max: MANY, needs: "" };
 const ATTRIBUTE_SLOT: Slot = Slot { names: &["attribute", "attributeGroup"], min: 0, max: MANY, needs: "" };
 const ANY_ATTRIBUTE_SLOT: Slot = Slot { names: &["anyAttribute"], min: 0, max: 1, needs: "" };
 const PARTICLE_SLOT: Slot = Slot { names: &["group", "all", "choice", "sequence"], min: 0, max: 1, needs: "" };
@@ -482,7 +506,7 @@ impl Reader<'_> {
 
     fn simple_restriction(&mut self, i: usize) -> SimpleTypeKind {
         self.attrs(i, &["base"]);
-        let found = self.sequence(i, &[ANNOTATION, SIMPLE_TYPE_SLOT, FACET_SLOT]);
+        let found = self.sequence(i, &[ANNOTATION, SIMPLE_TYPE_SLOT, self.facet_slot]);
         self.annotation_of(&found[0]);
         let base = self.qname_attr(i, "base");
         let inline_base = found[1].first().map(|&c| Box::new(self.simple_type(c, false)));
@@ -628,7 +652,7 @@ impl Reader<'_> {
         let method = self.method_of(c).unwrap_or(DerivationMethod::Extension);
         self.attrs(c, &["base"]);
         let found = if method == DerivationMethod::Restriction {
-            self.sequence(c, &[ANNOTATION, SIMPLE_TYPE_SLOT, FACET_SLOT, ATTRIBUTE_SLOT, ANY_ATTRIBUTE_SLOT])
+            self.sequence(c, &[ANNOTATION, SIMPLE_TYPE_SLOT, self.facet_slot, ATTRIBUTE_SLOT, ANY_ATTRIBUTE_SLOT])
         } else {
             let f = self.sequence(c, &[ANNOTATION, ATTRIBUTE_SLOT, ANY_ATTRIBUTE_SLOT]);
             vec![f[0].clone(), Vec::new(), Vec::new(), f[1].clone(), f[2].clone()]

@@ -26,8 +26,37 @@ pub struct Facets {
     pub min_inclusive: Option<Value>,
     pub total_digits: Option<usize>,
     pub fraction_digits: Option<usize>,
+    /// `explicitTimezone` (XSD 1.1): whether a date or time must have a time zone offset, must not, or may.
+    pub explicit_timezone: Option<ExplicitTimezone>,
     /// The facets that may not be changed by a further restriction.
     pub fixed: Fixed,
+}
+
+/// The values of the `explicitTimezone` facet (XSD 1.1 Part 2 §4.3.14).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ExplicitTimezone {
+    Required,
+    Prohibited,
+    Optional,
+}
+
+impl ExplicitTimezone {
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "required" => Some(Self::Required),
+            "prohibited" => Some(Self::Prohibited),
+            "optional" => Some(Self::Optional),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Required => "required",
+            Self::Prohibited => "prohibited",
+            Self::Optional => "optional",
+        }
+    }
 }
 
 /// Which facets are `fixed`.
@@ -43,6 +72,7 @@ pub struct Fixed {
     pub min_inclusive: bool,
     pub total_digits: bool,
     pub fraction_digits: bool,
+    pub explicit_timezone: bool,
 }
 
 impl Facets {
@@ -60,6 +90,7 @@ impl Facets {
             && self.min_inclusive.is_none()
             && self.total_digits.is_none()
             && self.fraction_digits.is_none()
+            && self.explicit_timezone.is_none()
     }
 
     /// Whether `lexical` (already normalised) matches one of the patterns of this step, if it has any.
@@ -110,6 +141,17 @@ impl Facets {
         bound(&self.max_exclusive, ViolationKind::MaxExclusive, &|o| o == Ordering::Less, "less than")?;
         if let Value::Decimal(number) = value {
             check_digits(number, self.total_digits, self.fraction_digits)?;
+        }
+        if let (Value::Temporal(t), Some(rule)) = (value, self.explicit_timezone) {
+            match (rule, t.offset()) {
+                (ExplicitTimezone::Required, None) => {
+                    return Err(Violation::new(ViolationKind::ExplicitTimezone, format!("'{}' must have a time zone offset", value.canonical())));
+                }
+                (ExplicitTimezone::Prohibited, Some(_)) => {
+                    return Err(Violation::new(ViolationKind::ExplicitTimezone, format!("'{}' must not have a time zone offset", value.canonical())));
+                }
+                _ => {}
+            }
         }
         Ok(())
     }
