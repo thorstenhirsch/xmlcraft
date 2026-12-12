@@ -64,6 +64,13 @@ pub(crate) fn real_folder(a: &Automation, folder: &str) -> Result<PathBuf> {
     if std::fs::canonicalize(&normalized).ok().as_deref() != Some(real.as_path()) {
         return Err(ToolError::Failed(format!("{folder}: `..` after a link leads somewhere else than the path says; spell the folder without it")));
     }
+    // The folder may have been swapped for a link between the confinement's look and this one: the place finally used must itself be
+    // inside the root. (Each file is checked again before it is written: `replace_in_files` and the root's write check.)
+    if let Some(root) = a.confinement.root()
+        && !real.starts_with(root)
+    {
+        return Err(ToolError::Failed(format!("{folder}: the folder resolves to a place outside the root {}", root.display())));
+    }
     Ok(real)
 }
 
