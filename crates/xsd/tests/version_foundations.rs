@@ -281,13 +281,13 @@ fn the_documentation_keeps_none_of_the_text_of_what_is_left_out() {
 }
 
 #[test]
-fn a_max_occurs_in_an_all_group_that_is_no_number_is_a_mistake_and_not_1_1() {
+fn a_max_occurs_in_an_all_group_that_is_no_number_is_a_mistake() {
     let text = schema("", "<xs:complexType name=\"t\"><xs:all><xs:element name=\"a\" maxOccurs=\"many\"/></xs:all></xs:complexType>");
     let documents = load(&text, XsdVersion::V1_1);
     assert_eq!(codes(&documents), [(Code::XsdBadValue, Severity::Error)]);
-    // One that is a number above 1 is 1.1, and not supported yet.
+    // One that is a number above 1 is 1.1, and read (M10.14).
     let documents = load(&text.replace("many", "unbounded"), XsdVersion::V1_1);
-    assert_eq!(codes(&documents), [(Code::XsdUnsupported11, Severity::Warning)]);
+    assert!(documents.diagnostics.is_empty(), "{:?}", documents.diagnostics);
     let documents = load(&text.replace("many", " 1 "), XsdVersion::V1_1);
     assert!(documents.diagnostics.is_empty(), "{:?}", documents.diagnostics);
 }

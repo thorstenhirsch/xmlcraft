@@ -751,7 +751,12 @@ impl Reader<'_> {
             "all" | "choice" | "sequence" => {
                 self.attrs(i, if in_group { &[] } else { &["minOccurs", "maxOccurs"] });
                 let (min, max) = if in_group { (1, MaxOccurs::Bounded(1)) } else { self.occurs(i) };
-                let names: &'static [&'static str] = if local == "all" { &["element"] } else { &["element", "group", "choice", "sequence", "any"] };
+                let names: &'static [&'static str] = match (local.as_str(), self.version) {
+                    ("all", XsdVersion::V1_0) => &["element"],
+                    // XSD 1.1: wildcards and references to groups (that are all groups, which the builder checks) too.
+                    ("all", XsdVersion::V1_1) => &["element", "any", "group"],
+                    _ => &["element", "group", "choice", "sequence", "any"],
+                };
                 let found = self.sequence(i, &[ANNOTATION, Slot { names, min: 0, max: MANY, needs: "" }]);
                 self.annotation_of(&found[0]);
                 let children: Vec<Particle> = found[1].iter().filter_map(|&c| self.particle(c, false)).collect();

@@ -1,6 +1,6 @@
 //! Complex type definitions: the content and the attributes of a type, by itself or derived from another.
 
-use xmlcraft_datatypes::restrict;
+use xmlcraft_datatypes::{XsdVersion, restrict};
 
 use super::wildcards::union_wildcards;
 use super::*;
@@ -217,8 +217,28 @@ impl<'a> Builder<'a> {
                 &[shown, "an extension must be mixed if its base is, and not mixed if its base is not"],
             );
         }
-        let joined =
-            Content { particle: SParticle { min: 1, max: Some(1), term: STerm::Sequence(vec![base_content.particle.clone(), own_particle]) } };
+        let joined = match (&base_content.particle.term, own_particle.term) {
+            // XSD 1.1: an all group extended by an all group is one all group with the particles of both (Structures 1.1 §3.4.2.3.3,
+            // clause 4.2.3.2), occurring as the extension's does.
+            (STerm::All(base_children), STerm::All(own_children)) if self.schema.version == XsdVersion::V1_1 => {
+                // Particle Valid (Extension) clause 3.1: the two occur alike.
+                if own_particle.min != base_content.particle.min {
+                    self.report(
+                        doc,
+                        Code::XsdComponent,
+                        span.clone(),
+                        &[shown, "an xs:all group that extends an xs:all group must have the same minOccurs as the base's"],
+                    );
+                }
+                let mut all = base_children.clone();
+                all.extend(own_children);
+                SParticle { min: own_particle.min, max: Some(1), term: STerm::All(all) }
+            }
+            (_, term) => {
+                SParticle { min: 1, max: Some(1), term: STerm::Sequence(vec![base_content.particle.clone(), SParticle { term, ..own_particle }]) }
+            }
+        };
+        let joined = Content { particle: joined };
         if base_mixed { ContentType::Mixed(joined) } else { ContentType::ElementOnly(joined) }
     }
 

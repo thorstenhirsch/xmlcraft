@@ -102,7 +102,7 @@ impl ContentModel {
             (Matcher::Automaton(a), ModelState::Automaton(s)) => {
                 Some(a.shortest_completion(s)?.into_iter().filter_map(|symbol| self.symbols.get(symbol.token)).collect())
             }
-            (Matcher::All(a), ModelState::All(s)) => Some(a.required_tokens(s).into_iter().filter_map(|token| self.symbols.get(token)).collect()),
+            (Matcher::All(a), ModelState::All(s)) => Some(a.required_tokens(s)?.into_iter().filter_map(|token| self.symbols.get(token)).collect()),
             _ => None,
         }
     }
@@ -121,8 +121,9 @@ impl ContentModel {
     }
 }
 
-/// An `xs:all` group: each slot is taken once, in any order; the elements that can stand for a slot (the element and its substitutes)
-/// are its options.
+/// An `xs:all` group: its particles are taken in any order, each as often as it may occur. A particle of elements (the element and its
+/// substitutes) or a wildcard is a slot. XSD 1.0 has elements that occur at most once; XSD 1.1 lets them occur more often and adds
+/// wildcards, which take an element only when no element slot that can still take it does (Structures 1.1 §3.8.4.1.3).
 #[derive(Debug)]
 struct AllGroup {
     slots: Vec<Slot>,
@@ -132,68 +133,147 @@ struct AllGroup {
 
 #[derive(Debug)]
 struct Slot {
-    required: bool,
-    options: Vec<(Name, usize)>,
+    min: u32,
+    /// `None`: unbounded.
+    max: Option<u32>,
+    takes: Takes,
 }
 
-/// The slots of an `xs:all` group that have been taken.
+#[derive(Debug)]
+enum Takes {
+    /// The names it takes, each with its token.
+    Elements(Vec<(Name, usize)>),
+    Wildcard(GWildcard, usize),
+}
+
+impl Slot {
+    /// Whether it may take one more element, having taken `count`.
+    fn has_room(&self, count: u32) -> bool {
+        self.max.is_none_or(|max| count < max)
+    }
+
+    /// The tokens it takes, the first one first.
+    fn tokens(&self) -> Vec<usize> {
+        match &self.takes {
+            Takes::Elements(options) => options.iter().map(|(_, token)| *token).collect(),
+            Takes::Wildcard(_, token) => vec![*token],
+        }
+    }
+}
+
+/// How often each particle of an `xs:all` group has been taken.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AllState {
-    taken: Vec<bool>,
+    counts: Vec<u32>,
 }
 
 impl AllGroup {
     fn start(&self) -> AllState {
-        AllState { taken: vec![false; self.slots.len()] }
+        AllState { counts: vec![0; self.slots.len()] }
+    }
+
+    fn count(state: &AllState, index: usize) -> u32 {
+        state.counts.get(index).copied().unwrap_or(u32::MAX)
     }
 
     fn step(&self, state: &AllState, name: &Name) -> Option<(AllState, usize)> {
+        let mut found = None;
+        // An element slot with room first; a wildcard only when none takes it.
         for (index, slot) in self.slots.iter().enumerate() {
-            if state.taken.get(index).copied().unwrap_or(true) {
+            if !slot.has_room(Self::count(state, index)) {
                 continue;
             }
-            if let Some((_, token)) = slot.options.iter().find(|(n, _)| n == name) {
-                let mut taken = state.taken.clone();
-                *taken.get_mut(index)? = true;
-                return Some((AllState { taken }, *token));
+            if let Takes::Elements(options) = &slot.takes
+                && let Some((_, token)) = options.iter().find(|(n, _)| n == name)
+            {
+                found = Some((index, *token));
+                break;
             }
         }
-        None
+        if found.is_none() {
+            found = self.slots.iter().enumerate().find_map(|(index, slot)| match &slot.takes {
+                Takes::Wildcard(w, token) if slot.has_room(Self::count(state, index)) && w.allows(name) => Some((index, *token)),
+                _ => None,
+            });
+        }
+        let (index, token) = found?;
+        let mut counts = state.counts.clone();
+        let count = counts.get_mut(index)?;
+        *count = count.saturating_add(1);
+        Some((AllState { counts }, token))
+    }
+
+    fn started(state: &AllState) -> bool {
+        state.counts.iter().any(|c| *c > 0)
     }
 
     fn is_accepting(&self, state: &AllState) -> bool {
-        let none_taken = !state.taken.iter().any(|t| *t);
-        if none_taken && self.optional {
+        if !Self::started(state) && self.optional {
             return true;
         }
-        self.slots.iter().zip(&state.taken).all(|(slot, taken)| *taken || !slot.required)
+        self.slots.iter().zip(&state.counts).all(|(slot, count)| *count >= slot.min)
     }
 
-    /// The first option of each required slot not taken yet (none when the group may be left out and nothing was taken).
-    fn required_tokens(&self, state: &AllState) -> Vec<usize> {
-        if !state.taken.iter().any(|t| *t) && self.optional {
-            return Vec::new();
+    /// What the group still needs: the first option of each slot as often as it is short of its minimum (none when the group may be
+    /// left out and nothing was taken); `None` when that is more than an automaton would unroll.
+    fn required_tokens(&self, state: &AllState) -> Option<Vec<usize>> {
+        if !Self::started(state) && self.optional {
+            return Some(Vec::new());
         }
-        self.slots
-            .iter()
-            .zip(&state.taken)
-            .filter(|(slot, taken)| slot.required && !**taken)
-            .filter_map(|(slot, _)| slot.options.first().map(|(_, token)| *token))
-            .collect()
+        let mut out = Vec::new();
+        for (slot, count) in self.slots.iter().zip(&state.counts) {
+            let short = slot.min.saturating_sub(*count) as usize;
+            if short == 0 {
+                continue;
+            }
+            if out.len().saturating_add(short) > xmlcraft_grammar::MAX_POSITIONS {
+                return None;
+            }
+            if let Some(token) = slot.tokens().first() {
+                out.extend(std::iter::repeat_n(*token, short));
+            }
+        }
+        Some(out)
     }
 
     fn expected(&self, state: &AllState) -> Vec<(usize, bool)> {
-        let started = state.taken.iter().any(|t| *t);
+        let started = Self::started(state);
         let mut out = Vec::new();
-        for (slot, taken) in self.slots.iter().zip(&state.taken) {
-            if *taken {
+        for (slot, count) in self.slots.iter().zip(&state.counts) {
+            if !slot.has_room(*count) {
                 continue;
             }
-            for (_, token) in &slot.options {
-                out.push((*token, slot.required && (started || !self.optional)));
-            }
+            let mandatory = *count < slot.min && (started || !self.optional);
+            out.extend(slot.tokens().into_iter().map(|token| (token, mandatory)));
         }
         out
+    }
+
+    /// XSD 1.1 Unique Particle Attribution in an `xs:all` group: two element slots that take the same name, or two wildcards that take
+    /// the same names, compete. (An element slot and a wildcard may: the element slot wins.) What competes, for the message.
+    fn competing(&self) -> Option<String> {
+        let mut names: HashSet<&Name> = HashSet::new();
+        let mut wildcards: Vec<&GWildcard> = Vec::new();
+        for slot in &self.slots {
+            match &slot.takes {
+                Takes::Elements(options) => {
+                    // The options of one slot are one particle (an element and its substitutes).
+                    let mut own: HashSet<&Name> = HashSet::new();
+                    for (name, _) in options {
+                        if own.insert(name) && !names.insert(name) {
+                            return Some(format!("two particles of the xs:all group take '{name}'"));
+                        }
+                    }
+                }
+                Takes::Wildcard(w, _) => {
+                    if wildcards.iter().any(|other| other.overlaps(w)) {
+                        return Some("two wildcards of the xs:all group take the same elements".to_owned());
+                    }
+                    wildcards.push(w);
+                }
+            }
+        }
+        None
     }
 }
 
@@ -230,8 +310,8 @@ struct Building {
     symbols: Vec<Symbol>,
     /// An `xs:all` group that is not the whole model was met.
     misplaced_all: bool,
-    /// The names of the elements the model declares, with their substitutes, sorted: what `##definedSibling` leaves out (built when
-    /// only when a wildcard of the model has it).
+    /// The names of the elements the model declares, with their substitutes, sorted: what `##definedSibling` leaves out (only
+    /// when a wildcard of the model has it).
     siblings: Option<Vec<Name>>,
 }
 
@@ -278,7 +358,11 @@ impl Compiler<'_> {
             }
         };
         if building.misplaced_all {
-            self.report(type_id, Code::XsdComponent, &[&shown, "an xs:all group can only be the whole content model in XML Schema 1.0"]);
+            let why = match self.schema.version {
+                XsdVersion::V1_0 => "an xs:all group can only be the whole content model in XML Schema 1.0",
+                XsdVersion::V1_1 => "an xs:all group can only be the whole content model, or in another xs:all group by a reference to a group",
+            };
+            self.report(type_id, Code::XsdComponent, &[&shown, why]);
         }
         let declared = if self.schema.version == XsdVersion::V1_1 { self.declared(&building.symbols) } else { Vec::new() };
         let model = ContentModel { matcher, symbols: building.symbols, declared };
@@ -293,6 +377,12 @@ impl Compiler<'_> {
         {
             let what = ambiguity.term.to_string();
             self.report(type_id, Code::XsdAmbiguous, &[shown, &format!("'{what}' can be taken by two particles")]);
+        }
+        if let Matcher::All(all) = &model.matcher
+            && self.schema.version == XsdVersion::V1_1
+            && let Some(why) = all.competing()
+        {
+            self.report(type_id, Code::XsdAmbiguous, &[shown, &why]);
         }
         let mut seen: HashMap<Name, TypeId> = HashMap::new();
         let mut reported: HashSet<Name> = HashSet::new();
@@ -324,22 +414,42 @@ impl Compiler<'_> {
             if child.max == Some(0) {
                 continue;
             }
-            let mut options = Vec::new();
-            match &child.term {
+            let takes = match &child.term {
                 Term::Element(id) => {
+                    let mut options = Vec::new();
                     for element in self.substitutes(*id) {
                         if let Some(decl) = self.schema.elements.get(element.0) {
-                            let name = Name { namespace: decl.name.namespace.clone(), local: decl.name.local.clone() };
-                            options.push((name, building.symbol(Symbol::Element(element))));
+                            options.push((name_of(&decl.name), building.symbol(Symbol::Element(element))));
                         }
                     }
+                    Takes::Elements(options)
                 }
-                // Only elements can be in an all group; the reader reported anything else.
-                _ => continue,
-            }
-            slots.push(Slot { required: child.min > 0, options });
+                Term::Wildcard(w) => Takes::Wildcard(self.grammar_wildcard(building, w), building.symbol(Symbol::Wildcard(w.clone()))),
+                // Anything else cannot be in an all group: the builder took in the particles of a referenced all group, and reported the rest.
+                Term::Sequence(_) | Term::Choice(_) | Term::All(_) => continue,
+            };
+            slots.push(Slot { min: child.min, max: child.max, takes });
         }
         AllGroup { slots, optional }
+    }
+
+    /// A wildcard for matching: its namespaces, less the names it leaves out (`##defined` and `##definedSibling` spelt out).
+    fn grammar_wildcard(&self, building: &Building, w: &Wildcard) -> GWildcard {
+        let namespaces = match &w.constraint {
+            NamespaceSet::Any => NamespaceConstraint::Any,
+            NamespaceSet::Not(list) => NamespaceConstraint::Not(list.clone()),
+            NamespaceSet::List(list) => NamespaceConstraint::Set(list.clone()),
+        };
+        let mut wildcard = GWildcard::new(namespaces).except(w.not_names.iter().map(name_of));
+        if w.not_defined {
+            wildcard = wildcard.except_shared(&self.defined);
+        }
+        if w.not_sibling
+            && let Some(siblings) = &building.siblings
+        {
+            wildcard = wildcard.except(siblings.iter().cloned());
+        }
+        wildcard
     }
 
     fn particle(&mut self, building: &mut Building, p: &Particle) -> GParticle {
@@ -357,23 +467,7 @@ impl Compiler<'_> {
                     .collect();
                 if options.len() == 1 { options.remove(0) } else { GParticle::choice(options) }
             }
-            Term::Wildcard(w) => {
-                let namespaces = match &w.constraint {
-                    NamespaceSet::Any => NamespaceConstraint::Any,
-                    NamespaceSet::Not(list) => NamespaceConstraint::Not(list.clone()),
-                    NamespaceSet::List(list) => NamespaceConstraint::Set(list.clone()),
-                };
-                let mut wildcard = GWildcard::new(namespaces).except(w.not_names.iter().map(name_of));
-                if w.not_defined {
-                    wildcard = wildcard.except_shared(&self.defined);
-                }
-                if w.not_sibling
-                    && let Some(siblings) = &building.siblings
-                {
-                    wildcard = wildcard.except(siblings.iter().cloned());
-                }
-                GParticle::wildcard(wildcard, building.symbol(Symbol::Wildcard(w.clone())))
-            }
+            Term::Wildcard(w) => GParticle::wildcard(self.grammar_wildcard(building, w), building.symbol(Symbol::Wildcard(w.clone()))),
             Term::Sequence(children) => GParticle::sequence(children.iter().map(|c| self.particle(building, c)).collect()),
             Term::Choice(children) => GParticle::choice(children.iter().map(|c| self.particle(building, c)).collect()),
             Term::All(children) => {
