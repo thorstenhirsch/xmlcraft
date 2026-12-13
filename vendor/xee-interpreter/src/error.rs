@@ -58,6 +58,15 @@ pub enum Error {
     /// It is a static error if an expression is not a valid instance of the
     /// grammar defined in A.1 EBNF.
     XPST0003,
+    // XmlCraft patch: an expression nested too deeply for the parser (#217), a parse error with XPST0003's code. The number is
+    // `xee_xpath_ast::MAX_NESTING_DEPTH` (a test keeps them equal).
+    /// Parse error: the expression nests more than 256 levels deep.
+    ///
+    /// Parentheses, predicates, function calls, array and map constructors, inline functions and the parts of `if`, `let`,
+    /// `for`, `some` and `every` each nest one level. Deeper expressions are refused so that parsing and compiling them cannot
+    /// overflow the stack.
+    #[strum(to_string = "XPST0003")]
+    XPST0003NestingTooDeep,
     /// Type error.
     ///
     /// It is a type error if, during the static analysis phase, an expression
@@ -840,6 +849,8 @@ impl From<xee_xpath_ast::ParserError> for SpannedError {
             ParserError::UnknownType { .. } => Error::XPST0051,
             // TODO: this this the right error code?
             ParserError::IllegalFunctionInPattern { .. } => Error::XPST0003,
+            // XmlCraft patch (#217).
+            ParserError::NestingTooDeep { .. } => Error::XPST0003NestingTooDeep,
         };
         SpannedError {
             error,
@@ -853,7 +864,9 @@ impl From<regexml::Error> for Error {
         use regexml::Error::*;
         // TODO: pass more error details into error codes
         match e {
-            Internal => panic!("Internal error in regexml engine"),
+            // XmlCraft patch: the regex engine's internal error (a pattern it failed to compile) is an invalid regular expression,
+            // not a panic: patterns come from the user and from files (#216).
+            Internal => Error::FORX0002,
             InvalidFlags(_) => Error::FORX0001,
             Syntax(_) => Error::FORX0002,
             MatchesEmptyString => Error::FORX0003,

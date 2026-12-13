@@ -13,7 +13,7 @@ use super::kind_test::{parser_kind_test, ParserKindTestOutput};
 use super::name::{parser_name, ParserNameOutput};
 use super::primary::{check_reserved, parser_primary, ParserPrimaryOutput};
 use super::signature::{parser_signature, ParserSignatureOutput};
-use super::types::BoxedParser;
+use super::types::{nested, BoxedParser};
 use super::xpath_type::{parser_type, ParserTypeOutput};
 
 #[derive(Clone)]
@@ -75,6 +75,9 @@ where
     let mut expr_ = None;
 
     let expr_single = recursive(|expr_single| {
+        // XmlCraft patch: every nested expression is one level, at most
+        // `MAX_NESTING_DEPTH` deep (#217).
+        let expr_single = nested(expr_single);
         let expr = expr_single
             .clone()
             .separated_by(just(Token::Comma))
@@ -128,7 +131,7 @@ where
         let argument_list_postfix = argument_list
             .clone()
             .map_with(|arguments, extra| {
-                let (arguments, params) = placeholder_arguments(&arguments);
+                let (arguments, params) = placeholder_arguments(arguments);
                 if params.is_empty() {
                     PostfixOrPlaceholderWrapper::Postfix(ast::Postfix::ArgumentList(arguments))
                 } else {
@@ -162,7 +165,7 @@ where
             span: Span,
         ) -> ast::PrimaryExprS {
             let name = name.map(|name| name.with_default_namespace(default_function_namespace));
-            let (arguments, params) = placeholder_arguments(&arguments);
+            let (arguments, params) = placeholder_arguments(arguments);
             if params.is_empty() {
                 ast::PrimaryExpr::FunctionCall(ast::FunctionCall { name, arguments })
                     .with_span(span)
@@ -428,13 +431,23 @@ where
             .separated_by(just(Token::ExclamationMark))
             .at_least(1)
             .collect::<Vec<_>>()
-            .map_with(|path_exprs, extra| {
-                if path_exprs.len() == 1 {
-                    ast::ExprSingle::Path(path_exprs[0].clone()).with_span(extra.span())
+            // XmlCraft patch: the path expressions are moved, not cloned. A
+            // clone copied the whole subtree at every level of nesting:
+            // quadratic time, and a deep recursion (the derived `Clone`)
+            // that overflowed a 2 MiB stack at about 130 nested brackets
+            // (#217). `at_least(1)` makes the list non-empty, so the empty
+            // path given to `unwrap_or` is never used.
+            .map_with(|mut path_exprs: Vec<ast::PathExpr>, extra| {
+                let rest = path_exprs.split_off(path_exprs.len().min(1));
+                let first = path_exprs
+                    .pop()
+                    .unwrap_or(ast::PathExpr { steps: Vec::new() });
+                if rest.is_empty() {
+                    ast::ExprSingle::Path(first).with_span(extra.span())
                 } else {
                     ast::ExprSingle::Apply(ast::ApplyExpr {
-                        operator: ast::ApplyOperator::SimpleMap(path_exprs[1..].to_vec()),
-                        path_expr: path_exprs[0].clone(),
+                        operator: ast::ApplyOperator::SimpleMap(rest),
+                        path_expr: first,
                     })
                     .with_span(extra.span())
                 }
@@ -479,7 +492,7 @@ where
             argument_list: Vec<ArgumentOrPlaceholder>,
             span: Span,
         ) -> ast::ExprSingleS {
-            let (arguments, params) = placeholder_arguments(&argument_list);
+            let (arguments, params) = placeholder_arguments(argument_list);
             let primary = if params.is_empty() {
                 primary
             } else {
@@ -511,15 +524,16 @@ where
                 }
                 arrow_function_specifiers.into_iter().fold(
                     unary_expr,
-                    |expr, (specifier, argument_list)| {
-                        let mut argument_list = argument_list.clone();
+                    // XmlCraft patch: the argument list and name are moved,
+                    // not cloned (a clone copied the nested subtrees, #217).
+                    |expr, (specifier, mut argument_list)| {
                         argument_list.insert(0, ArgumentOrPlaceholder::Argument(expr));
 
                         match specifier {
                             ArrowFunctionSpecifier::EQName(name) => {
                                 let span = extra.span();
                                 primary_expr_to_expr_single(static_function_call(
-                                    name.clone(),
+                                    name,
                                     argument_list,
                                     &extra.state().namespaces.default_function_namespace,
                                     span,
@@ -678,22 +692,28 @@ where
 
         // unlike other binary operators, a comparison expression may only
         // contain a single comparison operator (unless parens are used)
-        let comparison_expr = (string_concat_expr
+        //
+        // XmlCraft patch: left-factored. This was `left op right` or, failing
+        // that, `left` alone, so an operand without a comparison was parsed
+        // twice; every nested `(`, `[` or `{` goes through here once more, so
+        // parsing took 2^depth time (#217). Now the left operand is parsed
+        // once and the operator with the right operand is optional, giving
+        // the same AST and spans.
+        let comparison_expr = string_concat_expr
             .clone()
-            .then(comparison_operator)
-            .then(string_concat_expr.clone())
-            .map_with(|((left, operator), right), extra| {
-                ast::ExprSingle::Binary(ast::BinaryExpr {
+            .then(comparison_operator.then(string_concat_expr).or_not())
+            .map_with(|(left, rest), extra| match rest {
+                Some((operator, right)) => ast::ExprSingle::Binary(ast::BinaryExpr {
                     operator,
                     left: expr_single_to_path_expr(left),
                     right: expr_single_to_path_expr(right),
                 })
-                .with_span(extra.span())
-            }))
-        .or(string_concat_expr.map_with(|expr, extra| {
-            ast::ExprSingle::Path(expr_single_to_path_expr(expr)).with_span(extra.span())
-        }))
-        .boxed();
+                .with_span(extra.span()),
+                None => {
+                    ast::ExprSingle::Path(expr_single_to_path_expr(left)).with_span(extra.span())
+                }
+            })
+            .boxed();
 
         let and_expr = binary_expr(comparison_expr, Token::And, ast::BinaryOperator::And).boxed();
         let or_expr = binary_expr(and_expr, Token::Or, ast::BinaryOperator::Or).boxed();
@@ -720,17 +740,20 @@ where
             )
             .boxed();
 
+        // XmlCraft patch: here and in `for` and `some`/`every`, the bindings
+        // are moved into the AST, not cloned (a clone copied each nested
+        // binding expression again, #217).
         let let_expr = simple_let_clause
             .then_ignore(just(Token::Return))
             .then(expr_single.clone())
             .map_with(|(bindings, return_expr), extra| {
                 bindings
-                    .iter()
+                    .into_iter()
                     .rev()
                     .fold(return_expr, |return_expr, (var_name, var_expr)| {
                         ast::ExprSingle::Let(ast::LetExpr {
-                            var_name: var_name.clone(),
-                            var_expr: Box::new(var_expr.clone()),
+                            var_name,
+                            var_expr: Box::new(var_expr),
                             return_expr: Box::new(return_expr),
                         })
                         .with_span(extra.span())
@@ -759,12 +782,12 @@ where
             .then(expr_single.clone())
             .map_with(|(bindings, return_expr), extra| {
                 bindings
-                    .iter()
+                    .into_iter()
                     .rev()
                     .fold(return_expr, |return_expr, (var_name, var_expr)| {
                         ast::ExprSingle::For(ast::ForExpr {
-                            var_name: var_name.clone(),
-                            var_expr: Box::new(var_expr.clone()),
+                            var_name,
+                            var_expr: Box::new(var_expr),
                             return_expr: Box::new(return_expr),
                         })
                         .with_span(extra.span())
@@ -799,18 +822,18 @@ where
         .then_ignore(just(Token::Satisfies))
         .then(expr_single)
         .map_with(|((quantifier, bindings), satisfies_expr), extra| {
-            bindings
-                .iter()
-                .rev()
-                .fold(satisfies_expr, |satisfies_expr, (var_name, var_expr)| {
+            bindings.into_iter().rev().fold(
+                satisfies_expr,
+                |satisfies_expr, (var_name, var_expr)| {
                     ast::ExprSingle::Quantified(ast::QuantifiedExpr {
                         quantifier: quantifier.clone(),
-                        var_name: var_name.clone(),
-                        var_expr: Box::new(var_expr.clone()),
+                        var_name,
+                        var_expr: Box::new(var_expr),
                         satisfies_expr: Box::new(satisfies_expr),
                     })
                     .with_span(extra.span())
-                })
+                },
+            )
         })
         .boxed();
 
@@ -955,16 +978,18 @@ enum ArgumentOrPlaceholder {
 // a list of real arguments and a list of parameters to construct for the new
 // function without the placeholders. If this list of parameters is empty, no
 // wrapping placeholder function is constructed.
+// XmlCraft patch: takes the list by value and moves the arguments; cloning them
+// copied every nested call's subtree again at each level (#217).
 fn placeholder_arguments(
-    aps: &[ArgumentOrPlaceholder],
+    aps: Vec<ArgumentOrPlaceholder>,
 ) -> (Vec<ast::ExprSingleS>, Vec<ast::Param>) {
     let mut placeholder_index = 0;
     let mut arguments = Vec::new();
     let mut params = Vec::new();
-    for argument_or_placeholder in aps.iter() {
+    for argument_or_placeholder in aps {
         match argument_or_placeholder {
             ArgumentOrPlaceholder::Argument(expr) => {
-                arguments.push(expr.clone());
+                arguments.push(expr);
             }
             ArgumentOrPlaceholder::Placeholder => {
                 // XXX what if someone uses this as a parameter name?

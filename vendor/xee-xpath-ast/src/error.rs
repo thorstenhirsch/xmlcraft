@@ -8,12 +8,33 @@ use crate::ast;
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub enum ParserError {
-    ExpectedFound { span: Span },
-    UnknownPrefix { span: Span, prefix: String },
-    Reserved { span: Span, name: String },
-    ArityOverflow { span: Span },
-    UnknownType { span: Span, name: ast::Name },
-    IllegalFunctionInPattern { span: Span, name: ast::Name },
+    ExpectedFound {
+        span: Span,
+    },
+    UnknownPrefix {
+        span: Span,
+        prefix: String,
+    },
+    Reserved {
+        span: Span,
+        name: String,
+    },
+    ArityOverflow {
+        span: Span,
+    },
+    UnknownType {
+        span: Span,
+        name: ast::Name,
+    },
+    IllegalFunctionInPattern {
+        span: Span,
+        name: ast::Name,
+    },
+    /// XmlCraft patch: the expression nests deeper than `limit` levels (#217).
+    NestingTooDeep {
+        span: Span,
+        limit: usize,
+    },
 }
 
 impl ParserError {
@@ -25,6 +46,7 @@ impl ParserError {
             Self::ArityOverflow { span } => *span,
             Self::UnknownType { span, .. } => *span,
             Self::IllegalFunctionInPattern { span, .. } => *span,
+            Self::NestingTooDeep { span, .. } => *span,
         }
     }
 
@@ -37,8 +59,13 @@ impl ParserError {
             ArityOverflow { span } => span,
             UnknownType { span, .. } => span,
             IllegalFunctionInPattern { span, .. } => span,
+            NestingTooDeep { span, .. } => span,
         };
-        *span = Span::new(span.start + start, span.end + start);
+        // XmlCraft patch: saturating, so no offset can overflow.
+        *span = Span::new(
+            span.start.saturating_add(start),
+            span.end.saturating_add(start),
+        );
         self
     }
 }

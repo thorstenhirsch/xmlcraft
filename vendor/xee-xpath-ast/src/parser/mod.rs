@@ -1,6 +1,8 @@
 mod axis_node_test;
 mod kind_test;
 mod name;
+#[cfg(test)]
+mod nesting_tests;
 mod parser_core;
 mod pattern;
 mod primary;
@@ -8,8 +10,9 @@ mod signature;
 mod types;
 mod xpath_type;
 
+pub use types::MAX_NESTING_DEPTH;
+
 use chumsky::input::Stream;
-use chumsky::inspector::SimpleState;
 use chumsky::{input::ValueInput, prelude::*};
 
 use std::borrow::Cow;
@@ -44,11 +47,22 @@ where
     I: ValueInput<'a, Token = Token<'a>, Span = Span>,
     T: std::fmt::Debug,
 {
-    let mut state = SimpleState(State { namespaces });
-    parser
-        .parse_with_state(input, &mut state)
-        .into_result()
-        .map_err(|e| e.into_iter().next().unwrap())
+    let mut state = State::new(namespaces);
+    let result = parser.parse_with_state(input, &mut state).into_result();
+    // XmlCraft patch: an expression nested too deeply is that error, whatever
+    // the parser made of the rest (#217); and a failure without an error
+    // (which chumsky does not produce) is a syntax error, not a panic.
+    if let Some(error) = state.nesting_error() {
+        return Err(error);
+    }
+    result.map_err(|e| e.into_iter().next().unwrap_or(no_error()))
+}
+
+/// XmlCraft patch: the error for a failed parse that reported none.
+fn no_error() -> ParserError {
+    ParserError::ExpectedFound {
+        span: (0..0).into(),
+    }
 }
 
 impl ast::XPath {
@@ -70,19 +84,21 @@ impl ast::XPath {
         namespaces: &'a Namespaces,
         variable_names: &'a VariableNames,
     ) -> Result<Self, ParserError> {
-        let mut state = SimpleState(State {
-            namespaces: Cow::Borrowed(namespaces),
-        });
+        let mut state = State::new(Cow::Borrowed(namespaces));
         let r = parser()
             .xpath_right_brace
             .parse_with_state(tokens(input), &mut state);
         let (output, errors) = r.into_output_errors();
+        // XmlCraft patch: as in `parse`.
+        if let Some(error) = state.nesting_error() {
+            return Err(error);
+        }
         if let Some(mut xpath) = output {
             // rename all variables to unique names
             unique_names(&mut xpath, variable_names);
             Ok(xpath)
         } else {
-            Err(errors.into_iter().next().unwrap())
+            Err(errors.into_iter().next().unwrap_or(no_error()))
         }
     }
 }

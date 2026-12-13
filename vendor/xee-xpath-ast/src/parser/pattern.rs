@@ -14,7 +14,7 @@ use super::parser_core::parser as xpath_parser;
 use super::primary::parser_primary;
 use super::{parse, tokens};
 
-use super::types::BoxedParser;
+use super::types::{nested, BoxedParser};
 
 #[derive(Clone)]
 pub(crate) struct PatternParserOutput<'a, I>
@@ -118,6 +118,9 @@ where
     let slash_or_double_slash = just(Token::Slash).or(just(Token::DoubleSlash));
 
     let expr_pattern = recursive(|expr_pattern| {
+        // XmlCraft patch: a parenthesized pattern is one level of nesting,
+        // counted with the expressions in it (#217).
+        let expr_pattern = nested(expr_pattern);
         let parenthesized_expr = expr_pattern
             .delimited_by(just(Token::LeftParen), just(Token::RightParen))
             .boxed();
@@ -241,17 +244,29 @@ where
                 root: pattern::PathRoot::AbsoluteDoubleSlash,
                 steps,
             });
-        let relative_path = relative_path_expr.map(|steps| {
+        let relative_path = relative_path_expr.map(|mut steps| {
             // shortcut to create an absolute path if that's possible.
             // The use of parenthesized expr can otherwise turn stuff into
             // a postfix expr even though it's actually a simple path expr
-            if steps.len() == 1 {
-                if let pattern::StepExpr::PostfixExpr(postfix_expr) = &steps[0] {
-                    if postfix_expr.predicates.is_empty() {
-                        if let pattern::ExprPattern::Path(path_expr) = &postfix_expr.expr {
-                            return path_expr.clone();
-                        }
-                    }
+            //
+            // XmlCraft patch: the path is moved out, not cloned (a clone
+            // copied the nested pattern again at each level of parentheses,
+            // #217).
+            let simple = steps.len() == 1
+                && matches!(
+                    steps.first(),
+                    Some(pattern::StepExpr::PostfixExpr(postfix_expr))
+                        if postfix_expr.predicates.is_empty()
+                            && matches!(postfix_expr.expr, pattern::ExprPattern::Path(_))
+                );
+            if simple {
+                match steps.pop() {
+                    Some(pattern::StepExpr::PostfixExpr(pattern::PostfixExpr {
+                        expr: pattern::ExprPattern::Path(path_expr),
+                        ..
+                    })) => return path_expr,
+                    Some(step) => steps.push(step),
+                    None => {}
                 }
             }
             pattern::PathExpr {
