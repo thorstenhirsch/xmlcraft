@@ -142,6 +142,8 @@ eframe = { git = "https://github.com/storytold/egui.git", rev = "6d518fc79968157
 winit = { git = "https://github.com/storytold/winit.git", rev = "a517b3846ee8457d84ee4975110bfda6797c44dc" }
 # The XPath engine with its NaN comparisons fixed (vendor/README.md): `NaN gt 0` was true.
 xee-interpreter = { path = "vendor/xee-interpreter" }
+# The XPath parser (vendor/README.md), vendored to fix its exponential parse time in bracket nesting (#217).
+xee-xpath-ast = { path = "vendor/xee-xpath-ast" }
 # PdfCraft's patched JBIG2 decoder (a bounded `decode_within`), which `pdfcraft-filters` (under `pdfcraft-cos`) needs: PdfCraft patches it in
 # from its `vendor/`, and a dependent must do the same. The same immutable revision as `pdfcraft-cos`.
 hayro-jbig2 = { git = "https://github.com/storytold/pdfcraft", rev = "619a239cebe25054ba59486ce2b878b66613c0ce" }
