@@ -109,6 +109,8 @@ const MOST_NESTED_ROOT_CALLS: usize = 16;
 /// `(ancestor-or-self::node()[last()])` for none), the root of `A` reached along the ancestor axis. String literals and comments are
 /// skipped; anything the scanner does not understand is left as it is (the compiler then judges it).
 pub(crate) fn rewrite_root_calls(test: &str, depth: usize) -> String {
+    // Every bracket is matched in one pass, so that many unclosed calls do not each search to the end of the text.
+    let closing = closing_parens(test);
     let mut out = String::with_capacity(test.len());
     let mut i = 0usize;
     let mut previous: Option<char> = None;
@@ -139,7 +141,7 @@ pub(crate) fn rewrite_root_calls(test: &str, depth: usize) -> String {
             if (name == "root" || name == "fn:root")
                 && depth < MOST_NESTED_ROOT_CALLS
                 && let Some(open) = next_significant(test, end).filter(|&o| test.get(o..).is_some_and(|r| r.starts_with('(')))
-                && let Some((close, single)) = matching_paren(test, open)
+                && let Some(&(close, single)) = closing.get(&open)
                 && single
             {
                 let argument = test.get(open.saturating_add(1)..close).unwrap_or_default();
@@ -232,34 +234,42 @@ fn next_significant(text: &str, at: usize) -> Option<usize> {
     }
 }
 
-/// The `)` that closes the `(` at `open`, and whether what is between is at most one argument (no comma outside brackets).
-fn matching_paren(text: &str, open: usize) -> Option<(usize, bool)> {
-    let mut depth = 0usize;
-    let mut single = true;
-    let mut i = open;
-    while let Some(c) = text.get(i..).and_then(|r| r.chars().next()) {
+/// For each `(` of `test` that is closed: the position of its `)`, and whether what is between is at most one argument (no comma
+/// outside brackets). One pass; string literals and comments are skipped. A bracket closed by another kind closes nothing.
+fn closing_parens(test: &str) -> HashMap<usize, (usize, bool)> {
+    let mut closing = HashMap::new();
+    // The open brackets: their position, their character and whether no comma has been seen directly in them.
+    let mut open: Vec<(usize, char, bool)> = Vec::new();
+    let mut i = 0usize;
+    while let Some(c) = test.get(i..).and_then(|r| r.chars().next()) {
         if c == '"' || c == '\'' {
-            i = skip_string(text, i);
+            i = skip_string(test, i);
             continue;
         }
-        if text.get(i..).is_some_and(|r| r.starts_with("(:")) {
-            i = skip_comment(text, i);
+        if test.get(i..).is_some_and(|r| r.starts_with("(:")) {
+            i = skip_comment(test, i);
             continue;
         }
         match c {
-            '(' | '[' | '{' => depth = depth.saturating_add(1),
+            '(' | '[' | '{' => open.push((i, c, true)),
             ')' | ']' | '}' => {
-                depth = depth.checked_sub(1)?;
-                if depth == 0 {
-                    return (c == ')').then_some((i, single));
+                if let Some((at, bracket, single)) = open.pop()
+                    && bracket == '('
+                    && c == ')'
+                {
+                    closing.insert(at, (i, single));
                 }
             }
-            ',' if depth == 1 => single = false,
+            ',' => {
+                if let Some(last) = open.last_mut() {
+                    last.2 = false;
+                }
+            }
             _ => {}
         }
         i = i.saturating_add(c.len_utf8());
     }
-    None
+    closing
 }
 
 fn compiled(expression: &XPathExpression) -> Result<Rc<SequenceQuery>, String> {
@@ -483,5 +493,12 @@ mod tests {
             let _ = r(odd);
         }
         assert_eq!(r("root(\"a)\")"), "((\"a)\")/ancestor-or-self::node()[last()])");
+        // A comma inside inner brackets is not a second argument.
+        assert_eq!(r("root(f(a, b))"), "((f(a, b))/ancestor-or-self::node()[last()])");
+        // Very many calls that are never closed: one pass over the text, not one per call.
+        let many = "root(".repeat(40_000);
+        let started = std::time::Instant::now();
+        assert_eq!(r(&many), many);
+        assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
     }
 }
