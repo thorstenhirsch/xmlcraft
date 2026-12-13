@@ -40,8 +40,8 @@ pub use schema_xpath::{SchemaXPath, SchemaXPathLimits};
 pub use source_map::SourceMap;
 pub use trace::{Step, Trace, trace};
 pub use xslt::{
-    DeclaredParam, MAX_OUTPUT_BYTES, MAX_PARAMS, Param, ParamValue, TransformError, Transformed, declared_params, literal_default, transform,
-    transform_with,
+    DeclaredParam, MAX_OUTPUT_BYTES, MAX_PARAMS, MAX_STYLESHEET_DEPTH, Param, ParamValue, TransformError, Transformed, declared_params,
+    literal_default, transform, transform_with,
 };
 pub use xslt_map::TemplateInfo;
 pub use xslt_profile::{TemplateProfile, XsltProfile, xslt_profile};
