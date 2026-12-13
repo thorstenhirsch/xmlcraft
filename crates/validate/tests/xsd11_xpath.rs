@@ -11,6 +11,7 @@
 //! - `value lt N`: `$value` is one value less than N.
 //! - `default NS`: the expression's default element namespace is NS.
 //! - `budget`: the evaluation runs out of budget.
+//! - `spend-run`: charge the validation run all it may take; true unless that was already done.
 //! - `bad`: a static error.
 
 use std::sync::Arc;
@@ -51,6 +52,11 @@ impl XPathHost for StandIn {
 
     fn evaluate(&self, expression: &XPathExpression, tree: &Tree, value: &[TypedAtomic]) -> Truth {
         let test = expression.test.as_str();
+        if test == "spend-run" {
+            use xmlcraft_xsd::xdm::{MAX_STEPS_PER_RUN, charge_run, run_is_spent};
+            charge_run(MAX_STEPS_PER_RUN, 0);
+            return truth(!run_is_spent());
+        }
         if test == "budget" {
             return Truth::NotChecked("over budget".to_owned());
         }
@@ -265,4 +271,34 @@ fn xpath_default_namespace_is_resolved_where_the_expression_is() {
     assert_eq!(check(s, r#"<e xmlns="urn:t"/>"#), []);
     assert_eq!(check(s, r#"<f xmlns="urn:t"/>"#), []);
     assert_eq!(check(s, r#"<g xmlns="urn:t"/>"#), []);
+}
+
+/// An element that may hold elements of its own type, each with the assertion `test`.
+fn nesting(test: &str) -> String {
+    schema(&format!(
+        r#"<xs:element name="a" type="t:A"/>
+<xs:complexType name="A">
+  <xs:sequence><xs:element name="a" type="t:A" minOccurs="0" maxOccurs="unbounded"/></xs:sequence>
+  <xs:assert test="{test}"/>
+</xs:complexType>"#
+    ))
+}
+
+#[test]
+fn each_document_is_one_run_of_the_expressions() {
+    // The stand-in charges the run all it may take and is false once that was already done: only the second element finds the run
+    // used up, and the next document starts a run of its own.
+    let text = nesting("spend-run");
+    for _ in 0..2 {
+        assert_eq!(check(&text, r#"<a xmlns="urn:t"><a/></a>"#), [Code::CvcAssertion]);
+    }
+}
+
+#[test]
+fn elements_with_assertions_inside_one_another_do_not_copy_without_end() {
+    // Each of the 300 nested elements would be given its own copy of the 10,000 at the bottom.
+    let xml = format!(r#"<a xmlns="urn:t">{}{}{}</a>"#, "<a>".repeat(299), "<a/>".repeat(10_000), "</a>".repeat(299));
+    let text = nesting("root-untyped");
+    assert_eq!(check(&text, &xml), [Code::CvcNotChecked]);
+    assert_eq!(check(&text, r#"<a xmlns="urn:t"><a><a/></a></a>"#), []);
 }

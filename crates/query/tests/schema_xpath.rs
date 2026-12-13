@@ -248,3 +248,20 @@ fn the_shapes_of_pattern_that_backtrack_badly_are_recognized() {
         assert!(!nested(fine), "{fine}");
     }
 }
+
+#[test]
+fn the_evaluations_of_one_validation_run_share_a_budget() {
+    use xmlcraft_xsd::xdm::{MAX_NANOS_PER_RUN, MAX_STEPS_PER_RUN, begin_run, charge_run};
+    {
+        let _run = begin_run();
+        charge_run(MAX_STEPS_PER_RUN - 2, 0);
+        // What an evaluation takes is charged to the run: the first still runs, the next does not.
+        assert_eq!(assert_on("1 + 1 + 1 = 3"), Truth::True);
+        assert!(not_checked(&assert_on("1 = 1")));
+    }
+    // The next run starts with nothing spent, and time is counted as well as steps.
+    let _run = begin_run();
+    assert_eq!(assert_on("1 = 1"), Truth::True);
+    charge_run(0, MAX_NANOS_PER_RUN + 1);
+    assert!(not_checked(&assert_on("1 = 1")));
+}

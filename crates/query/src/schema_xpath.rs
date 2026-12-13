@@ -12,6 +12,8 @@
 //!   the frames of recursive inline functions are bounded by the engine (patch 6 of the vendored interpreter); a string, a sequence or
 //!   an integer that one operation would build past [`SchemaXPathLimits`] is refused before it is built (`xee_interpreter::limits`,
 //!   patch 12). A run stopped by a budget or a limit is [`Truth::NotChecked`], never true or false.
+//!   The evaluations of one validation also share a budget ([`xmlcraft_xsd::xdm::begin_run`]), because a schema can have an
+//!   expression run for every one of very many elements; past it they are not checked.
 //! - **Never a panic.** A run that panics anyway is caught (where unwinding exists) and is [`Truth::NotChecked`].
 //!
 //! **Typed values.** The nodes of the tree are atomized to their typed values, as XSD 1.1 asks (Part 1 §3.13.4.1): the validator gives
@@ -400,6 +402,9 @@ impl SchemaXPath {
             Ok(q) => q,
             Err(why) => return Truth::NotChecked(format!("the expression does not compile: {why}")),
         };
+        if xmlcraft_xsd::xdm::run_is_spent() {
+            return Truth::NotChecked("the XPath expressions of this validation have used up their budget".to_owned());
+        }
         let mut documents = Documents::new();
         let built = match tree {
             Some(tree) => match build(documents.xot_mut(), tree) {
@@ -433,6 +438,7 @@ impl SchemaXPath {
             over: false,
         };
         let result = query.program().runnable(&context).many_with_hook(documents.xot_mut(), &mut budget);
+        xmlcraft_xsd::xdm::charge_run(budget.steps, budget.clock.nanos());
         match result {
             Ok(sequence) => match sequence.effective_boolean_value() {
                 Ok(true) => Truth::True,

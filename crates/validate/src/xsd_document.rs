@@ -66,6 +66,8 @@ struct Level {
 
 /// The validity problems of a parsed document against a schema, found by walking the tree. A document with no root element has none.
 pub fn validate_against_schema(root: &SyntaxNode, schema: &Schema) -> Vec<Diagnostic> {
+    // What the XPath expressions of the schema take is bounded for the whole document, not only for each evaluation.
+    let _run = xmlcraft_xsd::xdm::begin_run();
     let mut validator = XsdValidator::new(schema);
     let mut scope = Scope(Vec::new());
     let mut stack: Vec<Level> = Vec::new();
