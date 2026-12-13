@@ -30,7 +30,7 @@ use std::ops::Range;
 
 use xee_interpreter::interpreter::Program;
 use xee_interpreter::interpreter::hook::Hook;
-use xee_xpath::context::{DynamicContext, StaticContext, StaticContextBuilder};
+use xee_xpath::context::{DynamicContext, StaticContextBuilder};
 use xee_xpath::{Documents, Item, Itemable, Queries, Query};
 use xot::{Value as XotValue, Xot};
 
@@ -162,7 +162,7 @@ impl Prepared {
         let queries = Queries::new(static_context(options));
         let query = queries.sequence(expression).map_err(|e| error_of(Phase::Compile, &e))?;
         let sequence = query.execute(&mut self.documents, self.document).map_err(|e| error_of(Phase::Run, &e))?;
-        Ok(collect(&sequence, self.documents.xot(), &self.map, options, &self.source))
+        Ok(collect(&sequence, query.program(), self.documents.xot(), &self.map, options, &self.source))
     }
 
     /// Compile `expression`, then run it with the document as the context item and the hook `make` builds from the compiled program
@@ -186,7 +186,7 @@ impl Prepared {
         let runnable = program.runnable(&context);
         let outcome = runnable.many_with_hook(documents.xot_mut(), &mut hook);
         let result = match outcome {
-            Ok(sequence) => Ok(collect(&sequence, documents.xot(), map, options, source)),
+            Ok(sequence) => Ok(collect(&sequence, program, documents.xot(), map, options, source)),
             Err(e) => Err(error_of(Phase::Run, &e)),
         };
         Ok((result, hook))
@@ -202,16 +202,24 @@ fn static_context(options: &Options) -> StaticContextBuilder<'_> {
 }
 
 /// The items of a result, described and cut as `options` says.
-fn collect(sequence: &xee_xpath::Sequence, xot: &Xot, map: &SourceMap, options: &Options, source: &str) -> Evaluated {
-    collect_in(sequence, xot, map, options, source, Owner::All)
+fn collect(sequence: &xee_xpath::Sequence, program: &Program, xot: &Xot, map: &SourceMap, options: &Options, source: &str) -> Evaluated {
+    collect_in(sequence, program, xot, map, options, source, Owner::All)
 }
 
 /// Describe the items of a result for XmlCraft's other query languages (XQuery). Nodes of the tree under `document` get their path and
 /// their place in `source` (through `map`); other nodes (built by the query) have neither and are shown serialized.
-pub fn describe_items(sequence: &xee_xpath::Sequence, xot: &Xot, document: Option<(&SourceMap, &str, xot::Node)>, options: &Options) -> Evaluated {
+///
+/// `program` is the program the result came from: a function item is an index into its functions.
+pub fn describe_items(
+    sequence: &xee_xpath::Sequence,
+    program: &Program,
+    xot: &Xot,
+    document: Option<(&SourceMap, &str, xot::Node)>,
+    options: &Options,
+) -> Evaluated {
     match document {
-        Some((map, source, root)) => collect_in(sequence, xot, map, options, source, Owner::Tree(root)),
-        None => collect_in(sequence, xot, &SourceMap::of(""), options, "", Owner::None),
+        Some((map, source, root)) => collect_in(sequence, program, xot, map, options, source, Owner::Tree(root)),
+        None => collect_in(sequence, program, xot, &SourceMap::of(""), options, "", Owner::None),
     }
 }
 
@@ -231,18 +239,25 @@ pub fn readable_document(xml: &str) -> String {
     without_doctype(xml)
 }
 
-fn collect_in(sequence: &xee_xpath::Sequence, xot: &Xot, map: &SourceMap, options: &Options, source: &str, root: Owner) -> Evaluated {
-    // (A context to write maps, arrays and functions with: the engine's writer wants one.)
-    let program = xee_xpath_compiler::parse(StaticContext::default(), "()").ok();
-    let builder = program.as_ref().map(|p| p.dynamic_context_builder());
-    let display = builder.as_ref().map(|b| b.build());
+fn collect_in(
+    sequence: &xee_xpath::Sequence,
+    program: &Program,
+    xot: &Xot,
+    map: &SourceMap,
+    options: &Options,
+    source: &str,
+    root: Owner,
+) -> Evaluated {
+    // A context to write maps, arrays and functions with: the engine's writer wants one, of the program that made them.
+    let builder = program.dynamic_context_builder();
+    let display = builder.build();
     let mut items = Vec::new();
     let mut count = 0;
     let mut total = 0usize;
     for item in sequence.iter() {
         count += 1;
         if items.len() < options.max_items && total < options.max_total_text {
-            let described = describe(&item, xot, map, options, source, display.as_ref(), root);
+            let described = describe(&item, xot, map, options, source, Some(&display), root);
             total = total.saturating_add(described.text.chars().count());
             items.push(described);
         }

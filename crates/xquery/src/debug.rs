@@ -26,7 +26,7 @@ pub fn debug(query: &str, context: Option<&str>, options: &Options, settings: Se
         start(&compiled.program, root, &mut |hook| match compiled.program.runnable(&dynamic).many_with_hook(documents.xot_mut(), hook) {
             Ok(sequence) => {
                 fix_result_prefixes(&sequence, &mut documents, root);
-                Ok(describe_result(&sequence, &documents, xml.as_deref(), root, &options))
+                Ok(describe_result(&sequence, &compiled.program, &documents, xml.as_deref(), root, &options))
             }
             Err(e) => Err(run_error(&e)),
         });

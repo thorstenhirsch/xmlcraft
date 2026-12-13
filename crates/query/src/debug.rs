@@ -604,7 +604,7 @@ fn run_xslt(shared: &Arc<Shared>, xml: &str, xslt: &str, params: &[Param], setti
     stepper.set_breakpoints(&settings.breakpoints);
     let outcome = crate::xslt::execute(&mut xot, root, &program, Some(&mut stepper));
     let result = match outcome {
-        Ok(sequence) => Ok(crate::describe_items(&sequence, &xot, Some((&map, xml, root)), &Options::default())),
+        Ok(sequence) => Ok(crate::describe_items(&sequence, &program, &xot, Some((&map, xml, root)), &Options::default())),
         Err(e) => Err(QueryError { phase: Phase::Run, code: String::new(), message: e.message, span: None }),
     };
     finish(shared, settings, result, Some(&stepper));
