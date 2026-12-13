@@ -13,6 +13,8 @@
 //! - [`XsdValidator`] is the same for an assembled XML Schema (`xmlcraft-xsd`): the declaration of the root and of each child through
 //!   the compiled content models, the type of an element or the `xsi:type` it names, `xsi:nil`, attributes, simple values through
 //!   `xmlcraft-datatypes`, fixed values, and IDs and ID references. [`validate_against_schema`] drives it over a syntax tree.
+//! - XSD 1.1 assertions and type alternatives (`xsd_xpath`) are evaluated by the XPath engine the schema was assembled with; without
+//!   one, or past the engine's budget, the element is reported as not checked (`cvc.not-checked`), never as valid.
 
 mod check;
 mod document;
