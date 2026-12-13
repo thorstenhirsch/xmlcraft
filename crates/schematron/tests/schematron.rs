@@ -351,3 +351,31 @@ fn a_document_of_thousands_of_nodes_with_a_few_dozen_checks_is_validated_in_reas
     eprintln!("validated 3000 lines x 30 checks in {took:?}; {} findings", r.count);
     assert!(took < std::time::Duration::from_secs(60), "{took:?}");
 }
+
+/// Deeply nested tests and contexts (#217): 60 levels took years to parse; deeper than the parser's limit (256 levels) is a problem
+/// with XPST0003, never a crash; the run is on a 2 MiB stack.
+#[test]
+fn deeply_nested_expressions_are_read_fast_or_refused_never_a_crash() {
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(move || {
+            let nested = |n: usize| format!("{}1{}", "(".repeat(n), ")".repeat(n));
+            let predicates = |n: usize| format!("item{}{}", "[.".repeat(n), "]".repeat(n));
+            let s = schema(&format!(
+                r#"<pattern><rule context="order"><assert test="{} = 1">sixty</assert><assert test="{} = 1">deep</assert></rule></pattern>
+                   <pattern><rule context="{}"><assert test="false()">deep context</assert></rule></pattern>
+                   <pattern><rule context="{}"><assert test="false()">sixty context</assert></rule></pattern>"#,
+                nested(60),
+                nested(10_000),
+                predicates(10_000),
+                predicates(60)
+            ));
+            let _ = send.send(s.validate(ORDER, None).map_err(|e| e.message));
+        })
+        .expect("a thread");
+    let r = receive.recv_timeout(std::time::Duration::from_secs(120)).expect("finishes").expect("validates");
+    assert_eq!(r.findings.iter().map(|f| f.message.as_str()).collect::<Vec<_>>(), ["sixty context"; 3]);
+    assert_eq!(r.problems.len(), 2, "{:?}", r.problems);
+    assert!(r.problems.iter().all(|p| p.contains("XPST0003") || p.contains("256")), "{:?}", r.problems);
+}

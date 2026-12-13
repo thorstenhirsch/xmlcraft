@@ -258,3 +258,15 @@ fn a_predicate_of_several_nodes_is_a_boolean_not_a_position() {
     // Several atomic values are no position either: their effective boolean value is an error, as the specification says.
     assert!(evaluate(xml, "/r/a[(1, 2)]", &Options::default()).is_err());
 }
+
+/// The regex engine's internal error (a pattern it failed to compile) is FORX0002, an invalid regular expression; it was a panic in the
+/// vendored `xee-interpreter` (#216). No pattern that raises it has been found (patterns up to 4 characters over the regex syntax
+/// characters with every flag, and longer ones over smaller sets), so the conversion itself is tested.
+#[test]
+fn a_regex_engine_internal_error_is_an_invalid_pattern_not_a_panic() {
+    let error = xee_interpreter::error::Error::from(regexml::Error::Internal);
+    assert_eq!(error, xee_interpreter::error::Error::FORX0002);
+    // The usual syntax errors stay what they were.
+    let e = evaluate(DOC, "matches('a', '(')", &Options::default()).expect_err("an invalid pattern");
+    assert_eq!(e.code, "FORX0002");
+}
