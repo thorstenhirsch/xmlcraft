@@ -97,7 +97,7 @@ fn run(query: &str, context: Option<&str>, options: &Options, limits: &Limits) -
         match ran {
             Ok(sequence) => {
                 fix_result_prefixes(&sequence, &mut documents, root);
-                Ok(describe_result(&sequence, &documents, context, root, options))
+                Ok(describe_result(&sequence, &compiled.program, &documents, context, root, options))
             }
             Err(e) => Err(run_error(&e)),
         }

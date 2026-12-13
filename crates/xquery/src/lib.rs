@@ -431,7 +431,7 @@ fn evaluate_compiled(compiled: &Compiled, context: Option<&str>, options: &Optio
             span: None,
         })?),
     };
-    let result = describe_result(&sequence, &documents, context, context_root, options);
+    let result = describe_result(&sequence, &compiled.program, &documents, context, context_root, options);
     Ok(Outcome { result, serialized })
 }
 
@@ -470,6 +470,7 @@ fn fix_result_prefixes(sequence: &xee_interpreter::sequence::Sequence, documents
 /// The items of a result as XPath's are described: nodes of the context document with their path and place in `context`.
 fn describe_result(
     sequence: &xee_interpreter::sequence::Sequence,
+    program: &xee_interpreter::interpreter::Program,
     documents: &Documents,
     context: Option<&str>,
     context_root: Option<xot::Node>,
@@ -489,7 +490,7 @@ fn describe_result(
         }
         _ => None,
     };
-    xmlcraft_query::describe_items(sequence, documents.xot(), document, &query_options)
+    xmlcraft_query::describe_items(sequence, program, documents.xot(), document, &query_options)
 }
 
 fn fix_prefixes(xot: &mut xot::Xot, node: xot::Node) {
@@ -716,7 +717,8 @@ pub struct Updated {
 struct UpdateRun {
     documents: Documents,
     root: Option<xot::Node>,
-    value: xee_interpreter::sequence::Sequence,
+    /// The query's value and updates, described while its program (which its function items belong to) is at hand.
+    described: Updated,
     list: Vec<pul::Primitive>,
 }
 
@@ -747,24 +749,32 @@ fn update_run_compiled(compiled: &Compiled, context: Option<&str>, options: &Opt
     // §2.5: the query's list is applied (here: checked, then previewed or applied) at the end of the query.
     pul::check(documents.xot(), &list).map_err(run_err)?;
     fix_result_prefixes(&value, &mut documents, root);
-    Ok(UpdateRun { documents, root, value, list })
+    let described = describe_update(&value, &list, &compiled.program, &documents, context, root, options);
+    Ok(UpdateRun { documents, root, described, list })
 }
 
-fn describe_update(run: &UpdateRun, context: Option<&str>, options: &Options) -> Updated {
-    let result = describe_result(&run.value, &run.documents, context, run.root, options);
-    let xot = run.documents.xot();
-    let updates = run
-        .list
+fn describe_update(
+    value: &xee_interpreter::sequence::Sequence,
+    list: &[pul::Primitive],
+    program: &xee_interpreter::interpreter::Program,
+    documents: &Documents,
+    context: Option<&str>,
+    root: Option<xot::Node>,
+    options: &Options,
+) -> Updated {
+    let result = describe_result(value, program, documents, context, root, options);
+    let xot = documents.xot();
+    let updates = list
         .iter()
         .map(|p| {
             let one = xee_interpreter::sequence::Sequence::from(vec![xee_interpreter::sequence::Item::Node(p.target)]);
-            let described = describe_result(&one, &run.documents, context, run.root, options);
+            let described = describe_result(&one, program, documents, context, root, options);
             let fallback =
                 ResultItem { kind: String::new(), name: String::new(), path: None, span: None, text: String::new(), unmapped: true, cut: false };
             UpdateInfo {
                 kind: p.kind,
                 target: described.items.into_iter().next().unwrap_or(fallback),
-                in_document: run.root.is_some_and(|r| xot.root(p.target) == r),
+                in_document: root.is_some_and(|r| xot.root(p.target) == r),
             }
         })
         .collect();
@@ -776,7 +786,7 @@ fn describe_update(run: &UpdateRun, context: Option<&str>, options: &Options) ->
 /// serialized by the engine (not byte-faithful: [`update`] gives the minimal edits of the text instead).
 pub fn update_tree(query: &str, context: Option<&str>, options: &Options) -> Result<(Updated, Option<String>), QueryError> {
     let mut run = update_run(query, context, options)?;
-    let updated = describe_update(&run, context, options);
+    let updated = run.described.clone();
     let run_err = |e: xee_interpreter::error::Error| QueryError { phase: Phase::Run, code: e.code(), message: e.message().to_owned(), span: None };
     pul::apply(run.documents.xot_mut(), &run.list).map_err(run_err)?;
     let text = match run.root {
@@ -824,16 +834,16 @@ pub struct Update {
 /// does not, nothing is given, error `XMLC0009`). Nothing is written anywhere: the caller previews or applies the edits.
 pub fn update(query: &str, context: Option<&str>, options: &Options) -> Result<Update, QueryError> {
     let run = update_run(query, context, options)?;
-    update_from(run, context, options)
+    update_from(run, context)
 }
 
 fn update_compiled(compiled: &Compiled, context: Option<&str>, options: &Options) -> Result<Update, QueryError> {
     let run = update_run_compiled(compiled, context, options)?;
-    update_from(run, context, options)
+    update_from(run, context)
 }
 
-fn update_from(mut run: UpdateRun, context: Option<&str>, options: &Options) -> Result<Update, QueryError> {
-    let described = describe_update(&run, context, options);
+fn update_from(mut run: UpdateRun, context: Option<&str>) -> Result<Update, QueryError> {
+    let described = run.described.clone();
     let edit_error = |message: String| QueryError { phase: Phase::Run, code: "XMLC0009".into(), message, span: None };
     let (Some(xml), Some(root)) = (context, run.root) else {
         let changes = described

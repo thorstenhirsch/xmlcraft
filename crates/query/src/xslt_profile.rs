@@ -131,7 +131,7 @@ fn run(xml: &str, xslt: &str, params: &[Param], limits: &Limits) -> XsltProfile 
         match outcome {
             Ok(sequence) => {
                 let map = SourceMap::of(xml);
-                let items = crate::describe_items(&sequence, &xot, Some((&map, xml, root)), &Options::default());
+                let items = crate::describe_items(&sequence, &program, &xot, Some((&map, xml, root)), &Options::default());
                 let mut text = written(&sequence, &xot).map(|t| t.text).ok();
                 if let Some(t) = text.as_mut()
                     && t.len() > MAX_OUTPUT
