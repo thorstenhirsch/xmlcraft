@@ -15,6 +15,12 @@ pub(crate) const XSLT_NAMESPACE: &str = "http://www.w3.org/1999/XSL/Transform";
 /// The most parameters that are passed.
 pub const MAX_PARAMS: usize = 256;
 
+/// How deeply the elements of a stylesheet may nest. The engine reads and compiles a stylesheet recursively, element by element, and
+/// on a 2 MiB thread stack (a debug build) it overflowed at about 125 nested `xsl:if`, `xsl:for-each` or `xsl:sequence` (100
+/// `xsl:choose`/`xsl:when` pairs, 300 literal result elements), aborting the app; a deeper stylesheet is refused before it is given
+/// to the engine (#217). Its expressions have their own limit (`xee_xpath_ast::MAX_NESTING_DEPTH`).
+pub const MAX_STYLESHEET_DEPTH: usize = 64;
+
 /// The value of a global parameter, with the type it has in the stylesheet.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ParamValue {
@@ -358,10 +364,32 @@ fn run(xml: &str, xslt: &str, params: &[Param]) -> Result<Transformed, Transform
 
 /// Compile a stylesheet as the engine is given it.
 pub(crate) fn compile(xslt: &str) -> Result<xee_interpreter::interpreter::Program, TransformError> {
+    check_depth(xslt)?;
     let namespaces = Namespaces::new(Namespaces::default_namespaces(), String::new(), FN_NAMESPACE.to_string());
     xee_xslt_compiler::parse(StaticContext::from_namespaces(namespaces), xslt).map_err(|e| TransformError {
         message: format!("the stylesheet cannot be used: {} (the engine does not implement all of XSLT)", describe(&e)),
     })
+}
+
+/// Refuse a stylesheet whose elements nest deeper than [`MAX_STYLESHEET_DEPTH`]. Measured without recursion; a stylesheet that is not
+/// well-formed is left to the engine, which says so (and builds no tree to recurse on).
+fn check_depth(xslt: &str) -> Result<(), TransformError> {
+    let mut xot = Xot::new();
+    let Ok(root) = xot.parse(xslt) else { return Ok(()) };
+    let mut depth = 0usize;
+    for edge in xot.traverse(root) {
+        match edge {
+            xot::NodeEdge::Start(node) if xot.is_element(node) => {
+                depth = depth.saturating_add(1);
+                if depth > MAX_STYLESHEET_DEPTH {
+                    return fail(format!("the stylesheet's elements are nested more than {MAX_STYLESHEET_DEPTH} levels deep"));
+                }
+            }
+            xot::NodeEdge::End(node) if xot.is_element(node) => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// Read the document a stylesheet is applied to (its DOCTYPE blanked, see `Prepared::new`).

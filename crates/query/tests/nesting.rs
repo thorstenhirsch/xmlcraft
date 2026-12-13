@@ -7,7 +7,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use xee_xpath_ast::MAX_NESTING_DEPTH;
-use xmlcraft_query::{Options, QueryError, compile, evaluate, transform};
+use xmlcraft_query::{MAX_STYLESHEET_DEPTH, Options, QueryError, compile, evaluate, transform};
 
 /// One expression of each nesting form, `n` levels deep inside `count(…)` (which, with the expression itself, adds two levels).
 fn forms(n: usize) -> Vec<(&'static str, String)> {
@@ -114,6 +114,25 @@ fn stylesheets_get_the_same_limit() {
             format!(r#"<xsl:template match="{}"/>"#, deep_pattern(n + 1)),
         ] {
             assert!(transform_on_small_stack(sheet(&body)).is_err(), "{n}: {body:.80}");
+        }
+    }
+}
+
+/// The engine reads a stylesheet's elements recursively too: about 125 nested `xsl:if` overflowed a 2 MiB stack. Deeper than
+/// `MAX_STYLESHEET_DEPTH` is refused before the engine sees it.
+#[test]
+fn deeply_nested_stylesheet_elements_are_refused_not_a_crash() {
+    let nested = |n: usize, open: &str, close: &str| {
+        sheet(&format!(r#"<xsl:template match="/"><out>{}1{}</out></xsl:template>"#, open.repeat(n), close.repeat(n)))
+    };
+    // The stylesheet, the template and `out` are three levels.
+    let allowed = MAX_STYLESHEET_DEPTH - 3;
+    for (open, close) in [(r#"<xsl:if test="1">"#, "</xsl:if>"), (r#"<xsl:for-each select=".">"#, "</xsl:for-each>"), ("<x>", "</x>")] {
+        let ok = transform_on_small_stack(nested(allowed, open, close));
+        assert!(ok.as_deref().is_ok_and(|t| t.starts_with("<out>")), "{open}: {ok:?}");
+        for n in [allowed + 1, 10_000] {
+            let deep = transform_on_small_stack(nested(n, open, close));
+            assert!(deep.as_ref().is_err_and(|e| e.contains(&format!("nested more than {MAX_STYLESHEET_DEPTH} levels"))), "{open} {n}: {deep:?}");
         }
     }
 }
