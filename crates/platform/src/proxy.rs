@@ -264,6 +264,11 @@ mod native {
         while !shared.stop.load(Ordering::SeqCst) {
             match listener.accept() {
                 Ok((stream, _)) => {
+                    // The listener does not block (so that it can be stopped), and on macOS and Windows an accepted connection
+                    // takes that over: a request that has not arrived yet, or an answer that does not fit at once, would fail.
+                    if stream.set_nonblocking(false).is_err() {
+                        continue;
+                    }
                     if shared.connections.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
                         shared.connections.fetch_sub(1, Ordering::SeqCst);
                         let mut stream = stream;
@@ -575,6 +580,25 @@ mod native {
                 assert!(started.elapsed() < Duration::from_secs(10), "waiting for {what}");
                 std::thread::sleep(Duration::from_millis(10));
             }
+        }
+
+        #[test]
+        fn a_request_that_arrives_late_is_waited_for_and_a_large_answer_arrives_whole() {
+            // The listener does not block; where an accepted connection takes that over (macOS, Windows), reading a request that
+            // is not there yet failed at once, and so did writing an answer larger than the send buffer.
+            let large = "x".repeat(8 << 20);
+            let (url, _seen) = target(Box::leak(large.clone().into_boxed_str()));
+            let debugger = Debugger::start(config(&url)).expect("starts");
+            let mut stream = TcpStream::connect(debugger.address()).expect("connects");
+            stream.set_read_timeout(Some(Duration::from_secs(10))).expect("timeout");
+            std::thread::sleep(Duration::from_millis(200));
+            stream.write_all(post("/late", "<ask/>").as_bytes()).expect("writes");
+            std::thread::sleep(Duration::from_millis(500));
+            let mut answer = Vec::new();
+            let _ = stream.read_to_end(&mut answer);
+            let head = String::from_utf8_lossy(answer.get(..200).unwrap_or(&answer)).into_owned();
+            assert!(head.starts_with("HTTP/1.1 200 OK"), "{head}");
+            assert!(answer.len() > large.len(), "{} bytes", answer.len());
         }
 
         #[test]
