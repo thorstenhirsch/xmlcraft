@@ -13,7 +13,8 @@ use crate::Namespaces;
 ///
 /// Every nested expression (inside parentheses, a predicate, a function
 /// call's arguments, an array or map constructor, an inline function body,
-/// or the parts of `if`, `let`, `for`, `some` and `every`) is one level.
+/// or the parts of `if`, `let`, `for`, `some` and `every`) is one level, and
+/// so is every type nested in a type (`array(array(…))`).
 /// Parsing, and the compiler after it, recurse once per level, so without a
 /// limit a deep enough expression overflows the stack and aborts the
 /// process. At this depth the whole pipeline (parse, compile, run) still
