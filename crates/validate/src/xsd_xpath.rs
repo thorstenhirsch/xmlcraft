@@ -28,6 +28,9 @@ use crate::xsd_validator::{Content, XSI_NAMESPACE, XsdAttribute, XsdValidator};
 pub const MAX_NODES: usize = 200_000;
 /// The most bytes of text and attribute values recorded.
 pub const MAX_TEXT: usize = 32 << 20;
+/// The most nodes copied for the assertions of one document. Each element with assertions is given a copy of its subtree, so
+/// elements with assertions inside one another would otherwise cost the square of their depth.
+pub const MAX_COPIED_NODES: usize = 2_000_000;
 
 /// The tree recorded for the assertions of the open elements.
 pub(crate) struct Recorder {
@@ -315,7 +318,16 @@ impl<'s> XsdValidator<'s> {
             self.not_checked(&format!("The element '{shown}'"), frame.range.clone(), "it is too large to be given to its assertions");
             return;
         }
+        if self.copied > MAX_COPIED_NODES {
+            self.not_checked(
+                &format!("The element '{shown}'"),
+                frame.range.clone(),
+                "the assertions of this document have been given too much to read",
+            );
+            return;
+        }
         let mut tree = recorder.subtree(node);
+        self.copied = self.copied.saturating_add(tree.nodes.len());
         // The element being validated is not typed yet when its assertions are evaluated: in their tree it has the type xs:anyType
         // and atomizes to its string value as xs:untypedAtomic (§3.13.4.1); its attributes and descendants have their types, and
         // `$value` its typed value.

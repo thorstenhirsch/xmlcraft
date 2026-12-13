@@ -122,6 +122,8 @@ pub struct XsdValidator<'s> {
     pub(crate) xpath: Option<&'s dyn XPathHost>,
     /// The tree of the elements with assertions that are open, and of what is in them.
     pub(crate) recorder: Option<Recorder>,
+    /// The nodes copied for assertions so far.
+    pub(crate) copied: usize,
     /// That an XSD 1.1 expression could not be evaluated has been said (once per document).
     pub(crate) not_checked_reported: bool,
     /// The typed values of the attributes of the element being opened, until its frame is pushed.
@@ -141,6 +143,7 @@ impl<'s> XsdValidator<'s> {
             unsupported_reported: false,
             xpath: schema.xpath.as_deref(),
             recorder: None,
+            copied: 0,
             not_checked_reported: false,
             pending_attribute_types: Vec::new(),
         }
