@@ -97,9 +97,10 @@ impl<'a> Builder<'a> {
         let name = e.name.as_deref()?;
         let global = slot.is_some();
         let document = self.defaults(doc, e.span.start)?;
-        let qname = if let Some(namespace) = &e.target_namespace {
+        let qname = if let Some(local) = &e.target_namespace {
             // XSD 1.1: a local declaration names its own.
-            QName { namespace: namespace.clone(), local: name.to_owned() }
+            self.check_local_namespace(doc, local, "xs:element");
+            QName { namespace: local.namespace.clone(), local: name.to_owned() }
         } else if global || e.form.unwrap_or(document.element_form_default) == Form::Qualified {
             self.named(doc, name)
         } else {
@@ -407,12 +408,22 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// Element Declaration Representation OK 4.3 and Attribute Declaration Representation OK 6.3: a local declaration names a namespace
+    /// other than its document's (the includer's for a document without one) only inside a restriction of its complex type.
+    fn check_local_namespace(&mut self, doc: usize, local: &LocalNamespace, what: &str) {
+        if !local.in_restriction && local.namespace != self.namespace_of(doc) {
+            let why = "it can name a namespace other than the schema's only in a restriction of a complex type (of a base other than xs:anyType)";
+            self.report(doc, Code::XsdComponent, local.span.clone(), &[what, why]);
+        }
+    }
+
     /// Build the attribute declaration `a`, global or local to a type.
     fn attribute_decl(&mut self, doc: usize, a: &'a AttributeDecl, global: bool) -> Option<AttributeId> {
         let name = a.name.as_deref()?;
         let document = self.defaults(doc, a.span.start)?;
-        let qname = if let Some(namespace) = &a.target_namespace {
-            QName { namespace: namespace.clone(), local: name.to_owned() }
+        let qname = if let Some(local) = &a.target_namespace {
+            self.check_local_namespace(doc, local, "xs:attribute");
+            QName { namespace: local.namespace.clone(), local: name.to_owned() }
         } else if global || a.form.unwrap_or(document.attribute_form_default) == Form::Qualified {
             self.named(doc, name)
         } else {

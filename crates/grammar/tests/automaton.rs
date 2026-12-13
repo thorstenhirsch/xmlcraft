@@ -339,3 +339,12 @@ fn in_xsd_1_1_an_element_particle_wins_over_a_wildcard() {
             .is_err()
     );
 }
+
+#[test]
+fn a_wildcard_is_shown_with_the_names_it_leaves_out() {
+    let show = |w: Wildcard| Term::Wildcard(w).to_string();
+    assert_eq!(show(Wildcard::new(NamespaceConstraint::Any)), "##any");
+    assert_eq!(show(Wildcard::new(NamespaceConstraint::Any).except([Name::local("a")])), "##any except a");
+    let many = Wildcard::new(NamespaceConstraint::Set(vec![None])).except(["a", "b", "c", "d", "e"].map(Name::local));
+    assert_eq!(show(many), "{##local}:* except a b c and 2 more");
+}

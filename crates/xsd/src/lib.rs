@@ -22,6 +22,7 @@ mod values;
 mod versioning;
 pub mod xpath;
 
+pub use build::overrides::standing_definitions;
 pub use build::{Assembly, assemble};
 pub use compile::{AllState, ContentModel, ModelState, Next, Symbol};
 pub use loader::{

@@ -64,6 +64,8 @@ struct Generator<'a> {
     nodes: usize,
     /// The elements being made, outermost first (a wildcard is not filled with one of these).
     path: Vec<ElementId>,
+    /// The names of the elements of the content models being made, innermost last (what `##definedSibling` leaves out).
+    siblings: Vec<Vec<QName>>,
     warnings: Vec<String>,
 }
 
@@ -98,6 +100,7 @@ impl<'a> Generator<'a> {
             rotation: 0,
             nodes: 0,
             path: Vec::new(),
+            siblings: Vec::new(),
             warnings: Vec::new(),
         };
         generator.compute_heights();
@@ -251,7 +254,11 @@ impl<'a> Generator<'a> {
                     }
                     ContentType::ElementOnly(content) | ContentType::Mixed(content) => {
                         let mut children = Vec::new();
-                        self.particle(&content.particle, depth, &mut children)?;
+                        let names = self.sibling_names(&content.particle);
+                        self.siblings.push(names);
+                        let made = self.particle(&content.particle, depth, &mut children);
+                        self.siblings.pop();
+                        made?;
                         node.children = children;
                     }
                 }
@@ -332,6 +339,32 @@ impl<'a> Generator<'a> {
         Ok(())
     }
 
+    /// The names of the elements a content model declares, with their substitutes (`##definedSibling`, Structures 1.1 §3.10.2.2).
+    fn sibling_names(&self, root: &Particle) -> Vec<QName> {
+        let mut names = Vec::new();
+        let mut stack = vec![root];
+        while let Some(p) = stack.pop() {
+            match &p.term {
+                Term::Element(id) => {
+                    let substitutes = self.members.get(id.0).map_or(&[][..], Vec::as_slice);
+                    for e in std::iter::once(id).chain(substitutes) {
+                        if let Some(decl) = self.schema.element(*e) {
+                            names.push(decl.name.clone());
+                        }
+                    }
+                }
+                Term::Wildcard(_) => {}
+                Term::Sequence(children) | Term::Choice(children) | Term::All(children) => stack.extend(children.iter()),
+            }
+        }
+        names
+    }
+
+    /// Does `##definedSibling` of the wildcard leave out `name` in the content model being made?
+    fn is_sibling(&self, wildcard: &Wildcard, name: &QName) -> bool {
+        wildcard.not_sibling && self.siblings.last().is_some_and(|names| names.contains(name))
+    }
+
     /// Something the wildcard allows: the global element, declared in a namespace it lets in, that is the shallowest (the first of them),
     /// leaving out the elements that are being made, so that a wildcard does not nest the document in itself. When none is declared, an
     /// extension point that may be left out is left out; one that is required and does not check what it lets in (`lax` or `skip`) gets a
@@ -343,7 +376,7 @@ impl<'a> Generator<'a> {
             .filter(|&id| {
                 self.schema.is_global(id)
                     && !wildcard.not_defined
-                    && self.schema.element(id).is_some_and(|e| !e.abstract_ && wildcard.allows_name(&e.name))
+                    && self.schema.element(id).is_some_and(|e| !e.abstract_ && wildcard.allows_name(&e.name) && !self.is_sibling(wildcard, &e.name))
                     && self.height(id) != INFINITE
             })
             .min_by_key(|&id| self.height(id));
@@ -355,7 +388,10 @@ impl<'a> Generator<'a> {
                 if self.nodes > MAX_NODES {
                     return Err(SampleError::TooLarge);
                 }
-                out.push(placeholder(wildcard));
+                let siblings = self.siblings.last().map_or(&[][..], Vec::as_slice);
+                let schema = self.schema;
+                let taken = |name: &QName| schema.element_by_name(name).is_some() || siblings.contains(name);
+                out.push(placeholder(wildcard, &taken, schema.elements.len().saturating_add(siblings.len())));
             }
             None => self.warnings.push("A wildcard needs an element, and none is declared that it allows.".to_owned()),
         }
@@ -366,22 +402,24 @@ impl<'a> Generator<'a> {
 /// The namespace the placeholder element of a wildcard is put in when the wildcard lets in any.
 const PLACEHOLDER_NAMESPACE: &str = "urn:example:extension";
 
-/// An element no schema declares, with a name the wildcard lets in.
-fn placeholder(wildcard: &Wildcard) -> Node {
-    let namespace = match &wildcard.constraint {
-        NamespaceSet::Any => Some(PLACEHOLDER_NAMESPACE),
-        // Anything but some namespaces: the placeholder's own, unless that is one left out.
+/// An element no schema declares, with a name the wildcard lets in and that `taken` does not hold (a global element, which `##defined`
+/// leaves out and `lax` would check, or a sibling, which `##definedSibling` leaves out).
+fn placeholder(wildcard: &Wildcard, taken: &dyn Fn(&QName) -> bool, how_many_taken: usize) -> Node {
+    let numbered = |stem: &str, i: usize| if i == 0 { stem.to_owned() } else { format!("{stem}{i}") };
+    let namespace: Option<String> = match &wildcard.constraint {
+        NamespaceSet::Any => Some(PLACEHOLDER_NAMESPACE.to_owned()),
+        // Anything but some namespaces: one of the placeholder's own that is not left out (of one more than are left out, one is not).
         NamespaceSet::Not(excluded) => {
-            [PLACEHOLDER_NAMESPACE, "urn:example:other"].into_iter().find(|n| !excluded.iter().any(|e| e.as_deref() == Some(*n)))
+            (0..=excluded.len()).map(|i| numbered(PLACEHOLDER_NAMESPACE, i)).find(|n| !excluded.iter().any(|e| e.as_deref() == Some(n.as_str())))
         }
         // The first namespace that is listed; if only no namespace is, none.
-        NamespaceSet::List(list) => list.iter().find_map(|n| n.as_deref()),
+        NamespaceSet::List(list) => list.iter().find_map(|n| n.clone()),
     };
-    // A name `notQName` does not leave out (it lists finitely many).
-    let name = (0..=wildcard.not_names.len())
-        .map(|i| if i == 0 { "extension".to_owned() } else { format!("extension{i}") })
-        .map(|local| QName::new(namespace, &local))
-        .find(|name| wildcard.allows_name(name))
-        .unwrap_or_else(|| QName::new(namespace, "extension"));
+    // A name `notQName` does not leave out and that is not taken: of one more than both together, one is neither.
+    let most = wildcard.not_names.len().saturating_add(how_many_taken);
+    let name = (0..=most)
+        .map(|i| QName::new(namespace.as_deref(), &numbered("extension", i)))
+        .find(|name| wildcard.allows_name(name) && !taken(name))
+        .unwrap_or_else(|| QName::new(namespace.as_deref(), "extension"));
     Node::new(name)
 }

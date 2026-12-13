@@ -281,7 +281,7 @@ fn build(documents: &[String], set: &Path, version: XsdVersion) -> Option<Built>
 
 /// A schema document that brings in each of `documents` (relative to `set`, the test set's location): included when it has no target
 /// namespace (or cannot be read: the load then says what is wrong with it), imported with its namespace otherwise. A document without a
-/// target namespace that another of them includes or redefines is left to that one: it takes that document's namespace there (a
+/// target namespace that another of them includes, redefines or (XSD 1.1) overrides is left to that one: it takes that document's namespace there (a
 /// chameleon), and included here as well it would add its components a second time, in no namespace.
 fn composed(documents: &[String], set: &str, version: XsdVersion) -> String {
     let escape = |v: &str| v.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;");

@@ -97,11 +97,21 @@ impl ContentModel {
             }
         }
         let (mode, wildcard, token) = self.open.as_ref()?;
-        if !wildcard.allows(name) {
+        if !wildcard.allows(name) || !self.open_content_may_come(state) {
             return None;
         }
         let next = ModelState { at: state.at.clone(), suffix: state.suffix || *mode == OpenContentMode::Suffix };
         Some((next, self.symbols.get(*token)?))
+    }
+
+    /// May an element of the open content come here? Anywhere when it is interleaved; as a suffix, only once what was read is valid
+    /// by the content model (the sequence splits into one the model takes and one the wildcard takes, §3.4.4.3).
+    fn open_content_may_come(&self, state: &ModelState) -> bool {
+        match &self.open {
+            Some((OpenContentMode::Suffix, _, _)) => state.suffix || self.is_accepting(state),
+            Some(_) => true,
+            None => false,
+        }
     }
 
     /// Can the content end here?
@@ -143,7 +153,7 @@ impl ContentModel {
                 _ => Vec::new(),
             }
         };
-        if let Some(symbol) = self.open.as_ref().and_then(|(_, _, token)| self.symbols.get(*token)) {
+        if let Some(symbol) = self.open.as_ref().filter(|_| self.open_content_may_come(state)).and_then(|(_, _, token)| self.symbols.get(*token)) {
             out.push(Next { symbol, mandatory: false });
         }
         out

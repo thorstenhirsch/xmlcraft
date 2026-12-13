@@ -345,10 +345,11 @@ impl<'s> XsdValidator<'s> {
         if schema.derives_from(governing, local) {
             return;
         }
-        // A member of a union is substitutable for the union too (Type Derivation OK (Simple)); that is not followed here, so a union
-        // is given the benefit of the doubt.
-        if let Some(TypeKind::Simple(t)) = schema.type_entry(local).map(|e| &e.kind)
-            && t.member_types().is_some()
+        // A type derived from a member of a union (that facets do not restrict) is substitutable for the union too (Type Derivation OK
+        // (Simple) 2.2.4).
+        if let (Some(TypeKind::Simple(union)), Some(TypeKind::Simple(own))) =
+            (schema.type_entry(local).map(|e| &e.kind), schema.type_entry(governing).map(|e| &e.kind))
+            && derived_from_a_member(own, union)
         {
             return;
         }
@@ -364,21 +365,37 @@ impl<'s> XsdValidator<'s> {
     }
 
     fn describe(&self, symbol: &Symbol) -> String {
+        let spaces = |list: &[Option<String>]| -> String {
+            list.iter().map(|n| n.clone().unwrap_or_else(|| "no namespace".to_owned())).collect::<Vec<_>>().join(" or ")
+        };
         match symbol {
             Symbol::Element(id) => self.schema.element(*id).map_or_else(String::new, |e| e.name.to_string()),
-            Symbol::Wildcard(w) => match &w.constraint {
-                NamespaceSet::Any => "any element".to_owned(),
-                // `##other`.
-                NamespaceSet::Not(list) if list.contains(&None) && list.len() <= 2 => "any element from another namespace".to_owned(),
-                NamespaceSet::Not(list) => {
-                    let spaces: Vec<String> = list.iter().map(|n| n.clone().unwrap_or_else(|| "no namespace".to_owned())).collect();
-                    format!("any element not from {}", spaces.join(" or "))
+            Symbol::Wildcard(w) => {
+                let mut out = match &w.constraint {
+                    NamespaceSet::Any => "any element".to_owned(),
+                    // In XSD 1.0 a set of namespaces left out is always `##other`; in 1.1 it is whatever `notNamespace` says.
+                    NamespaceSet::Not(_) if self.schema.version == XsdVersion::V1_0 => "any element from another namespace".to_owned(),
+                    NamespaceSet::Not(list) => format!("any element not from {}", spaces(list)),
+                    NamespaceSet::List(list) => format!("any element from {}", spaces(list)),
+                };
+                // What `notQName` leaves out, the first few names of it.
+                const SHOWN: usize = 3;
+                let mut left_out: Vec<String> = w.not_names.iter().take(SHOWN).map(|n| format!("'{n}'")).collect();
+                if w.not_names.len() > SHOWN {
+                    left_out.push(format!("{} more", w.not_names.len() - SHOWN));
                 }
-                NamespaceSet::List(list) => {
-                    let spaces: Vec<String> = list.iter().map(|n| n.clone().unwrap_or_else(|| "no namespace".to_owned())).collect();
-                    format!("any element from {}", spaces.join(" or "))
+                if w.not_defined {
+                    left_out.push("the declared elements".to_owned());
                 }
-            },
+                if w.not_sibling {
+                    left_out.push("the elements of this content model".to_owned());
+                }
+                if !left_out.is_empty() {
+                    out.push_str(" except ");
+                    out.push_str(&left_out.join(", "));
+                }
+                out
+            }
         }
     }
 
@@ -658,4 +675,28 @@ impl<'s> XsdValidator<'s> {
         }
         self.diagnostics
     }
+}
+
+/// Is `own` derived from a type in the transitive membership of the union `union` (Type Derivation OK (Simple) 2.2.4)? Only a union
+/// made by `xs:union` counts, not a restriction of one by facets; the walk is bounded.
+fn derived_from_a_member(own: &SimpleType, union: &SimpleType) -> bool {
+    const MOST: usize = 1024;
+    let mut stack: Vec<&SimpleType> = vec![union];
+    let mut seen = 0usize;
+    while let Some(t) = stack.pop() {
+        seen = seen.saturating_add(1);
+        if seen > MOST {
+            return false;
+        }
+        if t.derivation() != xmlcraft_datatypes::Derivation::Union {
+            continue;
+        }
+        for member in t.member_types().unwrap_or_default() {
+            if own.is_derived_from(member) {
+                return true;
+            }
+            stack.push(member);
+        }
+    }
+    false
 }

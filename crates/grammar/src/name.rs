@@ -164,18 +164,35 @@ impl std::fmt::Display for Term {
         };
         match self {
             Term::Element(name) => name.fmt(f),
-            Term::Wildcard(w) => match &w.namespaces {
-                NamespaceConstraint::Any => f.write_str("##any"),
-                NamespaceConstraint::Not(l) => {
-                    f.write_str("not ")?;
-                    list(f, l)?;
-                    f.write_str(":*")
+            Term::Wildcard(w) => {
+                match &w.namespaces {
+                    NamespaceConstraint::Any => f.write_str("##any")?,
+                    NamespaceConstraint::Not(l) => {
+                        f.write_str("not ")?;
+                        list(f, l)?;
+                        f.write_str(":*")?;
+                    }
+                    NamespaceConstraint::Set(l) => {
+                        list(f, l)?;
+                        f.write_str(":*")?;
+                    }
                 }
-                NamespaceConstraint::Set(l) => {
-                    list(f, l)?;
-                    f.write_str(":*")
+                // The names it leaves out (`notQName`), the first few of them.
+                const SHOWN: usize = 3;
+                if !w.except.is_empty() {
+                    f.write_str(" except ")?;
+                    for (i, name) in w.except.iter().take(SHOWN).enumerate() {
+                        if i > 0 {
+                            f.write_str(" ")?;
+                        }
+                        name.fmt(f)?;
+                    }
+                    if w.except.len() > SHOWN {
+                        write!(f, " and {} more", w.except.len() - SHOWN)?;
+                    }
                 }
-            },
+                Ok(())
+            }
         }
     }
 }
