@@ -90,7 +90,10 @@ fn a_schema_is_checked_by_the_xsd_version_asked_for() {
     let as_1_0 = call(&mut a, json!({ "text": text })).expect("runs");
     assert_eq!(as_1_0["valid"], false, "{as_1_0}");
     let as_1_1 = call(&mut a, json!({ "text": text, "xsd_version": "1.1" })).expect("runs");
-    assert_eq!((as_1_1["valid"].clone(), as_1_1["warnings"].clone()), (json!(true), json!(1)), "{as_1_1}");
-    assert_eq!(as_1_1["problems"][0]["code"], "xsd.unsupported-1-1", "{as_1_1}");
+    assert_eq!((as_1_1["valid"].clone(), as_1_1["warnings"].clone()), (json!(true), json!(0)), "{as_1_1}");
+    // As 1.1 the assertion's expression is compiled: a static error is a mistake of the schema.
+    let wrong = text.replace("test=\"1\"", "test=\"1 +\"");
+    let as_1_1 = call(&mut a, json!({ "text": wrong, "xsd_version": "1.1" })).expect("runs");
+    assert_eq!((as_1_1["valid"].clone(), as_1_1["problems"][0]["code"].clone()), (json!(false), json!("xsd.xpath")), "{as_1_1}");
     assert!(call(&mut a, json!({ "text": text, "xsd_version": "2.0" })).is_err());
 }

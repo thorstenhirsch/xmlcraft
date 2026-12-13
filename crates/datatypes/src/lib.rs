@@ -11,6 +11,7 @@
 //! - Values ([`Value`]) can be compared for equality and, for the types that have one, order; the order of dates, times and durations
 //!   is partial, as in the specification.
 
+mod assertion;
 mod binary;
 mod decimal;
 mod derive;
@@ -26,6 +27,7 @@ mod value;
 mod version;
 mod whitespace;
 
+pub use assertion::{AssertionHost, Truth, TypedAtomic, XPathExpression, XPathKind};
 pub use binary::{parse_base64, parse_hex, to_base64, to_hex};
 pub use decimal::Decimal;
 pub use derive::{FacetSpec, Setting, list_of, restrict, union_of};

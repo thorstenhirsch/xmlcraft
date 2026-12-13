@@ -181,6 +181,9 @@ codes! {
     CvcKeyrefNoKey => ("cvc.keyref-has-no-key", Error, "The value ({1}) of the keyref '{0}' matches no key."),
     CvcLimit => ("cvc.limit", Error, "The document is too deep to be validated against the schema: {0}."),
     CvcUnsupported11 => ("cvc.unsupported-1-1", Error, "The document is not fully checked, so it is not reported valid: its schema uses {0} (XML Schema 1.1), which is not supported yet."),
+    CvcAssertion => ("cvc.assertion", Error, "The element '{0}' does not satisfy the assertion '{1}'."),
+    CvcNotChecked => ("cvc.not-checked", Error, "{0} is not checked, so the document is not reported valid: {1}."),
+    CvcErrorType => ("cvc.type-alternative-error", Error, "The element '{0}' is not valid: the type alternative its attributes select is xs:error."),
     // Namespaces
     InvalidQName => ("ns.invalid-qname", Error, "'{0}' is not a valid qualified name."),
     UnboundPrefix => ("ns.unbound-prefix", Error, "The namespace prefix '{0}' is not declared."),
@@ -224,6 +227,7 @@ codes! {
     XsdRestriction => ("xsd.invalid-restriction", Error, "The type '{0}' is not a valid restriction of its base: {1}."),
     XsdUnsupported => ("xsd.unsupported", Warning, "{0} is not supported yet: {1}."),
     XsdUnsupported11 => ("xsd.unsupported-1-1", Warning, "{0} is XML Schema 1.1 and not supported yet: {1}."),
+    XsdXPath => ("xsd.xpath", Error, "The XPath expression '{0}' is not valid: {1}."),
     XsdTooDeep => ("xsd.too-deep", Error, "The definition of '{0}' is nested too deeply."),
     XsdTooManyDocuments => ("xsd.too-many-documents", Error, "The schema is made of too many documents: {0}."),
     // JSON, JSONC, JSON5 and JSON Lines (read by `xmlcraft-json-syntax`)

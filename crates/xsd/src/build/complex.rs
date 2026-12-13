@@ -42,8 +42,8 @@ impl<'a> Builder<'a> {
             ComplexContentDef::Complex { method, base, mixed, particle, attributes } => {
                 self.complex_content(doc, def, &shown, id, *method, base.as_ref()?, mixed.or(def.mixed), particle.as_ref(), attributes)?
             }
-            ComplexContentDef::Simple { method, base, inline_base, facets, attributes } => {
-                self.simple_content(doc, def, &shown, *method, base.as_ref()?, inline_base.as_deref(), facets, attributes)?
+            ComplexContentDef::Simple { method, base, inline_base, facets, assertions, attributes } => {
+                self.simple_content(doc, def, &shown, *method, base.as_ref()?, inline_base.as_deref(), facets, assertions, attributes)?
             }
         };
         if self.schema.version == XsdVersion::V1_1 && !matches!(def.content, ComplexContentDef::Simple { .. }) {
@@ -51,12 +51,19 @@ impl<'a> Builder<'a> {
             self.check_open_content(doc, &def.span, &shown, parts.method, parts.base, &parts.content);
         }
         self.check_one_id(doc, &def.span, &shown, &parts.attributes);
+        // XSD 1.1 (§3.4.2.x, {assertions}): the base type's assertions, then the type's own.
+        let mut assertions = match self.schema.types.get(parts.base.0).map(|t| &t.kind) {
+            Some(TypeKind::Complex(c)) => c.assertions.clone(),
+            _ => Vec::new(),
+        };
+        assertions.extend(def.asserts.iter().map(|a| self.expression(doc, a)));
         let complex = ComplexType {
             abstract_: def.abstract_.unwrap_or(false),
             block: def.block.unwrap_or(derivations(block_default)),
             content: parts.content,
             attributes: parts.attributes,
             attribute_wildcard: parts.wildcard,
+            assertions,
         };
         let final_ = def.final_.unwrap_or(derivations(final_default));
         Some(self.put_type(
@@ -259,6 +266,7 @@ impl<'a> Builder<'a> {
         reference: &QRef,
         inline_base: Option<&'a SimpleTypeDef>,
         facets: &'a [FacetDef],
+        assertions: &'a [XPathExpression],
         attributes: &'a AttributeUses,
     ) -> Option<Parts> {
         let base_id = self.derivation_base(doc, shown, reference, method)?;
@@ -306,8 +314,9 @@ impl<'a> Builder<'a> {
             );
             return None;
         };
-        if method == DerivationMethod::Restriction && !facets.is_empty() {
-            let spec = self.facet_spec(doc, shown, facets);
+        if method == DerivationMethod::Restriction && !(facets.is_empty() && assertions.is_empty()) {
+            let mut spec = self.facet_spec(doc, shown, facets);
+            spec.assertions = assertions.iter().map(|a| self.expression(doc, a)).collect();
             let namespaces = facets.first().map(|f| f.namespaces.clone()).unwrap_or_default();
             match restrict(&text, None, &spec, &Scope(&namespaces)) {
                 Ok(restricted) => text = restricted,

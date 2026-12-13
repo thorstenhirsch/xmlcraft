@@ -149,11 +149,14 @@ fn what_conditional_inclusion_leaves_out_moves_nothing_else() {
 
 #[test]
 fn conditional_inclusion_comes_before_what_is_not_supported() {
-    // An assertion for a later version is not the schema's; one for 1.1 is, and is not supported yet.
+    // An identity constraint for a later version is not the schema's; one for 1.1 is, and its selector's `xpathDefaultNamespace` is not
+    // supported yet.
     let text = schema(
         "",
-        "<xs:complexType name=\"t\"><xs:sequence/><xs:assert test=\"1\" vc:minVersion=\"2.0\"/></xs:complexType>\
-         <xs:complexType name=\"u\"><xs:sequence/><xs:assert test=\"1\" vc:facetAvailable=\"xs:assertion\"/></xs:complexType>",
+        "<xs:element name=\"d\"><xs:unique name=\"t\" vc:minVersion=\"2.0\"><xs:selector xpath=\"a\" xpathDefaultNamespace=\"##local\"/>\
+         <xs:field xpath=\"@k\"/></xs:unique></xs:element>\
+         <xs:element name=\"e\"><xs:unique name=\"u\" vc:facetAvailable=\"xs:assertion\"><xs:selector xpath=\"a\" xpathDefaultNamespace=\"##local\"/>\
+         <xs:field xpath=\"@k\"/></xs:unique></xs:element>",
     );
     let documents = load(&text, XsdVersion::V1_1);
     assert_eq!(codes(&documents), [(Code::XsdUnsupported11, Severity::Warning)]);

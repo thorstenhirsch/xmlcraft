@@ -41,9 +41,19 @@ pub struct Assembly {
 
 /// Assemble the components of `documents` (as [`crate::load`] gave them).
 pub fn assemble(documents: &Documents) -> Assembly {
+    assemble_with(documents, crate::xdm::default_host())
+}
+
+/// [`assemble`] with the XPath engine `xpath` (rather than the one installed with [`crate::xdm::install_default_host`]) for the
+/// expressions of XSD 1.1 (assertions, type alternatives): each is compiled, and a static
+/// error is a mistake of the schema where the expression is written (`xsd.xpath`); the schema keeps the engine for its validators.
+/// Without one, the expressions are kept unchecked and a validator says that what they decide was not checked.
+pub fn assemble_with(documents: &Documents, xpath: Option<Arc<dyn crate::xdm::XPathHost>>) -> Assembly {
     let mut builder = Builder::new(documents);
+    builder.schema.xpath = xpath;
     builder.register();
     builder.build_all();
+    builder.check_expressions();
     builder.finish()
 }
 
@@ -127,6 +137,11 @@ pub(super) struct Builder<'a> {
     /// XSD 1.1: the replacements an override made, by the document they are written in and their span, with the overridden document
     /// whose defaults they take.
     override_contexts: Vec<(usize, Range<usize>, usize)>,
+    /// XSD 1.1: the XPath expressions of the schema, to be compiled once it is built.
+    expressions: Vec<Arc<XPathExpression>>,
+    /// XSD 1.1: the type alternatives to check against their elements' declared types once every type is built (the document, the
+    /// element, the alternative's type and where it is written).
+    pending_alternatives: Vec<(usize, ElementId, TypeId, Range<usize>)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -206,6 +221,8 @@ impl<'a> Builder<'a> {
             redefined_restrictions: Vec::new(),
             default_open_checked: HashSet::new(),
             override_contexts: Vec::new(),
+            expressions: Vec::new(),
+            pending_alternatives: Vec::new(),
         }
     }
 
@@ -372,7 +389,36 @@ impl<'a> Builder<'a> {
         self.finish_value_constraints();
         self.finish_constraint_refs();
         self.finish_substitutions();
+        self.finish_alternatives();
         self.check_restrictions();
+    }
+
+    /// An expression of a schema document `doc`, as the schema keeps it (it knows its document), noted to be compiled.
+    pub(super) fn expression(&mut self, doc: usize, e: &XPathExpression) -> Arc<XPathExpression> {
+        let mut kept = XPathExpression { document: doc, ..e.clone() };
+        if kept.default_is_target_namespace
+            && let Some(d) = self.docs.list.get(doc)
+            && d.chameleon
+        {
+            kept.default_element_namespace.clone_from(&d.namespace);
+        }
+        let kept = Arc::new(kept);
+        self.expressions.push(kept.clone());
+        kept
+    }
+
+    /// Compile every XPath expression of the schema with its engine: a static error is a mistake of the schema (one report per place).
+    fn check_expressions(&mut self) {
+        let Some(host) = self.schema.xpath.clone() else { return };
+        let mut seen: HashSet<(usize, usize, usize)> = HashSet::new();
+        for e in std::mem::take(&mut self.expressions) {
+            if !seen.insert((e.document, e.span.start, e.span.end)) {
+                continue;
+            }
+            if let Err(why) = host.compile(&e) {
+                self.report(e.document, Code::XsdXPath, e.span.clone(), &[&e.test, &why]);
+            }
+        }
     }
 
     /// Build the anonymous types that were put off.
@@ -528,5 +574,6 @@ pub(crate) fn any_type_complex() -> ComplexType {
         content: ContentType::Mixed(Content::of(SParticle { min: 0, max: None, term: STerm::Wildcard(wildcard.clone()) })),
         attributes: Vec::new(),
         attribute_wildcard: Some(wildcard),
+        assertions: Vec::new(),
     }
 }

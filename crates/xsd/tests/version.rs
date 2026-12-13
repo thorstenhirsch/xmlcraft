@@ -56,7 +56,7 @@ impl SchemaLoader for Two {
 
 #[test]
 fn every_document_of_a_schema_is_read_by_the_root_documents_version() {
-    let included = schema("", "<xs:complexType name=\"t\"><xs:sequence/><xs:assert test=\"true()\"/></xs:complexType>");
+    let included = schema("", UNIQUE_1_1);
     let root = schema("vc:minVersion=\"1.1\"", "<xs:include schemaLocation=\"b.xsd\"/>");
     let documents = load(&root, "/s/a.xsd", &mut Two(included.clone()));
     assert_eq!(documents.version, XsdVersion::V1_1);
@@ -67,21 +67,24 @@ fn every_document_of_a_schema_is_read_by_the_root_documents_version() {
     // A root that asks for nothing reads the included document as 1.0, where `xs:assert` is not allowed.
     let documents = load(&schema("", "<xs:include schemaLocation=\"b.xsd\"/>"), "/s/a.xsd", &mut Two(included));
     assert_eq!(documents.version, XsdVersion::V1_0);
-    assert_eq!(codes(&documents), [(Code::XsdUnexpectedElement, Severity::Error)]);
+    assert_eq!(codes(&documents), [(Code::XsdUnknownAttribute, Severity::Error)]);
 }
+
+/// An identity constraint whose selector has an `xpathDefaultNamespace` (XSD 1.1, not supported yet).
+const UNIQUE_1_1: &str = "<xs:element name=\"e\"><xs:unique name=\"u\"><xs:selector xpath=\"a\" xpathDefaultNamespace=\"##local\"/>\
+    <xs:field xpath=\"@k\"/></xs:unique></xs:element>";
 
 /// What XSD 1.1 adds and is not supported yet: each is an error when the schema is read as 1.0 (as it always was), and a warning that
 /// names it when it is read as 1.1, with nothing else said of it.
 #[test]
 fn what_1_1_adds_is_said_and_left_out_when_a_schema_is_read_as_1_1() {
     let cases: &[(&str, &str)] = &[
-        ("<xs:complexType name=\"t\"><xs:sequence/><xs:assert test=\"@a\"/></xs:complexType>", "xs:assert"),
+        (UNIQUE_1_1, "the attribute 'xpathDefaultNamespace' of xs:selector"),
         (
-            "<xs:simpleType name=\"t\"><xs:restriction base=\"xs:int\"><xs:assertion test=\"$value gt 0\"/></xs:restriction></xs:simpleType>",
-            "xs:assertion",
+            "<xs:element name=\"e\"><xs:unique name=\"u\"><xs:selector xpath=\"a\"/><xs:field xpath=\"@k\" xpathDefaultNamespace=\"##local\"/>\
+             </xs:unique></xs:element>",
+            "the attribute 'xpathDefaultNamespace' of xs:field",
         ),
-        ("<xs:element name=\"e\"><xs:alternative test=\"@a\" type=\"xs:int\"/></xs:element>", "xs:alternative"),
-        ("<xs:attribute name=\"a\" inheritable=\"true\"/>", "the attribute 'inheritable' of xs:attribute"),
     ];
     for (body, what) in cases {
         let text = schema("", body);

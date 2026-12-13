@@ -24,6 +24,8 @@ impl Sequence {
 
     /// Concatenate two sequences producing a new sequence.
     pub fn concat(self, other: Self) -> error::Result<Self> {
+        // XmlCraft patch: the result is checked against the installed limits before it is built (`crate::limits`).
+        crate::limits::items(self.len().saturating_add(other.len()))?;
         Ok(match (self, other) {
             (Self::Empty(_), Self::Empty(_)) => Self::Empty(Empty {}),
             (Self::Empty(_), Self::One(item)) => Self::One(item),

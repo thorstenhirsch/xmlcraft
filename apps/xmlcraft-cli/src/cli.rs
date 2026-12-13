@@ -1264,13 +1264,12 @@ mod tests {
                 json: false,
             })
         };
-        // As 1.0 the assertion is a mistake of the schema; as 1.1 it is not checked, and the document is not called valid either way.
+        // As 1.0 the assertion is a mistake of the schema; as 1.1 it is checked (and holds).
         let (code, out, _) = run_with(None);
         assert_eq!(code, 1, "{out}");
         assert!(out.contains("not allowed"), "{out}");
         let (code, out, _) = run_with(Some("1.1"));
-        assert_eq!(code, 1, "{out}");
-        assert!(out.contains("not fully checked") && !out.contains(": valid"), "{out}");
+        assert_eq!(code, 0, "{out}");
     }
 
     #[test]

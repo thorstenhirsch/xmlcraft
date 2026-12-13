@@ -53,7 +53,7 @@ impl<'a> Builder<'a> {
         let final_ = def.final_.unwrap_or(DerivationSet { extension: false, substitution: false, ..default_final });
         let ename = name.as_ref().map(expanded);
         match &def.kind {
-            SimpleTypeKind::Restriction { base, inline_base, facets } => {
+            SimpleTypeKind::Restriction { base, inline_base, facets, assertions } => {
                 let (base_id, base_arc) = self.simple_from(doc, base.as_ref(), inline_base.as_deref())?;
                 // XSD 1.1 (Part 2 §3.2.1.3 and §3.2.2.3): a type a schema defines does not restrict anySimpleType or anyAtomicType.
                 if let Some(special) = self.special_1_1(base_id) {
@@ -64,7 +64,8 @@ impl<'a> Builder<'a> {
                     let base_name = self.type_name_of(base_id);
                     self.report(doc, Code::XsdDerivationNotAllowed, def.span.clone(), &[&shown, &format!("'{base_name}' is final for restriction")]);
                 }
-                let spec = self.facet_spec(doc, &shown, facets);
+                let mut spec = self.facet_spec(doc, &shown, facets);
+                spec.assertions = assertions.iter().map(|a| self.expression(doc, a)).collect();
                 let namespaces = facets.first().map(|f| f.namespaces.clone()).unwrap_or_default();
                 let (arc, problems) = match restrict(&base_arc, ename, &spec, &Scope(&namespaces)) {
                     Ok(arc) => (arc, Vec::new()),

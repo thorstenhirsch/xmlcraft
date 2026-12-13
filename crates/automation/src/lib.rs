@@ -128,6 +128,8 @@ impl Default for Automation {
 impl Automation {
     /// A session with no root: paths are not confined (a person at their own terminal).
     pub fn new() -> Self {
+        // The XSD 1.1 assertions and type alternatives of the schemas the tools assemble are evaluated by the engine's XPath engine.
+        xmlcraft_engine::validation::install_schema_xpath();
         Self {
             session: Session::new(),
             confinement: Confinement::none(),
@@ -141,6 +143,7 @@ impl Automation {
 
     /// A session whose tools may only touch files under `root`.
     pub fn with_root(root: &Path) -> Result<Self> {
+        xmlcraft_engine::validation::install_schema_xpath();
         Ok(Self {
             session: Session::new(),
             confinement: Confinement::new(root)?,

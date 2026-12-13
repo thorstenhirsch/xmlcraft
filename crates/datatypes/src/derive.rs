@@ -47,6 +47,8 @@ pub struct FacetSpec {
     pub enumeration: Vec<String>,
     /// `explicitTimezone` (XSD 1.1): `required`, `prohibited` or `optional`.
     pub explicit_timezone: Option<Setting>,
+    /// The `assertion` facets (XSD 1.1), kept as written: they apply to every variety, and are checked only with an XPath engine.
+    pub assertions: Vec<Arc<crate::assertion::XPathExpression>>,
 }
 
 /// The facets in effect for a type: the last step that sets each one.
@@ -373,6 +375,7 @@ pub fn restrict(
     if !errors.is_empty() {
         return Err(errors);
     }
+    facets.assertions.clone_from(&spec.assertions);
     Ok(Arc::new(SimpleType {
         name,
         variety: base.variety.clone(),

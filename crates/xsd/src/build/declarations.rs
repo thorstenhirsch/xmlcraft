@@ -32,6 +32,7 @@ impl<'a> Builder<'a> {
             block: DerivationSet::default(),
             final_: DerivationSet::default(),
             identity_constraints: Vec::new(),
+            type_table: None,
             origin: Self::origin(doc, &e.span),
         });
         self.schema.global_elements.insert(qname.clone(), id);
@@ -163,6 +164,7 @@ impl<'a> Builder<'a> {
                 DerivationSet::default()
             },
             identity_constraints: Vec::new(),
+            type_table: None,
             origin,
         };
         let id = match slot {
@@ -179,13 +181,63 @@ impl<'a> Builder<'a> {
             }
         };
         let constraints = self.identity_constraints(doc, e);
+        let type_table = self.type_table(doc, id, e);
         if let Some(decl) = self.schema.elements.get_mut(id.0) {
             decl.identity_constraints = constraints;
+            decl.type_table = type_table;
         }
         if let Some((constraint, fixed)) = e.fixed.as_ref().map(|c| (c, true)).or_else(|| e.default.as_ref().map(|c| (c, false))) {
             self.pending.push(PendingValue { document: doc, element: id, constraint: constraint.clone(), fixed });
         }
         Some(id)
+    }
+
+    /// XSD 1.1: the type table of an element declaration (§3.12.3): each `xs:alternative` with its test and type; the types are
+    /// checked against the declared type once they are all built ([`Self::finish_alternatives`]).
+    fn type_table(&mut self, doc: usize, id: ElementId, e: &'a ElementDecl) -> Option<s::TypeTable> {
+        if e.alternatives.is_empty() {
+            return None;
+        }
+        let mut alternatives = Vec::new();
+        for alternative in &e.alternatives {
+            let type_id = match (&alternative.type_name, alternative.inline_type.as_deref()) {
+                (Some(reference), _) => self.resolve_type(doc, reference),
+                (None, Some(InlineType::Simple(def))) => self.simple_type(doc, def, None, None),
+                (None, Some(InlineType::Complex(def))) => {
+                    let tid = self.reserve_type(Self::origin(doc, &def.span));
+                    self.queue.push(Job { document: doc, def, id: tid });
+                    Some(tid)
+                }
+                // (Reported by the reader.)
+                (None, None) => None,
+            };
+            // An alternative whose type cannot be had stands for the declared type, so that what it decides is still decided.
+            let type_id = match type_id {
+                Some(t) => t,
+                None => self.schema.elements.get(id.0).map_or_else(|| self.any_type(), |d| d.type_id),
+            };
+            self.pending_alternatives.push((doc, id, type_id, alternative.span.clone()));
+            let test = alternative.test.as_ref().map(|t| self.expression(doc, t));
+            alternatives.push(s::TypeAlternative { test, type_id });
+        }
+        Some(s::TypeTable { alternatives })
+    }
+
+    /// Element Declaration Properties Correct 7? (XSD 1.1 §3.3.6.1, e-props-correct): the type of every alternative is derived from
+    /// the declared type of its element, or is `xs:error`.
+    pub(super) fn finish_alternatives(&mut self) {
+        let error = self.schema.global_types.get(&xs("error")).copied();
+        for (doc, element, type_id, span) in std::mem::take(&mut self.pending_alternatives) {
+            let Some(declared) = self.schema.elements.get(element.0).map(|d| d.type_id) else { continue };
+            if Some(type_id) == error || self.schema.substitutable(type_id, declared) {
+                continue;
+            }
+            let shown = |id: TypeId| {
+                self.schema.types.get(id.0).and_then(|t| t.name.as_ref()).map_or_else(|| "(anonymous type)".to_owned(), ToString::to_string)
+            };
+            let why = format!("its type '{}' is not derived from '{}', the declared type of the element", shown(type_id), shown(declared));
+            self.report(doc, Code::XsdComponent, span, &["xs:alternative", &why]);
+        }
     }
 
     // ---- value constraints ----
@@ -448,6 +500,7 @@ impl<'a> Builder<'a> {
             type_: ty,
             value_constraint,
             global,
+            inheritable: a.inheritable.unwrap_or(false),
             origin: Self::origin(doc, &a.span),
         });
         if global {
@@ -543,12 +596,14 @@ impl<'a> Builder<'a> {
             let Some(id) = self.attribute_decl(doc, a, false) else { return };
             (id, None)
         };
-        let Some(name) = self.schema.attributes.get(id.0).map(|d| d.name.clone()) else { return };
+        let Some((name, declared_inheritable)) = self.schema.attributes.get(id.0).map(|d| (d.name.clone(), d.inheritable)) else { return };
         if use_ == AttributeUse::Prohibited {
             set.prohibited.push(name);
             return;
         }
-        self.push_use(doc, &a.span, set, SAttributeUse { attribute: id, required: use_ == AttributeUse::Required, value_constraint });
+        // A reference may say `inheritable` itself; otherwise the declaration's holds (§3.5.2).
+        let inheritable = a.inheritable.unwrap_or(declared_inheritable);
+        self.push_use(doc, &a.span, set, SAttributeUse { attribute: id, required: use_ == AttributeUse::Required, value_constraint, inheritable });
     }
 
     /// Add a use to `set`; an attribute can be used once.

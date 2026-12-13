@@ -158,6 +158,8 @@ impl<'a> Interpreter<'a> {
                     let b = b.cast_to_string();
                     let a = a.to_str().unwrap();
                     let b = b.to_str().unwrap();
+                    // XmlCraft patch: checked against the installed limits before it is built (`crate::limits`).
+                    crate::limits::string(a.len().saturating_add(b.len()))?;
                     let result = a.to_string() + b;
                     let item: sequence::Item = result.into();
                     self.state.push(item);

@@ -7,7 +7,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use xmlcraft_datatypes::{SimpleType, Value, XsdVersion};
+use xmlcraft_datatypes::{SimpleType, Value, XPathExpression, XsdVersion};
+
+use crate::xdm::XPathHost;
 
 use crate::model::{DerivationMethod, DerivationSet, IdentityKind, NamespaceConstraint, OpenContentMode, ProcessContents, QName};
 
@@ -172,6 +174,8 @@ pub struct AttributeUse {
     pub required: bool,
     /// The default or fixed value that overrides the declaration's, if the use gives one.
     pub value_constraint: Option<ValueConstraint>,
+    /// XSD 1.1 `inheritable`: the attribute is seen by the type alternatives of the elements inside the element that has it.
+    pub inheritable: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -188,6 +192,23 @@ pub struct ComplexType {
     pub content: ContentType,
     pub attributes: Vec<AttributeUse>,
     pub attribute_wildcard: Option<Wildcard>,
+    /// XSD 1.1 `xs:assert`s: the base type's first, then the type's own.
+    pub assertions: Vec<Arc<XPathExpression>>,
+}
+
+/// One `xs:alternative` of an element declaration.
+#[derive(Clone, Debug)]
+pub struct TypeAlternative {
+    /// The test; none for the default type alternative (always taken).
+    pub test: Option<Arc<XPathExpression>>,
+    pub type_id: TypeId,
+}
+
+/// XSD 1.1 conditional type assignment (§3.12): the alternatives of an element declaration, tried in order; the first whose test is
+/// true (or that has none) gives the element its type; none: the declared type.
+#[derive(Clone, Debug)]
+pub struct TypeTable {
+    pub alternatives: Vec<TypeAlternative>,
 }
 
 #[derive(Clone, Debug)]
@@ -203,6 +224,8 @@ pub struct ElementDecl {
     pub block: DerivationSet,
     pub final_: DerivationSet,
     pub identity_constraints: Vec<ConstraintId>,
+    /// XSD 1.1 type alternatives.
+    pub type_table: Option<TypeTable>,
     pub origin: Origin,
 }
 
@@ -212,6 +235,8 @@ pub struct AttributeDecl {
     pub type_: Arc<SimpleType>,
     pub value_constraint: Option<ValueConstraint>,
     pub global: bool,
+    /// XSD 1.1 `inheritable` of the declaration (a use may say otherwise: [`AttributeUse::inheritable`]).
+    pub inheritable: bool,
     pub origin: Origin,
 }
 
@@ -259,6 +284,8 @@ pub struct Schema {
     pub version: XsdVersion,
     /// The XSD 1.1 constructs the documents use that are not supported yet (left out of the schema): what each is and where.
     pub unsupported: Vec<(String, Origin)>,
+    /// The XPath engine the schema was assembled with (XSD 1.1 assertions and type alternatives); none: what they decide is not checked.
+    pub xpath: Option<Arc<dyn XPathHost>>,
 }
 
 impl Schema {
@@ -323,6 +350,38 @@ impl Schema {
 
     /// Is the type `from` derived from `to` in ways that `blocked` and the types on the way do not stop? (What may take the place of
     /// an element in a substitution group, and what `xsi:type` may name.)
+    /// Is `t` derived from `base`, or (a simple type) from a type in the transitive membership of the union `base` (Type Derivation OK
+    /// (Simple) 2.2.4)? Only a union made by `xs:union` counts, not a restriction of one by facets; the walk is bounded.
+    pub fn substitutable(&self, t: TypeId, base: TypeId) -> bool {
+        if self.derives_from(t, base) {
+            return true;
+        }
+        let (Some(TypeKind::Simple(union)), Some(TypeKind::Simple(own))) =
+            (self.types.get(base.0).map(|e| &e.kind), self.types.get(t.0).map(|e| &e.kind))
+        else {
+            return false;
+        };
+        const MOST: usize = 1024;
+        let mut stack: Vec<&xmlcraft_datatypes::SimpleType> = vec![union];
+        let mut seen = 0usize;
+        while let Some(u) = stack.pop() {
+            seen = seen.saturating_add(1);
+            if seen > MOST {
+                return false;
+            }
+            if u.derivation() != xmlcraft_datatypes::Derivation::Union {
+                continue;
+            }
+            for member in u.member_types().unwrap_or_default() {
+                if own.is_derived_from(member) {
+                    return true;
+                }
+                stack.push(member);
+            }
+        }
+        false
+    }
+
     pub fn derivation_allowed(&self, from: TypeId, to: TypeId, blocked: DerivationSet) -> bool {
         let mut at = from;
         for _ in 0..=self.types.len() {
@@ -385,6 +444,7 @@ pub(crate) fn with_builtins(documents: Vec<String>, version: XsdVersion) -> Sche
         models: Vec::new(),
         version,
         unsupported: Vec::new(),
+        xpath: None,
     };
     let xs = |local: &str| QName::new(Some(crate::XSD_NAMESPACE), local);
     schema.types.push(TypeEntry {
