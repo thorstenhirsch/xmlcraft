@@ -7,7 +7,7 @@ use crate::ast;
 use crate::ast::Span;
 use crate::error::ParserError;
 
-use super::types::BoxedParser;
+use super::types::{nested, BoxedParser};
 
 #[derive(Clone)]
 pub(crate) struct ParserTypeOutput<'a, I>
@@ -66,6 +66,9 @@ where
     let mut item_type_ = None;
 
     let sequence_type = recursive(|sequence_type| {
+        // XmlCraft patch: types nest without being expressions (`array(array(…))`,
+        // `map(…)`, `function(…)`), and recurse the same way: each is a level (#217).
+        let sequence_type = nested(sequence_type);
         let typed_map_test_entry = (eqname
             .then_ignore(just(Token::Comma))
             .then(sequence_type.clone()))
@@ -128,6 +131,8 @@ where
             .boxed();
 
         let item_type = recursive(|item_type| {
+            // XmlCraft patch: and so is each parenthesis around an item type.
+            let item_type = nested(item_type);
             let typed_function_test = just(Token::Function)
                 .ignore_then(
                     typed_function_param_list

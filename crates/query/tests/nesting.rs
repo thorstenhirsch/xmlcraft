@@ -79,6 +79,32 @@ fn deeper_nesting_is_a_static_error_not_a_crash() {
     assert!(unclosed.is_err());
 }
 
+/// Types nest without being expressions: `array(array(…))` overflowed the stack although no expression nested.
+#[test]
+fn nested_types_are_capped_too() {
+    let types = |n: usize| {
+        [
+            ("parenthesized type", format!("{}xs:integer{}", "(".repeat(n), ")".repeat(n))),
+            ("array type", format!("{}xs:integer{}", "array(".repeat(n), ")".repeat(n))),
+            ("map type", format!("{}xs:integer{}", "map(xs:string, ".repeat(n), ")".repeat(n))),
+            ("function type", format!("{}xs:integer{}", "function(".repeat(n), ") as item()".repeat(n))),
+        ]
+        .map(|(form, t)| (form, format!("count(1 instance of {t})")))
+    };
+    // Just under the limit (the expression around the type takes a few levels) and far above it.
+    for n in [60, MAX_NESTING_DEPTH - 8] {
+        for (form, expression) in types(n) {
+            assert_eq!(run(expression).map_err(|e| e.message), Ok(1), "{form} at {n}");
+        }
+    }
+    for n in [MAX_NESTING_DEPTH + 1, 100_000] {
+        for (form, expression) in types(n) {
+            let result = run(expression);
+            assert!(is_too_deep(&result), "{form} at {n}: {result:?}");
+        }
+    }
+}
+
 #[test]
 fn the_error_says_what_is_wrong_and_where() {
     let Err(e) = run(format!("{}1{}", "(".repeat(1000), ")".repeat(1000))) else { panic!("an error") };
