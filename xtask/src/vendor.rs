@@ -1,11 +1,11 @@
 //! Keeps the patched window stack in the build: winit and the egui crates are the storytold forks at immutable revisions (the ones
 //! PdfCraft builds against; see vendor/README.md). An eframe upgrade that asked for another winit or egui than the pinned fork would
 //! make cargo resolve it from crates.io again, silently dropping the patches. The vendored copies of winit and egui-wgpu are
-//! provenance for the patches XmlCraft carried before the forks. `xee-interpreter` is a path patch with the XPath NaN comparison fix. The checks are tests, so `cargo xtask test` and the CI gate run them.
+//! provenance for the patches XmlCraft carried before the forks. `xee-interpreter` is a path patch with the XPath NaN comparison fix, and `xee-xpath-ast` one with the XPath parser's nesting fix. The checks are tests, so `cargo xtask test` and the CI gate run them.
 
 /// The vendored crates and their directory names under `vendor/`.
 #[cfg(test)]
-const VENDORED: &[&str] = &["winit", "egui-wgpu", "xee-interpreter"];
+const VENDORED: &[&str] = &["winit", "egui-wgpu", "xee-interpreter", "xee-xpath-ast"];
 
 /// The stanza of `Cargo.lock` for the package `name`: from its `name = ` line to the next blank line.
 #[cfg(test)]
@@ -92,6 +92,17 @@ mod tests {
         assert!(!stanza.contains("source ="), "xee-interpreter resolves from a registry, not vendor/:\n{stanza}");
         assert!(read("vendor/xee-interpreter/src/atomic/op_gt.rs").contains("XmlCraft patch"), "the vendored op_gt carries the patch");
         assert!(read("vendor/xee-interpreter/src/interpreter/hook.rs").contains("XmlCraft patch"), "the vendored interpreter has the hook");
+    }
+
+    /// The XPath parser is the vendored copy (vendor/README.md), not the registry crate.
+    #[test]
+    fn the_xpath_parser_is_the_vendored_copy() {
+        let manifest = read("Cargo.toml");
+        let patch = manifest.split("[patch.crates-io]").nth(1).expect("the root manifest has a [patch.crates-io] table");
+        assert!(patch.contains("xee-xpath-ast = { path = \"vendor/xee-xpath-ast\" }"), "xee-xpath-ast is not patched in from vendor/");
+        let lock = read("Cargo.lock");
+        let stanza = lock_stanza(&lock, "xee-xpath-ast").expect("xee-xpath-ast is in Cargo.lock");
+        assert!(!stanza.contains("source ="), "xee-xpath-ast resolves from a registry, not vendor/:\n{stanza}");
     }
 
     #[test]

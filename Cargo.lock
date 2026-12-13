@@ -6999,8 +6999,6 @@ dependencies = [
 [[package]]
 name = "xee-xpath-ast"
 version = "0.1.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d3e3724d10a83c0ef175c6ef599a98b58b3849ec9f8b558e81c9d6619f9dc00f"
 dependencies = [
  "ahash",
  "blanket",
