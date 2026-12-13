@@ -17,6 +17,9 @@ pub mod sequence;
 pub mod span;
 pub mod stack;
 pub mod string;
+// XmlCraft patch: typed values of nodes for XML Schema 1.1 assertions, and limits on what one run may build.
+pub mod limits;
+pub mod typed;
 pub mod xml;
 
 pub use xee_name::{Name, Namespaces, VariableNames};

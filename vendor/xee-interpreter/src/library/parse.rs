@@ -62,6 +62,8 @@ fn serialize1(
         context.static_context(),
         interpreter.xot_mut(),
     )?;
+    // XmlCraft patch: the size of the output is estimated and checked against the installed limits first (`crate::limits`).
+    crate::limits::serialized(arg, interpreter.xot())?;
     arg.serialize(serialization_parameters, interpreter.xot_mut())
 }
 
@@ -87,6 +89,8 @@ fn serialize2(
         context.static_context(),
         interpreter.xot_mut(),
     )?;
+    // XmlCraft patch: the size of the output is estimated and checked against the installed limits first (`crate::limits`).
+    crate::limits::serialized(arg, interpreter.xot())?;
     arg.serialize(serialization_parameters, interpreter.xot_mut())
 }
 

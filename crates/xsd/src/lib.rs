@@ -20,10 +20,11 @@ mod resolving;
 pub mod schema;
 mod values;
 mod versioning;
+pub mod xdm;
 pub mod xpath;
 
 pub use build::overrides::standing_definitions;
-pub use build::{Assembly, assemble};
+pub use build::{Assembly, assemble, assemble_with};
 pub use compile::{AllState, ContentModel, ModelState, Next, Symbol};
 pub use loader::{
     Documents, LoadKind, LoadRequest, Loaded, LoadedDocument, MAX_DOCUMENTS, MAX_TOTAL_BYTES, NoLoader, SchemaLoader, SourcedDiagnostic, load,

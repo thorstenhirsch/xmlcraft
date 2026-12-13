@@ -103,6 +103,7 @@ pub fn sample_document(
         GrammarKind::Xsd => {
             let mut loader = ResolvingLoader::new(resolver);
             let documents = load(grammar, location, &mut loader);
+            crate::validation::install_schema_xpath();
             let assembly = assemble(&documents);
             let errors: Vec<String> = documents
                 .diagnostics

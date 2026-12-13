@@ -54,6 +54,8 @@ fn insert_before(
     position: IBig,
     inserts: &sequence::Sequence,
 ) -> error::Result<sequence::Sequence> {
+    // XmlCraft patch: checked against the installed limits before it is built (`crate::limits`).
+    crate::limits::items(target.len().saturating_add(inserts.len()))?;
     if target.is_empty() {
         return Ok(inserts.clone());
     }

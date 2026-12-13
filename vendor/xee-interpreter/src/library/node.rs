@@ -88,8 +88,19 @@ fn lang(interpreter: &Interpreter, testlang: Option<&str>, node: xot::Node) -> e
 }
 
 #[xpath_fn("fn:root($arg as node()?) as node()?", context_first)]
-fn root(interpreter: &Interpreter, arg: Option<xot::Node>) -> Option<xot::Node> {
-    arg.map(|arg| interpreter.xot().root(arg))
+fn root(interpreter: &Interpreter, arg: Option<xot::Node>) -> error::Result<Option<xot::Node>> {
+    let root = arg.map(|arg| interpreter.xot().root(arg));
+    // XmlCraft patch (typed values): the parser expands a leading `/` to `fn:root(self::node())` without the `treat as
+    // document-node()` of XPath 3.1 §3.3, so `/` on a tree without a document node would give its root element. The trees of XML
+    // Schema 1.1 assertions and type alternatives have none (Part 1 §3.13.4.1, §3.12.4), where `/` must be XPDY0050; while their
+    // typed values are installed, a root that is not a document node is that error (an explicit `fn:root` call, which cannot be told
+    // apart here, gives it too).
+    if let Some(root) = root {
+        if crate::typed::installed() && !interpreter.xot().is_document(root) {
+            return Err(error::Error::XPDY0050);
+        }
+    }
+    Ok(root)
 }
 
 #[xpath_fn("fn:has-children($node as node()?) as xs:boolean", context_first)]

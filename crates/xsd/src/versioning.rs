@@ -52,9 +52,7 @@ fn type_known(name: &QName) -> bool {
     name.namespace.as_deref() == Some(XSD_NAMESPACE) && (name.local == "anyType" || SimpleType::builtin_in(&name.local, XsdVersion::V1_1).is_some())
 }
 
-/// Whether a facet is known here (`vc:facetAvailable`): every facet of XSD 1.1. That includes `assertion`, which is not supported yet:
-/// what a schema gives for a processor that has it is kept, and then taken out as unsupported, so that a document is not reported valid
-/// because the schema had something else to say to a processor without it.
+/// Whether a facet is known here (`vc:facetAvailable`): every facet of XSD 1.1, `assertion` among them.
 fn facet_known(name: &QName) -> bool {
     name.namespace.as_deref() == Some(XSD_NAMESPACE) && (FacetKind::from_local(&name.local).is_some() || name.local == "assertion")
 }
@@ -136,22 +134,18 @@ pub(crate) fn include_conditionally(dom: &mut Dom) -> Vec<Diagnostic> {
     problems
 }
 
-/// An element XSD 1.1 adds that is not supported yet: what it is.
+/// An element XSD 1.1 adds that is not supported yet: what it is. (None is left: `xs:assert`, `xs:assertion` and `xs:alternative`
+/// are read since M10.15.)
 fn unsupported_element(child: &El) -> Option<String> {
     if !is_xs(child) {
         return None;
     }
-    match child.local.as_str() {
-        "assert" | "assertion" | "alternative" => Some(format!("xs:{}", child.local)),
-        _ => None,
-    }
+    None
 }
 
 /// The attributes XSD 1.1 adds to an element and that are not supported yet.
 fn unsupported_attributes(el: &El) -> &'static [&'static str] {
     match el.local.as_str() {
-        "schema" => &["xpathDefaultNamespace"],
-        "attribute" => &["inheritable"],
         "selector" | "field" => &["xpathDefaultNamespace"],
         "unique" | "key" | "keyref" => &["ref"],
         _ => &[],

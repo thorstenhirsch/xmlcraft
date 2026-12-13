@@ -22,6 +22,10 @@ pub enum ViolationKind {
     FractionDigits,
     /// `explicitTimezone` (XSD 1.1).
     ExplicitTimezone,
+    /// An `assertion` facet (XSD 1.1) is false for the value.
+    Assertion,
+    /// An `assertion` facet could not be evaluated (no XPath engine, or its budget was used up): the value is not known to be valid.
+    NotChecked,
 }
 
 impl ViolationKind {
@@ -42,6 +46,8 @@ impl ViolationKind {
             Self::TotalDigits => "cvc-totalDigits-valid",
             Self::FractionDigits => "cvc-fractionDigits-valid",
             Self::ExplicitTimezone => "cvc-explicitTimezone-valid",
+            Self::Assertion => "cvc-assertion",
+            Self::NotChecked => "not checked",
         }
     }
 }

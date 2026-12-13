@@ -21,6 +21,7 @@ mod validator;
 mod xsd_document;
 mod xsd_identity;
 mod xsd_validator;
+mod xsd_xpath;
 
 pub use check::{Problems, check};
 pub use document::{Limits, MAX_ENTITY_DEPTH, MAX_EVENTS, MAX_OPEN, validate_document, validate_document_with};

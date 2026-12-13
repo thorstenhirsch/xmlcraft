@@ -454,7 +454,7 @@ fn an_ambiguous_content_model_is_a_problem_of_the_schema() {
     assert!(codes(&result).iter().any(|c| c.contains("unique-particle-attribution")), "{result}");
 }
 
-/// The order schema with an assertion (XSD 1.1, not supported yet); `vc` is what its `schema` element says of the version.
+/// The order schema with an assertion (XSD 1.1); `vc` is what its `schema` element says of the version.
 fn asserted(vc: &str) -> String {
     format!(
         "<xs:schema xmlns:xs=\"{XS}\" xmlns:vc=\"http://www.w3.org/2007/XMLSchema-versioning\" {vc}><xs:element name=\"order\"><xs:complexType>\
@@ -475,16 +475,18 @@ fn the_xsd_version_is_the_one_the_schema_asks_for_or_the_one_given() {
         assert_eq!(result["xsd_version"], "1.0", "{result}");
         assert!(codes(&result).contains(&"xsd.unexpected-element".to_owned()), "{result}");
     }
-    // Read as 1.1 (asked for by the schema, or by the call), the assertion is said to be unsupported and the document is not valid.
+    // Read as 1.1 (asked for by the schema, or by the call), the assertion is checked.
     for args in [json!({ "text": doc, "schema": asks }), json!({ "text": doc, "schema": plain, "xsd_version": "1.1" })] {
         let result = call(&mut a, args).expect("runs");
         assert_eq!(
             (result["xsd_version"].clone(), result["valid"].clone(), result["schema_errors"].clone()),
-            (json!("1.1"), json!(false), json!(0)),
+            (json!("1.1"), json!(true), json!(0)),
             "{result}"
         );
-        assert_eq!(codes(&result), ["cvc.unsupported-1-1", "xsd.unsupported-1-1"], "{result}");
+        assert!(codes(&result).is_empty(), "{result}");
     }
+    let result = call(&mut a, json!({ "text": "<order><id>0</id></order>", "schema": asks })).expect("runs");
+    assert_eq!((result["valid"].clone(), codes(&result)), (json!(false), vec!["cvc.assertion".to_owned()]), "{result}");
     // A schema that asks for 1.1 can still be read as 1.0 when that is asked for.
     let result = call(&mut a, json!({ "text": doc, "schema": asks, "xsd_version": "1.0" })).expect("runs");
     assert_eq!(result["xsd_version"], "1.0", "{result}");

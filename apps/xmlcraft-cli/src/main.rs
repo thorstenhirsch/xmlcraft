@@ -8,6 +8,8 @@ use std::io::Write;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
+    // The XSD 1.1 assertions and type alternatives of every schema assembled are evaluated by the engine's XPath engine.
+    xmlcraft_engine::validation::install_schema_xpath();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let command = match cli::parse(&args) {
         Ok(command) => command,

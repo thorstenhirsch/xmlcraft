@@ -7,7 +7,7 @@
 use std::collections::HashSet;
 use std::ops::Range;
 
-use xmlcraft_datatypes::{XsdVersion, collapse, is_any_uri, is_ncname};
+use xmlcraft_datatypes::{XPathKind, XsdVersion, collapse, is_any_uri, is_ncname};
 use xmlcraft_syntax::{Code, Diagnostic, parse};
 
 use crate::dom::{self, Attr, Dom, El};
@@ -58,9 +58,34 @@ pub fn read_with(text: &str, location: &str, version: Option<XsdVersion>) -> Rea
         );
     }
     let facet_slot = if version == XsdVersion::V1_1 { FACET_SLOT_1_1 } else { FACET_SLOT };
-    let mut reader = Reader { dom: &dom, diags: Vec::new(), ids: HashSet::new(), facet_slot, version, restricting: false };
+    let mut reader = Reader {
+        dom: &dom,
+        diags: Vec::new(),
+        ids: HashSet::new(),
+        facet_slot,
+        version,
+        restricting: false,
+        xpath_default: None,
+        xpath_default_in_scope: false,
+        xpath_default_is_target: false,
+        target_namespace: None,
+        asserts: Vec::new(),
+        identity_constraints: 0,
+    };
     let document = reader.document();
     diagnostics.extend(reader.diags);
+    // The schema's `xpathDefaultNamespace` would apply to the paths of identity constraints too, which do not take it yet.
+    if (reader.xpath_default.is_some() || reader.xpath_default_in_scope)
+        && reader.identity_constraints > 0
+        && let Some(attr) = dom
+            .root()
+            .and_then(|r| dom.elements.get(r))
+            .and_then(|el| el.attrs.iter().find(|a| a.namespace.is_none() && a.local == "xpathDefaultNamespace"))
+    {
+        let what = "the attribute 'xpathDefaultNamespace' of xs:schema for the paths of identity constraints".to_owned();
+        diagnostics.push(Diagnostic::new(Code::XsdUnsupported11, attr.name_range.clone(), vec![what.clone(), UNSUPPORTED_WHY.to_owned()]));
+        unsupported.push(Unsupported { what, span: attr.name_range.clone() });
+    }
     diagnostics.sort_by_key(|d| (d.span.start, d.span.end));
     Read {
         document: document.map(|mut d| {
@@ -101,6 +126,19 @@ struct Reader<'a> {
     /// What is read is in a `restriction` (of a base other than `xs:anyType`) of the nearest `complexType`: where a local
     /// declaration may name another target namespace (XSD 1.1).
     restricting: bool,
+    /// XSD 1.1: the `xpathDefaultNamespace` of the `schema` element, resolved: the default for every XPath expression of the document.
+    xpath_default: Option<String>,
+    /// That `xpath_default` is `##defaultNamespace`: the default namespace in scope where each expression is written (§3.17.6.2
+    /// says "in scope at the element" carrying the expression), which may differ from the `schema` element's.
+    xpath_default_in_scope: bool,
+    /// That `xpath_default` is `##targetNamespace`.
+    xpath_default_is_target: bool,
+    /// The target namespace of the document (for `##targetNamespace`).
+    target_namespace: Option<String>,
+    /// The `xs:assert`s read since the nearest `complexType` started (its derivation's).
+    asserts: Vec<XPathExpression>,
+    /// How many identity constraints the document has.
+    identity_constraints: usize,
 }
 
 /// A derivation is a restriction of a type other than `xs:anyType`: where a local declaration may name another target namespace.
@@ -308,10 +346,17 @@ impl<'a> Reader<'a> {
         }
         let mut allowed = vec!["targetNamespace", "version", "elementFormDefault", "attributeFormDefault", "blockDefault", "finalDefault"];
         if self.version == XsdVersion::V1_1 {
-            allowed.push("defaultAttributes");
+            allowed.extend(["defaultAttributes", "xpathDefaultNamespace"]);
         }
         self.attrs(root, &allowed);
         let target_namespace = self.attr(root, "targetNamespace").map(|a| collapse(&a.value));
+        self.target_namespace = target_namespace.clone().filter(|t| !t.is_empty());
+        if self.version == XsdVersion::V1_1 {
+            self.xpath_default = self.xpath_default_namespace(root).unwrap_or(None);
+            let raw = self.attr(root, "xpathDefaultNamespace").map(|a| collapse(&a.value));
+            self.xpath_default_in_scope = raw.as_deref() == Some("##defaultNamespace");
+            self.xpath_default_is_target = raw.as_deref() == Some("##targetNamespace");
+        }
         if let Some(a) = self.attr(root, "targetNamespace")
             && (target_namespace.as_deref() == Some("") || !is_any_uri(&collapse(&a.value)))
         {
@@ -518,8 +563,9 @@ const FACETS: &[&str] = &[
     "pattern",
 ];
 
-/// The facets of XSD 1.1 that are read (`assertion` is not supported yet, and is taken out before the document is read).
+/// The facets of XSD 1.1 (`assertion` is read apart from the others: it is an XPath expression).
 const FACETS_1_1: &[&str] = &[
+    "assertion",
     "minExclusive",
     "minInclusive",
     "maxExclusive",
@@ -581,7 +627,8 @@ impl Reader<'_> {
             _ => {}
         }
         let facets = found[2].iter().filter_map(|&c| self.facet(c)).collect();
-        SimpleTypeKind::Restriction { base, inline_base, facets }
+        let assertions = self.assertions(&found[2]);
+        SimpleTypeKind::Restriction { base, inline_base, facets, assertions }
     }
 
     fn facet(&mut self, i: usize) -> Option<FacetDef> {
@@ -663,10 +710,13 @@ impl Reader<'_> {
                 PARTICLE_SLOT,
                 ATTRIBUTE_SLOT,
                 ANY_ATTRIBUTE_SLOT,
+                self.assert_slot(),
             ],
         );
         // A restriction around this type is not around its declarations.
         let restricting = std::mem::replace(&mut self.restricting, false);
+        // The asserts of this type's derivation, apart from those of the types inside it.
+        let outer_asserts = std::mem::take(&mut self.asserts);
         let annotation = self.annotation_of(&found[0]);
         let (name, name_span) = if top { self.name_attr(i, true) } else { (None, self.el(i).map_or(0..0, |e| e.name_range.clone())) };
         let abstract_ = self.value(i, "abstract", values::boolean);
@@ -678,7 +728,7 @@ impl Reader<'_> {
         let content = match found[1].first().and_then(|&c| self.el(c).map(|e| (c, e.local.as_str()))) {
             Some((c, kind)) => {
                 // Nothing may follow `simpleContent` or `complexContent` but its own children.
-                for extra in found[2].iter().chain(&found[3]).chain(&found[4]).chain(&found[5]) {
+                for extra in found[2].iter().chain(&found[3]).chain(&found[4]).chain(&found[5]).chain(&found[6]) {
                     if let (Some(e), Some(parent)) = (self.el(*extra), self.el(i)) {
                         self.report(Code::XsdUnexpectedElement, e.name_range.clone(), &[&e.local, &parent.local]);
                     }
@@ -694,10 +744,13 @@ impl Reader<'_> {
             None => {
                 open_content = found[2].first().map(|&c| Box::new(self.open_content(c, false)));
                 let particle = found[3].first().and_then(|&c| self.particle(c, false));
-                ComplexContentDef::Implicit { particle, attributes: self.attribute_uses(&found[4], &found[5]) }
+                let attributes = self.attribute_uses(&found[4], &found[5]);
+                self.read_asserts(&found[6]);
+                ComplexContentDef::Implicit { particle, attributes }
             }
         };
         self.restricting = restricting;
+        let asserts = std::mem::replace(&mut self.asserts, outer_asserts);
         ComplexTypeDef {
             name,
             abstract_,
@@ -707,10 +760,127 @@ impl Reader<'_> {
             content,
             open_content,
             default_attributes_apply,
+            asserts,
             annotation,
             span: self.el(i).map_or(0..0, |e| e.range.clone()),
             name_span,
         }
+    }
+
+    /// Where `xs:assert` may be (XSD 1.1, after the attributes); XSD 1.0 has none.
+    fn assert_slot(&self) -> Slot {
+        match self.version {
+            XsdVersion::V1_0 => Slot { names: &[], min: 0, max: 0, needs: "" },
+            XsdVersion::V1_1 => Slot { names: &["assert"], min: 0, max: MANY, needs: "" },
+        }
+    }
+
+    /// Where `xs:alternative` may be (XSD 1.1, after the type of an element); XSD 1.0 has none.
+    fn alternative_slot(&self) -> Slot {
+        match self.version {
+            XsdVersion::V1_0 => Slot { names: &[], min: 0, max: 0, needs: "" },
+            XsdVersion::V1_1 => Slot { names: &["alternative"], min: 0, max: MANY, needs: "" },
+        }
+    }
+
+    /// The `xpathDefaultNamespace` of element `i`, resolved: `None` when it has none, `Some(None)` for no namespace. `##defaultNamespace`
+    /// is the default namespace in scope at the element, `##targetNamespace` the document's target namespace, `##local` none.
+    fn xpath_default_namespace(&mut self, i: usize) -> Option<Option<String>> {
+        let a = self.attr(i, "xpathDefaultNamespace")?;
+        let value = collapse(&a.value);
+        Some(match value.as_str() {
+            "##defaultNamespace" => self.dom.in_scope(i).into_iter().find(|(p, _)| p.is_none()).map(|(_, uri)| uri),
+            "##targetNamespace" => self.target_namespace.clone(),
+            "##local" => None,
+            uri if is_any_uri(uri) => (!uri.is_empty()).then(|| uri.to_owned()),
+            _ => {
+                let why = format!("'{value}' is not a URI, ##defaultNamespace, ##targetNamespace or ##local");
+                self.report(Code::XsdBadValue, a.value_range.clone(), &["xpathDefaultNamespace", &why]);
+                self.xpath_default.clone()
+            }
+        })
+    }
+
+    /// The `test` of element `i` (`xs:assert`, `xs:assertion`, `xs:alternative`) as an expression with its static context; `None`
+    /// when it has no `test`.
+    fn xpath_expression(&mut self, i: usize, kind: XPathKind) -> Option<XPathExpression> {
+        let a = self.attr(i, "test")?;
+        let own = self.attr(i, "xpathDefaultNamespace").map(|a| collapse(&a.value));
+        let default_element_namespace = match self.xpath_default_namespace(i) {
+            Some(resolved) => resolved,
+            None if self.xpath_default_in_scope => self.dom.in_scope(i).into_iter().find(|(p, _)| p.is_none()).map(|(_, uri)| uri),
+            None => self.xpath_default.clone(),
+        };
+        let default_is_target_namespace = match own.as_deref() {
+            Some(v) => v == "##targetNamespace",
+            None => self.xpath_default_is_target,
+        };
+        let namespaces = self.dom.in_scope(i).into_iter().filter_map(|(prefix, uri)| prefix.map(|p| (p, uri))).collect();
+        Some(XPathExpression {
+            kind,
+            test: a.value.clone(),
+            namespaces,
+            default_element_namespace,
+            default_is_target_namespace: default_is_target_namespace && self.target_namespace.is_none(),
+            document: 0,
+            span: a.value_range.clone(),
+        })
+    }
+
+    /// An `xs:assert` or an `xs:assertion` facet: a `test` (required), `xpathDefaultNamespace` and an annotation.
+    fn assertion_element(&mut self, i: usize, kind: XPathKind) -> Option<XPathExpression> {
+        self.attrs(i, &["test", "xpathDefaultNamespace"]);
+        let found = self.sequence(i, &[ANNOTATION]);
+        self.annotation_of(&found[0]);
+        self.require(i, "test")?;
+        self.xpath_expression(i, kind)
+    }
+
+    /// The `assertion` facets among the facets `found`.
+    fn assertions(&mut self, found: &[usize]) -> Vec<XPathExpression> {
+        let mut out = Vec::new();
+        for &c in found {
+            if self.el(c).is_some_and(|e| e.local == "assertion")
+                && let Some(e) = self.assertion_element(c, XPathKind::Assertion)
+            {
+                out.push(e);
+            }
+        }
+        out
+    }
+
+    /// The `xs:assert`s `found`, kept for the complex type being read.
+    fn read_asserts(&mut self, found: &[usize]) {
+        for &c in found {
+            if let Some(e) = self.assertion_element(c, XPathKind::Assert) {
+                self.asserts.push(e);
+            }
+        }
+    }
+
+    /// An `xs:alternative` (XSD 1.1, §3.12.2): a `test` (or none), and a `type` or an anonymous type, not both.
+    fn alternative(&mut self, i: usize) -> Option<AlternativeDef> {
+        self.attrs(i, &["test", "type", "xpathDefaultNamespace"]);
+        let found = self.sequence(i, &[ANNOTATION, Slot { names: &["simpleType", "complexType"], min: 0, max: 1, needs: "" }]);
+        self.annotation_of(&found[0]);
+        let el = self.el(i)?;
+        let span = el.range.clone();
+        let name_range = el.name_range.clone();
+        let test = self.xpath_expression(i, XPathKind::Alternative);
+        let type_name = self.qname_attr(i, "type");
+        let inline_type = found[1].first().and_then(|&c| match self.el(c).map(|e| e.local.as_str()) {
+            Some("simpleType") => Some(Box::new(InlineType::Simple(self.simple_type(c, false)))),
+            Some("complexType") => Some(Box::new(InlineType::Complex(self.complex_type(c, false)))),
+            _ => None,
+        });
+        match (self.attr(i, "type"), &inline_type) {
+            (Some(a), Some(_)) => self.report(Code::XsdConflict, a.name_range.clone(), &["type", "a simpleType or complexType child"]),
+            (None, None) => {
+                self.report(Code::XsdMissingContent, name_range, &["alternative", "a type attribute or a simpleType or complexType child"])
+            }
+            _ => {}
+        }
+        Some(AlternativeDef { test, type_name, inline_type, span })
     }
 
     /// Where `openContent` may be: in XSD 1.1, before the model group; XSD 1.0 has none (a slot nothing fills).
@@ -769,26 +939,29 @@ impl Reader<'_> {
                 base: None,
                 inline_base: None,
                 facets: Vec::new(),
+                assertions: Vec::new(),
                 attributes: AttributeUses::default(),
             };
         };
         let method = self.method_of(c).unwrap_or(DerivationMethod::Extension);
         self.attrs(c, &["base"]);
         let found = if method == DerivationMethod::Restriction {
-            self.sequence(c, &[ANNOTATION, SIMPLE_TYPE_SLOT, self.facet_slot, ATTRIBUTE_SLOT, ANY_ATTRIBUTE_SLOT])
+            self.sequence(c, &[ANNOTATION, SIMPLE_TYPE_SLOT, self.facet_slot, ATTRIBUTE_SLOT, ANY_ATTRIBUTE_SLOT, self.assert_slot()])
         } else {
-            let f = self.sequence(c, &[ANNOTATION, ATTRIBUTE_SLOT, ANY_ATTRIBUTE_SLOT]);
-            vec![f[0].clone(), Vec::new(), Vec::new(), f[1].clone(), f[2].clone()]
+            let f = self.sequence(c, &[ANNOTATION, ATTRIBUTE_SLOT, ANY_ATTRIBUTE_SLOT, self.assert_slot()]);
+            vec![f[0].clone(), Vec::new(), Vec::new(), f[1].clone(), f[2].clone(), f[3].clone()]
         };
         self.annotation_of(&found[0]);
         self.require(c, "base");
         let base = self.qname_attr(c, "base");
         let inline_base = found[1].first().map(|&s| Box::new(self.simple_type(s, false)));
         let facets = found[2].iter().filter_map(|&f| self.facet(f)).collect();
+        let assertions = self.assertions(&found[2]);
         let outer = std::mem::replace(&mut self.restricting, restricts_a_type(method, base.as_ref()));
         let attributes = self.attribute_uses(&found[3], &found[4]);
         self.restricting = outer;
-        ComplexContentDef::Simple { method, base, inline_base, facets, attributes }
+        self.read_asserts(&found[5]);
+        ComplexContentDef::Simple { method, base, inline_base, facets, assertions, attributes }
     }
 
     /// `complexContent`, and the `openContent` of its derivation.
@@ -810,7 +983,7 @@ impl Reader<'_> {
         };
         let method = self.method_of(c).unwrap_or(DerivationMethod::Extension);
         self.attrs(c, &["base"]);
-        let f = self.sequence(c, &[ANNOTATION, self.open_content_slot(), PARTICLE_SLOT, ATTRIBUTE_SLOT, ANY_ATTRIBUTE_SLOT]);
+        let f = self.sequence(c, &[ANNOTATION, self.open_content_slot(), PARTICLE_SLOT, ATTRIBUTE_SLOT, ANY_ATTRIBUTE_SLOT, self.assert_slot()]);
         self.annotation_of(&f[0]);
         self.require(c, "base");
         let base = self.qname_attr(c, "base");
@@ -820,6 +993,7 @@ impl Reader<'_> {
         let particle = f[2].first().and_then(|&p| self.particle(p, false));
         let attributes = self.attribute_uses(&f[3], &f[4]);
         self.restricting = outer;
+        self.read_asserts(&f[5]);
         (ComplexContentDef::Complex { method, base, mixed, particle, attributes }, open)
     }
 
@@ -995,9 +1169,13 @@ impl Reader<'_> {
             &[
                 ANNOTATION,
                 Slot { names: &["simpleType", "complexType"], min: 0, max: 1, needs: "" },
+                self.alternative_slot(),
                 Slot { names: &["unique", "key", "keyref"], min: 0, max: MANY, needs: "" },
             ],
         );
+        // (The identity constraints are the fourth slot; the alternatives, XSD 1.1, the third.)
+        let alternatives_found = found[2].clone();
+        let found = [found[0].clone(), found[1].clone(), found[3].clone()];
         let annotation = self.annotation_of(&found[0]);
         let reference = if top { None } else { self.qname_attr(i, "ref") };
         let has_ref = !top && self.attr(i, "ref").is_some();
@@ -1023,8 +1201,9 @@ impl Reader<'_> {
                     self.report(Code::XsdConflict, a.name_range.clone(), &[forbidden, "ref"]);
                 }
             }
-            if inline_type.is_some() || !found[2].is_empty() {
-                let span = found[1].first().or(found[2].first()).and_then(|&c| self.el(c)).map(|e| e.name_range.clone());
+            if inline_type.is_some() || !found[2].is_empty() || !alternatives_found.is_empty() {
+                let span =
+                    found[1].first().or(alternatives_found.first()).or(found[2].first()).and_then(|&c| self.el(c)).map(|e| e.name_range.clone());
                 if let Some(span) = span {
                     self.report(Code::XsdConflict, span, &["a child of element", "ref"]);
                 }
@@ -1036,6 +1215,15 @@ impl Reader<'_> {
             self.report(Code::XsdConflict, f.span.clone(), &["fixed", "default"]);
         }
         let identity_constraints = found[2].iter().filter_map(|&c| self.identity_constraint(c)).collect();
+        // Every alternative but the last needs a test (XSD 1.1 §3.12.3: the one without is the default, which comes last).
+        for &c in alternatives_found.iter().rev().skip(1) {
+            if self.attr(c, "test").is_none()
+                && let Some(range) = self.el(c).map(|e| e.name_range.clone())
+            {
+                self.report(Code::XsdMissingAttribute, range, &["alternative (not the last of its element)", "test"]);
+            }
+        }
+        let alternatives = alternatives_found.iter().filter_map(|&c| self.alternative(c)).collect();
         ElementDecl {
             name,
             reference,
@@ -1051,6 +1239,7 @@ impl Reader<'_> {
             form: if top { None } else { self.value(i, "form", values::form) },
             target_namespace: if top { None } else { self.local_target_namespace(i, "xs:element") },
             identity_constraints,
+            alternatives,
             annotation,
             span: self.el(i).map_or(0..0, |e| e.range.clone()),
             name_span,
@@ -1058,14 +1247,15 @@ impl Reader<'_> {
     }
 
     fn attribute(&mut self, i: usize, top: bool) -> AttributeDecl {
-        self.attrs(
-            i,
-            if top {
-                &["name", "type", "default", "fixed"]
-            } else {
-                self.local_attributes(&["name", "ref", "type", "use", "default", "fixed", "form", "targetNamespace"])
-            },
-        );
+        let mut allowed: Vec<&str> = if top {
+            vec!["name", "type", "default", "fixed"]
+        } else {
+            self.local_attributes(&["name", "ref", "type", "use", "default", "fixed", "form", "targetNamespace"]).to_vec()
+        };
+        if self.version == XsdVersion::V1_1 {
+            allowed.push("inheritable");
+        }
+        self.attrs(i, &allowed);
         let found = self.sequence(i, &[ANNOTATION, SIMPLE_TYPE_SLOT]);
         let annotation = self.annotation_of(&found[0]);
         let has_ref = !top && self.attr(i, "ref").is_some();
@@ -1125,6 +1315,7 @@ impl Reader<'_> {
             fixed,
             form: if top { None } else { self.value(i, "form", values::form) },
             target_namespace: if top { None } else { self.local_target_namespace(i, "xs:attribute") },
+            inheritable: if self.version == XsdVersion::V1_1 { self.value(i, "inheritable", values::boolean) } else { None },
             annotation,
             span: self.el(i).map_or(0..0, |e| e.range.clone()),
             name_span,
@@ -1154,6 +1345,7 @@ impl Reader<'_> {
     }
 
     fn identity_constraint(&mut self, i: usize) -> Option<IdentityConstraintDef> {
+        self.identity_constraints = self.identity_constraints.saturating_add(1);
         let kind = match self.el(i)?.local.as_str() {
             "unique" => IdentityKind::Unique,
             "key" => IdentityKind::Key,

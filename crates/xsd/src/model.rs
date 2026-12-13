@@ -6,6 +6,8 @@
 
 use std::ops::Range;
 
+pub use xmlcraft_datatypes::XPathExpression;
+
 pub type Span = Range<usize>;
 
 /// An expanded name: a namespace name (none for no namespace) and a local part.
@@ -165,6 +167,8 @@ pub enum SimpleTypeKind {
         base: Option<QRef>,
         inline_base: Option<Box<SimpleTypeDef>>,
         facets: Vec<FacetDef>,
+        /// XSD 1.1 `assertion` facets, in the order written.
+        assertions: Vec<XPathExpression>,
     },
     List {
         item_type: Option<QRef>,
@@ -258,6 +262,8 @@ pub struct ComplexTypeDef {
     pub open_content: Option<Box<OpenContentDef>>,
     /// XSD 1.1 `defaultAttributesApply` (absent: true).
     pub default_attributes_apply: Option<bool>,
+    /// XSD 1.1 `xs:assert`s of the type (of its derivation), in the order written.
+    pub asserts: Vec<XPathExpression>,
     pub annotation: Option<Annotation>,
     pub span: Span,
     pub name_span: Span,
@@ -314,6 +320,8 @@ pub enum ComplexContentDef {
         /// The simple type that a restriction applies the facets to.
         inline_base: Option<Box<SimpleTypeDef>>,
         facets: Vec<FacetDef>,
+        /// XSD 1.1 `assertion` facets of the restriction of the simple content.
+        assertions: Vec<XPathExpression>,
         attributes: AttributeUses,
     },
     /// `xs:complexContent`: a complex type derived from another.
@@ -360,6 +368,8 @@ pub struct AttributeDecl {
     pub form: Option<Form>,
     /// XSD 1.1 `targetNamespace` of a local declaration.
     pub target_namespace: Option<LocalNamespace>,
+    /// XSD 1.1 `inheritable`.
+    pub inheritable: Option<bool>,
     pub annotation: Option<Annotation>,
     pub span: Span,
     pub name_span: Span,
@@ -422,9 +432,21 @@ pub struct ElementDecl {
     /// XSD 1.1 `targetNamespace` of a local declaration.
     pub target_namespace: Option<LocalNamespace>,
     pub identity_constraints: Vec<IdentityConstraintDef>,
+    /// XSD 1.1 `xs:alternative`s (conditional type assignment), in the order written.
+    pub alternatives: Vec<AlternativeDef>,
     pub annotation: Option<Annotation>,
     pub span: Span,
     pub name_span: Span,
+}
+
+/// An XSD 1.1 `xs:alternative` of an element declaration.
+#[derive(Clone, Debug)]
+pub struct AlternativeDef {
+    /// The `test`; none for an alternative that is always taken (the default type, when it is the last).
+    pub test: Option<XPathExpression>,
+    pub type_name: Option<QRef>,
+    pub inline_type: Option<Box<InlineType>>,
+    pub span: Span,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

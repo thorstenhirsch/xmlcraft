@@ -431,26 +431,27 @@ impl Compiler<'_> {
         {
             self.report(type_id, Code::XsdAmbiguous, &[shown, &why]);
         }
-        let mut seen: HashMap<Name, TypeId> = HashMap::new();
+        let mut seen: HashMap<Name, ElementId> = HashMap::new();
         let mut reported: HashSet<Name> = HashSet::new();
         for symbol in &model.symbols {
             let Symbol::Element(id) = symbol else { continue };
             let Some(element) = self.schema.elements.get(id.0) else { continue };
             let name = Name { namespace: element.name.namespace.clone(), local: element.name.local.clone() };
-            match seen.get(&name) {
-                Some(&other) if other != element.type_id => {
-                    if reported.insert(name.clone()) {
-                        self.report(
-                            type_id,
-                            Code::XsdComponent,
-                            &[shown, &format!("the elements called '{name}' in its content model do not all have the same type")],
-                        );
-                    }
-                }
-                Some(_) => {}
-                None => {
-                    seen.insert(name, element.type_id);
-                }
+            let Some(&first) = seen.get(&name) else {
+                seen.insert(name, *id);
+                continue;
+            };
+            let Some(other) = self.schema.elements.get(first.0) else { continue };
+            let why = if other.type_id != element.type_id {
+                "do not all have the same type"
+            } else if !same_type_tables(other.type_table.as_ref(), element.type_table.as_ref()) {
+                // XSD 1.1 §3.8.6.3: their type tables are both absent or both present and equivalent.
+                "do not all have the same type alternatives"
+            } else {
+                continue;
+            };
+            if reported.insert(name.clone()) {
+                self.report(type_id, Code::XsdComponent, &[shown, &format!("the elements called '{name}' in its content model {why}")]);
             }
         }
     }
@@ -603,4 +604,26 @@ impl Compiler<'_> {
 
 fn name_of(name: &crate::model::QName) -> Name {
     Name { namespace: name.namespace.clone(), local: name.local.clone() }
+}
+
+/// Are two type tables equivalent (XSD 1.1 §3.12.4, "equivalent type tables"): both absent, or the same alternatives in the same
+/// order, each with the same test (the same expression in the same static context) and the same type?
+fn same_type_tables(a: Option<&crate::schema::TypeTable>, b: Option<&crate::schema::TypeTable>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => {
+            a.alternatives.len() == b.alternatives.len()
+                && a.alternatives.iter().zip(&b.alternatives).all(|(x, y)| {
+                    x.type_id == y.type_id
+                        && match (&x.test, &y.test) {
+                            (None, None) => true,
+                            (Some(p), Some(q)) => {
+                                p.test == q.test && p.namespaces == q.namespaces && p.default_element_namespace == q.default_element_namespace
+                            }
+                            _ => false,
+                        }
+                })
+        }
+        _ => false,
+    }
 }

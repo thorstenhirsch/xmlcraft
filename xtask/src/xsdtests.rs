@@ -350,6 +350,8 @@ pub fn run11(fetch: bool, write: bool, verbose: bool) -> Result<()> {
 }
 
 fn run_suite(spec: &Suite, fetch: bool, write: bool, verbose: bool) -> Result<()> {
+    // The XSD 1.1 assertions and type alternatives are evaluated by the engine's XPath engine.
+    xmlcraft_engine::validation::install_schema_xpath();
     let name = spec.name;
     let dir = suite_dir();
     let suite = dir.join(spec.folder);

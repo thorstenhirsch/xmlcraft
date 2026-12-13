@@ -582,6 +582,10 @@ impl<'s> Checker<'s> {
                     if base_use.required && !own.required {
                         return Err(not(format!("{shown} is optional where the base requires it")));
                     }
+                    // XSD 1.1 §3.4.6.3 (derivation-ok-restriction 2.1.4): the same {inheritable}.
+                    if own.inheritable != base_use.inheritable {
+                        return Err(not(format!("{shown} is inheritable here and not in the base, or the other way round")));
+                    }
                     if own.attribute != base_use.attribute && !simple_derives(&decl.type_, &base_decl.type_) {
                         return Err(not(format!("the type of {shown} is not derived from the type in the base")));
                     }

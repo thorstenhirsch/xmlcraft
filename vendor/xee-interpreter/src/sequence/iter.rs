@@ -111,7 +111,15 @@ impl<'a> AtomizedItemIter<'a> {
     pub(crate) fn new(item: Item, xot: &'a Xot) -> Self {
         match item {
             Item::Atomic(a) => Self::Atomic(std::iter::once(a)),
-            Item::Node(n) => Self::Node(AtomizedNodeIter::new(n, xot)),
+            // XmlCraft patch: a node with a typed value installed (`crate::typed`) atomizes to it.
+            Item::Node(n) => match crate::typed::typed_value(n) {
+                Some(Ok(typed_value)) => Self::Node(AtomizedNodeIter {
+                    typed_value,
+                    typed_value_index: 0,
+                }),
+                Some(Err(e)) => Self::Erroring(std::iter::once(Err(e))),
+                None => Self::Node(AtomizedNodeIter::new(n, xot)),
+            },
             Item::Function(function) => match function {
                 function::Function::Array(a) => Self::Array(AtomizedArrayIter::new(a, xot)),
                 _ => Self::Erroring(std::iter::once(Err(error::Error::FOTY0013))),
@@ -164,9 +172,10 @@ impl Iterator for AtomizedNodeIter {
 
     fn next(&mut self) -> Option<Self::Item> {
         if self.typed_value_index < self.typed_value.len() {
-            let item = self.typed_value[self.typed_value_index].clone();
+            // XmlCraft patch: `get`, not indexing (the index is checked above, but this keeps it so).
+            let item = self.typed_value.get(self.typed_value_index).cloned();
             self.typed_value_index += 1;
-            Some(item)
+            item
         } else {
             None
         }

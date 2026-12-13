@@ -103,6 +103,14 @@ impl ValidationOptions {
     }
 }
 
+/// Give every XML Schema this process assembles the XPath engine of `xmlcraft-query` for the expressions of XSD 1.1 (assertions, type
+/// alternatives; [`xmlcraft_query::SchemaXPath`], with its default limits). Called by the validation entry points here; a tool that
+/// assembles schemas itself calls it once at start. (The schema layer is below the engine's, so the engine is installed from above.)
+pub fn install_schema_xpath() {
+    // `false` when it is installed already, which is the same.
+    let _ = xmlcraft_xsd::xdm::install_default_host(std::sync::Arc::new(xmlcraft_query::SchemaXPath::default()));
+}
+
 /// Validate `text` (version `version` of a document at `location`, which relative identifiers in its DOCTYPE, or the locations of its
 /// schemas, are taken from; empty when it has none). `loader` reads the external parts of the DTD, `schemas` the schema documents.
 pub fn validate(text: &str, version: u64, location: &str, loader: &mut dyn SubsetLoader, schemas: &mut dyn SchemaLoader) -> Validation {
@@ -121,6 +129,7 @@ pub fn validate_with(
     if text.len() > MAX_ANALYSED_BYTES {
         return Validation::skipped(version, Skipped::TooLarge);
     }
+    install_schema_xpath();
     let parsed = parse(text);
     let root = parsed.syntax();
     // A DOCTYPE is the document's own say; a schema is looked for only when there is none.
@@ -160,6 +169,7 @@ pub fn check_schema_with(text: &str, version: u64, location: &str, schemas: &mut
     if text.len() > MAX_ANALYSED_BYTES {
         return Validation::skipped(version, Skipped::TooLarge);
     }
+    install_schema_xpath();
     let parsed = parse(text);
     if parsed.diagnostics().iter().any(|d| d.severity() == Severity::Error) {
         // What is wrong with the syntax is the answer: a schema that is not well-formed is not assembled, but the reasons are kept.
@@ -598,11 +608,44 @@ mod tests {
         let auto = with("auto", &mut schemas);
         assert_eq!((auto.verdict, codes(&auto)), (Verdict::Invalid, vec![Code::XsdUnexpectedElement]));
         assert_eq!(codes(&with("1.0", &mut schemas)), codes(&auto));
-        // As 1.1 the assertion is not checked, and so the document is not called valid.
+        // As 1.1 the assertion is checked by the engine's XPath engine, on the typed values (`id` is an xs:int).
         let v11 = with("1.1", &mut schemas);
-        assert_eq!((v11.verdict, codes(&v11)), (Verdict::Invalid, vec![Code::CvcUnsupported11, Code::XsdUnsupported11]));
+        assert_eq!((v11.verdict, codes(&v11)), (Verdict::Valid, vec![]));
+        let zero = named("<id>0</id>");
+        let options = ValidationOptions::with_xsd_version_named("1.1").expect("a version");
+        let v = validate_with(&zero, 1, "mem:doc.xml", &mut NoLoader, &mut schemas, &options);
+        assert_eq!((v.verdict, codes(&v)), (Verdict::Invalid, vec![Code::CvcAssertion]));
         assert_eq!(ValidationOptions::with_xsd_version_named("1.2"), None);
         assert_eq!(ValidationOptions::default().xsd_version, None);
+    }
+
+    #[test]
+    fn xsd_1_1_expressions_are_evaluated_end_to_end_and_a_runaway_one_is_not_checked() {
+        let schema = format!(
+            r#"<xs:schema xmlns:xs="{XS}" xmlns:vc="http://www.w3.org/2007/XMLSchema-versioning" vc:minVersion="1.1">
+                 <xs:element name="order"><xs:complexType><xs:sequence><xs:element ref="item" maxOccurs="unbounded"/></xs:sequence>
+                   <xs:assert test="sum(item[@kind = 'n']) le 10"/></xs:complexType></xs:element>
+                 <xs:element name="item">
+                   <xs:alternative test="@kind = 'n'" type="small"/>
+                   <xs:alternative test="@kind = 'loop'" type="runaway"/>
+                 </xs:element>
+                 <xs:complexType name="small"><xs:simpleContent><xs:extension base="xs:int"><xs:attribute name="kind"/></xs:extension></xs:simpleContent></xs:complexType>
+                 <xs:complexType name="runaway"><xs:simpleContent><xs:extension base="xs:string"><xs:attribute name="kind"/>
+                   <xs:assert test="count(for $i in 1 to 100000, $j in 1 to 100000 return $i) gt 0"/></xs:extension></xs:simpleContent></xs:complexType>
+               </xs:schema>"#
+        );
+        let mut schemas = Schemas(HashMap::from([("order.xsd", schema)]));
+        let check = |body: &str, schemas: &mut Schemas| validate(&named(body), 1, "", &mut NoLoader, schemas);
+        let v = check(r#"<item kind="n">4</item><item>text</item><item kind="n">5</item>"#, &mut schemas);
+        assert_eq!((v.verdict, codes(&v)), (Verdict::Valid, vec![]));
+        // The alternative made the item an xs:int, and the sum of the typed values is too large.
+        let v = check(r#"<item kind="n">4</item><item kind="n">7</item>"#, &mut schemas);
+        assert_eq!((v.verdict, codes(&v)), (Verdict::Invalid, vec![Code::CvcAssertion]));
+        let v = check(r#"<item kind="n">four</item>"#, &mut schemas);
+        assert_eq!(v.verdict, Verdict::Invalid);
+        // An assertion that runs past the budget is not checked, and the document is not valid.
+        let v = check(r#"<item kind="loop">x</item>"#, &mut schemas);
+        assert_eq!((v.verdict, codes(&v)), (Verdict::Invalid, vec![Code::CvcNotChecked]));
     }
 
     #[test]

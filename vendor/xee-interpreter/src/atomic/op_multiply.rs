@@ -18,7 +18,11 @@ pub(crate) fn op_multiply(a: atomic::Atomic, b: atomic::Atomic) -> error::Result
 
     match (a, b) {
         (Atomic::Decimal(a), Atomic::Decimal(b)) => Ok(op_multiply_decimal(a, b)?),
-        (Atomic::Integer(_, a), Atomic::Integer(_, b)) => Ok(op_multiply_integer(a, b)),
+        (Atomic::Integer(_, a), Atomic::Integer(_, b)) => {
+            // XmlCraft patch: the product's size is checked against the installed limits before it is computed (`crate::limits`).
+            crate::limits::integer_bits(crate::limits::bits(&a).saturating_add(crate::limits::bits(&b)))?;
+            Ok(op_multiply_integer(a, b))
+        }
         (Atomic::Float(a), Atomic::Float(b)) => Ok((a * b).into()),
         (Atomic::Double(a), Atomic::Double(b)) => Ok((a * b).into()),
         //  op:multiply-yearMonthDuration(A, B) -> xs:yearMonthDuration

@@ -20,6 +20,10 @@ impl Range {
         if length > MAXIMUM_RANGE_SIZE.into() {
             return Err(error::Error::FOAR0002);
         }
+        // XmlCraft patch: a range is lazy, but what is done with it is not: it counts against the installed item limit.
+        if let Ok(length) = usize::try_from(&length) {
+            crate::limits::items(length)?;
+        }
 
         Ok(Range {
             start: start.into(),

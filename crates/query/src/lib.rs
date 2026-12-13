@@ -19,6 +19,7 @@ pub mod debug;
 mod probe;
 mod profile;
 mod program;
+mod schema_xpath;
 mod source_map;
 mod trace;
 mod xslt;
@@ -35,6 +36,7 @@ use xot::{Value as XotValue, Xot};
 
 pub use profile::{Limits, Profile, ProfileNode, profile};
 pub use program::{FunctionCost, FunctionInfo, LetInfo, LoopInfo, ProfileHook, ProgramInfo, ProgramProfile, failed_profile, profile_program};
+pub use schema_xpath::{SchemaXPath, SchemaXPathLimits};
 pub use source_map::SourceMap;
 pub use trace::{Step, Trace, trace};
 pub use xslt::{

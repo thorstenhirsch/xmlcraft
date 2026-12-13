@@ -95,7 +95,7 @@ fn simple_types() {
     let Item::SimpleType(a) = &items[0] else { panic!("a simple type") };
     assert_eq!(a.name.as_deref(), Some("a"));
     assert_eq!(a.final_, Some(DerivationSet { restriction: true, ..DerivationSet::default() }));
-    let SimpleTypeKind::Restriction { base, inline_base, facets } = &a.kind else { panic!("a restriction") };
+    let SimpleTypeKind::Restriction { base, inline_base, facets, .. } = &a.kind else { panic!("a restriction") };
     assert_eq!(base.as_ref().map(|r| &r.name), Some(&QName::new(Some(XS), "string")));
     assert!(inline_base.is_none());
     assert_eq!(
@@ -103,7 +103,7 @@ fn simple_types() {
         [(FacetKind::MinLength, "1", true), (FacetKind::Pattern, "[a-z]+", false), (FacetKind::Enumeration, "x", false)]
     );
     let Item::SimpleType(b) = &items[1] else { panic!("a simple type") };
-    assert!(matches!(&b.kind, SimpleTypeKind::Restriction { base: None, inline_base: Some(_), facets } if facets.len() == 1));
+    assert!(matches!(&b.kind, SimpleTypeKind::Restriction { base: None, inline_base: Some(_), facets, .. } if facets.len() == 1));
     let Item::SimpleType(c) = &items[2] else { panic!("a simple type") };
     assert!(matches!(&c.kind, SimpleTypeKind::List { item_type: Some(q), inline_item: None } if q.name == QName::new(Some("urn:t"), "a")));
     let Item::SimpleType(d) = &items[3] else { panic!("a simple type") };

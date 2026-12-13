@@ -289,6 +289,8 @@ impl From<function::Map> for Item {
 pub enum AtomizedItemIter<'a> {
     Atomic(std::iter::Once<atomic::Atomic>),
     Node(std::iter::Once<atomic::Atomic>),
+    // XmlCraft patch: the typed value installed for a node (`crate::typed`).
+    Typed(std::vec::IntoIter<atomic::Atomic>),
     Array(AtomizedArrayIter<'a>),
     // TODO: properly handle functions; for now they error
     Erroring(std::iter::Once<error::Result<atomic::Atomic>>),
@@ -298,11 +300,16 @@ impl<'a> AtomizedItemIter<'a> {
     pub(crate) fn new(item: &'a Item, xot: &'a Xot) -> Self {
         match item {
             Item::Atomic(a) => Self::Atomic(std::iter::once(a.clone())),
-            Item::Node(n) => {
-                let s = xot.string_value(*n);
-                let value = atomic::Atomic::Untyped(s.into());
-                Self::Node(std::iter::once(value))
-            }
+            Item::Node(n) => match crate::typed::typed_value(*n) {
+                // XmlCraft patch: a node with a typed value installed (`crate::typed`) atomizes to it.
+                Some(Ok(values)) => Self::Typed(values.into_iter()),
+                Some(Err(e)) => Self::Erroring(std::iter::once(Err(e))),
+                None => {
+                    let s = xot.string_value(*n);
+                    let value = atomic::Atomic::Untyped(s.into());
+                    Self::Node(std::iter::once(value))
+                }
+            },
             Item::Function(function) => match function {
                 function::Function::Array(a) => Self::Array(AtomizedArrayIter::new(a, xot)),
                 _ => Self::Erroring(std::iter::once(Err(error::Error::FOTY0013))),
@@ -318,6 +325,7 @@ impl Iterator for AtomizedItemIter<'_> {
         match self {
             Self::Atomic(iter) => iter.next().map(Ok),
             Self::Node(iter) => iter.next().map(Ok),
+            Self::Typed(iter) => iter.next().map(Ok),
             Self::Array(iter) => iter.next(),
             Self::Erroring(iter) => iter.next(),
         }
@@ -327,6 +335,7 @@ impl Iterator for AtomizedItemIter<'_> {
         match self {
             Self::Atomic(iter) => iter.size_hint(),
             Self::Node(iter) => iter.size_hint(),
+            Self::Typed(iter) => iter.size_hint(),
             Self::Array(iter) => iter.size_hint(),
             Self::Erroring(iter) => iter.size_hint(),
         }

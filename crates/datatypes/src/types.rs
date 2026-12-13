@@ -5,6 +5,7 @@ use std::sync::{Arc, OnceLock};
 
 use xmlcraft_pattern::Pattern;
 
+use crate::assertion::{AssertionHost, Truth, TypedAtomic};
 use crate::binary::{parse_base64, parse_hex};
 use crate::decimal::Decimal;
 use crate::duration::Duration;
@@ -144,6 +145,12 @@ pub trait NamespaceContext {
     /// Whether a prefix is declared at all (a default namespace that is not declared is fine).
     fn is_declared(&self, prefix: &str) -> bool {
         self.resolve(Some(prefix)).is_some()
+    }
+
+    /// The namespace declarations in scope, `(prefix, namespace)` with none for the default namespace, each prefix once (the innermost
+    /// declaration), for a context that can list them (the XSD 1.1 assertions see them); empty for one that cannot.
+    fn in_scope(&self) -> Vec<(Option<String>, String)> {
+        Vec::new()
     }
 }
 
@@ -301,16 +308,94 @@ impl SimpleType {
         "value".to_owned()
     }
 
-    /// Check a lexical representation and give the value it stands for. A violation says what is wrong with it.
+    /// Check a lexical representation and give the value it stands for. A violation says what is wrong with it. The `assertion` facets
+    /// of XSD 1.1 are left out (they need an XPath engine): see [`Self::validate_with`].
     pub fn validate(&self, lexical: &str, ns: &dyn NamespaceContext) -> Result<Value, Violation> {
+        self.check(lexical, ns, Assertions::Ignore)
+    }
+
+    /// [`Self::validate`] with the `assertion` facets checked by `host`. Without a host, a value of a type that has assertions (in
+    /// any step, item or member type that is used) is a [`ViolationKind::NotChecked`] violation: it is not known to be valid.
+    pub fn validate_with(&self, lexical: &str, ns: &dyn NamespaceContext, host: Option<&dyn AssertionHost>) -> Result<Value, Violation> {
+        self.check(lexical, ns, Assertions::Check(host))
+    }
+
+    /// Whether the type, its bases, item type or member types have an `assertion` facet (the walk is bounded).
+    pub fn has_assertions(&self) -> bool {
+        const MOST: usize = 4096;
+        let mut stack: Vec<&SimpleType> = vec![self];
+        let mut seen = 0usize;
+        while let Some(t) = stack.pop() {
+            seen = seen.saturating_add(1);
+            if seen > MOST {
+                return true;
+            }
+            if !t.facets.assertions.is_empty() {
+                return true;
+            }
+            match &t.variety {
+                Variety::List(item) => stack.push(item),
+                Variety::Union(members) => stack.extend(members.iter().map(Arc::as_ref)),
+                Variety::Atomic(_) => {}
+            }
+            if t.derivation == Derivation::Restriction
+                && let Some(base) = t.base.as_deref()
+            {
+                stack.push(base);
+            }
+        }
+        false
+    }
+
+    fn check(&self, lexical: &str, ns: &dyn NamespaceContext, assertions: Assertions<'_>) -> Result<Value, Violation> {
         match &self.variety {
-            Variety::Atomic(primitive) => self.validate_atomic(*primitive, lexical, ns),
-            Variety::List(item) => self.validate_list(item, lexical, ns),
-            Variety::Union(members) => self.validate_union(members, lexical, ns),
+            Variety::Atomic(primitive) => self.validate_atomic(*primitive, lexical, ns, assertions),
+            Variety::List(item) => self.validate_list(item, lexical, ns, assertions),
+            Variety::Union(members) => self.validate_union(members, lexical, ns, assertions),
         }
     }
 
-    fn validate_atomic(&self, primitive: Primitive, lexical: &str, ns: &dyn NamespaceContext) -> Result<Value, Violation> {
+    /// The `assertion` facets of the steps (outermost base first), with `$value` the value as an XPath engine sees it.
+    fn check_assertions(
+        &self,
+        steps: &[&SimpleType],
+        value: &Value,
+        normalised: &str,
+        ns: &dyn NamespaceContext,
+        assertions: Assertions<'_>,
+    ) -> Result<(), Violation> {
+        let Assertions::Check(host) = assertions else { return Ok(()) };
+        let mut atomized: Option<Vec<TypedAtomic>> = None;
+        for step in steps.iter().rev() {
+            for assertion in &step.facets.assertions {
+                let Some(host) = host else {
+                    return Err(Violation::new(ViolationKind::NotChecked, format!("the assertion '{}' needs an XPath engine", assertion.test)));
+                };
+                let value = atomized.get_or_insert_with(|| self.atomize(value, normalised, ns));
+                match host.assertion(assertion, value) {
+                    Truth::True => {}
+                    Truth::False => {
+                        return Err(Violation::new(
+                            ViolationKind::Assertion,
+                            format!("the assertion '{}' is false for '{normalised}'", assertion.test),
+                        ));
+                    }
+                    Truth::NotChecked(why) => {
+                        return Err(Violation::new(ViolationKind::NotChecked, format!("the assertion '{}' was not checked: {why}", assertion.test)));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_atomic(
+        &self,
+        primitive: Primitive,
+        lexical: &str,
+        ns: &dyn NamespaceContext,
+        assertions: Assertions<'_>,
+    ) -> Result<Value, Violation> {
         let normalised = self.whitespace().apply(lexical);
         let steps = self.steps();
         for step in steps.iter().rev() {
@@ -323,6 +408,7 @@ impl SimpleType {
         for step in steps.iter().rev() {
             step.facets.check_value(&value)?;
         }
+        self.check_assertions(&steps, &value, &normalised, ns, assertions)?;
         Ok(value)
     }
 
@@ -337,7 +423,13 @@ impl SimpleType {
         }
     }
 
-    fn validate_list(&self, item: &Arc<SimpleType>, lexical: &str, ns: &dyn NamespaceContext) -> Result<Value, Violation> {
+    fn validate_list(
+        &self,
+        item: &Arc<SimpleType>,
+        lexical: &str,
+        ns: &dyn NamespaceContext,
+        assertions: Assertions<'_>,
+    ) -> Result<Value, Violation> {
         let normalised = Whitespace::Collapse.apply(lexical);
         let steps = self.steps();
         for step in steps.iter().rev() {
@@ -345,32 +437,47 @@ impl SimpleType {
         }
         let mut values = Vec::new();
         for (i, part) in normalised.split(' ').filter(|p| !p.is_empty()).enumerate() {
-            values.push(item.validate(part, ns).map_err(|v| Violation::new(v.kind, format!("item {}: {}", i + 1, v.message)))?);
+            values.push(item.check(part, ns, assertions).map_err(|v| Violation::new(v.kind, format!("item {}: {}", i + 1, v.message)))?);
         }
         let value = Value::List(values);
         for step in steps.iter().rev() {
             step.facets.check_value(&value)?;
         }
+        self.check_assertions(&steps, &value, &normalised, ns, assertions)?;
         Ok(value)
     }
 
-    fn validate_union(&self, members: &[Arc<SimpleType>], lexical: &str, ns: &dyn NamespaceContext) -> Result<Value, Violation> {
+    fn validate_union(
+        &self,
+        members: &[Arc<SimpleType>],
+        lexical: &str,
+        ns: &dyn NamespaceContext,
+        assertions: Assertions<'_>,
+    ) -> Result<Value, Violation> {
         let steps = self.steps();
         for step in steps.iter().rev() {
             step.facets.check_patterns(lexical)?;
         }
         let mut reasons = Vec::new();
         let mut found = None;
+        // A member whose assertions could not be evaluated decides nothing: if no other member takes the value, it is not checked.
+        let mut not_checked: Option<Violation> = None;
         for member in members {
-            match member.validate(lexical, ns) {
+            match member.check(lexical, ns, assertions) {
                 Ok(value) => {
                     found = Some(value);
                     break;
+                }
+                Err(v) if v.kind == ViolationKind::NotChecked => {
+                    not_checked.get_or_insert(v);
                 }
                 Err(v) => reasons.push(format!("{}: {}", member.describe(), v.message)),
             }
         }
         let Some(value) = found else {
+            if let Some(v) = not_checked {
+                return Err(v);
+            }
             if members.is_empty() {
                 // `xs:error` (XSD 1.1): a union of nothing, which no value is valid for.
                 return Err(Violation::new(ViolationKind::Union, format!("'{lexical}' is not valid: {} has no values", self.describe())));
@@ -380,7 +487,76 @@ impl SimpleType {
         for step in steps.iter().rev() {
             step.facets.check_value(&value)?;
         }
+        self.check_assertions(&steps, &value, lexical, ns, assertions)?;
         Ok(value)
+    }
+
+    /// The typed value of a valid lexical representation as an XPath engine sees it (XDM atomization): one atomic value of the nearest
+    /// built-in type for an atomic type, one per item for a list, the member that takes it for a union. `value` is what
+    /// [`Self::validate`] gave for `lexical`.
+    pub fn atomize(&self, value: &Value, lexical: &str, ns: &dyn NamespaceContext) -> Vec<TypedAtomic> {
+        self.atomize_bounded(value, lexical, ns, 0)
+    }
+
+    fn atomize_bounded(&self, value: &Value, lexical: &str, ns: &dyn NamespaceContext, depth: usize) -> Vec<TypedAtomic> {
+        // Unions of unions nest at most as deep as the schema built them; this only keeps a malformed chain from recursing forever.
+        const DEEPEST: usize = 64;
+        if depth > DEEPEST {
+            return vec![TypedAtomic::untyped(lexical)];
+        }
+        match &self.variety {
+            Variety::Atomic(_) => {
+                let normalised = self.whitespace().apply(lexical);
+                let type_name = self.builtin_ancestor();
+                match value {
+                    Value::QName(q) | Value::Notation(q) => vec![TypedAtomic { type_name, lexical: q.local.clone(), namespace: q.namespace.clone() }],
+                    _ => vec![TypedAtomic { type_name, lexical: normalised.into_owned(), namespace: None }],
+                }
+            }
+            Variety::List(item) => {
+                let normalised = Whitespace::Collapse.apply(lexical);
+                let items: &[Value] = match value {
+                    Value::List(items) => items,
+                    _ => &[],
+                };
+                normalised
+                    .split(' ')
+                    .filter(|p| !p.is_empty())
+                    .zip(items)
+                    .flat_map(|(part, v)| item.atomize_bounded(v, part, ns, depth.saturating_add(1)))
+                    .collect()
+            }
+            Variety::Union(members) => {
+                for member in members {
+                    if let Ok(v) = member.validate(lexical, ns) {
+                        return member.atomize_bounded(&v, lexical, ns, depth.saturating_add(1));
+                    }
+                }
+                vec![TypedAtomic::untyped(lexical)]
+            }
+        }
+    }
+
+    /// The local name of the nearest built-in type this one is derived from by restriction (itself if it is built-in); the primitive's
+    /// name otherwise, and `untypedAtomic` for `anySimpleType` and `anyAtomicType`.
+    fn builtin_ancestor(&self) -> &'static str {
+        let mut at = self;
+        for _ in 0..4096 {
+            if let Some(name) = &at.name
+                && name.namespace.as_deref() == Some(XSD_NAMESPACE)
+                && let Some(local) = builtin_static_name(&name.local)
+            {
+                return local;
+            }
+            match at.base.as_deref() {
+                Some(base) if at.derivation == Derivation::Restriction => at = base,
+                _ => break,
+            }
+        }
+        match &self.variety {
+            Variety::Atomic(p) if *p != Primitive::AnySimple => p.name(),
+            _ => "untypedAtomic",
+        }
     }
 
     /// A built-in type of XSD 1.0 by its local name (`string`, `positiveInteger`, `anySimpleType`, …).
@@ -589,4 +765,63 @@ fn build_builtins(version: XsdVersion) -> HashMap<&'static str, Arc<SimpleType>>
         all.insert(name, Arc::new(t));
     }
     all
+}
+
+/// Whether the `assertion` facets are checked, and by what.
+#[derive(Clone, Copy)]
+enum Assertions<'h> {
+    Ignore,
+    Check(Option<&'h dyn AssertionHost>),
+}
+
+/// The built-in atomic types an XPath engine knows by name, as `'static` names (`anySimpleType` and `anyAtomicType` are not values'
+/// types: their values are untyped).
+fn builtin_static_name(local: &str) -> Option<&'static str> {
+    const NAMES: &[&str] = &[
+        "string",
+        "boolean",
+        "decimal",
+        "float",
+        "double",
+        "duration",
+        "dateTime",
+        "time",
+        "date",
+        "gYearMonth",
+        "gYear",
+        "gMonthDay",
+        "gDay",
+        "gMonth",
+        "hexBinary",
+        "base64Binary",
+        "anyURI",
+        "QName",
+        "NOTATION",
+        "normalizedString",
+        "token",
+        "language",
+        "NMTOKEN",
+        "Name",
+        "NCName",
+        "ID",
+        "IDREF",
+        "ENTITY",
+        "integer",
+        "nonPositiveInteger",
+        "negativeInteger",
+        "long",
+        "int",
+        "short",
+        "byte",
+        "nonNegativeInteger",
+        "unsignedLong",
+        "unsignedInt",
+        "unsignedShort",
+        "unsignedByte",
+        "positiveInteger",
+        "yearMonthDuration",
+        "dayTimeDuration",
+        "dateTimeStamp",
+    ];
+    NAMES.iter().find(|n| **n == local).copied()
 }

@@ -25,6 +25,17 @@ impl NamespaceContext for Scope {
         let found = self.0.iter().rev().find(|(p, _)| p.as_deref() == prefix).map(|(_, uri)| uri.clone());
         found.filter(|uri| !uri.is_empty())
     }
+
+    fn in_scope(&self) -> Vec<(Option<String>, String)> {
+        let mut out: Vec<(Option<String>, String)> = Vec::new();
+        for (prefix, uri) in self.0.iter().rev() {
+            if !out.iter().any(|(p, _)| p == prefix) {
+                out.push((prefix.clone(), uri.clone()));
+            }
+        }
+        out.retain(|(prefix, uri)| !uri.is_empty() && prefix.as_deref() != Some("xml"));
+        out
+    }
 }
 
 impl Scope {

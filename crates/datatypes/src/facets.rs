@@ -28,6 +28,9 @@ pub struct Facets {
     pub fraction_digits: Option<usize>,
     /// `explicitTimezone` (XSD 1.1): whether a date or time must have a time zone offset, must not, or may.
     pub explicit_timezone: Option<ExplicitTimezone>,
+    /// The `assertion` facets of this step (XSD 1.1), in the order they were written. They are checked only by
+    /// [`crate::SimpleType::validate_with`], with an engine the caller gives.
+    pub assertions: Vec<std::sync::Arc<crate::assertion::XPathExpression>>,
     /// The facets that may not be changed by a further restriction.
     pub fixed: Fixed,
 }

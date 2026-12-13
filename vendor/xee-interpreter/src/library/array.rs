@@ -43,8 +43,10 @@ fn put(
 }
 
 #[xpath_fn("array:append($array as array(*), $appendage as item()*) as array(*)")]
-fn append(array: function::Array, appendage: &sequence::Sequence) -> function::Array {
-    array.append(appendage)
+fn append(array: function::Array, appendage: &sequence::Sequence) -> error::Result<function::Array> {
+    // XmlCraft patch: checked against the installed limits before it is built (`crate::limits`).
+    crate::limits::items(array.len().saturating_add(1))?;
+    Ok(array.append(appendage))
 }
 
 #[xpath_fn("array:subarray($array as array(*), $start as xs:integer) as array(*)")]
@@ -115,6 +117,8 @@ fn join(
     arrays: impl Iterator<Item = error::Result<function::Array>>,
 ) -> error::Result<function::Array> {
     let arrays = arrays.collect::<error::Result<Vec<function::Array>>>()?;
+    // XmlCraft patch: checked against the installed limits before it is built (`crate::limits`).
+    crate::limits::items(arrays.iter().fold(0usize, |n, a| n.saturating_add(a.len())))?;
     Ok(function::Array::join(&arrays))
 }
 

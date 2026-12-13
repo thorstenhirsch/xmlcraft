@@ -12,6 +12,8 @@ workspace = true
 
 [dependencies]
 xmlcraft-syntax = { workspace = true }
+# The expressions of XML Schema 1.1 (assertions, type alternatives) are evaluated here, for the validator (`schema_xpath`).
+xmlcraft-xsd = { workspace = true }
 xee-xpath = "0.1.5"
 xee-xpath-compiler = "0.1.5"
 xot = "0.31"

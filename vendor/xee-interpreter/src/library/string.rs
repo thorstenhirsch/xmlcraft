@@ -24,8 +24,12 @@ const MAX_CONCAT_ARITY: usize = 99;
 
 #[xpath_fn("fn:codepoints-to-string($arg as xs:integer*) as xs:string")]
 fn codepoints_to_string(arg: impl Iterator<Item = error::Result<IBig>>) -> error::Result<String> {
+    // XmlCraft patch: the string is checked against the installed limits as it grows (`crate::limits`).
+    let mut bytes = 0usize;
     arg.map(|c| {
         let c = c?;
+        bytes = bytes.saturating_add(4);
+        crate::limits::string(bytes)?;
         let c: u32 = c.try_into().map_err(|_| error::Error::FOCH0001)?;
         let c = char::from_u32(c).ok_or(error::Error::FOCH0001)?;
         if is_valid_xml_char(c) {
@@ -134,12 +138,17 @@ fn concat(
 ) -> error::Result<sequence::Sequence> {
     debug_assert!(arguments.len() >= 2);
 
+    // XmlCraft patch: the result is checked against the installed limits as it grows (`crate::limits`).
+    let mut bytes = 0usize;
     let strings = arguments
         .iter()
         .map(|argument| {
             let atomic = occurrence::option(argument.atomized(interpreter.xot()))?;
             if let Some(atomic) = atomic {
-                Ok(atomic.string_value())
+                let s = atomic.string_value();
+                bytes = bytes.saturating_add(s.len());
+                crate::limits::string(bytes)?;
+                Ok(s)
             } else {
                 Ok("".to_string())
             }
@@ -150,8 +159,15 @@ fn concat(
 
 #[xpath_fn("fn:string-join($arg1 as xs:anyAtomicType*) as xs:string")]
 fn string_join(arg1: impl Iterator<Item = error::Result<atomic::Atomic>>) -> error::Result<String> {
+    // XmlCraft patch: the result is checked against the installed limits as it grows (`crate::limits`).
+    let mut bytes = 0usize;
     let arg1 = arg1
-        .map(|a| Ok(a?.string_value()))
+        .map(|a| {
+            let s = a?.string_value();
+            bytes = bytes.saturating_add(s.len());
+            crate::limits::string(bytes)?;
+            Ok(s)
+        })
         .collect::<error::Result<Vec<String>>>()?;
     Ok(arg1.concat())
 }
@@ -161,8 +177,15 @@ fn string_join_sep(
     arg1: impl Iterator<Item = error::Result<atomic::Atomic>>,
     arg2: &str,
 ) -> error::Result<String> {
+    // XmlCraft patch: the result is checked against the installed limits as it grows (`crate::limits`).
+    let mut bytes = 0usize;
     let arg1 = arg1
-        .map(|a| Ok(a?.string_value()))
+        .map(|a| {
+            let s = a?.string_value();
+            bytes = bytes.saturating_add(s.len()).saturating_add(arg2.len());
+            crate::limits::string(bytes)?;
+            Ok(s)
+        })
         .collect::<error::Result<Vec<String>>>()?;
     Ok(arg1.join(arg2))
 }
@@ -553,6 +576,8 @@ fn matches(
 ) -> error::Result<bool> {
     let regex = interpreter.regex(pattern, flags)?;
     let input = input.unwrap_or("");
+    // XmlCraft patch: a pattern the backtracking engine may take exponential time on is refused on long inputs (`crate::limits`).
+    crate::limits::regex(pattern, flags, input.chars().count())?;
     Ok(regex.is_match(input))
 }
 
@@ -586,6 +611,17 @@ fn replace(
 ) -> error::Result<String> {
     let regex = interpreter.regex(pattern, flags)?;
     let input = input.unwrap_or("");
+    // XmlCraft patch: a pattern the backtracking engine may take exponential time on is refused on long inputs (`crate::limits`).
+    crate::limits::regex(pattern, flags, input.chars().count())?;
+    // XmlCraft patch: the most the result can be (every position a match) is checked against the installed limits before it is
+    // built (`crate::limits`).
+    if !replacement.is_empty() {
+        let most = input
+            .len()
+            .saturating_add(1)
+            .saturating_mul(replacement.len().saturating_add(1));
+        crate::limits::string(most)?;
+    }
     Ok(regex.replace_all(input, replacement)?)
 }
 
@@ -618,6 +654,8 @@ fn tokenize(
 ) -> error::Result<Vec<String>> {
     let regex = interpreter.regex(pattern, flags)?;
     let input = input.unwrap_or("");
+    // XmlCraft patch: a pattern the backtracking engine may take exponential time on is refused on long inputs (`crate::limits`).
+    crate::limits::regex(pattern, flags, input.chars().count())?;
     Ok(regex.tokenize(input)?.collect::<Vec<_>>())
 }
 
@@ -675,6 +713,8 @@ fn analyze_string(
 ) -> error::Result<sequence::Sequence> {
     let regex = interpreter.regex(pattern, flags)?;
     let input = input.unwrap_or("");
+    // XmlCraft patch: a pattern the backtracking engine may take exponential time on is refused on long inputs (`crate::limits`).
+    crate::limits::regex(pattern, flags, input.chars().count())?;
     let analyze_results = regex.analyze(input)?;
 
     let xot = interpreter.state.xot_mut();
