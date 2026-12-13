@@ -291,6 +291,14 @@ impl XmlCraftApp {
             .collect()
     }
 
+    /// Search, as Find does, without running a frame, so that the answer is taken in a later frame at the earliest (for tests).
+    #[doc(hidden)]
+    pub fn find_in_files(&mut self) {
+        if self.search.can_run() {
+            self.run_search(true);
+        }
+    }
+
     /// Search with what the form says. `by_hand`: the person asked (Find, Enter), so the report of the last replace goes.
     fn run_search(&mut self, by_hand: bool) {
         if by_hand {

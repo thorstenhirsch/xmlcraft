@@ -119,14 +119,18 @@ fn replace_all_asks_then_writes_closed_files_and_changes_the_open_one_in_its_buf
     h.run_steps(2);
     assert_eq!(h.state().session.active_document().expect("open").editor().text(), "<r>\n  <i>needle</i>\n</r>\n", "one undo");
     // A new search drops the old list at once (it does not show under the new query while it runs). Enter in the pattern field starts
-    // it in the frame (the form is above the list); its answer can come at the next frame at the earliest.
+    // it.
     h.get_by_label("What to find").focus();
     h.run_steps(1);
     h.key_press(egui::Key::Enter);
     h.run_steps(1);
-    assert!(h.query_by_label_contains("0 hits in 0 files").is_none(), "the old outcome is gone while the search runs");
-    // The open document changes while the search runs (Redo puts the replacement back): its answer is out of date, so it runs again
-    // and the list shows the buffer as it is now, not the `needle` the search read.
+    assert!(h.query_by_label_contains("0 hits in 0 files").is_none(), "the old outcome is gone");
+    // The undo put the `needle` back.
+    wait_for(&mut h, "1 hits in 1 files");
+    // The open document changes while a search runs (Redo puts the replacement back): its answer is out of date, so it runs again and
+    // the list shows the buffer as it is now, not the `needle` the search read. The search is started without a frame (a key press
+    // runs one for the key down and one for the key up, and the answer could arrive in the second, before the Redo).
+    h.state_mut().find_in_files();
     assert!(h.state_mut().execute("edit.redo"));
     wait_for(&mut h, "0 hits in 0 files");
     assert!(h.query_by_label_contains("1 hits in 1 files").is_none());
