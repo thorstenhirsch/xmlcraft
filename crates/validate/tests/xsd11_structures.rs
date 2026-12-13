@@ -35,6 +35,13 @@ fn v11(text: &str, xml: &str) -> Vec<Code> {
     check(text, XsdVersion::V1_1, xml)
 }
 
+/// The arguments of the diagnostics of `xml` against the schema read as 1.1, joined.
+fn args_of(text: &str, xml: &str) -> String {
+    let assembly = assemble(&load_with(text, "/s/r.xsd", &mut NoLoader, Some(XsdVersion::V1_1)));
+    let parsed = parse(xml);
+    validate_against_schema(&parsed.syntax(), &assembly.schema).iter().flat_map(|d| d.args.clone()).collect::<Vec<_>>().join(" | ")
+}
+
 #[test]
 fn not_namespace_leaves_out_the_namespaces_it_lists() {
     let s = schema(
@@ -105,6 +112,16 @@ fn an_element_a_wildcard_takes_keeps_the_type_its_name_has_in_the_model() {
     assert_eq!(v11(s, xml), [Code::CvcChildNotAllowed]);
     // A name the model does not declare has no type to keep.
     assert_eq!(v11(s, "<doc><e>2008-11-03</e><f/><d>2008-11-03</d></doc>"), []);
+    // A type derived from a member of a union is substitutable for the union; another type is not (Type Derivation OK (Simple) 2.2.4).
+    let union = |global: &str| {
+        s.replace(
+            "<xs:element name=\"e\" type=\"xs:date\"/>",
+            "<xs:element name=\"e\"><xs:simpleType><xs:union memberTypes=\"xs:date xs:int\"/></xs:simpleType></xs:element>",
+        )
+        .replace("<xs:element name=\"e\" type=\"xs:time\"/>", &format!("<xs:element name=\"e\" type=\"{global}\"/>"))
+    };
+    assert_eq!(v11(&union("xs:short"), "<doc><e>1</e><f/><e>2</e></doc>"), []);
+    assert_eq!(v11(&union("xs:string"), "<doc><e>1</e><f/><e>2</e></doc>"), [Code::CvcChildNotAllowed]);
 }
 
 #[test]
@@ -262,11 +279,14 @@ fn open_content_as_a_suffix_comes_after_the_model() {
     );
     assert_eq!(v11(&s, "<r><a/><b/><o/><b/></r>"), []);
     assert_eq!(v11(&s, "<r><a/><o/></r>"), []);
-    // Once the suffix has begun, the model takes nothing: the wildcard takes the 'a' too, and the model is left short.
-    assert_eq!(v11(&s, "<r><o/><a/></r>"), [Code::CvcContentIncomplete]);
+    // The suffix begins only once the model is satisfied.
+    assert_eq!(v11(&s, "<r><o/><a/></r>"), [Code::CvcChildNotAllowed]);
+    // And what is expected there is the model's element, not the wildcard.
+    let said = args_of(&s, "<r><o/><a/></r>");
+    assert!(said.contains("a") && !said.contains("any element"), "{said}");
     assert_eq!(v11(&s, "<r><a/><o/><a/></r>"), []);
     let strict = s.replace("<xs:sequence>", "<xs:sequence><xs:element name=\"z\"/>");
-    assert_eq!(v11(&strict, "<r><z/><o/><a/></r>"), [Code::CvcContentIncomplete]);
+    assert_eq!(v11(&strict, "<r><z/><o/><a/></r>"), [Code::CvcChildNotAllowed]);
 }
 
 #[test]
@@ -514,4 +534,43 @@ fn an_override_through_an_override_gives_way_and_takes_the_defaults_of_where_it_
     let new = "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\"><xs:override schemaLocation=\"old.xsd\"><xs:complexType name=\"t\">\
                <xs:sequence><xs:element name=\"b\"/></xs:sequence></xs:complexType></xs:override></xs:schema>";
     assert_eq!(several(new, &[("old.xsd", old)], "<r><o/><b/></r>"), (vec![], vec![]));
+}
+
+#[test]
+fn a_local_target_namespace_is_compared_with_the_namespace_a_chameleon_takes() {
+    let chameleon = "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\"><xs:complexType name=\"c\"><xs:sequence>\
+                     <xs:element name=\"e\" targetNamespace=\"urn:t\"/></xs:sequence></xs:complexType></xs:schema>";
+    let root = "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\" xmlns:t=\"urn:t\" targetNamespace=\"urn:t\">\
+                <xs:include schemaLocation=\"c.xsd\"/><xs:element name=\"r\" type=\"t:c\"/></xs:schema>";
+    assert_eq!(several(root, &[("c.xsd", chameleon)], "<t:r xmlns:t=\"urn:t\"><t:e/></t:r>"), (vec![], vec![]));
+    // Read by itself the document has no namespace, and urn:t is another one.
+    assert_eq!(schema_errors(chameleon, XsdVersion::V1_1), [Code::XsdComponent]);
+}
+
+#[test]
+fn what_may_come_next_has_a_suffix_only_once_the_model_is_done() {
+    let s = plain(
+        "",
+        "<xs:complexType name=\"t\"><xs:openContent mode=\"suffix\"><xs:any processContents=\"skip\"/></xs:openContent>\
+         <xs:sequence><xs:element name=\"a\"/><xs:element name=\"b\" minOccurs=\"0\"/></xs:sequence></xs:complexType>",
+    );
+    let assembly = assemble(&load_with(&s, "/s/r.xsd", &mut NoLoader, Some(XsdVersion::V1_1)));
+    let id = assembly.schema.type_by_name(&xmlcraft_xsd::model::QName { namespace: None, local: "t".to_owned() }).expect("the type");
+    let model = assembly.schema.content_model(id).expect("a model");
+    let wildcards =
+        |state: &xmlcraft_xsd::ModelState| model.expected(state).iter().filter(|n| matches!(n.symbol, xmlcraft_xsd::Symbol::Wildcard(_))).count();
+    let start = model.start();
+    assert_eq!(wildcards(&start), 0, "not before 'a'");
+    let (after_a, _) = model.step(&start, &xmlcraft_grammar::Name::local("a")).expect("takes a");
+    assert_eq!(wildcards(&after_a), 1, "once the model may end");
+}
+
+#[test]
+fn a_1_1_wildcard_is_described_with_what_it_leaves_out() {
+    let s = schema(
+        "<xs:element name=\"r\"><xs:complexType><xs:sequence><xs:element name=\"a\"/><xs:any notNamespace=\"##local urn:x\" notQName=\"t:no\" \
+         processContents=\"skip\"/></xs:sequence></xs:complexType></xs:element>",
+    );
+    let said = args_of(&s, "<t:r xmlns:t=\"urn:t\"><a/><b/></t:r>");
+    assert!(said.contains("any element not from no namespace or urn:x except '{urn:t}no'"), "{said}");
 }

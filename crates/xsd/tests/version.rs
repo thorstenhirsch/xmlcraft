@@ -104,7 +104,12 @@ fn a_group_with_a_name_in_an_all_group_is_a_mistake_in_either_version() {
     let text = schema("", "<xs:complexType name=\"t\"><xs:all><xs:group name=\"g\"/></xs:all></xs:complexType>");
     for version in [XsdVersion::V1_0, XsdVersion::V1_1] {
         let documents = load_with(&text, "/s/a.xsd", &mut NoLoader, Some(version));
-        assert!(codes(&documents).iter().any(|(_, s)| *s == Severity::Error), "{version:?}: {:?}", codes(&documents));
+        // 1.0 has no group in an all group; 1.1 has a reference there, and this one has no `ref`.
+        let expected = match version {
+            XsdVersion::V1_0 => Code::XsdUnexpectedElement,
+            XsdVersion::V1_1 => Code::XsdMissingAttribute,
+        };
+        assert!(codes(&documents).contains(&(expected, Severity::Error)), "{version:?}: {:?}", codes(&documents));
         assert!(!codes(&documents).iter().any(|(c, _)| *c == Code::XsdUnsupported11), "{version:?}");
     }
 }

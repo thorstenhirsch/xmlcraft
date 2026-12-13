@@ -58,7 +58,7 @@ pub fn read_with(text: &str, location: &str, version: Option<XsdVersion>) -> Rea
         );
     }
     let facet_slot = if version == XsdVersion::V1_1 { FACET_SLOT_1_1 } else { FACET_SLOT };
-    let mut reader = Reader { dom: &dom, diags: Vec::new(), ids: HashSet::new(), facet_slot, version, target_namespace: None, restricting: false };
+    let mut reader = Reader { dom: &dom, diags: Vec::new(), ids: HashSet::new(), facet_slot, version, restricting: false };
     let document = reader.document();
     diagnostics.extend(reader.diags);
     diagnostics.sort_by_key(|d| (d.span.start, d.span.end));
@@ -98,8 +98,6 @@ struct Reader<'a> {
     facet_slot: Slot,
     /// The version the document is read by.
     version: XsdVersion,
-    /// The `targetNamespace` of the `schema` element.
-    target_namespace: Option<String>,
     /// What is read is in a `restriction` (of a base other than `xs:anyType`) of the nearest `complexType`: where a local
     /// declaration may name another target namespace (XSD 1.1).
     restricting: bool,
@@ -314,7 +312,6 @@ impl<'a> Reader<'a> {
         }
         self.attrs(root, &allowed);
         let target_namespace = self.attr(root, "targetNamespace").map(|a| collapse(&a.value));
-        self.target_namespace.clone_from(&target_namespace);
         if let Some(a) = self.attr(root, "targetNamespace")
             && (target_namespace.as_deref() == Some("") || !is_any_uri(&collapse(&a.value)))
         {
@@ -1134,10 +1131,10 @@ impl Reader<'_> {
         }
     }
 
-    /// XSD 1.1 `targetNamespace` of the local declaration `i` (`what`: element or attribute), `Some(None)` when it is empty. Element
-    /// Declaration Representation OK 4 and Attribute Declaration Representation OK 6: it needs a name and no form, and a namespace
-    /// other than the document's only in a restriction of a type other than `xs:anyType`.
-    fn local_target_namespace(&mut self, i: usize, what: &str) -> Option<Option<String>> {
+    /// XSD 1.1 `targetNamespace` of the local declaration `i` (`what`: element or attribute). Element Declaration Representation OK 4
+    /// and Attribute Declaration Representation OK 6: it needs a name and no form (checked here), and a namespace other than the
+    /// document's only in a restriction of a type other than `xs:anyType` (checked by the builder, which knows the document's namespace).
+    fn local_target_namespace(&mut self, i: usize, what: &str) -> Option<LocalNamespace> {
         if self.version != XsdVersion::V1_1 {
             return None;
         }
@@ -1153,14 +1150,7 @@ impl Reader<'_> {
             self.report(Code::XsdConflict, form.name_range.clone(), &["form", "targetNamespace"]);
         }
         let namespace = (!value.is_empty()).then_some(value);
-        if namespace != self.target_namespace && !self.restricting {
-            self.report(
-                Code::XsdComponent,
-                a.value_range.clone(),
-                &[what, "it can name a namespace other than the schema's only in a restriction of a complex type (of a base other than xs:anyType)"],
-            );
-        }
-        Some(namespace)
+        Some(LocalNamespace { namespace, in_restriction: self.restricting, span: a.value_range.clone() })
     }
 
     fn identity_constraint(&mut self, i: usize) -> Option<IdentityConstraintDef> {

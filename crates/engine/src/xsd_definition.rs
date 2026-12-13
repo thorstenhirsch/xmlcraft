@@ -153,8 +153,9 @@ impl Index {
             groups: HashMap::new(),
             attribute_groups: HashMap::new(),
         };
-        for document in documents {
-            for item in &document.document.items {
+        // The definitions as XSD 1.1 `xs:override` leaves them: a replacement in place of what it replaces, no child that replaces nothing.
+        for (at, item) in xmlcraft_xsd::standing_definitions(documents) {
+            if let Some(document) = documents.get(at) {
                 index.add_item(document, item);
             }
         }
@@ -198,12 +199,7 @@ impl Index {
                         .or_insert((location.clone(), definition.name_span.clone()));
                 }
             }
-            Item::Redefine(redefinition) | Item::Override(redefinition) => {
-                for item in &redefinition.items {
-                    self.add_item(document, item);
-                }
-            }
-            Item::Include(_) | Item::Import(_) | Item::Notation(_) => {}
+            Item::Include(_) | Item::Import(_) | Item::Redefine(_) | Item::Override(_) | Item::Notation(_) => {}
         }
     }
 
@@ -502,6 +498,26 @@ mod tests {
         assert_eq!((found.kind, found.location.as_str()), (DefinitionKind::Type, "/w/types.xsd"));
         assert_eq!(types.get(found.start..found.end), Some("OrderType"));
         assert_eq!((found.line, found.column), (0, types.find("OrderType").expect("the name")), "placed in the included text");
+    }
+
+    #[test]
+    fn an_override_is_followed_as_the_schema_applies_it() {
+        // XSD 1.1: `b.xsd` overrides `a.xsd`, which the root also includes (first): `T` is the overriding one, and a child of an
+        // override that replaces nothing defines nothing.
+        let vc = "xmlns:vc=\"http://www.w3.org/2007/XMLSchema-versioning\" vc:minVersion=\"1.1\"";
+        let root = format!(
+            r#"<xs:schema xmlns:xs="{XS}" {vc}><xs:include schemaLocation="a.xsd"/><xs:include schemaLocation="b.xsd"/><xs:element name="e" type="T"/><xs:element name="f" type="Nothing"/></xs:schema>"#
+        );
+        let a = format!(r#"<xs:schema xmlns:xs="{XS}"><xs:complexType name="T"/></xs:schema>"#);
+        let b = format!(
+            r#"<xs:schema xmlns:xs="{XS}"><xs:override schemaLocation="a.xsd"><xs:complexType name="T"><xs:sequence/></xs:complexType><xs:complexType name="Nothing"/></xs:override></xs:schema>"#
+        );
+        let resolver = resolver(HashMap::from([("/w/a.xsd".to_owned(), a.into_bytes()), ("/w/b.xsd".to_owned(), b.into_bytes())]));
+        let at = root.find("\"T\"").expect("the name") + 1;
+        let found = definition(&root, "/w/root.xsd", at, &resolver).expect("runs").expect("a definition");
+        assert_eq!(found.location, "/w/b.xsd");
+        let at = root.find("\"Nothing\"").expect("the name") + 1;
+        assert_eq!(definition(&root, "/w/root.xsd", at, &resolver).expect("runs"), None);
     }
 
     #[test]

@@ -487,3 +487,34 @@ fn the_roots_of_a_dtd_are_its_elements_in_order() {
     let dtd = dtd_of(BOOKS);
     assert_eq!(dtd_roots(&dtd)[..3], ["library", "book", "title"]);
 }
+
+/// A schema read as XSD 1.1 (it asks for it).
+fn schema_1_1(body: &str) -> String {
+    format!("<xs:schema xmlns:xs=\"{XS}\" xmlns:vc=\"http://www.w3.org/2007/XMLSchema-versioning\" vc:minVersion=\"1.1\">{body}</xs:schema>")
+}
+
+#[test]
+fn a_1_1_wildcard_is_filled_with_what_it_lets_in() {
+    // ##defined leaves out every global element, `extension` included: the placeholder takes another name.
+    let defined = assembled(&schema_1_1(
+        "<xs:element name=\"r\"><xs:complexType><xs:sequence><xs:any namespace=\"##local\" notQName=\"##defined\" processContents=\"lax\"/>\
+         </xs:sequence></xs:complexType></xs:element><xs:element name=\"extension\" type=\"xs:int\"/>",
+    ));
+    let text = valid_sample(&defined, Some("r"), &Options::default());
+    assert!(text.contains("<extension1"), "{text}");
+    // A namespace the wildcard leaves out is not the placeholder's, however many are.
+    let not = assembled(&schema_1_1(
+        "<xs:element name=\"r\"><xs:complexType><xs:sequence><xs:any notNamespace=\"##local urn:example:extension urn:example:extension1 urn:example:other\" \
+         processContents=\"skip\"/></xs:sequence></xs:complexType></xs:element>",
+    ));
+    let text = valid_sample(&not, Some("r"), &Options::default());
+    assert!(text.contains("urn:example:extension2"), "{text}");
+    // ##definedSibling leaves out the elements of the content model: the wildcard takes another global element.
+    let sibling = assembled(&schema_1_1(
+        "<xs:element name=\"r\"><xs:complexType><xs:sequence><xs:element ref=\"sib\"/><xs:any notQName=\"##definedSibling\" \
+         namespace=\"##local\" processContents=\"lax\"/></xs:sequence></xs:complexType></xs:element>\
+         <xs:element name=\"sib\" type=\"xs:int\"/><xs:element name=\"other\" type=\"xs:int\"/>",
+    ));
+    let text = valid_sample(&sibling, Some("r"), &Options::default());
+    assert!(text.contains("<other>"), "{text}");
+}

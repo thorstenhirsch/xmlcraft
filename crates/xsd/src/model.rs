@@ -263,6 +263,18 @@ pub struct ComplexTypeDef {
     pub name_span: Span,
 }
 
+/// XSD 1.1 `targetNamespace` of a local element or attribute declaration.
+#[derive(Clone, Debug)]
+pub struct LocalNamespace {
+    /// `None`: written empty, no namespace.
+    pub namespace: Option<String>,
+    /// It is inside a `restriction` (of a type other than `xs:anyType`) of the nearest complex type, where it may differ from the
+    /// namespace of the document (checked when that is known: a document without one takes its includer's).
+    pub in_restriction: bool,
+    /// The value of the attribute.
+    pub span: Span,
+}
+
 /// How an open content lets in the elements of its wildcard (XSD 1.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OpenContentMode {
@@ -346,8 +358,8 @@ pub struct AttributeDecl {
     pub default: Option<ValueConstraint>,
     pub fixed: Option<ValueConstraint>,
     pub form: Option<Form>,
-    /// XSD 1.1 `targetNamespace` of a local declaration (`Some(None)`: written empty, no namespace).
-    pub target_namespace: Option<Option<String>>,
+    /// XSD 1.1 `targetNamespace` of a local declaration.
+    pub target_namespace: Option<LocalNamespace>,
     pub annotation: Option<Annotation>,
     pub span: Span,
     pub name_span: Span,
@@ -407,8 +419,8 @@ pub struct ElementDecl {
     pub block: Option<DerivationSet>,
     pub final_: Option<DerivationSet>,
     pub form: Option<Form>,
-    /// XSD 1.1 `targetNamespace` of a local declaration (`Some(None)`: written empty, no namespace).
-    pub target_namespace: Option<Option<String>>,
+    /// XSD 1.1 `targetNamespace` of a local declaration.
+    pub target_namespace: Option<LocalNamespace>,
     pub identity_constraints: Vec<IdentityConstraintDef>,
     pub annotation: Option<Annotation>,
     pub span: Span,

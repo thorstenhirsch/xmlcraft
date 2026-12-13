@@ -6,7 +6,7 @@
 
 mod complex;
 mod declarations;
-mod overrides;
+pub(crate) mod overrides;
 mod particles;
 mod redefine;
 mod restriction;
@@ -271,12 +271,7 @@ impl<'a> Builder<'a> {
     }
 
     pub(super) fn item(&self, place: Place) -> Option<&'a Item> {
-        let top = self.docs.list.get(place.0)?.document.items.get(place.1)?;
-        match (top, place.2) {
-            (_, None) => Some(top),
-            (Item::Redefine(r) | Item::Override(r), Some(inner)) => r.items.get(inner),
-            _ => None,
-        }
+        overrides::item_at(&self.docs.list, place)
     }
 
     // ---- registering ----
@@ -284,12 +279,12 @@ impl<'a> Builder<'a> {
     fn register(&mut self) {
         let docs = self.docs;
         let mut redefinitions = Vec::new();
-        let replacements = self.override_replacements();
+        let replacements = overrides::replacements(&docs.list);
         let mut replaced: HashSet<Place> = HashSet::new();
         for (doc_index, loaded) in docs.list.iter().enumerate() {
             for (index, item) in loaded.document.items.iter().enumerate() {
                 // XSD 1.1: what an override puts in its place.
-                let (doc, place, item) = self.standing(&replacements, doc_index, (doc_index, index, None), item);
+                let (doc, place, item) = overrides::standing(&docs.list, &replacements, doc_index, (doc_index, index, None), item);
                 // A replacement that stands for definitions in two documents is one component.
                 if place != (doc_index, index, None) && !replaced.insert(place) {
                     continue;

@@ -508,8 +508,6 @@ saxonMeta/Wild.testSet#wild049
 saxonMeta/Wild.testSet#wild050
 saxonMeta/Wild.testSet#wild062/wild062.n3.xml
 saxonMeta/Wild.testSet#wild063/wild063.n2.xml
-saxonMeta/Wild.testSet#wild067/wild067.n1.xml
-saxonMeta/Wild.testSet#wild068/wild068.n1.xml
 saxonMeta/Wild.testSet#wild069
 saxonMeta/Wild.testSet#wild078
 saxonMeta/Wild.testSet#wild079
