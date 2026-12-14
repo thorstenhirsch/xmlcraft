@@ -376,10 +376,11 @@ pub(crate) fn compile(xslt: &str) -> Result<xee_interpreter::interpreter::Progra
 
 /// Measure a stylesheet before the engine reads it, without recursion: refuse one whose elements nest deeper than
 /// [`MAX_STYLESHEET_DEPTH`] or one with a declaration larger than [`MAX_EXPRESSION_TOKENS`] units, and return the units of the largest
-/// declaration. Every element, attribute and text node is a unit, and so is every token of an attribute value (an overcount for the
-/// attributes that are not expressions). A top-level element is a declaration; the global variables and parameters count together
-/// (the engine binds them in one chain), with the root element. A stylesheet that is not well-formed is left to the engine, which says
-/// so (and builds no tree to recurse on).
+/// declaration. Every element, attribute and text node that is not only white space (XSLT strips that from a stylesheet) is a unit, and
+/// so is every token of an attribute value that is code: any attribute of an XSLT element, and an attribute of a literal element that
+/// has a value template (`{`). A top-level element is a declaration; the global variables and parameters count together (the engine
+/// binds them in one chain), with the root element. A stylesheet that is not well-formed is left to the engine, which says so (and
+/// builds no tree to recurse on).
 fn measure(xslt: &str) -> Result<usize, TransformError> {
     let mut xot = Xot::new();
     let Ok(root) = xot.parse(xslt) else { return Ok(0) };
@@ -402,9 +403,14 @@ fn measure(xslt: &str) -> Result<usize, TransformError> {
                     });
                     declaration = (!global).then_some(0);
                 }
-                xot.attributes(node).iter().fold(1usize, |n, (_, value)| n.saturating_add(1).saturating_add(crate::stack::tokens(value)))
+                let literal = xot.element(node).is_some_and(|e| xot.name_ns_str(e.name()).1 != XSLT_NAMESPACE);
+                xot.attributes(node).iter().fold(1usize, |n, (_, value)| {
+                    // A literal element's attribute without a value template is one instruction, however long its text is.
+                    let tokens = if literal && !value.contains('{') { 1 } else { crate::stack::tokens(value) };
+                    n.saturating_add(1).saturating_add(tokens)
+                })
             }
-            xot::NodeEdge::Start(node) if xot.is_text(node) => 1,
+            xot::NodeEdge::Start(node) if xot.is_text(node) => usize::from(xot.text_str(node).is_some_and(|t| !t.trim().is_empty())),
             xot::NodeEdge::End(node) if xot.is_element(node) => {
                 depth = depth.saturating_sub(1);
                 if depth == 1 {
