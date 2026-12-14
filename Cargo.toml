@@ -144,6 +144,10 @@ winit = { git = "https://github.com/storytold/winit.git", rev = "a517b3846ee8457
 xee-interpreter = { path = "vendor/xee-interpreter" }
 # The XPath parser (vendor/README.md), vendored to fix its exponential parse time in bracket nesting (#217).
 xee-xpath-ast = { path = "vendor/xee-xpath-ast" }
+# The XPath lexer and the engine's code generator (vendor/README.md), vendored so that long flat expressions cannot overflow the stack or
+# take quadratic time, and the code generator returns errors instead of panicking (#220).
+xee-xpath-lexer = { path = "vendor/xee-xpath-lexer" }
+xee-ir = { path = "vendor/xee-ir" }
 # PdfCraft's patched JBIG2 decoder (a bounded `decode_within`), which `pdfcraft-filters` (under `pdfcraft-cos`) needs: PdfCraft patches it in
 # from its `vendor/`, and a dependent must do the same. The same immutable revision as `pdfcraft-cos`.
 hayro-jbig2 = { git = "https://github.com/storytold/pdfcraft", rev = "619a239cebe25054ba59486ce2b878b66613c0ce" }
