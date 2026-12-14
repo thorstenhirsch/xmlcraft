@@ -38,8 +38,7 @@ pub(crate) fn for_expression<R>(expression: &str, f: impl FnOnce() -> R) -> R {
     with_stack_for(tokens(expression), f)
 }
 
-/// `f()` on a stack with at least `bytes` left: the thread's own when it has that much, a new one otherwise. For a compiler whose
-/// recursion is bounded by the size of its input (XmlCraft's XQuery runs its compile on one sized for the query).
-pub fn with_stack<R>(bytes: usize, f: impl FnOnce() -> R) -> R {
+/// `f()` on a stack with at least `bytes` left: the thread's own when it has that much, a new one otherwise.
+fn with_stack<R>(bytes: usize, f: impl FnOnce() -> R) -> R {
     stacker::maybe_grow(bytes, bytes, f)
 }

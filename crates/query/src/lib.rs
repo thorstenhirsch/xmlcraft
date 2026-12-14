@@ -39,7 +39,6 @@ pub use profile::{Limits, Profile, ProfileNode, profile};
 pub use program::{FunctionCost, FunctionInfo, LetInfo, LoopInfo, ProfileHook, ProgramInfo, ProgramProfile, failed_profile, profile_program};
 pub use schema_xpath::{SchemaXPath, SchemaXPathLimits};
 pub use source_map::SourceMap;
-pub use stack::with_stack;
 pub use trace::{Step, Trace, trace};
 pub use xslt::{
     DeclaredParam, MAX_OUTPUT_BYTES, MAX_PARAMS, MAX_STYLESHEET_DEPTH, Param, ParamValue, TransformError, Transformed, declared_params,

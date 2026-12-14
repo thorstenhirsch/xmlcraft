@@ -176,6 +176,14 @@ fn long_stylesheets_compile_on_a_small_stack_or_are_refused() {
     for too_long in [select(LIMIT), pattern(LIMIT)] {
         assert!(transform_on_small_stack(too_long).is_err());
     }
+    // A literal element's static attribute is one instruction however long its text is, and indentation is none: an HTML template
+    // with many styled elements is not too large. A value template in such an attribute is code, and counts.
+    let styled =
+        template("\n      <p style=\"color: red; margin: 0 0 4px 0; font: 12px/1.4 sans-serif; border-bottom: 1px solid\">a</p>".repeat(3_000));
+    let written = transform_on_small_stack(styled);
+    assert!(written.as_deref().is_ok_and(|t| t.matches("<p ").count() == 3_000), "{written:.200?}");
+    let computed = template(r#"<p n="{count((1,2,3,4,5,6,7,8,9))}"/>"#.repeat(LIMIT / 10));
+    assert!(transform_on_small_stack(computed).is_err_and(|e| e.contains("too large to compile")));
     // Many small templates are many declarations, each small.
     let templates = sheet(&(0..5_000).map(|i| format!(r#"<xsl:template match="a{i}"/>"#)).collect::<String>());
     assert_eq!(transform_on_small_stack(templates), Ok(String::new()));
