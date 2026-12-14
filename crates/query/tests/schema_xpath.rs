@@ -265,3 +265,21 @@ fn the_evaluations_of_one_validation_run_share_a_budget() {
     charge_run(0, MAX_NANOS_PER_RUN + 1);
     assert!(not_checked(&assert_on("1 = 1")));
 }
+
+/// Schema files are untrusted and validation runs on worker threads (2 MiB stacks): about 2,000 chained operators in an assertion
+/// overflowed the stack and aborted the app (#220). Long assertions are evaluated, too long ones are not checked, never a crash.
+#[test]
+fn long_assertions_are_evaluated_or_not_checked_never_a_crash() {
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(move || {
+            let long = format!("count(a) eq 2{}", " and true()".repeat(5_000));
+            let too_long = format!("count(a) eq 2{}", " and true()".repeat(20_000));
+            let _ = send.send((assert_on(&long), assert_on(&too_long)));
+        })
+        .expect("a thread");
+    let (long, too_long) = receive.recv_timeout(Duration::from_secs(120)).expect("finishes");
+    assert_eq!(long, Truth::True);
+    assert!(not_checked(&too_long), "{too_long:?}");
+}

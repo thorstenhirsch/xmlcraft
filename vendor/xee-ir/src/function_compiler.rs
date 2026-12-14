@@ -33,7 +33,12 @@ impl<'a> FunctionCompiler<'a> {
         }
     }
 
+    // XmlCraft patch: each level on a stack with room left (#220; see `deep`).
     pub fn compile_expr(&mut self, expr: &ir::ExprS) -> error::SpannedResult<()> {
+        crate::deep::with_room(|| self.compile_expr_level(expr))
+    }
+
+    fn compile_expr_level(&mut self, expr: &ir::ExprS) -> error::SpannedResult<()> {
         let span = expr.span.into();
         match &expr.value {
             ir::Expr::Atom(atom) => self.compile_atom(atom),
@@ -161,7 +166,8 @@ impl<'a> FunctionCompiler<'a> {
             }
             self.builder.emit(Instruction::Set(index as u16), span);
         } else {
-            panic!("can only set locals: {:?}", name);
+            // XmlCraft patch: an error, not a panic (#220).
+            return Err(Error::Unsupported.with_span(span));
         }
         Ok(())
     }
@@ -349,14 +355,14 @@ impl<'a> FunctionCompiler<'a> {
 
         let function = compiler
             .builder
-            .finish("inline".to_string(), function_definition, span);
+            .finish("inline".to_string(), function_definition, span)?;
         // now place all captured names on stack, to ensure we have the
         // closure
         // in reverse order so we can pop them off in the right order
         for name in function.closure_names.iter().rev() {
             self.compile_variable(name, span)?;
         }
-        Ok(self.builder.add_function(function))
+        self.builder.add_function(function, span)
     }
 
     pub(crate) fn compile_function_definition(
@@ -893,9 +899,14 @@ impl<'a> FunctionCompiler<'a> {
         ) {
             self.mode_ids.get(&apply_templates.mode)
         } else {
-            todo!("#current mode not handled yet")
+            // XmlCraft patch: `#current` is unsupported, not a panic (#220).
+            return Err(Error::Unsupported.with_span(span));
         };
         if let Some(mode_id) = mode_id {
+            // XmlCraft patch: a mode id past 16 bits is an error, not cut short.
+            if mode_id.get() > u16::MAX as usize {
+                return Err(Error::XPDY0130ProgramTooLarge.with_span(span));
+            }
             self.builder
                 .emit(Instruction::ApplyTemplates(mode_id.get() as u16), span);
         } else {

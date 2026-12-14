@@ -13,7 +13,7 @@ use std::time::Duration;
 use crate::ast;
 use crate::error::ParserError;
 use crate::pattern::Pattern;
-use crate::{Namespaces, VariableNames, MAX_NESTING_DEPTH};
+use crate::{Namespaces, VariableNames, MAX_EXPRESSION_TOKENS, MAX_NESTING_DEPTH};
 
 /// One expression of each nesting form, `n` levels deep (plus the level of
 /// the expression itself).
@@ -233,4 +233,46 @@ fn patterns_are_capped_too() {
         let deep = format!("a{}1{}", "[".repeat(n + 1), "]".repeat(n + 1));
         assert!(is_too_deep(&parse_pattern(deep)), "{n}");
     }
+}
+
+// XmlCraft patch: regression tests for #220. Long flat expressions made code
+// as deep as they were long; more than `MAX_EXPRESSION_TOKENS` tokens is an
+// error at the first token past the limit, in every entry point.
+#[test]
+fn long_expressions_are_capped() {
+    let parse_xpath = |src: String| {
+        on_thread(move || {
+            ast::XPath::parse(&src, &Namespaces::default(), &VariableNames::default()).map(|_| ())
+        })
+    };
+    let is_too_long = |r: &Result<(), ParserError>| matches!(r, Err(ParserError::TooLong { limit, .. }) if *limit == MAX_EXPRESSION_TOKENS);
+    // `1` and then two tokens for each ` + 1`.
+    let chain = |n: usize| format!("1{}", " + 1".repeat(n));
+    let allowed = (MAX_EXPRESSION_TOKENS - 1) / 2;
+    assert_eq!(parse_xpath(chain(allowed)), Ok(()));
+    let r = parse_xpath(chain(allowed + 1));
+    assert!(is_too_long(&r), "{r:?}");
+    assert_eq!(r.map_err(|e| e.span().start), Err(4 * (allowed + 1)));
+    // Comments are not tokens.
+    assert_eq!(
+        parse_xpath(format!("1{}", " (: c :)".repeat(MAX_EXPRESSION_TOKENS))),
+        Ok(())
+    );
+    let pattern = format!("a{}", "|a".repeat(MAX_EXPRESSION_TOKENS));
+    let r = on_thread(move || {
+        Pattern::parse(&pattern, &Namespaces::default(), &VariableNames::default()).map(|_| ())
+    });
+    assert!(is_too_long(&r), "{r:?}");
+    // A value template counts the text after its `}` too (the parser reads
+    // to the end of what it is given).
+    let template = format!("1}}{}", " x".repeat(MAX_EXPRESSION_TOKENS));
+    let r = on_thread(move || {
+        ast::XPath::parse_value_template(
+            &template,
+            &Namespaces::default(),
+            &VariableNames::default(),
+        )
+        .map(|_| ())
+    });
+    assert!(is_too_long(&r), "{r:?}");
 }

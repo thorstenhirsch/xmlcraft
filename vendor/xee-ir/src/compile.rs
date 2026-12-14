@@ -7,12 +7,16 @@ use crate::{
 };
 
 pub fn compile_xpath(expr: ir::ExprS, static_context: StaticContext) -> SpannedResult<Program> {
+    // XmlCraft patch: the code is taken apart without recursing when this
+    // returns (#220; see `deep`).
+    let expr = crate::deep::Dismantled(expr);
+    let expr = &expr.0;
     let mut program = Program::new(static_context, expr.span);
     let mut scopes = Scopes::new();
     let builder = FunctionBuilder::new(&mut program);
     let empty_mode_ids = ModeIds::new();
     let mut compiler = FunctionCompiler::new(builder, &mut scopes, &empty_mode_ids);
-    compiler.compile_expr(&expr)?;
+    compiler.compile_expr(expr)?;
     Ok(program)
 }
 

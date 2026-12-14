@@ -68,6 +68,10 @@ version = "0.1.4"
 [dependencies.xot]
 version = "0.31.2"
 
+# XmlCraft patch: deep code gets new stack segments (#220; `src/deep.rs`).
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies.stacker]
+version = "0.1.25"
+
 [dev-dependencies.insta]
 version = "1.42.2"
 features = [

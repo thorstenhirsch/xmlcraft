@@ -12,7 +12,8 @@ pub use xee_name::{Name, NamespaceLookup, Namespaces, VariableNames, FN_NAMESPAC
 pub use context::XPathParserContext;
 pub use error::ParserError;
 pub use parser::{
-    parse_item_type, parse_kind_test, parse_name, parse_sequence_type, MAX_NESTING_DEPTH,
+    parse_item_type, parse_kind_test, parse_name, parse_sequence_type, MAX_EXPRESSION_TOKENS,
+    MAX_NESTING_DEPTH,
 };
 pub use pattern::Pattern;
 pub use span::WithSpan;

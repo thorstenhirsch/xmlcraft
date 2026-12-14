@@ -20,12 +20,14 @@ xot = "0.31"
 xee-xslt-compiler = "0.1.6"
 xee-interpreter = "0.2.0"
 xee-name = "0.1.5"
+# The token limit of the parser and a count of the tokens: compiling runs on a stack sized for them (`stack`, #220).
+xee-xpath-ast = "0.1.4"
+xee-xpath-lexer = "0.1.4"
+stacker = "0.1.25"
 rowan = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
-# The nesting limit of the XPath parser (`tests/nesting.rs`).
-xee-xpath-ast = "0.1.4"
 # The regex engine's errors (`tests/xpath.rs`).
 regexml = "0.2.2"
 # The tests fix the current dateTime of a run (`DynamicContextBuilder::current_datetime` takes a chrono value).

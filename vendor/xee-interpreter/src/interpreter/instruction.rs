@@ -42,9 +42,13 @@ pub enum Instruction {
     Union,
     Intersect,
     Except,
-    Jump(i16),
-    JumpIfTrue(i16),
-    JumpIfFalse(i16),
+    // XmlCraft patch: jumps are 32-bit (#220). With 16 bits a body of more
+    // than 32 KiB of code (a predicate of a few hundred steps, a long list
+    // in a loop) wrapped around and jumped to the wrong place, and past
+    // 64 KiB the code generator panicked.
+    Jump(i32),
+    JumpIfTrue(i32),
+    JumpIfFalse(i32),
     Call(u8),
     Lookup,
     WildcardLookup,
@@ -221,16 +225,16 @@ pub(crate) fn decode_instruction(bytes: &[u8]) -> (Instruction, usize) {
         EncodedInstruction::Intersect => (Instruction::Intersect, 1),
         EncodedInstruction::Except => (Instruction::Except, 1),
         EncodedInstruction::Jump => {
-            let displacement = i16::from_le_bytes([bytes[1], bytes[2]]);
-            (Instruction::Jump(displacement), 3)
+            let displacement = i32::from_le_bytes([bytes[1], bytes[2], bytes[3], bytes[4]]);
+            (Instruction::Jump(displacement), 5)
         }
         EncodedInstruction::JumpIfTrue => {
-            let displacement = i16::from_le_bytes([bytes[1], bytes[2]]);
-            (Instruction::JumpIfTrue(displacement), 3)
+            let displacement = i32::from_le_bytes([bytes[1], bytes[2], bytes[3], bytes[4]]);
+            (Instruction::JumpIfTrue(displacement), 5)
         }
         EncodedInstruction::JumpIfFalse => {
-            let displacement = i16::from_le_bytes([bytes[1], bytes[2]]);
-            (Instruction::JumpIfFalse(displacement), 3)
+            let displacement = i32::from_le_bytes([bytes[1], bytes[2], bytes[3], bytes[4]]);
+            (Instruction::JumpIfFalse(displacement), 5)
         }
         EncodedInstruction::Call => {
             let arity = bytes[1];
@@ -520,15 +524,14 @@ pub fn instruction_size(instruction: &Instruction) -> usize {
         | Instruction::Var(_)
         | Instruction::Set(_)
         | Instruction::ClosureVar(_)
-        | Instruction::Jump(_)
-        | Instruction::JumpIfTrue(_)
         | Instruction::Step(_)
         | Instruction::Cast(_)
         | Instruction::Castable(_)
         | Instruction::InstanceOf(_)
         | Instruction::Treat(_)
-        | Instruction::ReturnConvert(_)
-        | Instruction::JumpIfFalse(_) => 3,
+        | Instruction::ReturnConvert(_) => 3,
+        // XmlCraft patch: a jump takes a 32-bit displacement (#220).
+        Instruction::Jump(_) | Instruction::JumpIfTrue(_) | Instruction::JumpIfFalse(_) => 5,
         Instruction::ApplyTemplates(_) => 3,
     }
 }
@@ -545,10 +548,10 @@ pub(crate) fn read_u16(bytes: &[u8], ip: &mut usize) -> u16 {
     u16::from_le_bytes([bytes[0], bytes[1]])
 }
 
-pub(crate) fn read_i16(bytes: &[u8], ip: &mut usize) -> i16 {
-    let bytes = &bytes[*ip..*ip + 2];
-    *ip += 2;
-    i16::from_le_bytes([bytes[0], bytes[1]])
+pub(crate) fn read_i32(bytes: &[u8], ip: &mut usize) -> i32 {
+    let bytes = &bytes[*ip..*ip + 4];
+    *ip += 4;
+    i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
 }
 
 pub(crate) fn read_u8(bytes: &[u8], ip: &mut usize) -> u8 {

@@ -101,7 +101,9 @@ fn compile_uncached(expression: &XPathExpression) -> Result<SequenceQuery, Strin
         builder.variable_names([value_name()]);
     }
     let queries = Queries::new(builder);
-    queries.sequence(&rewrite_root_calls(&expression.test, 0)).map_err(|e| crate::error_of(crate::Phase::Compile, &e).to_string())
+    let test = rewrite_root_calls(&expression.test, 0);
+    // (On a stack sized for the expression: schema files are untrusted and validation runs on a worker thread, #220.)
+    crate::stack::for_expression(&test, || queries.sequence(&test)).map_err(|e| crate::error_of(crate::Phase::Compile, &e).to_string())
 }
 
 /// Calls of `fn:root` nest at most this deep for [`rewrite_root_calls`]; deeper ones are left as they are.
