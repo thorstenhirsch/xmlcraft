@@ -10,12 +10,14 @@ mod signature;
 mod types;
 mod xpath_type;
 
-pub use types::MAX_NESTING_DEPTH;
+pub use types::{MAX_EXPRESSION_TOKENS, MAX_NESTING_DEPTH};
 
 use chumsky::input::Stream;
 use chumsky::{input::ValueInput, prelude::*};
 
 use std::borrow::Cow;
+use std::cell::Cell;
+use std::rc::Rc;
 
 use xee_name::VariableNames;
 use xee_xpath_lexer::{lexer, Token};
@@ -33,14 +35,44 @@ fn create_token_iter(src: &str) -> impl Iterator<Item = (Token, SimpleSpan)> + '
     lexer(src).map(|(tok, span)| (tok, span.into()))
 }
 
-fn tokens(src: &str) -> impl ValueInput<'_, Token = Token<'_>, Span = Span> {
-    Stream::from_iter(create_token_iter(src))
-        .map((src.len()..src.len()).into(), |(tok, span)| (tok, span))
+/// XmlCraft patch: where the token past `MAX_EXPRESSION_TOKENS` is, once the
+/// parser has asked for it (#220).
+type TooLong = Rc<Cell<Option<Span>>>;
+
+// XmlCraft patch: the token stream ends after `MAX_EXPRESSION_TOKENS` tokens
+// and says so in the `TooLong` it returns (#220). It is pulled as the parser
+// goes, so only the tokens the parser reads count (a value template reads
+// to the end of what it is given).
+fn tokens(src: &str) -> (impl ValueInput<'_, Token = Token<'_>, Span = Span>, TooLong) {
+    let too_long = TooLong::default();
+    let mark = Rc::clone(&too_long);
+    let mut count = 0usize;
+    let limited = create_token_iter(src).take_while(move |(_, span)| {
+        count = count.saturating_add(1);
+        if count > MAX_EXPRESSION_TOKENS {
+            mark.set(Some(*span));
+            false
+        } else {
+            true
+        }
+    });
+    let input =
+        Stream::from_iter(limited).map((src.len()..src.len()).into(), |(tok, span)| (tok, span));
+    (input, too_long)
+}
+
+/// XmlCraft patch: the error for an expression with too many tokens, if it
+/// had them.
+fn too_long_error(too_long: &TooLong) -> Option<ParserError> {
+    too_long.get().map(|span| ParserError::TooLong {
+        span,
+        limit: MAX_EXPRESSION_TOKENS,
+    })
 }
 
 fn parse<'a, I, T>(
     parser: BoxedParser<'a, I, T>,
-    input: I,
+    (input, too_long): (I, TooLong),
     namespaces: Cow<'a, Namespaces>,
 ) -> std::result::Result<T, ParserError>
 where
@@ -49,6 +81,11 @@ where
 {
     let mut state = State::new(namespaces);
     let result = parser.parse_with_state(input, &mut state).into_result();
+    // XmlCraft patch: an expression with too many tokens is that error
+    // (#220): the parser saw only the first of them.
+    if let Some(error) = too_long_error(&too_long) {
+        return Err(error);
+    }
     // XmlCraft patch: an expression nested too deeply is that error, whatever
     // the parser made of the rest (#217); and a failure without an error
     // (which chumsky does not produce) is a syntax error, not a panic.
@@ -85,11 +122,15 @@ impl ast::XPath {
         variable_names: &'a VariableNames,
     ) -> Result<Self, ParserError> {
         let mut state = State::new(Cow::Borrowed(namespaces));
+        let (tokens, too_long) = tokens(input);
         let r = parser()
             .xpath_right_brace
-            .parse_with_state(tokens(input), &mut state);
+            .parse_with_state(tokens, &mut state);
         let (output, errors) = r.into_output_errors();
         // XmlCraft patch: as in `parse`.
+        if let Some(error) = too_long_error(&too_long) {
+            return Err(error);
+        }
         if let Some(error) = state.nesting_error() {
             return Err(error);
         }

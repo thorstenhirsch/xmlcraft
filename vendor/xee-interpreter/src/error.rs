@@ -67,6 +67,14 @@ pub enum Error {
     /// overflow the stack.
     #[strum(to_string = "XPST0003")]
     XPST0003NestingTooDeep,
+    // XmlCraft patch: an expression with more tokens than the parser takes (#220), a parse error with XPST0003's code. The number
+    // is `xee_xpath_ast::MAX_EXPRESSION_TOKENS` (a test keeps them equal).
+    /// Parse error: the expression is longer than 30,000 tokens.
+    ///
+    /// Every name, number, string, operator and bracket is a token. Longer expressions are refused so that compiling them
+    /// takes neither too long nor too much stack.
+    #[strum(to_string = "XPST0003")]
+    XPST0003TooLong,
     /// Type error.
     ///
     /// It is a type error if, during the static analysis phase, an expression
@@ -180,6 +188,14 @@ pub enum Error {
     ///
     /// An implementation-dependent limit has been exceeded.
     XPDY0130,
+    // XmlCraft patch: the code generator's tables (16-bit indexes of constants, steps, types, closure names and functions) or a
+    // jump (32 bits) overflowed (#220). They panicked.
+    /// Implementation-dependent limit exceeded: the expression is too large to compile.
+    ///
+    /// A function of the compiled code may have at most 65,536 constants, steps, types and captured variables, and a program at
+    /// most 65,536 functions.
+    #[strum(to_string = "XPDY0130")]
+    XPDY0130ProgramTooLarge,
     /// Namespace axis not supported.
     ///
     /// The namespace axis is not supported.
@@ -851,6 +867,8 @@ impl From<xee_xpath_ast::ParserError> for SpannedError {
             ParserError::IllegalFunctionInPattern { .. } => Error::XPST0003,
             // XmlCraft patch (#217).
             ParserError::NestingTooDeep { .. } => Error::XPST0003NestingTooDeep,
+            // XmlCraft patch (#220).
+            ParserError::TooLong { .. } => Error::XPST0003TooLong,
         };
         SpannedError {
             error,

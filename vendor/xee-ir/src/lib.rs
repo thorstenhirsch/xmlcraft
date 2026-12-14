@@ -2,6 +2,7 @@ mod binding;
 mod builder;
 mod compile;
 mod declaration_compiler;
+mod deep;
 mod function_compiler;
 pub mod ir;
 mod scope;

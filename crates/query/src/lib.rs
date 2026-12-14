@@ -21,6 +21,7 @@ mod profile;
 mod program;
 mod schema_xpath;
 mod source_map;
+mod stack;
 mod trace;
 mod xslt;
 mod xslt_map;
@@ -38,6 +39,7 @@ pub use profile::{Limits, Profile, ProfileNode, profile};
 pub use program::{FunctionCost, FunctionInfo, LetInfo, LoopInfo, ProfileHook, ProgramInfo, ProgramProfile, failed_profile, profile_program};
 pub use schema_xpath::{SchemaXPath, SchemaXPathLimits};
 pub use source_map::SourceMap;
+pub use stack::with_stack;
 pub use trace::{Step, Trace, trace};
 pub use xslt::{
     DeclaredParam, MAX_OUTPUT_BYTES, MAX_PARAMS, MAX_STYLESHEET_DEPTH, Param, ParamValue, TransformError, Transformed, declared_params,
@@ -159,8 +161,7 @@ impl Prepared {
 
     /// Evaluate `expression` with the document as the context item.
     pub fn evaluate(&mut self, expression: &str, options: &Options) -> Result<Evaluated, QueryError> {
-        let queries = Queries::new(static_context(options));
-        let query = queries.sequence(expression).map_err(|e| error_of(Phase::Compile, &e))?;
+        let query = compile_query(expression, options)?;
         let sequence = query.execute(&mut self.documents, self.document).map_err(|e| error_of(Phase::Run, &e))?;
         Ok(collect(&sequence, query.program(), self.documents.xot(), &self.map, options, &self.source))
     }
@@ -175,8 +176,7 @@ impl Prepared {
         make: impl FnOnce(&Program, &'p SourceMap, &'p str) -> H,
     ) -> Result<(Result<Evaluated, QueryError>, H), QueryError> {
         let Prepared { documents, document, map, source } = self;
-        let queries = Queries::new(static_context(options));
-        let query = queries.sequence(expression).map_err(|e| error_of(Phase::Compile, &e))?;
+        let query = compile_query(expression, options)?;
         let program = query.program();
         let mut hook = make(program, map, source);
         let item = document.to_item(documents).map_err(|e| error_of(Phase::Run, &e))?;
@@ -268,8 +268,12 @@ fn collect_in(
 /// Compile `expression` without running it: whether the engine reads it (its syntax, its functions and their arities, the prefixes it
 /// uses, the variables it names).
 pub fn compile(expression: &str, options: &Options) -> Result<(), QueryError> {
-    let queries = Queries::new(static_context(options));
-    queries.sequence(expression).map(|_| ()).map_err(|e| error_of(Phase::Compile, &e))
+    compile_query(expression, options).map(|_| ())
+}
+
+/// The engine's compiled `expression`, compiled on a stack sized for it (`stack`, #220).
+fn compile_query(expression: &str, options: &Options) -> Result<xee_xpath::query::SequenceQuery, QueryError> {
+    stack::for_expression(expression, || Queries::new(static_context(options)).sequence(expression)).map_err(|e| error_of(Phase::Compile, &e))
 }
 
 /// Evaluate `expression` with the document `xml` as the context item.

@@ -21,6 +21,16 @@ use crate::Namespaces;
 /// fits in a 2 MiB thread stack in a debug build, with room to spare.
 pub const MAX_NESTING_DEPTH: usize = 256;
 
+/// XmlCraft patch: how many tokens an expression may have (#220).
+///
+/// Every name, literal, operator and bracket is a token (whitespace and
+/// comments are not). Expressions that are long without nesting (`1 + 1 + …`,
+/// `(1, 1, …)`, `/a/a/…`) make code as deep as they are long, and the
+/// compiler recurses through it, so the stack it needs, and the time it takes,
+/// grow with the number of tokens; XmlCraft compiles on a stack sized for
+/// this many. More is `ParserError::TooLong`.
+pub const MAX_EXPRESSION_TOKENS: usize = 30_000;
+
 pub(crate) struct State<'a> {
     pub(crate) namespaces: Cow<'a, Namespaces>,
     /// XmlCraft patch: the number of nested expressions being parsed. Saved

@@ -290,3 +290,24 @@ mod properties {
         }
     }
 }
+
+/// Long flat queries (#220): about 2,100 predicates in a row or 32,000 children of one constructor made code so deep that copying it
+/// overflowed a 2 MiB stack and aborted the process. The code generator (`vendor/xee-ir`) now copies, compiles and drops deep code
+/// without a deep stack; what is too large for its tables is an error (XPDY0130), not a panic.
+#[test]
+fn long_flat_queries_run_or_are_refused_never_a_crash() {
+    let handle = std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(|| {
+            let predicates = format!("count(/a{})", "[1]".repeat(3_000));
+            let children = format!("count(<r>{}</r>/*)", "<x/>".repeat(20_000));
+            let functions = format!("count((1{}))", ", function() {1}".repeat(70_000));
+            [predicates, children, functions].map(|q| evaluate(&q, Some("<a/>"), &Options::default()).map(|o| o.result.count).map_err(|e| e.code))
+        })
+        .expect("a thread");
+    let [predicates, children, functions] = handle.join().expect("no stack overflow");
+    assert_eq!(predicates, Ok(1));
+    assert_eq!(children, Ok(1));
+    // More than 65,536 inline functions in one program: the engine's limit (it panicked).
+    assert_eq!(functions, Err("XPDY0130".to_owned()));
+}

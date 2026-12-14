@@ -313,50 +313,32 @@ fn braced_uri_literal<'a>(lex: &mut Lexer<'a, Token<'a>>) -> &'a str {
 }
 
 fn parse_nested_comment<'a>(lexer: &mut Lexer<'a, Token<'a>>) -> Option<()> {
-    let mut depth = 1;
-    while depth > 0 {
-        // we find the next start and next end
-        // TODO: this isn't as efficient as it could be
-        let next_start = lexer.remainder().find("(:");
-        let next_end = lexer.remainder().find(":)");
-
-        match (next_start, next_end) {
-            (Some(next_start), Some(next_end)) => {
-                if next_start < next_end {
-                    // we found a start token
-                    depth += 1;
-                    lexer.bump(next_start + 2);
-                } else {
-                    // we found an end token
-                    depth -= 1;
-                    lexer.bump(next_end + 2);
-                    // if this means we closed the last comment, we're done
-                    if depth == 0 {
-                        break;
-                    }
-                }
+    // XmlCraft patch: one pass over the text (#220). This searched the rest of
+    // the text for the next `(:` and the next `:)` at every comment start or
+    // end, so deeply nested comments took quadratic time (100,000 levels took
+    // 13 s). Whichever of the two comes first is taken, as before.
+    let rest = lexer.remainder().as_bytes();
+    let mut depth = 1usize;
+    let mut i = 0;
+    while let (Some(first), Some(second)) = (rest.get(i), rest.get(i + 1)) {
+        match (first, second) {
+            (b'(', b':') => {
+                depth += 1;
+                i += 2;
             }
-            (Some(_next_start), None) => {
-                // we found a start token, but no end token is
-                // ever coming, this is an error
-                lexer.bump(lexer.remainder().len());
-                return None;
-            }
-            (None, Some(next_end)) => {
-                // we found an end token
+            (b':', b')') => {
                 depth -= 1;
-                lexer.bump(next_end + 2);
+                i += 2;
                 // if this means we closed the last comment, we're done
                 if depth == 0 {
-                    break;
+                    lexer.bump(i);
+                    return Some(());
                 }
             }
-            (None, None) => {
-                // we found neither a start nor an end token
-                lexer.bump(lexer.remainder().len());
-                return None;
-            }
+            _ => i += 1,
         }
     }
-    Some(())
+    // the comment is never closed, this is an error
+    lexer.bump(rest.len());
+    None
 }

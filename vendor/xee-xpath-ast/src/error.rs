@@ -35,6 +35,11 @@ pub enum ParserError {
         span: Span,
         limit: usize,
     },
+    /// XmlCraft patch: the expression has more than `limit` tokens (#220).
+    TooLong {
+        span: Span,
+        limit: usize,
+    },
 }
 
 impl ParserError {
@@ -47,6 +52,7 @@ impl ParserError {
             Self::UnknownType { span, .. } => *span,
             Self::IllegalFunctionInPattern { span, .. } => *span,
             Self::NestingTooDeep { span, .. } => *span,
+            Self::TooLong { span, .. } => *span,
         }
     }
 
@@ -60,6 +66,7 @@ impl ParserError {
             UnknownType { span, .. } => span,
             IllegalFunctionInPattern { span, .. } => span,
             NestingTooDeep { span, .. } => span,
+            TooLong { span, .. } => span,
         };
         // XmlCraft patch: saturating, so no offset can overflow.
         *span = Span::new(

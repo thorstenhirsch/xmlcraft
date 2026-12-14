@@ -32,55 +32,60 @@ impl<'a> Iterator for DeliminationIterator<'a> {
     type Item = (Token<'a>, Span);
 
     fn next(&mut self) -> Option<Self::Item> {
-        let (token, span) = self.base.next()?;
+        // XmlCraft patch: whitespace and comments are skipped in this loop.
+        // The iterator called itself once for each of them, so a long run of
+        // comments (`1 (:a:) (:a:) …`) overflowed the stack (#220).
+        loop {
+            let (token, span) = self.base.next()?;
 
-        // IntegerLiteral won't be found with a dot behind it, as it would
-        // become a decimal literal
-        if matches!(&token, Token::DecimalLiteral(_) | Token::DoubleLiteral(_)) {
-            let next = self.base.peek();
-            if let Some((Token::Dot, _)) = next {
-                return Some((Token::Error, span));
-            }
-        }
-
-        // we don't have to handle the case of dot followed by a numeric literal
-        // that starts with a dot itself, as this is lexed into Token::DotDot and
-        // the parser won't accept DotDot in a stranger position. I hope.
-
-        match token.symbol_type() {
-            SymbolType::NonDelimiting => {
-                // if we are not followed by either a delimiting symbol or a symbol separator, or are
-                // at the end we are in error
+            // IntegerLiteral won't be found with a dot behind it, as it would
+            // become a decimal literal
+            if matches!(&token, Token::DecimalLiteral(_) | Token::DoubleLiteral(_)) {
                 let next = self.base.peek();
-                if let Some((next_token, _)) = next {
-                    match next_token.symbol_type() {
-                        SymbolType::Delimiting
-                        | SymbolType::Whitespace
-                        | SymbolType::CommentStart
-                        | SymbolType::Error => {
-                            // a non-delimiting symbol can be followed by these without error
-                            Some((token, span))
-                        }
-                        SymbolType::NonDelimiting => {
-                            // a non-delimiting symbol may not be followed by another one,
-                            // so this is an error
-                            Some((Token::Error, span))
-                        }
-                    }
-                } else {
-                    // if we are at the end we're delimited
-                    Some((token, span))
+                if let Some((Token::Dot, _)) = next {
+                    return Some((Token::Error, span));
                 }
             }
-            SymbolType::Delimiting | SymbolType::Error => Some((token, span)),
-            SymbolType::Whitespace => {
-                // we suppress whitespace
-                self.next()
-            }
-            SymbolType::CommentStart => {
-                // we skip comments
-                self.next()
-            }
+
+            // we don't have to handle the case of dot followed by a numeric literal
+            // that starts with a dot itself, as this is lexed into Token::DotDot and
+            // the parser won't accept DotDot in a stranger position. I hope.
+
+            return match token.symbol_type() {
+                SymbolType::NonDelimiting => {
+                    // if we are not followed by either a delimiting symbol or a symbol separator, or are
+                    // at the end we are in error
+                    let next = self.base.peek();
+                    if let Some((next_token, _)) = next {
+                        match next_token.symbol_type() {
+                            SymbolType::Delimiting
+                            | SymbolType::Whitespace
+                            | SymbolType::CommentStart
+                            | SymbolType::Error => {
+                                // a non-delimiting symbol can be followed by these without error
+                                Some((token, span))
+                            }
+                            SymbolType::NonDelimiting => {
+                                // a non-delimiting symbol may not be followed by another one,
+                                // so this is an error
+                                Some((Token::Error, span))
+                            }
+                        }
+                    } else {
+                        // if we are at the end we're delimited
+                        Some((token, span))
+                    }
+                }
+                SymbolType::Delimiting | SymbolType::Error => Some((token, span)),
+                SymbolType::Whitespace => {
+                    // we suppress whitespace
+                    continue;
+                }
+                SymbolType::CommentStart => {
+                    // we skip comments
+                    continue;
+                }
+            };
         }
     }
 }
@@ -116,6 +121,30 @@ mod tests {
         assert_eq!(d.next(), Some((Token::NCName("a"), 0..1)));
         assert_eq!(d.next(), Some((Token::NCName("b"), 12..13)));
         assert_eq!(d.next(), None);
+    }
+
+    // XmlCraft patch: regression tests for #220.
+    #[test]
+    fn a_long_run_of_comments_is_skipped_without_recursion() {
+        let src = format!("a{} b", " (: c :)".repeat(1_000_000));
+        let tokens: Vec<_> = DeliminationIterator::from_str(&src).collect();
+        assert_eq!(tokens.len(), 2);
+    }
+
+    #[test]
+    fn nested_comments_are_matched_in_one_pass() {
+        fn tokens(src: &str) -> Vec<Token<'_>> {
+            DeliminationIterator::from_str(src)
+                .map(|(t, _)| t)
+                .collect()
+        }
+        assert_eq!(tokens("(: (: :) :) a"), [Token::NCName("a")]);
+        assert_eq!(tokens("(:):) a"), [Token::NCName("a")]);
+        assert_eq!(tokens("(: (: :) a"), [Token::Error]);
+        let deep = format!("{}{} a", "(:".repeat(200_000), ":)".repeat(200_000));
+        let started = std::time::Instant::now();
+        assert_eq!(tokens(&deep), [Token::NCName("a")]);
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
     }
 
     #[test]

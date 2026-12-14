@@ -66,17 +66,19 @@ impl Program {
         Runnable::new(self, dynamic_context)
     }
 
+    // XmlCraft patch: past 65,536 functions (their ids are 16 bits in the
+    // code) this is an error, not a panic (#220).
     pub fn add_function(
         &mut self,
         function: function::InlineFunction,
-    ) -> function::InlineFunctionId {
+    ) -> Result<function::InlineFunctionId, crate::error::Error> {
         let id = self.functions.len();
         if id > u16::MAX as usize {
-            panic!("too many functions");
+            return Err(crate::error::Error::XPDY0130ProgramTooLarge);
         }
         self.functions.push(function);
 
-        function::InlineFunctionId(id)
+        Ok(function::InlineFunctionId(id))
     }
 
     pub(crate) fn get_function(&self, index: usize) -> &function::InlineFunction {

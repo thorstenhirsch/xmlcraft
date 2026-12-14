@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use xee_xpath_ast::{ast::Span, span::Spanned};
 
 use crate::{ir, Variables};
@@ -17,15 +19,35 @@ impl Binding {
     }
 }
 
+// XmlCraft patch: a binding's expression is taken apart without recursing
+// (#220; see `deep`).
+impl Drop for Binding {
+    fn drop(&mut self) {
+        let placeholder = ir::Expr::Atom(empty_sequence());
+        crate::deep::dismantle(std::mem::replace(&mut self.expr, placeholder));
+    }
+}
+
+/// XmlCraft patch: the atom of no bindings.
+fn empty_sequence() -> ir::AtomS {
+    Spanned::new(ir::Atom::Const(ir::Const::EmptySequence), (0..0).into())
+}
+
+// XmlCraft patch: the bindings are shared, not copied (#220). `bind` and
+// `concat` copy the list they extend, and the converter extends the list once
+// for every operand of a chain (`1 + 1 + …`, `(1, 1, …)`), so a chain of n
+// operands copied n²/2 bindings, each with its whole expression (a function
+// body, recursively: deep ones overflowed the stack). Copying an `Rc` copies
+// a pointer.
 #[derive(Debug, Clone)]
 pub struct Bindings {
-    bindings: Vec<Binding>,
+    bindings: Vec<Rc<Binding>>,
 }
 
 impl Bindings {
     pub fn new(binding: Binding) -> Self {
         Self {
-            bindings: vec![binding],
+            bindings: vec![Rc::new(binding)],
         }
     }
 
@@ -41,7 +63,10 @@ impl Bindings {
     /// If it's not atom, create a variable based on its name and
     /// return that as an atom.
     pub fn atom(&mut self) -> ir::AtomS {
-        let last = self.bindings.last().unwrap();
+        // XmlCraft patch: no bindings are the empty sequence, not a panic.
+        let Some(last) = self.bindings.last() else {
+            return empty_sequence();
+        };
         let (want_pop, atom) = match &last.expr {
             ir::Expr::Atom(atom) => (true, atom.clone()),
             _ => (
@@ -58,8 +83,12 @@ impl Bindings {
     /// Given bindings, return a let expression.
     /// This takes all the bindings and wraps it in a let expression.
     pub fn expr(&self) -> ir::ExprS {
-        let last_binding = self.bindings.last().unwrap();
-        let bindings = &self.bindings[..self.bindings.len() - 1];
+        // XmlCraft patch: no bindings are the empty sequence, not a panic.
+        let Some((last_binding, bindings)) = self.bindings.split_last() else {
+            let atom = empty_sequence();
+            let span = atom.span;
+            return Spanned::new(ir::Expr::Atom(atom), span);
+        };
         let expr = last_binding.expr.clone();
         Spanned::new(
             bindings.iter().rev().fold(expr, |expr, binding| {
@@ -91,7 +120,7 @@ impl Bindings {
     /// Create a new Bindings by adding the existing binding to it
     pub fn bind(&self, binding: Binding) -> Self {
         let mut bindings = self.clone();
-        bindings.bindings.push(binding);
+        bindings.bindings.push(Rc::new(binding));
         bindings
     }
 

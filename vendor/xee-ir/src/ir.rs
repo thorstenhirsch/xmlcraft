@@ -19,7 +19,8 @@ use xot::xmlname;
 pub type AtomS = Spanned<Atom>;
 pub type ExprS = Spanned<Expr>;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+// XmlCraft patch: `Clone` is implemented in `deep` (#220).
+#[derive(Debug, PartialEq, Eq)]
 pub enum Expr {
     Atom(AtomS),
     Let(Let),

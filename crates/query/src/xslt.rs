@@ -8,6 +8,7 @@
 use xee_interpreter::context::StaticContext;
 use xee_interpreter::sequence::Item;
 use xee_name::{FN_NAMESPACE, Namespaces};
+use xee_xpath_ast::MAX_EXPRESSION_TOKENS;
 use xot::Xot;
 
 pub(crate) const XSLT_NAMESPACE: &str = "http://www.w3.org/1999/XSL/Transform";
@@ -364,32 +365,69 @@ fn run(xml: &str, xslt: &str, params: &[Param]) -> Result<Transformed, Transform
 
 /// Compile a stylesheet as the engine is given it.
 pub(crate) fn compile(xslt: &str) -> Result<xee_interpreter::interpreter::Program, TransformError> {
-    check_depth(xslt)?;
+    let units = measure(xslt)?;
     let namespaces = Namespaces::new(Namespaces::default_namespaces(), String::new(), FN_NAMESPACE.to_string());
-    xee_xslt_compiler::parse(StaticContext::from_namespaces(namespaces), xslt).map_err(|e| TransformError {
+    // On a stack sized for the largest declaration (`stack`, #220): the engine compiles each template, function and the global
+    // variables together into one chain of code as long as their instructions and expressions, and recurses through it.
+    crate::stack::with_stack_for(units, || xee_xslt_compiler::parse(StaticContext::from_namespaces(namespaces), xslt)).map_err(|e| TransformError {
         message: format!("the stylesheet cannot be used: {} (the engine does not implement all of XSLT)", describe(&e)),
     })
 }
 
-/// Refuse a stylesheet whose elements nest deeper than [`MAX_STYLESHEET_DEPTH`]. Measured without recursion; a stylesheet that is not
-/// well-formed is left to the engine, which says so (and builds no tree to recurse on).
-fn check_depth(xslt: &str) -> Result<(), TransformError> {
+/// Measure a stylesheet before the engine reads it, without recursion: refuse one whose elements nest deeper than
+/// [`MAX_STYLESHEET_DEPTH`] or one with a declaration larger than [`MAX_EXPRESSION_TOKENS`] units, and return the units of the largest
+/// declaration. Every element, attribute and text node is a unit, and so is every token of an attribute value (an overcount for the
+/// attributes that are not expressions). A top-level element is a declaration; the global variables and parameters count together
+/// (the engine binds them in one chain), with the root element. A stylesheet that is not well-formed is left to the engine, which says
+/// so (and builds no tree to recurse on).
+fn measure(xslt: &str) -> Result<usize, TransformError> {
     let mut xot = Xot::new();
-    let Ok(root) = xot.parse(xslt) else { return Ok(()) };
+    let Ok(root) = xot.parse(xslt) else { return Ok(0) };
     let mut depth = 0usize;
+    // The units of the global variables (and the root element), and of the declaration being read when it is not one of those.
+    let mut globals = 0usize;
+    let mut declaration: Option<usize> = None;
+    let mut largest = 0usize;
     for edge in xot.traverse(root) {
-        match edge {
+        let units = match edge {
             xot::NodeEdge::Start(node) if xot.is_element(node) => {
                 depth = depth.saturating_add(1);
                 if depth > MAX_STYLESHEET_DEPTH {
                     return fail(format!("the stylesheet's elements are nested more than {MAX_STYLESHEET_DEPTH} levels deep"));
                 }
+                if depth == 2 {
+                    let global = xot.element(node).is_some_and(|e| {
+                        let (local, namespace) = xot.name_ns_str(e.name());
+                        namespace == XSLT_NAMESPACE && matches!(local, "variable" | "param")
+                    });
+                    declaration = (!global).then_some(0);
+                }
+                xot.attributes(node).iter().fold(1usize, |n, (_, value)| n.saturating_add(1).saturating_add(crate::stack::tokens(value)))
             }
-            xot::NodeEdge::End(node) if xot.is_element(node) => depth = depth.saturating_sub(1),
-            _ => {}
+            xot::NodeEdge::Start(node) if xot.is_text(node) => 1,
+            xot::NodeEdge::End(node) if xot.is_element(node) => {
+                depth = depth.saturating_sub(1);
+                if depth == 1 {
+                    declaration = None;
+                }
+                0
+            }
+            _ => 0,
+        };
+        let total = match declaration.as_mut() {
+            Some(d) => d,
+            None => &mut globals,
+        };
+        *total = total.saturating_add(units);
+        largest = largest.max(*total);
+        if largest > MAX_EXPRESSION_TOKENS {
+            return fail(format!(
+                "a template, function or other declaration of the stylesheet (or its global variables together) is too large to compile: \
+                 more than {MAX_EXPRESSION_TOKENS} instructions, attributes, texts and expression tokens"
+            ));
         }
     }
-    Ok(())
+    Ok(largest)
 }
 
 /// Read the document a stylesheet is applied to (its DOCTYPE blanked, see `Prepared::new`).

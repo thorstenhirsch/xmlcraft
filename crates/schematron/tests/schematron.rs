@@ -379,3 +379,26 @@ fn deeply_nested_expressions_are_read_fast_or_refused_never_a_crash() {
     assert_eq!(r.problems.len(), 2, "{:?}", r.problems);
     assert!(r.problems.iter().all(|p| p.contains("XPST0003") || p.contains("256")), "{:?}", r.problems);
 }
+
+/// Long flat expressions (#220): about 2,000 chained operators overflowed a 2 MiB stack (the validator's worker threads) and aborted
+/// the app. A list of 10,000 codes is read and evaluated; an expression of more than 30,000 tokens is a problem of its rule.
+#[test]
+fn long_expressions_are_evaluated_or_refused_never_a_crash() {
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(move || {
+            let codes = |n: usize| (0..n).map(|i| format!("'c{i}'")).collect::<Vec<_>>().join(", ");
+            let s = schema(&format!(
+                r#"<pattern><rule context="item"><assert test=". = ({})">unknown code</assert><assert test="{}">long</assert></rule></pattern>"#,
+                codes(10_000),
+                vec!["1"; 20_000].join(" + ")
+            ));
+            let _ = send.send(s.validate(ORDER, None).map_err(|e| e.message));
+        })
+        .expect("a thread");
+    let r = receive.recv_timeout(std::time::Duration::from_secs(120)).expect("finishes").expect("validates");
+    assert_eq!(r.findings.iter().map(|f| f.message.as_str()).collect::<Vec<_>>(), ["unknown code"; 3]);
+    assert_eq!(r.problems.len(), 1, "{:?}", r.problems);
+    assert!(r.problems.iter().all(|p| p.contains("XPST0003") && p.contains("30,000")), "{:?}", r.problems);
+}
