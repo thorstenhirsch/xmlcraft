@@ -6943,8 +6943,6 @@ dependencies = [
 [[package]]
 name = "xee-ir"
 version = "0.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7a4d2a0fc3fdeb952341b2600d011463265afbfccee9c43b9bed8a505a37cb99"
 dependencies = [
  "ahash",
  "ibig",
@@ -7036,8 +7034,6 @@ dependencies = [
 [[package]]
 name = "xee-xpath-lexer"
 version = "0.1.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e712fd799c98353d18ff18e5051336d3705c4f23cd8e9d95662eb884b898493d"
 dependencies = [
  "ibig",
  "itertools 0.14.0",
