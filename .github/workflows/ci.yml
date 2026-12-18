@@ -79,8 +79,9 @@ jobs:
       CARGO_INCREMENTAL: 0
       CARGO_NET_RETRY: 10
       RUST_BACKTRACE: 1
-      # Dependencies carry no debug info and our own crates only line tables (the repository's dev profile): keep it so.
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      # Dependencies carry no debug info. Our own crates keep line tables on Linux, for backtraces; Windows and macOS build none,
+      # which links faster and keeps the three caches within the repository's limit (a panic still names its file and line).
+      CARGO_PROFILE_DEV_DEBUG: ${{ matrix.os == 'ubuntu-24.04' && 'line-tables-only' || '0' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -128,9 +129,11 @@ jobs:
           save-if: ${{ github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch }}
           cache-on-failure: true
 
+      # Linux runs every step; the other two skip those whose result cannot differ there (formatting, layering, the wasm check,
+      # parity, the dependency policy).
       - name: Gate
         shell: bash
-        run: cargo xtask ci
+        run: cargo xtask ci ${{ matrix.os != 'ubuntu-24.04' && '--platform' || '' }}
 
       # A gate that changed Cargo.lock ran against a lockfile that is not the one in the repository.
       - name: Lockfile unchanged
