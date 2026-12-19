@@ -121,7 +121,7 @@ impl Language {
             Language::Bson => {
                 return Err(FormatError::Refused { message: "the keys of a BSON document are not sorted: their order can matter there".to_owned() });
             }
-            Language::Xml | Language::Html | Language::XQuery => {
+            Language::Xml | Language::Html | Language::XQuery | Language::Dtd => {
                 return Err(FormatError::Refused { message: "keys are sorted in JSON and YAML documents".to_owned() });
             }
         };
