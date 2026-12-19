@@ -645,6 +645,12 @@ fn menu(ui: &mut egui::Ui, item: &OutlineItem, language: Language) -> Option<Men
             ui.separator();
             entry(ui, tl!("Sort Keys"), MenuAction::Command("file.sort_keys"));
             entry(ui, tl!("Sort Keys Recursively"), MenuAction::Command("file.sort_keys_recursive"));
+            ui.menu_button(tl!("Sort Keys By"), |ui| {
+                entry(ui, tl!("Sort Keys in Natural Order"), MenuAction::Command("file.sort_keys_natural"));
+                entry(ui, tl!("Sort Keys in Natural Order Recursively"), MenuAction::Command("file.sort_keys_natural_recursive"));
+                entry(ui, tl!("Sort Keys Ignoring Case"), MenuAction::Command("file.sort_keys_ignoring_case"));
+                entry(ui, tl!("Sort Keys Ignoring Case Recursively"), MenuAction::Command("file.sort_keys_ignoring_case_recursive"));
+            });
         }
     }
     if language == Language::Xml {

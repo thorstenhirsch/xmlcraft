@@ -2,12 +2,12 @@
 //! mean something else is refused.
 
 use proptest::prelude::*;
-use xmlcraft_format::sort::{SortSyntax, sort_keys};
+use xmlcraft_format::sort::{KeyOrder, SortSyntax, sort_keys};
 use xmlcraft_format::{FormatError, apply};
 use xmlcraft_json_syntax::Dialect;
 
 fn sorted(text: &str, syntax: SortSyntax, caret: Option<usize>, recursive: bool) -> Result<String, FormatError> {
-    sort_keys(text, syntax, caret, recursive).map(|edits| apply(text, &edits))
+    sort_keys(text, syntax, caret, recursive, KeyOrder::CodePoint).map(|edits| apply(text, &edits))
 }
 
 fn json(text: &str) -> String {
@@ -55,8 +55,8 @@ fn json_order_is_by_code_point_and_stable() {
 #[test]
 fn a_sorted_object_gives_no_edit_and_the_edit_is_minimal() {
     let text = "{\n  \"a\": {\"z\": 1, \"y\": 2},\n  \"b\": 2\n}";
-    assert_eq!(sort_keys(text, SortSyntax::Json(Dialect::Json), None, false), Ok(vec![]));
-    let deep = sort_keys(text, SortSyntax::Json(Dialect::Json), None, true).unwrap_or_default();
+    assert_eq!(sort_keys(text, SortSyntax::Json(Dialect::Json), None, false, KeyOrder::CodePoint), Ok(vec![]));
+    let deep = sort_keys(text, SortSyntax::Json(Dialect::Json), None, true, KeyOrder::CodePoint).unwrap_or_default();
     assert_eq!(deep.len(), 1);
     assert_eq!(apply(text, &deep), "{\n  \"a\": {\"y\": 2, \"z\": 1},\n  \"b\": 2\n}");
     assert!(deep.iter().all(|e| e.range.start >= text.find("{\"z").unwrap_or(0)), "only the inner object changes: {deep:?}");
@@ -82,9 +82,12 @@ fn json_lines_crlf_json5_and_refusals() {
     let lines = "{\"b\":1,\"a\":2}\r\n[{\"d\":1,\"c\":2}]\r\n";
     assert_eq!(sorted(lines, SortSyntax::JsonLines(Dialect::Json), None, true), Ok("{\"a\":2,\"b\":1}\r\n[{\"c\":2,\"d\":1}]\r\n".to_owned()));
     assert_eq!(sorted("{b: 1, 'a': 2,}", SortSyntax::Json(Dialect::Json5), None, false), Ok("{'a': 2, b: 1,}".to_owned()));
-    assert!(matches!(sort_keys("{\"b\": 1,, }", SortSyntax::Json(Dialect::Json), None, false), Err(FormatError::NotWellFormed { .. })));
-    assert!(matches!(sort_keys("[1, 2]", SortSyntax::Json(Dialect::Json), None, false), Err(FormatError::Refused { .. })));
-    assert!(matches!(sort_keys("", SortSyntax::Yaml, None, false), Err(FormatError::Refused { .. })));
+    assert!(matches!(
+        sort_keys("{\"b\": 1,, }", SortSyntax::Json(Dialect::Json), None, false, KeyOrder::CodePoint),
+        Err(FormatError::NotWellFormed { .. })
+    ));
+    assert!(matches!(sort_keys("[1, 2]", SortSyntax::Json(Dialect::Json), None, false, KeyOrder::CodePoint), Err(FormatError::Refused { .. })));
+    assert!(matches!(sort_keys("", SortSyntax::Yaml, None, false, KeyOrder::CodePoint), Err(FormatError::Refused { .. })));
     // A line comment after the last member: the comma it gets goes before the comment.
     assert_eq!(json("{\n  \"b\": 1,\n  \"a\": 2 // a\n}"), "{\n  \"a\": 2, // a\n  \"b\": 1\n}");
     // Text outside the ASCII range.
@@ -132,7 +135,7 @@ fn yaml_refuses_what_it_cannot_sort_safely() {
     assert!(yaml("? b\n: 1\n? a\n: 2\n").starts_with("ERR the mapping has explicit keys"));
     assert!(yaml("{b: 1, # c\n a: 2}\n").starts_with("ERR a flow mapping with comments"));
     // A syntax error.
-    assert!(matches!(sort_keys("a: b: c\n", SortSyntax::Yaml, None, false), Err(FormatError::NotWellFormed { .. })));
+    assert!(matches!(sort_keys("a: b: c\n", SortSyntax::Yaml, None, false, KeyOrder::CodePoint), Err(FormatError::NotWellFormed { .. })));
     // Duplicate keys keep their order.
     assert_eq!(yaml("k: 1\na: 0\nk: 2\n"), "a: 0\nk: 1\nk: 2\n");
 }
@@ -163,6 +166,36 @@ fn yaml_mapping() -> impl Strategy<Value = String> {
         .prop_map(|members| members.iter().map(|(k, v, blank)| format!("{}{k}: {v}\n", if *blank { "\n" } else { "" })).collect::<String>())
 }
 
+#[test]
+fn natural_order_reads_numbers_and_ignoring_case_keeps_what_differs_in_case_only_as_it_was() {
+    let order = |text: &str, order: KeyOrder| {
+        sort_keys(text, SortSyntax::Json(Dialect::Json), None, false, order).map(|edits| apply(text, &edits)).unwrap_or_else(|e| format!("ERR {e}"))
+    };
+    let text = "{\"item10\": 1, \"Item3\": 2, \"item2\": 3, \"item02\": 4, \"b\": 5, \"B\": 6}";
+    assert_eq!(order(text, KeyOrder::CodePoint), "{\"B\": 6, \"Item3\": 2, \"b\": 5, \"item02\": 4, \"item10\": 1, \"item2\": 3}");
+    assert_eq!(order(text, KeyOrder::Natural), "{\"B\": 6, \"Item3\": 2, \"b\": 5, \"item02\": 4, \"item2\": 3, \"item10\": 1}");
+    // (`b` stood before `B`, and stays there; `item02` sorts by its characters, not its number.)
+    assert_eq!(order(text, KeyOrder::IgnoreCase), "{\"b\": 5, \"B\": 6, \"item02\": 4, \"item10\": 1, \"item2\": 3, \"Item3\": 2}");
+    let yaml = "v10: a\n# the second\nv9: b\n";
+    let edits = sort_keys(yaml, SortSyntax::Yaml, None, false, KeyOrder::Natural).unwrap_or_default();
+    assert_eq!(apply(yaml, &edits), "# the second\nv9: b\nv10: a\n");
+    let huge = "{\"a99999999999999999999999999999999999999999\": 1, \"a100000000000000000000000000000000000000000\": 2, \"a0\": 3}";
+    assert!(order(huge, KeyOrder::Natural).starts_with("{\"a0\": 3, \"a9999"), "numbers of any length compare");
+}
+
+proptest! {
+    #[test]
+    fn every_order_is_a_total_order(a in "[0-9aAbB_é ]{0,6}", b in "[0-9aAbB_é ]{0,6}", c in "[0-9aAbB_é ]{0,6}") {
+        for order in [KeyOrder::CodePoint, KeyOrder::Natural, KeyOrder::IgnoreCase] {
+            prop_assert_eq!(order.compare(&a, &b), order.compare(&b, &a).reverse());
+            if order.compare(&a, &b).is_le() && order.compare(&b, &c).is_le() {
+                prop_assert!(order.compare(&a, &c).is_le(), "{:?}: {:?} {:?} {:?}", order, a, b, c);
+            }
+        }
+        prop_assert_eq!(KeyOrder::Natural.compare(&a, &b).is_eq(), a == b);
+    }
+}
+
 proptest! {
     #[test]
     fn sorting_json_keeps_the_data_and_sorts(text in json_object(), deep in prop::bool::ANY) {
@@ -171,7 +204,7 @@ proptest! {
             // serde_json reads an object into a sorted map: the same data, whatever the order.
             prop_assert_eq!(data_of_json(&result), data_of_json(&text));
             // Sorting again changes nothing.
-            prop_assert_eq!(sort_keys(&result, SortSyntax::Json(Dialect::Json), None, deep), Ok(vec![]));
+            prop_assert_eq!(sort_keys(&result, SortSyntax::Json(Dialect::Json), None, deep, KeyOrder::CodePoint), Ok(vec![]));
         }
     }
 
@@ -182,14 +215,14 @@ proptest! {
         if let Ok(result) = sorted(&text, SortSyntax::Yaml, None, deep) {
             let after = xmlcraft_yaml_syntax::parse(&result, &Default::default());
             prop_assert!(after.diagnostics.iter().all(|d| d.severity() != xmlcraft_syntax::Severity::Error), "{result:?}");
-            prop_assert_eq!(sort_keys(&result, SortSyntax::Yaml, None, deep), Ok(vec![]), "{:?}", result);
+            prop_assert_eq!(sort_keys(&result, SortSyntax::Yaml, None, deep, KeyOrder::CodePoint), Ok(vec![]), "{:?}", result);
         }
     }
 
     #[test]
     fn sorting_never_panics(text in "[ab:{}\\[\\],\"#|+&*\n -]{0,40}", caret in 0usize..45, deep in prop::bool::ANY) {
-        let _ = sort_keys(&text, SortSyntax::Yaml, Some(caret), deep);
-        let _ = sort_keys(&text, SortSyntax::Json(Dialect::Json5), Some(caret), deep);
-        let _ = sort_keys(&text, SortSyntax::JsonLines(Dialect::Json), Some(caret), deep);
+        let _ = sort_keys(&text, SortSyntax::Yaml, Some(caret), deep, KeyOrder::CodePoint);
+        let _ = sort_keys(&text, SortSyntax::Json(Dialect::Json5), Some(caret), deep, KeyOrder::CodePoint);
+        let _ = sort_keys(&text, SortSyntax::JsonLines(Dialect::Json), Some(caret), deep, KeyOrder::CodePoint);
     }
 }

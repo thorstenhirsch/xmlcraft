@@ -713,10 +713,10 @@ impl XmlCraftApp {
     /// Sort the keys of the object or mapping at the caret of the shown document (Document ▸ Sort Keys; `recursive`: every one under it
     /// too). One undoable edit; a refusal (a syntax error, or a YAML text that would mean something else sorted) says why and changes
     /// nothing.
-    pub(crate) fn sort_keys(&mut self, recursive: bool) {
+    pub(crate) fn sort_keys(&mut self, recursive: bool, order: xmlcraft_format::sort::KeyOrder) {
         let Some(doc) = self.session.active_document_mut() else { return };
         let name = doc.name().to_owned();
-        match doc.sort_keys(recursive) {
+        match doc.sort_keys(recursive, order) {
             Ok(true) => {
                 self.status = fmt(
                     if recursive { tl!("Sorted the keys in {name}, all the way down") } else { tl!("Sorted the keys in {name}") },
