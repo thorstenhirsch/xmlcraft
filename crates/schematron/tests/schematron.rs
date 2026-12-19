@@ -424,3 +424,24 @@ fn a_regular_expression_that_used_to_backtrack_for_ever_is_answered_at_once() {
     assert_eq!(messages, ["not only a's", "words"], "{:?}", r.problems);
     assert!(r.problems.is_empty(), "{:?}", r.problems);
 }
+
+/// The rules' contexts and tests are compiled once per thread and used again for the next document; a schema whose rules changed
+/// gets the results of its new rules, and another thread starts with nothing kept.
+#[test]
+fn rules_compiled_for_one_document_are_used_again_and_a_changed_rule_is_compiled_anew() {
+    use xmlcraft_schematron::{cached_expressions, clear_cached_expressions};
+    clear_cached_expressions();
+    let quantity = |test: &str| schema(&format!("<pattern><rule context=\"item\"><assert test=\"{test}\" id=\"Q\">q</assert></rule></pattern>"));
+    let failed = |s: &Schema, xml: &str| s.validate(xml, None).expect("validates").findings.len();
+    let s = quantity("@qty");
+    assert_eq!(failed(&s, ORDER), 1);
+    let kept = cached_expressions();
+    assert!(kept.0 >= 2, "the context and the test are kept: {kept:?}");
+    assert_eq!(failed(&s, "<order><item qty=\"1\"/><item/><item/></order>"), 2);
+    assert_eq!(cached_expressions(), kept, "the second document compiled nothing new");
+    // The rule file changed: its new test is what runs.
+    assert_eq!(failed(&quantity("@qty > 0"), ORDER), 2);
+    assert_eq!(failed(&quantity("@n"), ORDER), 0);
+    // Each thread has its own.
+    assert_eq!(std::thread::spawn(cached_expressions).join().expect("joins"), (0, 0));
+}

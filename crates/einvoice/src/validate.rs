@@ -239,6 +239,91 @@ fn cius_not_applicable(d: &Detection) -> Option<String> {
     }
 }
 
+/// The severities that KoSIT's validator gives some rules for each XRechnung profile in place of the `flag` of the rule, as its
+/// public configuration says (`validator-configuration-xrechnung` release `v2026-08-31`, `scenarios.xml`, the `customLevel` entries
+/// of the scenarios that match the `CustomizationID`): some CEN code-list and calculation rules become information or a warning
+/// where the profile allows more (DiGA identifier schemes, third-party payments, the `CVD` classification scheme), and some syntax
+/// rules become errors. A rule keeps being checked and reported: only its severity changes, as in KoSIT's report.
+///
+/// An extension credit note has no scenario in KoSIT's configuration (KoSIT rejects it as unknown), so it gets none of the
+/// extension's relaxations: its CEN findings keep their flags.
+fn custom_levels(d: &Detection) -> &'static [(&'static str, Severity)] {
+    use Severity::{Fatal as E, Information as I, Warning as W};
+    const UBL: &[(&str, Severity)] = &[("BR-CL-23", W), ("BR-CL-21", W), ("UBL-CR-646", E)];
+    const UBL_EXTENSION: &[(&str, Severity)] = &[
+        ("BR-CL-21", I),
+        ("BR-CL-23", W),
+        ("BR-CL-24", I),
+        ("BR-CL-10", I),
+        ("BR-CL-11", I),
+        ("BR-CL-25", I),
+        ("BR-CL-26", I),
+        ("BR-CO-16", I),
+        ("UBL-CR-470", I),
+        ("UBL-CR-646", I),
+    ];
+    const UBL_CVD: &[(&str, Severity)] = &[("BR-CL-13", I), ("BR-CL-23", W), ("BR-CL-21", W), ("UBL-CR-646", E)];
+    const UBL_CREDIT_NOTE: &[(&str, Severity)] = &[("BR-CL-23", W), ("BR-CL-21", W)];
+    const CII: &[(&str, Severity)] = &[
+        ("BR-CL-23", W),
+        ("BR-CL-21", W),
+        ("CII-SR-452", E),
+        ("CII-SR-453", E),
+        ("CII-SR-454", E),
+        ("CII-SR-465", E),
+        ("CII-SR-466", E),
+        ("CII-SR-475", I),
+        ("CII-SR-476", I),
+    ];
+    const CII_EXTENSION: &[(&str, Severity)] = &[
+        ("BR-CL-23", W),
+        ("BR-CL-21", I),
+        ("BR-CL-11", I),
+        ("BR-CL-10", I),
+        ("BR-CL-24", I),
+        ("BR-CL-25", I),
+        ("BR-CL-26", I),
+        ("CII-SR-452", E),
+        ("CII-SR-453", E),
+        ("CII-SR-454", E),
+        ("CII-SR-465", E),
+        ("CII-SR-466", E),
+        ("CII-SR-475", I),
+        ("CII-SR-476", I),
+    ];
+    const CII_CVD: &[(&str, Severity)] = &[
+        ("BR-CL-13", I),
+        ("BR-CL-23", W),
+        ("BR-CL-21", W),
+        ("CII-SR-452", E),
+        ("CII-SR-453", E),
+        ("CII-SR-454", E),
+        ("CII-SR-465", E),
+        ("CII-SR-466", E),
+        ("CII-SR-475", I),
+        ("CII-SR-476", I),
+    ];
+    let cvd = d.profile.as_deref() == Some("CVD");
+    match (d.standard, d.syntax, d.document.as_str()) {
+        (Standard::XRechnung, Syntax::Ubl, "Invoice") if cvd => UBL_CVD,
+        (Standard::XRechnung, Syntax::Ubl, "Invoice") => UBL,
+        // KoSIT's CVD credit note scenario has the CVD invoice's levels, its plain one the invoice's without UBL-CR-646.
+        (Standard::XRechnung, Syntax::Ubl, "Credit note") if cvd => UBL_CVD,
+        (Standard::XRechnung, Syntax::Ubl, "Credit note") => UBL_CREDIT_NOTE,
+        (Standard::XRechnungExtension, Syntax::Ubl, "Invoice") => UBL_EXTENSION,
+        (Standard::XRechnung, Syntax::Cii, _) if cvd => CII_CVD,
+        (Standard::XRechnung, Syntax::Cii, _) => CII,
+        (Standard::XRechnungExtension, Syntax::Cii, _) => CII_EXTENSION,
+        _ => &[],
+    }
+}
+
+/// The severity of a finding or failed check of rule `id` whose rule gives `own`: the profile's custom level when it names the rule,
+/// else `own`.
+fn level_of(id: Option<&str>, own: Severity, levels: &[(&str, Severity)]) -> Severity {
+    id.and_then(|id| levels.iter().find(|(rule, _)| *rule == id)).map_or(own, |(_, level)| *level)
+}
+
 struct Collector<'t> {
     buffer: Buffer,
     text: &'t str,
@@ -393,7 +478,7 @@ pub fn validate(text: &str, location: &str, resolver: &Resolver, options: &Optio
             stages.push(not_run(stage, "there are no rules for this syntax"));
             continue;
         };
-        let report = rules_stage(stage, path, name, text, options, &mut c);
+        let report = rules_stage(stage, path, name, text, options, custom_levels(&detection), &mut c);
         if let Some(t) = &report.totals {
             totals.checks += t.checks;
             totals.passed += t.passed;
@@ -473,7 +558,15 @@ fn schema_stage(parsed: &xmlcraft_syntax::Parse, location: &str, path: &str, res
     }
 }
 
-fn rules_stage(stage: Stage, path: &str, name: String, text: &str, options: &Options<'_>, c: &mut Collector<'_>) -> StageReport {
+fn rules_stage(
+    stage: Stage,
+    path: &str,
+    name: String,
+    text: &str,
+    options: &Options<'_>,
+    levels: &[(&str, Severity)],
+    c: &mut Collector<'_>,
+) -> StageReport {
     let schema = match bundled_rules(path) {
         Ok(s) => s,
         Err(why) => return StageReport { stage, status: Status::Error(why), against: Some(name), totals: None, findings: 0 },
@@ -485,12 +578,13 @@ fn rules_stage(stage: Stage, path: &str, name: String, text: &str, options: &Opt
     };
     let mut fatal = false;
     for f in &report.findings {
-        let severity = match (f.severity, f.flag.as_deref().map(str::to_ascii_lowercase).as_deref()) {
+        let own = match (f.severity, f.flag.as_deref().map(str::to_ascii_lowercase).as_deref()) {
             (_, Some("fatal")) => Severity::Fatal,
             (RuleSeverity::Error, _) => Severity::Fatal,
             (RuleSeverity::Warning, _) => Severity::Warning,
             (RuleSeverity::Info, _) => Severity::Information,
         };
+        let severity = level_of(f.id.as_deref(), own, levels);
         fatal |= severity == Severity::Fatal;
         let (span, line, column) = c.place(&f.span.clone().unwrap_or(0..0));
         c.push(Finding {
@@ -510,9 +604,14 @@ fn rules_stage(stage: Stage, path: &str, name: String, text: &str, options: &Opt
     let unlisted = report.count.saturating_sub(report.findings.len());
     c.findings_total = c.findings_total.saturating_add(unlisted);
     let failed_fatal = report.outcomes.iter().any(|o| {
-        matches!(o.state, CheckState::Failed(_))
-            && (o.flag.as_deref().is_some_and(|f| f.eq_ignore_ascii_case("fatal") || f.eq_ignore_ascii_case("error"))
-                || (o.flag.is_none() && o.kind == CheckKind::Assert))
+        let own = if o.flag.as_deref().is_some_and(|f| f.eq_ignore_ascii_case("fatal") || f.eq_ignore_ascii_case("error"))
+            || (o.flag.is_none() && o.kind == CheckKind::Assert)
+        {
+            Severity::Fatal
+        } else {
+            Severity::Warning
+        };
+        matches!(o.state, CheckState::Failed(_)) && level_of(o.id.as_deref(), own, levels) == Severity::Fatal
     });
     for o in &report.outcomes {
         if let CheckState::NotEvaluated(reason) = &o.state {
@@ -534,5 +633,42 @@ fn rules_stage(stage: Stage, path: &str, name: String, text: &str, options: &Opt
         against: Some(name),
         totals: Some(report.totals()),
         findings: report.count,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::detect;
+
+    fn levels(root: &str, ns: &str, id: &str) -> &'static [(&'static str, Severity)] {
+        let text = format!(
+            "<{root} xmlns=\"{ns}\" xmlns:cbc=\"urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2\"><cbc:CustomizationID>{id}</cbc:CustomizationID></{root}>"
+        );
+        detect(&text).as_ref().map_or(&[], custom_levels)
+    }
+
+    #[test]
+    fn kosit_custom_levels_follow_the_profile_and_raise_as_well_as_lower() {
+        const INVOICE: &str = "urn:oasis:names:specification:ubl:schema:xsd:Invoice-2";
+        const NOTE: &str = "urn:oasis:names:specification:ubl:schema:xsd:CreditNote-2";
+        let xr = "urn:cen.eu:en16931:2017#compliant#urn:xeinkauf.de:kosit:xrechnung_3.0";
+        let ext = format!("{xr}#conformant#urn:xeinkauf.de:kosit:extension:xrechnung_3.0");
+        let level = |l: &[(&str, Severity)], rule: &str| level_of(Some(rule), Severity::Warning, l);
+        // A plain XRechnung invoice: a sub-invoice line (a CEN warning) is an error, an item scheme (CEN fatal) a warning.
+        let plain = levels("Invoice", INVOICE, xr);
+        assert_eq!(
+            (level(plain, "UBL-CR-646"), level(plain, "BR-CL-21"), level(plain, "BR-CL-10")),
+            (Severity::Fatal, Severity::Warning, Severity::Warning)
+        );
+        // The extension allows sub-invoice lines and third-party payments.
+        let extension = levels("Invoice", INVOICE, &ext);
+        assert_eq!((level(extension, "UBL-CR-646"), level(extension, "BR-CO-16")), (Severity::Information, Severity::Information));
+        // KoSIT has no scenario for an extension credit note: nothing is relaxed. A plain credit note keeps UBL-CR-646 as the rule says.
+        assert!(levels("CreditNote", NOTE, &ext).is_empty());
+        assert_eq!(level(levels("CreditNote", NOTE, xr), "UBL-CR-646"), Severity::Warning);
+        // A document that names no XRechnung gets the rules' own levels.
+        assert!(levels("Invoice", INVOICE, "urn:cen.eu:en16931:2017").is_empty());
+        assert_eq!(level_of(None, Severity::Fatal, plain), Severity::Fatal);
     }
 }
