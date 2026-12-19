@@ -157,7 +157,7 @@ fn pretty_print_and_minify_work_on_json_and_a_text_with_an_error_is_left_alone()
     open(&mut h, &file(dir.path(), "bad.json", "{\"a\": [1,}"));
     h.state_mut().execute("xml.pretty_print");
     h.run_steps(3);
-    assert!(h.query_by_label("The document is not well-formed").is_some());
+    assert!(h.query_by_label("The document has syntax errors").is_some(), "JSON is not called well-formed");
     assert_eq!(text(&h), "{\"a\": [1,}", "left as it was");
     open(&mut h, &file(dir.path(), "l.jsonl", "{\"a\": 1}\n{\"b\":  2}\n"));
     h.state_mut().execute("xml.pretty_print");

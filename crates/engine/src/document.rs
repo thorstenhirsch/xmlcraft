@@ -30,7 +30,8 @@ const MAX_UNMAPPABLE: usize = 100_000;
 
 fn syntax_of(language: Language) -> Syntax {
     match language {
-        Language::Xml => Syntax::Xml,
+        // (A DTD is typed as markup: its comments and quotes are XML's.)
+        Language::Xml | Language::Dtd => Syntax::Xml,
         Language::Html => Syntax::Html,
         // (Typed with brackets and both quotes paired, as JSON5 is.)
         Language::XQuery => Syntax::Json5,

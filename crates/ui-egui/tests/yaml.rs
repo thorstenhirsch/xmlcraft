@@ -62,7 +62,7 @@ fn f8_on_yaml_checks_the_syntax_and_says_so() {
         h.run_steps(1);
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert_eq!(h.state().status, "f.yaml is well-formed", "the syntax was checked (a repeated key is only a warning)");
+    assert_eq!(h.state().status, "f.yaml has no syntax errors", "the syntax was checked (a repeated key is only a warning)");
     assert_eq!(h.state().problems(), Some((0, 1)));
     // And an error is counted.
     open(&mut h, &file(dir.path(), "g.yaml", "a: [1\n"));

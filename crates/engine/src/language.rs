@@ -41,6 +41,9 @@ pub enum Language {
     /// XQuery (`.xq`, `.xquery`, `.xqy`, `.xqm`, `.xql`): a query, read by the XQuery parser for its problems and outline, and run in
     /// the Query tool.
     XQuery,
+    /// A DTD file on its own (`.dtd`, and the modules and entity sets `.mod` and `.ent`): read as an external subset, its declarations,
+    /// parameter entities and conditional sections, not as an XML document.
+    Dtd,
 }
 
 /// File names (lower case) that are JSON with comments although they end in `.json`: the configuration files editors read that way.
@@ -78,6 +81,7 @@ impl Language {
             Some("yaml" | "yml") => Language::Yaml,
             Some("html" | "htm") => Language::Html,
             Some("xq" | "xquery" | "xqy" | "xqm" | "xql") => Language::XQuery,
+            Some("dtd" | "ent" | "mod") => Language::Dtd,
             _ => Language::Xml,
         }
     }
@@ -99,7 +103,7 @@ impl Language {
             },
             Language::Yaml if minify => Err(FormatError::Refused { message: YAML_MINIFY.to_owned() }),
             Language::Yaml => xmlcraft_format::yaml::pretty_print(text, options),
-            Language::Html | Language::XQuery => {
+            Language::Html | Language::XQuery | Language::Dtd => {
                 Err(FormatError::Refused { message: self.not_formatted().unwrap_or("this language is not reformatted").to_owned() })
             }
         }
@@ -111,6 +115,7 @@ impl Language {
         match self {
             Language::Html => Some("HTML is not reformatted yet"),
             Language::XQuery => Some("XQuery is not reformatted yet"),
+            Language::Dtd => Some("A DTD is not reformatted yet"),
             Language::Json(JsonFlavor::Lines) => Some(PRETTY_PRINT_LINES),
             Language::Xml | Language::Json(_) | Language::Bson | Language::Yaml => None,
         }
@@ -145,6 +150,17 @@ impl Language {
         self == Language::XQuery
     }
 
+    /// A DTD file on its own (not the DTD inside a document's DOCTYPE, which is part of an XML document).
+    pub fn is_dtd(self) -> bool {
+        self == Language::Dtd
+    }
+
+    /// Whether "well-formed" is the word for a text of this language with no syntax errors. It is XML's (XML 1.0 §2.1): JSON, YAML, a
+    /// DTD file, HTML and XQuery have syntax errors, or none.
+    pub fn says_well_formed(self) -> bool {
+        self == Language::Xml
+    }
+
     /// A data language (JSON, YAML or BSON): read into a value tree, with no markup, tags or schema hints.
     pub fn is_data(self) -> bool {
         matches!(self, Language::Json(_) | Language::Bson | Language::Yaml)
@@ -162,6 +178,7 @@ impl Language {
             Language::Yaml => "yaml",
             Language::Html => "html",
             Language::XQuery => "xquery",
+            Language::Dtd => "dtd",
         }
     }
 }
@@ -205,7 +222,9 @@ mod tests {
         assert_eq!(of("a.jsonl"), Language::Json(JsonFlavor::Lines));
         assert_eq!((of("a.yaml"), of("B.YML"), of("/x/docker-compose.yml")), (Language::Yaml, Language::Yaml, Language::Yaml));
         assert_eq!(of("a.yaml.xml"), Language::Xml);
-        for xml in ["a.xml", "a.xsd", "a.dtd", "Untitled-1", "", "json", ".json.bak", "a.json.xml", "dir.json/a"] {
+        assert_eq!((of("a.dtd"), of("/x/DocBook.MOD"), of("isolat1.ent")), (Language::Dtd, Language::Dtd, Language::Dtd));
+        assert_eq!(of("a.dtd.xml"), Language::Xml);
+        for xml in ["a.xml", "a.xsd", "Untitled-1", "", "json", ".json.bak", "a.json.xml", "dir.json/a"] {
             assert_eq!(of(xml), Language::Xml, "{xml:?}");
         }
     }

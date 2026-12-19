@@ -115,6 +115,10 @@ pub(crate) struct GrammarChip {
 
 fn grammar_chip(app: &XmlCraftApp) -> Option<GrammarChip> {
     let doc = app.session.active_document()?;
+    // A DTD file is a grammar itself: it follows none.
+    if doc.language().is_dtd() {
+        return None;
+    }
     let analysis = app.active_analysis()?;
     let helpers = app.views.get(&doc.id()).map(|v| &v.helpers);
     // A JSON or YAML document names a JSON Schema (`$schema`, the modeline): the chip says which, and whether it was read.
@@ -204,6 +208,7 @@ pub(crate) fn standing(analysis: Option<&Analysis>, validation: Option<(usize, b
                 Standing { tone: Tone::Bad, icon: "circle-x", text: fmt(tl!("{count} validity errors"), &[("count", &errors.to_string())]) }
             }
             Some((_, true)) => plain(Tone::Good, "circle-check", tl!("Valid")),
+            _ if analysis.is_some_and(|a| !a.language.says_well_formed()) => plain(Tone::Good, "check", tl!("No syntax errors")),
             _ => plain(Tone::Good, "check", tl!("Well-formed")),
         },
     }
@@ -412,5 +417,22 @@ mod tests {
         assert_eq!((standing(Some(&skipped), Some((0, true))).tone, standing(Some(&skipped), None).text), (Tone::Neutral, "Not checked".to_owned()));
         skipped.skipped = Some(Skipped::Failed);
         assert_eq!((standing(Some(&skipped), None).tone, standing(Some(&skipped), None).text), (Tone::Bad, "The check failed".to_owned()));
+    }
+
+    #[test]
+    fn well_formed_is_said_of_xml_only() {
+        use xmlcraft_engine::language::{JsonFlavor, Language};
+        for (language, text) in [
+            (Language::Json(JsonFlavor::Json), "{\"a\": 1}"),
+            (Language::Yaml, "a: 1\n"),
+            (Language::Dtd, "<!ELEMENT a (#PCDATA)>\n<!ATTLIST a id ID #IMPLIED>\n"),
+        ] {
+            let a = xmlcraft_engine::analysis::analyze_as(language, text, 0);
+            assert_eq!(standing(Some(&a), None).text, "No syntax errors", "{language:?}");
+            assert_eq!(standing(Some(&a), Some((0, true))).text, "Valid", "{language:?}");
+        }
+        // A DTD file is not an XML document: it has no root element, and that is not a problem.
+        let dtd = xmlcraft_engine::analysis::analyze_as(Language::Dtd, "<!ELEMENT a ANY>", 0);
+        assert_eq!(dtd.error_count(), 0);
     }
 }

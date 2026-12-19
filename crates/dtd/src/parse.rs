@@ -117,10 +117,17 @@ pub fn parse_internal_subset(text: &str, offset: usize) -> Parsed {
 
 /// Read `text` as an external subset (nothing is loaded).
 pub fn parse_external_subset(text: &str) -> Parsed {
-    let mut loader = NoLoader;
-    let mut parser = Parser::new(&mut loader, "");
+    parse_dtd_file(text, "", &mut NoLoader)
+}
+
+/// Read `text`, a DTD file (a `.dtd`, or a module or entity set such as a `.mod` or an `.ent`) at `location`, as an external subset:
+/// its text declaration, declarations, parameter entities and conditional sections. The external parameter entities it references are
+/// read through `loader`, relative to `location`. The file itself is source 1 (`sources[1]` is `location`): a problem with `source` 1
+/// is in `text`, with offsets of `text`; those with a higher source are in the texts that were loaded.
+pub fn parse_dtd_file(text: &str, location: &str, loader: &mut dyn SubsetLoader) -> Parsed {
+    let mut parser = Parser::new(loader, location);
     parser.dtd.has_external_parts = true;
-    let source = parser.new_source(String::new());
+    let source = parser.new_source(location.to_owned());
     parser.run_text(text, source);
     parser.finish()
 }
@@ -174,6 +181,10 @@ struct Parser<'a> {
     declarations: usize,
     /// Inside a declaration (so that a parameter-entity reference is not allowed in the internal subset).
     in_decl: bool,
+    /// A parameter-entity reference in the declaration being read stands for a text that is not known (it is not declared where the DTD
+    /// has parts that were not read, or it could not be read): what does not fit in the rest of the declaration is not a mistake that can
+    /// be shown, and is not reported.
+    unknown_text: bool,
     /// The text of the external parameter entities that were loaded, by name: (text without its text declaration, source, where in the
     /// source the text begins).
     external_pes: HashMap<String, Option<(String, usize, usize)>>,
@@ -197,6 +208,7 @@ impl<'a> Parser<'a> {
             expanded: 0,
             declarations: 0,
             in_decl: false,
+            unknown_text: false,
             external_pes: HashMap::new(),
             stopped: false,
             capped: false,
@@ -225,6 +237,9 @@ impl<'a> Parser<'a> {
     }
 
     fn report(&mut self, code: Code, args: Vec<String>, from: (usize, usize)) {
+        if self.in_decl && self.unknown_text && !matches!(code, Code::DtdUndeclaredPeUnread | Code::DtdExternalNotRead | Code::DtdLimit) {
+            return;
+        }
         let (source, end) = self.here();
         // A problem is where the construct began, up to where it was noticed (at least a character wide when that is the same place).
         let range: Range<usize> = if from.0 == source && from.1 < end { from.1..end } else { end..end };
@@ -233,6 +248,10 @@ impl<'a> Parser<'a> {
 
     /// List a problem in `source`, unless there are too many already: then one note says so, once.
     fn push(&mut self, source: usize, diagnostic: Diagnostic) {
+        // (A text that is read twice, to see what comes, says what is wrong in it once.)
+        if self.diags.last().is_some_and(|last| last.source == source && last.diagnostic == diagnostic) {
+            return;
+        }
         if self.diags.len() >= MAX_DIAGNOSTICS {
             if !self.capped {
                 self.capped = true;
@@ -439,6 +458,7 @@ impl<'a> Parser<'a> {
         let Some(decl) = self.dtd.parameter_entity(name).cloned() else {
             if self.dtd.has_external_parts {
                 self.dtd.incomplete = true;
+                self.unknown_text |= self.in_decl;
                 self.report(Code::DtdUndeclaredPeUnread, vec![name.to_owned()], start);
             } else {
                 self.report(Code::DtdUndeclaredPe, vec![name.to_owned()], start);
@@ -458,6 +478,7 @@ impl<'a> Parser<'a> {
                     (rest, source, offset)
                 });
                 self.external_pes.insert(name.to_owned(), entry.clone());
+                self.unknown_text |= self.in_decl && entry.is_none();
                 entry.map(|(text, source, offset)| (text, Some((source, offset))))
             }
         }
@@ -589,6 +610,7 @@ impl<'a> Parser<'a> {
                 return;
             }
             self.in_decl = false;
+            self.unknown_text = false;
             // Between declarations: white space and parameter-entity references (allowed in the internal subset too).
             loop {
                 match self.peek() {
@@ -680,6 +702,7 @@ impl<'a> Parser<'a> {
     /// After a mistake in a declaration: go on after the next `>`.
     fn skip_declaration(&mut self) {
         self.in_decl = false;
+        self.unknown_text = false;
         while let Some(c) = self.bump() {
             if c == '>' {
                 return;
@@ -770,6 +793,7 @@ impl<'a> Parser<'a> {
             return self.skip_declaration();
         }
         self.in_decl = false;
+        self.unknown_text = false;
         let place = self.place_from(start);
         self.dtd.elements.push(ElementDecl { name, spec, place });
     }
@@ -979,6 +1003,7 @@ impl<'a> Parser<'a> {
             defs.push(AttDef { name, ty, default, place });
         }
         self.in_decl = false;
+        self.unknown_text = false;
         let place = self.place_from(start);
         self.dtd.attlists.push(AttlistDecl { element, defs, place });
     }
@@ -1197,6 +1222,7 @@ impl<'a> Parser<'a> {
             return self.skip_declaration();
         }
         self.in_decl = false;
+        self.unknown_text = false;
         let place = self.place_from(start);
         let location = (place.source != 0).then(|| self.sources.get(place.source).cloned().unwrap_or_default());
         let decl = EntityDecl { name, value, notation, place, location };
@@ -1384,6 +1410,7 @@ impl<'a> Parser<'a> {
             return self.skip_declaration();
         }
         self.in_decl = false;
+        self.unknown_text = false;
         let place = self.place_from(start);
         self.dtd.notations.push(NotationDecl { name, id, place });
     }
@@ -1426,6 +1453,7 @@ impl<'a> Parser<'a> {
             self.nesting("the conditional section", start);
         }
         self.in_decl = false;
+        self.unknown_text = false;
         if include {
             self.declarations_loop(Some(open_id));
         } else {

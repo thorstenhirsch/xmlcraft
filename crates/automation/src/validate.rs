@@ -188,6 +188,12 @@ fn xml_validate(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
     if source.text.len() > xmlcraft_engine::analysis::MAX_ANALYSED_BYTES {
         return fail("the text is too large to analyse");
     }
+    if source.language == xmlcraft_engine::language::Language::Dtd {
+        if args.get("schema").is_some() {
+            return fail("a DTD file is checked as a DTD, not against a schema");
+        }
+        return check_dtd_file(a, &source);
+    }
     let parsed = parse(&source.text);
     let schema = args.get("schema").and_then(Value::as_str);
     let root = parsed.syntax();
@@ -251,6 +257,44 @@ fn xml_validate(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
         "warnings": count(&found.well_formedness, Severity::Warning) + count(&found.validity, Severity::Warning),
         "problems": all.iter().take(MAX_PROBLEMS).collect::<Vec<_>>(),
         "truncated": all.len() > MAX_PROBLEMS,
+        "lossy": source.lossy,
+    }))
+}
+
+/// A DTD file on its own (`.dtd`, `.mod`, `.ent`), checked as the window checks it (F8): read as an external subset with the modules
+/// it references, its declarations put together. Its own syntax errors are its "well-formedness" problems, as `xml_wellformed` lists
+/// them; what is wrong in the modules, the validity constraints and the parts that could not be read are the others.
+fn check_dtd_file(a: &mut Automation, source: &crate::documents::Source) -> Result<Vec<Content>> {
+    let resolver = schema_resolver(a);
+    let mut loader = xmlcraft_dtd::ResolvingSubsetLoader::new(&resolver);
+    let location = source.path.as_deref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    let found = xmlcraft_engine::validation::check_dtd_file(&source.text, 0, &location, &mut loader);
+    let own = Buffer::from_text(&source.text);
+    let syntax = xmlcraft_engine::analysis::analyze_as(source.language, &source.text, 0);
+    let read: Vec<(String, Buffer)> = loader.texts().iter().map(|(location, text)| (location.clone(), Buffer::from_text(text))).collect();
+    let well_formed = syntax.error_count() == 0;
+    let problems: Vec<Value> = syntax
+        .diagnostics
+        .iter()
+        .map(|d| describe_problem("well-formedness", d, None, Some(&own)))
+        .chain(found.problems.iter().map(|problem| {
+            let (file, buffer) = match &problem.file {
+                None => (None, Some(&own)),
+                Some(file) => (Some(file.clone()), read.iter().find(|(location, _)| location == file).map(|(_, buffer)| buffer)),
+            };
+            describe_problem("validity", &problem.diagnostic, file, buffer)
+        }))
+        .collect();
+    json_result(json!({
+        "kind": "dtd",
+        "well_formed": well_formed,
+        "valid": well_formed && found.verdict == xmlcraft_engine::validation::Verdict::Valid,
+        "validated": well_formed,
+        "errors": syntax.error_count() + found.error_count(),
+        "warnings": syntax.warning_count() + found.warning_count(),
+        "documents": read.iter().map(|(location, _)| location).collect::<Vec<_>>(),
+        "problems": problems.iter().take(MAX_PROBLEMS).collect::<Vec<_>>(),
+        "truncated": problems.len() > MAX_PROBLEMS,
         "lossy": source.lossy,
     }))
 }

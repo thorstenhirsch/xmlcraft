@@ -394,6 +394,9 @@ impl XmlCraftApp {
         self.status = match validation.verdict {
             Verdict::Valid => fmt(tl!("{name} is valid"), &[("name", &name)]),
             Verdict::Invalid => fmt(tl!("{name}: {count} validity errors"), &[("name", &name), ("count", &count)]),
+            Verdict::NotWellFormed if !doc.language().says_well_formed() => {
+                fmt(tl!("{name} has syntax errors, so it cannot be validated"), &[("name", &name)])
+            }
             Verdict::NotWellFormed => fmt(tl!("{name} is not well-formed, so it cannot be validated"), &[("name", &name)]),
             Verdict::Skipped(Skipped::TooLarge) => fmt(tl!("{name} is too large to validate"), &[("name", &name)]),
             Verdict::Skipped(Skipped::Failed) => fmt(tl!("Validating {name} failed. This is a bug; the document is unchanged."), &[("name", &name)]),
@@ -521,6 +524,9 @@ impl XmlCraftApp {
         self.status = match analysis.skipped {
             Some(Skipped::TooLarge) => fmt(tl!("{name} is too large to check"), &[("name", &name)]),
             Some(Skipped::Failed) => fmt(tl!("Checking {name} failed. This is a bug; the document is unchanged."), &[("name", &name)]),
+            None if analysis.error_count() == 0 && !analysis.language.says_well_formed() => {
+                fmt(tl!("{name} has no syntax errors"), &[("name", &name)])
+            }
             None if analysis.error_count() == 0 => fmt(tl!("{name} is well-formed"), &[("name", &name)]),
             None => fmt(tl!("{name}: {count} errors"), &[("name", &name), ("count", &analysis.error_count().to_string())]),
         };
@@ -639,8 +645,10 @@ impl XmlCraftApp {
             Err(xmlcraft_format::FormatError::Refused { message }) => self.message(tl!("Nothing was changed"), message),
             Err(xmlcraft_format::FormatError::NotWellFormed { message, offset }) => {
                 let line = doc.editor().buffer().line_of(offset.min(doc.editor().buffer().len())) + 1;
+                let title =
+                    if doc.language().says_well_formed() { tl!("The document is not well-formed") } else { tl!("The document has syntax errors") };
                 self.message(
-                    tl!("The document is not well-formed"),
+                    title,
                     fmt(
                         tl!("{name} is left as it is: formatting does not guess what broken markup was meant to be. The first problem is on line {line}: {message}"),
                         &[("name", &name), ("line", &line.to_string()), ("message", &message)],
@@ -848,6 +856,7 @@ impl XmlCraftApp {
             l if l.is_json_like() => crate::editor_view::Colouring::Json,
             l if l.is_yaml() => crate::editor_view::Colouring::Yaml,
             l if l.is_xquery() => crate::editor_view::Colouring::XQuery,
+            l if l.is_dtd() => crate::editor_view::Colouring::Dtd,
             _ => crate::editor_view::Colouring::Xml,
         }) {
             view.view.highlight_version += 1;
