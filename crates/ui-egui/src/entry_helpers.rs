@@ -8,6 +8,8 @@ use xmlcraft_complete::{
     AttributeChoice, Choices, Declaration, ElementChoice, EntityChoice, attribute_snippet, choices_at, element_snippet, entity_snippet,
     xsd_attribute_snippet, xsd_choices_at, xsd_element_snippet,
 };
+use xmlcraft_engine::doc_kind::DocKind;
+use xmlcraft_engine::language::{JsonFlavor, Language};
 use xmlcraft_engine::schema::Schema;
 use xmlcraft_engine::xsd_schemas::{XsdAnswer, XsdSchema};
 use xmlcraft_grammar::Grammar;
@@ -287,9 +289,68 @@ enum Insert {
     Value(String),
 }
 
-/// What the panel has to say when there is nothing to list: the document has no DTD or schema, or it is still being read.
+/// What the panel says of a JSON or YAML document, which it lists nothing for: where its schema comes in, or how one is named. (Each way
+/// named here is one `json_validation` reads; Assign Schema writes the first two.)
+fn data_note(ui: &mut egui::Ui, view: &crate::documents::DocView, language: Language, version: u64) {
+    if let Some(reference) = view.data_schema.reference_if_current(version) {
+        let name = crate::header::schema_label(&reference, None);
+        if let Some(why) = &view.data_schema.error {
+            widgets::empty_state(ui, 24.0, tl!("The schema could not be read"), why);
+        } else if view.data_schema.set.is_none() {
+            widgets::empty_state(ui, 24.0, tl!("Reading the schema…"), "");
+        } else {
+            let text = crate::i18n::fmt(
+                tl!("Completion and hover tips in the text come from {name}. This panel lists the elements and attributes of XML documents."),
+                &[("name", &name)],
+            );
+            widgets::empty_state(ui, 24.0, tl!("Nothing to list here"), &text);
+        }
+        return;
+    }
+    let how = match language {
+        Language::Yaml => tl!(
+            "Assign Schema… in the Schema menu adds this comment at the top:\n# yaml-language-server: $schema=…\nCompletion and hover tips in the text then come from that schema."
+        ),
+        Language::Bson | Language::Json(JsonFlavor::Lines) => {
+            tl!("A \"$schema\" member in the first object names a JSON Schema. Completion and hover tips in the text then come from it.")
+        }
+        _ => tl!(
+            "Assign Schema… in the Schema menu adds a \"$schema\" member to the root object. Completion and hover tips in the text then come from that schema."
+        ),
+    };
+    widgets::empty_state(ui, 24.0, tl!("No JSON Schema"), how);
+}
+
+/// What the panel has to say when there is nothing to list: the document has no DTD or schema, or it is still being read, or it is of a
+/// kind that has neither.
 fn waiting(ui: &mut egui::Ui, app: &XmlCraftApp, id: u64) -> bool {
     let Some(view) = app.views.get(&id) else { return true };
+    let Some(doc) = app.session.active_document() else { return true };
+    let language = doc.language();
+    if language.is_data() {
+        data_note(ui, view, language, doc.editor().version());
+        return true;
+    }
+    if language == Language::XQuery {
+        widgets::empty_state(ui, 24.0, tl!("Nothing to list here"), tl!("A query has no DTD or schema."));
+        return true;
+    }
+    if app.active_doc_kind() == Some(DocKind::Dtd) {
+        widgets::empty_state(ui, 24.0, tl!("Nothing to list here"), tl!("A DTD declares what XML documents may hold; this panel lists it in them."));
+        return true;
+    }
+    // A page needs no DTD or schema, and `<!DOCTYPE html>` names none.
+    if language.is_html() {
+        let names_a_dtd = view
+            .analysis
+            .as_ref()
+            .and_then(|a| a.doctype.clone())
+            .is_some_and(|range| doc.editor().buffer().slice(range).is_ok_and(|text| !crate::header::is_bare_doctype(&text)));
+        if !names_a_dtd && view.analysis.as_ref().is_none_or(|a| a.schema_hints.is_empty()) {
+            widgets::empty_state(ui, 24.0, tl!("Nothing to list here"), tl!("This page names no DTD or schema."));
+            return true;
+        }
+    }
     let has_doctype = view.analysis.as_ref().is_some_and(|a| a.doctype.is_some());
     let has_hints = view.analysis.as_ref().is_some_and(|a| !a.schema_hints.is_empty());
     let helpers = &view.helpers;
@@ -349,9 +410,13 @@ struct Group {
 /// elements of an element the caret is not inside (its name not known as a parent) reads as if the grammar offered nothing at all.
 fn groups_of(choices: &Choices) -> Vec<Group> {
     let mut groups = Vec::new();
+    // Inside a start tag no element can go: the section is left out rather than headed by an element that is not there.
     if !choices.in_start_tag {
         groups.push(Group {
-            title: crate::i18n::fmt(tl!("Elements in {name}"), &[("name", choices.parent.as_deref().unwrap_or("…"))]),
+            title: choices
+                .parent
+                .as_deref()
+                .map_or_else(|| tl!("Root element").to_owned(), |name| crate::i18n::fmt(tl!("Elements in {name}"), &[("name", name)])),
             empty: choices.elements.is_empty(),
             entries: choices
                 .elements

@@ -6,6 +6,8 @@ use std::ops::Range;
 
 use egui::{Align, Layout, Sense, Stroke, vec2};
 use xmlcraft_engine::analysis::{Analysis, OutlineItem, Skipped};
+use xmlcraft_engine::doc_kind::DocKind;
+use xmlcraft_engine::language::{JsonFlavor, Language};
 
 use crate::i18n::{fmt, tl};
 use crate::kit::{self, Tone};
@@ -88,6 +90,11 @@ fn external_id_keywords(doctype: &str) -> (bool, bool) {
     (words.contains(&"SYSTEM"), words.contains(&"PUBLIC"))
 }
 
+/// Whether a DOCTYPE declaration names no DTD at all: no external identifier and no internal subset (`<!DOCTYPE html>`).
+pub(crate) fn is_bare_doctype(doctype: &str) -> bool {
+    external_id_keywords(doctype) == (false, false) && !doctype.contains('[')
+}
+
 /// A short name for the schema a hint names: the file of its location, else its namespace.
 pub(crate) fn schema_label(location: &str, namespace: Option<&str>) -> String {
     // (The schemas of UBL 2.1 that ship with the app are named for what they are, not for their long namespace.)
@@ -111,6 +118,8 @@ pub(crate) struct GrammarChip {
     pub tone: Tone,
     /// Shown on hover.
     pub tip: String,
+    /// A click opens Assign Schema (not for a file that has no place for one).
+    pub clickable: bool,
 }
 
 fn grammar_chip(app: &XmlCraftApp) -> Option<GrammarChip> {
@@ -134,10 +143,14 @@ fn grammar_chip(app: &XmlCraftApp) -> Option<GrammarChip> {
             }
             (None, false) => (Tone::Neutral, fmt(tl!("Reading the schema {name}…"), &[("name", &label)])),
         };
-        return Some(GrammarChip { kind: Some(GrammarKind::Json), label, tone, tip });
+        return Some(GrammarChip { kind: Some(GrammarKind::Json), label, tone, tip, clickable: true });
     }
     if let Some(range) = &analysis.doctype {
         let text = doc.editor().buffer().slice(range.clone()).unwrap_or_default();
+        // (`<!DOCTYPE html>` is how a page says it is HTML: it names no DTD.)
+        if doc.language().is_html() && is_bare_doctype(&text) {
+            return None;
+        }
         let label = dtd_label(&text);
         let loaded = helpers.is_some_and(|h| h.grammar.is_some());
         return Some(GrammarChip {
@@ -152,6 +165,7 @@ fn grammar_chip(app: &XmlCraftApp) -> Option<GrammarChip> {
                 )
             },
             label,
+            clickable: true,
         });
     }
     if let Some(hint) = analysis.schema_hints.first() {
@@ -165,7 +179,7 @@ fn grammar_chip(app: &XmlCraftApp) -> Option<GrammarChip> {
             }
             (None, false) => (Tone::Neutral, fmt(tl!("Reading the schema {name}…"), &[("name", &label)])),
         };
-        return Some(GrammarChip { kind: Some(GrammarKind::Xsd), label, tone, tip });
+        return Some(GrammarChip { kind: Some(GrammarKind::Xsd), label, tone, tip, clickable: true });
     }
     if let (Some(namespace), true) = (&analysis.root_namespace, helpers.is_some_and(|h| h.xsd.is_some())) {
         let label = schema_label("", Some(namespace));
@@ -174,14 +188,23 @@ fn grammar_chip(app: &XmlCraftApp) -> Option<GrammarChip> {
             tip: fmt(tl!("The schema that ships with the app for {name} helps with this document. Click to assign one."), &[("name", &label)]),
             label,
             tone: Tone::Neutral,
+            clickable: true,
         });
     }
-    Some(GrammarChip {
-        kind: None,
-        label: tl!("No schema").to_owned(),
-        tone: Tone::Neutral,
-        tip: tl!("This document follows no DTD or schema. Click to assign one.").to_owned(),
-    })
+    let (language, kind) = (doc.language(), app.active_doc_kind());
+    // A query, a page and a DTD have no schema to be given: nothing is offered for them.
+    if language.is_html() || language == Language::XQuery || kind == Some(DocKind::Dtd) {
+        return None;
+    }
+    // Where a data file has no place for Assign Schema to write one, the chip is no button.
+    let (clickable, tip) = match language {
+        Language::Bson | Language::Json(JsonFlavor::Lines) => {
+            (false, tl!("This file names no schema. A \"$schema\" member in its first object names one."))
+        }
+        _ if language.is_data() => (true, tl!("This document names no schema. Click to assign one.")),
+        _ => (true, tl!("This document follows no DTD or schema. Click to assign one.")),
+    };
+    Some(GrammarChip { kind: None, label: tl!("No schema").to_owned(), tone: Tone::Neutral, tip: tip.to_owned(), clickable })
 }
 
 /// What the validity pill says: how the document stands, from the well-formedness check and, when it has been asked for, the validation.
@@ -202,7 +225,7 @@ pub(crate) fn standing(analysis: Option<&Analysis>, validation: Option<(usize, b
             Standing { tone: Tone::Bad, icon: "circle-x", text: fmt(tl!("{count} errors"), &[("count", &a.error_count().to_string())]) }
         }
         // (A query is read, not checked for well-formedness.)
-        Some(a) if a.language == xmlcraft_engine::language::Language::XQuery => plain(Tone::Good, "check", tl!("No problems")),
+        Some(a) if a.language == Language::XQuery => plain(Tone::Good, "check", tl!("No problems")),
         Some(_) => match validation {
             Some((errors, _)) if errors > 0 => {
                 Standing { tone: Tone::Bad, icon: "circle-x", text: fmt(tl!("{count} validity errors"), &[("count", &errors.to_string())]) }
@@ -213,6 +236,10 @@ pub(crate) fn standing(analysis: Option<&Analysis>, validation: Option<(usize, b
         },
     }
 }
+
+/// The room between two chips, and the width a chip with a long label is shortened to before any chip is reduced to its icon.
+const CHIP_GAP: f32 = 8.0;
+const CHIP_STUB: f32 = 88.0;
 
 /// The least room (in points) the breadcrumb is drawn in: an ellipsis, a separator and a crumb that can be read.
 const MIN_BREADCRUMB: f32 = 90.0;
@@ -240,29 +267,39 @@ pub fn show(app: &mut XmlCraftApp, ui: &mut egui::Ui) {
         .frame(egui::Frame::NONE.fill(t.panel).inner_margin(egui::Margin::symmetric(14, 0)).stroke(Stroke::new(1.0, t.divider)))
         .show(ui, |ui| {
             let full = ui.max_rect();
-            // The chips first, from the right: a long path gives way to them, and not the other way round.
+            // The chips first, from the right: a long path gives way to them, and not the other way round. Chips that do not fit
+            // between the panes are shortened, never cut off (see `fit_chips`).
+            let mut widths = [
+                grammar.as_ref().map_or(0.0, |c| kit::chip_width(ui, true, &grammar_text(c))),
+                business.as_ref().map_or(0.0, |c| kit::chip_width(ui, true, &c.label)),
+                kit::chip_width(ui, true, &standing_now.text),
+            ];
+            fit_chips(&mut widths, full.width(), CHIP_GAP);
+            let [grammar_width, business_width, standing_width] = widths;
             let chips = ui.scope_builder(egui::UiBuilder::new().max_rect(full).layout(Layout::right_to_left(Align::Center)), |ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                if kit::chip(ui, standing_now.tone, Some(standing_now.icon), &standing_now.text, true)
-                    .on_hover_text(tl!("Show the problems"))
-                    .clicked()
-                {
+                ui.spacing_mut().item_spacing.x = CHIP_GAP;
+                if header_chip(ui, standing_now.tone, standing_now.icon, &standing_now.text, tl!("Show the problems"), true, standing_width) {
                     command = Some("view.messages");
                 }
-                if let Some(chip) = &business {
+                if let Some(chip) = &business
+                    && business_width > 0.0
+                {
                     let (icon, tone) = if chip.warn { ("triangle-alert", Tone::Warn) } else { ("file-check", Tone::Accent) };
-                    if kit::chip(ui, tone, Some(icon), &chip.label, true).on_hover_text(&chip.tip).clicked() {
+                    if header_chip(ui, tone, icon, &chip.label, &chip.tip, true, business_width) {
                         command = Some("view.messages");
                     }
                 }
-                if let Some(chip) = &grammar {
-                    let (icon, label) = match chip.kind {
-                        Some(GrammarKind::Dtd) => ("file-code", format!("DTD · {}", chip.label)),
-                        Some(GrammarKind::Xsd) => ("book-open", format!("XSD · {}", chip.label)),
-                        Some(GrammarKind::Json) => ("braces", format!("Schema · {}", chip.label)),
-                        None => ("plus", chip.label.clone()),
+                if let Some(chip) = &grammar
+                    && grammar_width > 0.0
+                {
+                    let icon = match chip.kind {
+                        Some(GrammarKind::Dtd) => "file-code",
+                        Some(GrammarKind::Xsd) => "book-open",
+                        Some(GrammarKind::Json) => "braces",
+                        None if chip.clickable => "plus",
+                        None => "info",
                     };
-                    if kit::chip(ui, chip.tone, Some(icon), &label, true).on_hover_text(&chip.tip).clicked() {
+                    if header_chip(ui, chip.tone, icon, &grammar_text(chip), &chip.tip, chip.clickable, grammar_width) {
                         command = Some("xml.assign_schema");
                     }
                 }
@@ -282,6 +319,53 @@ pub fn show(app: &mut XmlCraftApp, ui: &mut egui::Ui) {
     }
     if let Some(id) = command {
         app.execute(id);
+    }
+}
+
+/// What the grammar chip reads.
+fn grammar_text(chip: &GrammarChip) -> String {
+    match chip.kind {
+        Some(GrammarKind::Dtd) => format!("DTD · {}", chip.label),
+        Some(GrammarKind::Xsd) => format!("XSD · {}", chip.label),
+        Some(GrammarKind::Json) => format!("Schema · {}", chip.label),
+        None => chip.label.clone(),
+    }
+}
+
+/// A chip of the header in the width it has been given. What had to be cut off its label is shown on hover, above the tip. True when
+/// it was clicked.
+fn header_chip(ui: &mut egui::Ui, tone: Tone, icon: &str, label: &str, tip: &str, clickable: bool, width: f32) -> bool {
+    let (response, cut) = kit::chip_within(ui, tone, Some(icon), label, clickable, width);
+    let response = if cut { response.on_hover_text(format!("{label}\n{tip}")) } else { response.on_hover_text(tip) };
+    clickable && response.clicked()
+}
+
+/// Make chips of these natural widths (0 where there is none) fit into `room`. They are listed in the order they give way, and the
+/// last is the one that matters most: the others are first shortened to a stub that can still be read, then to their icons; only then
+/// does the last give way; and at last the others are left out (0). The last one is never left out.
+fn fit_chips(widths: &mut [f32], room: f32, gap: f32) {
+    let total = |widths: &[f32]| {
+        let shown = widths.iter().filter(|w| **w > 0.0);
+        shown.clone().sum::<f32>() + gap * shown.count().saturating_sub(1) as f32
+    };
+    let last = widths.len().saturating_sub(1);
+    let others = (0..last).map(|i| (i, CHIP_STUB)).chain((0..last).map(|i| (i, kit::CHIP_ICON_ONLY)));
+    for (i, floor) in others.chain([(last, CHIP_STUB), (last, kit::CHIP_ICON_ONLY)]) {
+        let excess = total(widths) - room;
+        if excess <= 0.0 {
+            return;
+        }
+        if let Some(width) = widths.get_mut(i) {
+            *width = (*width - excess).max(width.min(floor));
+        }
+    }
+    for i in 0..last {
+        if total(widths) <= room {
+            return;
+        }
+        if let Some(width) = widths.get_mut(i) {
+            *width = 0.0;
+        }
     }
 }
 
@@ -396,6 +480,32 @@ mod tests {
         assert_eq!(schema_label("http://example.com/s/", Some("urn:x")), "urn:x");
         assert_eq!(schema_label("", Some("urn:x")), "urn:x");
         assert_eq!(schema_label("", None), "a schema");
+    }
+
+    #[test]
+    fn chips_give_way_in_order_and_the_last_is_never_left_out() {
+        let fit = |mut widths: [f32; 3], room: f32| {
+            fit_chips(&mut widths, room, 8.0);
+            widths
+        };
+        assert_eq!(fit([140.0, 170.0, 110.0], 500.0), [140.0, 170.0, 110.0], "room for all");
+        assert_eq!(fit([140.0, 170.0, 110.0], 400.0), [104.0, 170.0, 110.0], "the first gives way first");
+        assert_eq!(fit([140.0, 170.0, 110.0], 300.0), [86.0, 88.0, 110.0], "both to their stubs, then the first towards its icon");
+        assert_eq!(fit([140.0, 170.0, 110.0], 240.0), [34.0, 80.0, 110.0], "icons before the last one is touched");
+        assert_eq!(fit([140.0, 170.0, 110.0], 160.0), [34.0, 34.0, 76.0], "then the last is shortened");
+        assert_eq!(fit([140.0, 170.0, 110.0], 80.0), [0.0, 34.0, 34.0], "then the first is left out");
+        assert_eq!(fit([140.0, 170.0, 110.0], 0.0), [0.0, 0.0, 34.0], "the last stays");
+        assert_eq!(fit([0.0, 0.0, 110.0], 50.0), [0.0, 0.0, 50.0], "chips that are not there take no room or gap");
+        assert_eq!(fit([140.0, 0.0, 110.0], -1.0), [0.0, 0.0, 34.0]);
+    }
+
+    #[test]
+    fn a_doctype_that_names_nothing_is_bare() {
+        assert!(is_bare_doctype("<!DOCTYPE html>"));
+        assert!(is_bare_doctype(""));
+        assert!(!is_bare_doctype("<!DOCTYPE r SYSTEM \"r.dtd\">"));
+        assert!(!is_bare_doctype("<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.1//EN\" \"x.dtd\">"));
+        assert!(!is_bare_doctype("<!DOCTYPE r [<!ELEMENT r EMPTY>]>"));
     }
 
     #[test]

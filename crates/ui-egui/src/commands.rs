@@ -194,6 +194,8 @@ impl XmlCraftApp {
             "xml.validate" => self.validate_now(),
             "xml.pretty_print" => self.reformat(false),
             "xml.minify" => self.reformat(true),
+            "file.sort_keys" => self.sort_keys(false),
+            "file.sort_keys_recursive" => self.sort_keys(true),
             "xml.xinclude" => self.expand_xincludes(),
             "xml.assign_schema" => self.open_assign_schema(),
             "xml.rename_element" => {

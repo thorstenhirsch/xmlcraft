@@ -259,10 +259,12 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("xml.unwrap_element", "Unwrap Element", DOCUMENT, None, Needs::Document, "scissors"),
     c("xml.select_element", "Select Element", DOCUMENT, Some(Shortcut::cmd_alt("E")), Needs::Document, "text-cursor-input"),
     c("xml.copy_xpath", "Copy XPath", DOCUMENT, None, Needs::Document, "copy"),
-    c("file.convert", "Convert…", DOCUMENT, None, Needs::Document, "wand-sparkles").sep(),
+    c("file.sort_keys", "Sort Keys", DOCUMENT, None, Needs::Document, "list").sep(),
+    c("file.sort_keys_recursive", "Sort Keys Recursively", DOCUMENT, None, Needs::Document, "list"),
+    c("file.convert", "Convert…", DOCUMENT, None, Needs::Document, "arrow-left-right").sep(),
     c("xml.check", "Check Well-formedness", SCHEMA, Some(Shortcut::key("F7")), Needs::Document, "file-check"),
     c("xml.validate", "Validate", SCHEMA, Some(Shortcut::key("F8")), Needs::Document, "shield-check"),
-    c("xml.validate_invoice", "Validate Invoice", SCHEMA, None, Needs::Document, "receipt-text"),
+    c("xml.validate_invoice", "Validate Invoice", SCHEMA, None, Needs::Document, "file-check"),
     c("xml.validate_typing", "Validate While Typing", SCHEMA, None, Nothing, "shield-check").toggle(),
     c("xml.next_problem", "Next Problem", SCHEMA, Some(Shortcut::key("F4")), Needs::Document, "chevron-down").sep(),
     c("xml.previous_problem", "Previous Problem", SCHEMA, Some(Shortcut::shift_key("F4")), Needs::Document, "chevron-up"),
@@ -275,7 +277,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("file.generate_schema", "Generate JSON Schema…", SCHEMA, None, Needs::Document, "file-code"),
     c("file.generate_sample", "Generate Sample JSON…", SCHEMA, None, Needs::Document, "sparkles"),
     c("xml.xpath", "Evaluate XPath…", TOOLS, Some(Shortcut::cmd_alt("X")), Needs::Document, "search"),
-    c("xml.transform", "Transform with XSLT…", TOOLS, Some(Shortcut::key("F10")), Needs::Document, "wand-sparkles"),
+    c("xml.transform", "Transform with XSLT…", TOOLS, Some(Shortcut::key("F10")), Needs::Document, "chevron-right"),
     c("xml.xquery", "Run XQuery…", TOOLS, None, Needs::Document, "chevron-right"),
     c("xml.preview", "Preview in Browser View", TOOLS, None, Needs::Document, "globe"),
     c("file.compare", "Compare Documents…", TOOLS, None, Needs::Document, "files").sep(),
@@ -475,6 +477,8 @@ mod tests {
                 "xml.unwrap_element",
                 "xml.select_element",
                 "xml.copy_xpath",
+                "file.sort_keys",
+                "file.sort_keys_recursive",
                 "file.convert"
             ]
         );
@@ -517,7 +521,7 @@ mod tests {
         );
         // The separators group each menu by topic.
         let separated = |menu: &str| in_menu(menu).filter(|c| c.separator_before).map(|c| c.id).collect::<Vec<_>>();
-        assert_eq!(separated("Document"), ["xml.rename_element", "file.convert"]);
+        assert_eq!(separated("Document"), ["xml.rename_element", "file.sort_keys", "file.convert"]);
         assert_eq!(separated("Schema"), ["xml.next_problem", "xml.assign_schema", "xml.generate_schema"]);
         assert_eq!(separated("Tools"), ["file.compare", "xml.openapi", "xml.einvoice", "edit.find_in_files"]);
         assert_eq!(in_menu("XML").count(), 0, "there is no XML menu any more");

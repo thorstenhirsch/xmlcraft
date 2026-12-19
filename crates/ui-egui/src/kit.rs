@@ -151,25 +151,56 @@ pub fn tone_colors(t: &Tokens, tone: Tone) -> (Color32, Color32) {
     }
 }
 
+/// The room a chip takes besides its text: the padding at both ends, and the icon's place.
+const CHIP_PADDING: f32 = 20.0;
+const CHIP_ICON: f32 = 18.0;
+/// The least room for the text of a chip that has an icon; with less, the icon stands alone.
+const CHIP_MIN_TEXT: f32 = 20.0;
+/// The width of a chip that is its icon alone.
+pub const CHIP_ICON_ONLY: f32 = 34.0;
+
+/// The width [`chip`] gives `label` when nothing limits it.
+pub fn chip_width(ui: &egui::Ui, has_icon: bool, label: &str) -> f32 {
+    let text = ui.painter().layout_no_wrap(label.to_owned(), theme::medium(11.5), Color32::WHITE).size().x;
+    text + if has_icon { CHIP_ICON } else { 0.0 } + CHIP_PADDING
+}
+
 /// A small status capsule with an optional icon: what a document is (valid, three problems, a DTD), at a glance. Clickable when it
 /// has something to open.
 pub fn chip(ui: &mut egui::Ui, tone: Tone, icon: Option<&str>, label: &str, clickable: bool) -> Response {
+    chip_within(ui, tone, icon, label, clickable, f32::INFINITY).0
+}
+
+/// [`chip`] in at most `max_width` points: a label that does not fit ends in "…", and with no room for any of it a chip with an icon is
+/// the icon alone. The accessible name is always the whole label. Returns also whether text was cut, so that the caller can show all of
+/// it on hover.
+pub fn chip_within(ui: &mut egui::Ui, tone: Tone, icon: Option<&str>, label: &str, clickable: bool, max_width: f32) -> (Response, bool) {
     let t = Tokens::get(ui.ctx());
     let (fg, bg) = tone_colors(&t, tone);
-    let galley = ui.painter().layout_no_wrap(label.to_owned(), theme::medium(11.5), fg);
-    let icon_w = if icon.is_some() { 18.0 } else { 0.0 };
-    let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + icon_w + 20.0, 24.0), if clickable { Sense::click() } else { Sense::hover() });
+    let icon_w = if icon.is_some() { CHIP_ICON } else { 0.0 };
+    let room = max_width - icon_w - CHIP_PADDING;
+    let icon_only = icon.is_some() && room < CHIP_MIN_TEXT;
+    let mut job = egui::text::LayoutJob::simple_singleline(label.to_owned(), theme::medium(11.5), fg);
+    // (Half a point over, so that a label given its own width is not cut by the rounding of the sum.)
+    job.wrap = egui::text::TextWrapping { max_width: room.max(0.0) + 0.5, max_rows: 1, break_anywhere: true, ..Default::default() };
+    let galley = ui.painter().layout_job(job);
+    let cut = icon_only || galley.elided;
+    let width = if icon_only { CHIP_ICON_ONLY } else { galley.size().x + icon_w + CHIP_PADDING };
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 24.0), if clickable { Sense::click() } else { Sense::hover() });
     resp.widget_info(|| egui::WidgetInfo::labeled(if clickable { egui::Role::Button } else { egui::Role::Label }, true, label));
     let press = theme::Press::track(ui, &resp);
     let fill = if clickable { bg.lerp_to_gamma(fg.gamma_multiply(0.35), press.hover * 0.5 + press.down * 0.3) } else { bg };
     ui.painter().rect_filled(rect, CornerRadius::same(12), fill);
     let mut x = rect.left() + 10.0;
     if let Some(icon) = icon {
-        icons::paint(ui, Rect::from_min_size(egui::pos2(x - 1.0, rect.center().y - 7.0), vec2(14.0, 14.0)), icon, 13.0, fg);
+        let at = if icon_only { rect.center().x - 7.0 } else { x - 1.0 };
+        icons::paint(ui, Rect::from_min_size(egui::pos2(at, rect.center().y - 7.0), vec2(14.0, 14.0)), icon, 13.0, fg);
         x += icon_w;
     }
-    ui.painter().galley(egui::pos2(x, rect.center().y - galley.size().y / 2.0), galley, fg);
-    if clickable { theme::hand(resp) } else { resp }
+    if !icon_only {
+        ui.painter().galley(egui::pos2(x, rect.center().y - galley.size().y / 2.0), galley, fg);
+    }
+    (if clickable { theme::hand(resp) } else { resp }, cut)
 }
 
 /// A chip that is a switch: filled with the accent when `selected`, outlined otherwise. For filters.
@@ -259,9 +290,51 @@ pub enum Footer {
     Primary,
 }
 
+/// What a dialog needs of the window's height besides its header and body: its own margins and outline, and a strip of the window
+/// around it.
+const DIALOG_CHROME: f32 = 64.0;
+/// The body of a dialog is never made lower than this, however low the window.
+const DIALOG_MIN_BODY: f32 = 120.0;
+/// The height [`footer`] and [`close_footer`] take, for a body that keeps them in sight under a part that scrolls.
+pub const FOOTER_HEIGHT: f32 = GAP_SECTION + GAP_GROUP + PILL_HEIGHT + 3.0 * GAP;
+
+fn dialog_room_id() -> egui::Id {
+    egui::Id::unique("xmlcraft-dialog-room")
+}
+
+/// Keep a thin handle on the scroll areas drawn after this while they have more than they show: a floating bar is otherwise seen only
+/// under the pointer, and what is cut off at a window's edge would look like the end.
+pub fn show_overflow(ui: &mut egui::Ui) {
+    ui.spacing_mut().scroll.dormant_handle_opacity = 0.6;
+}
+
+/// Where the body of the dialog being drawn ended when it was at its tallest, and the space its footer added to stay there.
+fn dialog_bottom_id() -> egui::Id {
+    egui::Id::unique("xmlcraft-dialog-bottom")
+}
+
+fn dialog_pushed_id() -> egui::Id {
+    egui::Id::unique("xmlcraft-dialog-pushed")
+}
+
+/// A dialog keeps the height it has had while it is open, so that it does not move under the pointer when what is in it gets shorter
+/// (a list filtered, an option that hides others): its footer stays at the bottom. Call before drawing the footer.
+fn keep_footer_down(ui: &mut egui::Ui) {
+    let Some(bottom) = ui.data(|d| d.get_temp::<f32>(dialog_bottom_id())) else { return };
+    let push = (bottom - ui.cursor().top() - (GAP_SECTION + GAP_GROUP + PILL_HEIGHT)).max(0.0);
+    ui.add_space(push);
+    ui.data_mut(|d| d.insert_temp(dialog_pushed_id(), push));
+}
+
+/// The height the body of the dialog being drawn has before it scrolls.
+pub fn dialog_room(ui: &egui::Ui) -> f32 {
+    ui.data(|d| d.get_temp(dialog_room_id())).unwrap_or(f32::INFINITY)
+}
+
 /// The frame every dialog shares: a header (a tinted icon, the title, a line saying what the dialog does, and a close button), a body
-/// the caller fills, and the footer the caller asks for with [`footer`]. Returns what `body` returned and whether the dialog asked to close
-/// (Escape, a click outside, the close button).
+/// the caller fills, and the footer the caller asks for with [`footer`]. A body higher than the window leaves room for scrolls, so that
+/// nothing of a dialog is ever out of reach. Returns what `body` returned and whether the dialog asked to close (Escape, a click
+/// outside, the close button).
 pub fn dialog<R>(
     ctx: &egui::Context,
     id: &str,
@@ -303,7 +376,32 @@ pub fn dialog<R>(
         ui.add_space(GAP_GROUP);
         ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), Stroke::new(1.0, t.divider));
         ui.add_space(GAP_GROUP);
-        (body(ui), close)
+        let used = ui.cursor().top() - ui.min_rect().top();
+        let room = (ctx.content_rect().height() - used - DIALOG_CHROME).max(DIALOG_MIN_BODY);
+        ui.data_mut(|d| d.insert_temp(dialog_room_id(), room));
+        // The tallest the body has been since the dialog opened (a frame without it forgets that).
+        let memory = egui::Id::unique(id).with("height");
+        let frame_number = ui.ctx().cumulative_frame_nr();
+        let (tallest, seen) = ui.data(|d| d.get_temp::<(f32, u64)>(memory)).unwrap_or_default();
+        let tallest = if frame_number > seen.saturating_add(1) { 0.0 } else { tallest };
+        show_overflow(ui);
+        let scroll = egui::ScrollArea::vertical().id_salt("dialog-body").max_height(room).min_scrolled_height(room).auto_shrink([false, true]);
+        let shown = scroll.show(ui, |ui| {
+            let top = ui.cursor().top();
+            ui.data_mut(|d| {
+                d.insert_temp(dialog_bottom_id(), top + tallest.min(room));
+                d.insert_temp(dialog_pushed_id(), 0.0_f32);
+            });
+            let result = body(ui);
+            let pushed = ui.data(|d| d.get_temp::<f32>(dialog_pushed_id())).unwrap_or_default();
+            let height = ui.min_rect().bottom() - top - pushed;
+            ui.data_mut(|d| {
+                d.insert_temp(memory, (tallest.max(height), frame_number));
+                d.remove::<f32>(dialog_bottom_id());
+            });
+            result
+        });
+        (shown.inner, close)
     });
     let escaped = response.should_close();
     let (inner, close) = response.inner;
@@ -481,15 +579,22 @@ pub fn banner(ui: &mut egui::Ui, tone: Tone, text: &str) {
     });
 }
 
+/// A row of a dialog's buttons, from the right edge. It takes the height of a button and no more: a layout that centres in all the height
+/// that is left would push the buttons down and stretch the dialog.
+fn button_row<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.allocate_ui_with_layout(vec2(ui.available_width(), PILL_HEIGHT), Layout::right_to_left(Align::Center), add).inner
+}
+
 /// The footer of a dialog: the secondary action, then the primary at the far right, Cancel to its left. `primary_enabled` false greys the
 /// primary and `why_not` (when not empty) says why on hover. Escape takes Cancel (the dialog frame does); a dialog with a field answers Enter itself.
 pub fn footer(ui: &mut egui::Ui, cancel: &str, primary: &str, primary_icon: Option<&str>, primary_enabled: bool, why_not: &str) -> Footer {
     let t = Tokens::get(ui.ctx());
+    keep_footer_down(ui);
     ui.add_space(GAP_SECTION);
     ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), Stroke::new(1.0, t.divider));
     ui.add_space(GAP_GROUP);
     let mut action = Footer::Nothing;
-    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+    button_row(ui, |ui| {
         ui.spacing_mut().item_spacing.x = GAP;
         let ok = ui.add_enabled_ui(primary_enabled, |ui| pill(ui, PillKind::Primary, primary_icon, primary)).inner;
         let ok = if !primary_enabled && !why_not.is_empty() { ok.on_disabled_hover_text(why_not) } else { ok };
@@ -506,10 +611,11 @@ pub fn footer(ui: &mut egui::Ui, cancel: &str, primary: &str, primary_icon: Opti
 /// A footer with one action, at the far right: for a dialog that only shows something. True when it was clicked.
 pub fn close_footer(ui: &mut egui::Ui, label: &str) -> bool {
     let t = Tokens::get(ui.ctx());
+    keep_footer_down(ui);
     ui.add_space(GAP_SECTION);
     ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), Stroke::new(1.0, t.divider));
     ui.add_space(GAP_GROUP);
-    ui.with_layout(Layout::right_to_left(Align::Center), |ui| pill(ui, PillKind::Primary, None, label).clicked()).inner
+    button_row(ui, |ui| pill(ui, PillKind::Primary, None, label).clicked())
 }
 
 /// A small dialog that asks something: a tinted icon, the question, a line under it, what the caller puts in `body` (a field, say), and the
@@ -560,7 +666,7 @@ pub fn question<R>(
 pub fn actions(ui: &mut egui::Ui, answers: &[(&str, PillKind)]) -> Option<usize> {
     ui.add_space(GAP_SECTION);
     let mut clicked = None;
-    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+    button_row(ui, |ui| {
         ui.spacing_mut().item_spacing.x = GAP;
         for (index, (label, kind)) in answers.iter().enumerate() {
             if pill(ui, *kind, None, label).clicked() {

@@ -16,8 +16,11 @@
 //! - [`json`] does the same for JSON, JSONC and JSON5: only the white space between tokens changes.
 //! - [`yaml`] re-indents YAML: the indentation of block structure and of block scalars and the white space at the ends of lines change,
 //!   as per-line edits, and the result is checked to read as the same events.
+//! - [`sort`] sorts the keys of a JSON object or a YAML mapping by moving whole members (with their comments) and nothing else, and
+//!   refuses a result that would not read as the same data.
 
 pub mod json;
+pub mod sort;
 pub mod yaml;
 
 use xmlcraft_syntax::{Parse, SyntaxElement, SyntaxKind, SyntaxNode, parse};
