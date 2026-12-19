@@ -80,6 +80,8 @@ impl HelperState {
         }
         self.grammar_key = Some(schema.key);
         self.grammar = schema.grammar;
+        // (The same request can be answered anew, when a file it reads was written.)
+        self.cache.clear();
         true
     }
 
@@ -89,6 +91,7 @@ impl HelperState {
             return false;
         }
         self.xsd_key = Some(answer.key);
+        self.cache.clear();
         match answer.schema {
             Ok(schema) => {
                 self.xsd = Some(schema);
@@ -663,13 +666,13 @@ mod tests {
     fn only_the_answer_to_the_last_request_is_taken() {
         let mut state = HelperState { requested_key: Some(2), ..HelperState::default() };
         let grammar = Some(Arc::new(Grammar::new(xmlcraft_grammar::SchemaKind::Dtd)));
-        assert!(!state.accept(Schema { key: 1, grammar: grammar.clone() }), "an older request");
+        assert!(!state.accept(Schema { key: 1, grammar: grammar.clone(), consulted: Vec::new() }), "an older request");
         assert!(state.grammar.is_none() && state.grammar_key.is_none());
-        assert!(state.accept(Schema { key: 2, grammar }));
+        assert!(state.accept(Schema { key: 2, grammar, consulted: Vec::new() }));
         assert!(state.grammar.is_some() && state.grammar_key == Some(2));
         // A DOCTYPE that cannot be read replaces the grammar with none.
         state.requested_key = Some(3);
-        assert!(state.accept(Schema { key: 3, grammar: None }));
+        assert!(state.accept(Schema { key: 3, grammar: None, consulted: Vec::new() }));
         assert!(state.grammar.is_none() && state.grammar_key == Some(3));
     }
 
@@ -686,13 +689,13 @@ mod tests {
                 .schema,
             ))
         };
-        assert!(!state.accept_xsd(XsdAnswer { key: 1, schema: schema() }), "an older request");
+        assert!(!state.accept_xsd(XsdAnswer { key: 1, schema: schema(), consulted: Vec::new() }), "an older request");
         assert!(state.xsd.is_none() && state.xsd_key.is_none());
-        assert!(state.accept_xsd(XsdAnswer { key: 2, schema: schema() }));
+        assert!(state.accept_xsd(XsdAnswer { key: 2, schema: schema(), consulted: Vec::new() }));
         assert!(state.xsd.is_some() && state.xsd_key == Some(2) && state.xsd_error.is_none());
         // A schema that cannot be loaded replaces the one there was, and says why.
         state.requested_xsd_key = Some(3);
-        assert!(state.accept_xsd(XsdAnswer { key: 3, schema: Err("it is gone".to_owned()) }));
+        assert!(state.accept_xsd(XsdAnswer { key: 3, schema: Err("it is gone".to_owned()), consulted: Vec::new() }));
         assert!(state.xsd.is_none() && state.xsd_key == Some(3) && state.xsd_error.as_deref() == Some("it is gone"));
         // The document stops naming one: nothing is held.
         state.forget_xsd();

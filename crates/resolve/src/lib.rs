@@ -8,6 +8,8 @@
 //!   the location of the document that has it) and looks, in order, in the open documents, the user's catalogs, the bundled catalogs,
 //!   and at the location itself: a bundled file, a file, or an `http`/`https` URL through the cache and then (when the policy allows)
 //!   the network. See the module `resolver` for the details; every place that was looked in is kept in the [`Trail`].
+//! - [`Resolver::consulted`] lists the files a resolver read or looked for, so that a caller can tell later whether what it made of them
+//!   is still true.
 //! - Budgets ([`Budget`]) bound one load: 256 resources and 64 MiB in all, 10 MiB for a download.
 
 mod budget;
@@ -21,5 +23,5 @@ pub use budget::{Budget, MAX_DOWNLOAD_BYTES, MAX_RESOURCES, MAX_TOTAL_BYTES};
 pub use cache::{CacheEntry, CacheStats, MemoryCache, ResourceCache};
 pub use env::{Buffers, Clock, Conditions, FetchError, FetchLimits, FetchOutcome, Fetched, Fetcher, FileAccess, FixedClock, NoBuffers, NoFiles};
 pub use location::{file_path, is_path, join, normalized, scheme_of};
-pub use resolver::{Environment, Failure, Kind, Origin, Policy, Request, Resolved, Resolver};
+pub use resolver::{Consulted, Environment, Failure, Kind, MAX_CONSULTED, Origin, Policy, Request, Resolved, Resolver};
 pub use trail::{Outcome, Stage, Step, Trail};

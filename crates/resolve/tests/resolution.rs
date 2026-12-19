@@ -27,6 +27,11 @@ impl FileAccess for Files {
     fn identity(&self, path: &str) -> String {
         path.to_lowercase()
     }
+
+    /// The length of a file: enough to tell the versions of these apart.
+    fn fingerprint(&self, path: &str) -> Option<u64> {
+        self.0.lock().expect("lock").get(path).map(|bytes| bytes.len() as u64)
+    }
 }
 
 struct Open(HashMap<String, Arc<str>>);
@@ -606,4 +611,29 @@ fn a_document_has_one_identity_whatever_it_is_called() {
     assert_eq!(r.identity("https://example.org/a.xsd"), "https://example.org/a.xsd");
     // Files that cannot tell better answer with the spelling made plain.
     assert_eq!(NoFiles.identity("a\\b/C"), xmlcraft_resolve::normalized("a\\b/C"));
+}
+
+#[test]
+fn every_file_read_or_looked_for_is_listed_with_what_it_looked_like() {
+    let mut w = World::new();
+    let catalog = "<catalog xmlns=\"urn:oasis:names:tc:entity:xmlns:xml:catalog\"/>";
+    w.files = Files::with(&[("/cat/catalog.xml", catalog), ("/docs/a.dtd", "1234"), ("/docs/open.dtd", "12")]);
+    w.open.insert("/docs/open.dtd".into(), Arc::from("being edited"));
+    w.catalogs = vec!["/cat/catalog.xml".into(), "/cat/none.xml".into()];
+    let r = w.resolver();
+    let ask = |system| drop(r.resolve(&Request::external_id(None, Some(system), "/docs/a.xml"), &mut Budget::new()));
+    ["a.dtd", "a.dtd", "open.dtd", "gone.dtd", XHTML_SYSTEM].into_iter().for_each(ask);
+    let listed: Vec<(String, Option<u64>, bool)> = r.consulted().into_iter().map(|c| (c.path, c.fingerprint, c.open_documents)).collect();
+    let file = |path: &str, fingerprint, open| (path.to_owned(), fingerprint, open);
+    assert_eq!(
+        listed,
+        [
+            file("/cat/catalog.xml", Some(catalog.len() as u64), false),
+            file("/cat/none.xml", None, false),
+            file("/docs/a.dtd", Some(4), true),
+            file("/docs/gone.dtd", None, true),
+            file("/docs/open.dtd", Some(2), true),
+        ],
+        "bundled files and what was downloaded are not files of the person's"
+    );
 }

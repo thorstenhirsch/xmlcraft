@@ -17,6 +17,7 @@ use xmlcraft_text::encoding::Encoding;
 use crate::after_analysis::Then;
 use crate::dialog::Dialog;
 use crate::editor_view::{XmlStyler, editor_colors};
+use crate::grammar_sources::{GrammarSources, Source};
 use crate::i18n::{fmt, tl};
 use crate::theme::{self, ThemeKind, Tokens};
 use crate::{TabInfo, XmlCraftApp};
@@ -42,6 +43,9 @@ pub(crate) struct DocView {
     requested: Option<u64>,
     /// The grammar of the DOCTYPE, and what Entry Helpers offer from it.
     pub(crate) helpers: crate::entry_helpers::HelperState,
+    /// What the grammar, the schema and the validation were read from, and whether that is known to have changed.
+    pub(crate) sources: GrammarSources,
+    pub(crate) expired: bool,
     /// Validating while the text is typed in.
     auto: AutoValidation,
     /// What can be done about the problems of the text, worked out when it is asked for (see `quick_fix.rs`).
@@ -67,6 +71,8 @@ struct AutoValidation {
     requested: Option<u64>,
     /// How many validations of this document were asked for.
     count: usize,
+    /// The last one asked for the rules of an electronic invoice too (F8 did).
+    invoice_rules: bool,
 }
 
 impl DocView {
@@ -78,6 +84,8 @@ impl DocView {
             validation: None,
             requested: None,
             helpers: Default::default(),
+            sources: Default::default(),
+            expired: false,
             auto: AutoValidation::default(),
             fixes: None,
             grid: None,
@@ -240,6 +248,8 @@ impl XmlCraftApp {
                 // The report of an invoice's rules goes to the E-Rechnung tool; the problems stay with the document.
                 let report = validation.invoice.take();
                 self.invoice_validated(id, validation.version, report);
+                self.views.entry(id).or_insert_with(|| DocView::new(kind));
+                self.validation_read(id, &std::mem::take(&mut validation.consulted));
                 self.views.entry(id).or_insert_with(|| DocView::new(kind)).set_validation(validation);
             }
         }
@@ -249,14 +259,20 @@ impl XmlCraftApp {
         for (id, outcome) in self.xinclude.poll() {
             self.receive_xinclude(id, outcome);
         }
-        for (id, schema) in self.schemas.poll() {
+        for (id, mut schema) in self.schemas.poll() {
             if let Some(view) = self.views.get_mut(&id) {
-                view.helpers.accept(schema);
+                let consulted = std::mem::take(&mut schema.consulted);
+                if view.helpers.accept(schema) {
+                    view.sources.answered(Source::Dtd, consulted);
+                }
             }
         }
-        for (id, answer) in self.xsd_schemas.poll() {
+        for (id, mut answer) in self.xsd_schemas.poll() {
             if let Some(view) = self.views.get_mut(&id) {
-                view.helpers.accept_xsd(answer);
+                let consulted = std::mem::take(&mut answer.consulted);
+                if view.helpers.accept_xsd(answer) {
+                    view.sources.answered(Source::Xsd, consulted);
+                }
             }
         }
         self.pump_json_schemas();
@@ -283,6 +299,7 @@ impl XmlCraftApp {
                 // And so is what the XML tools had worked out: the grammar, the helpers, the validation with its underlines.
                 view.helpers = Default::default();
                 view.data_schema = Default::default();
+                view.sources = Default::default();
                 view.validation = None;
                 view.auto = AutoValidation::default();
                 view.fixes = None;
@@ -294,6 +311,7 @@ impl XmlCraftApp {
                 self.analyzer.submit(id, version, doc.editor().buffer(), doc.language());
             }
         }
+        self.pump_grammar_sources();
         self.request_schema();
         self.request_xsd();
         self.request_json_schema();
@@ -331,6 +349,7 @@ impl XmlCraftApp {
         };
         if hints.is_empty() {
             view.helpers.forget_xsd();
+            view.sources.forget(Source::Xsd);
             return;
         }
         let versions: Vec<(String, u64)> = self
@@ -346,13 +365,10 @@ impl XmlCraftApp {
         }
         view.helpers.requested_xsd_key = Some(key);
         view.helpers.xsd_requests += 1;
-        let open = self
-            .session
-            .documents()
-            .iter()
-            .filter_map(|d| d.path().map(|p| (p.to_string_lossy().into_owned(), d.editor().buffer().clone())))
-            .collect();
-        self.xsd_schemas.submit(id, key, hints, doc.path(), open);
+        let open = self.open_documents();
+        let path = doc.path().map(Path::to_path_buf);
+        self.note_grammar_request(id, Source::Xsd);
+        self.xsd_schemas.submit(id, key, hints, path.as_deref(), open);
     }
 
     /// Ask for the grammar of the DOCTYPE of the document being shown when the DOCTYPE (or the place the document is at) is not the one
@@ -371,13 +387,16 @@ impl XmlCraftApp {
             view.helpers.requested_key = None;
             view.helpers.grammar_key = None;
             view.helpers.grammar = None;
+            view.sources.forget(Source::Dtd);
             return;
         };
         let Ok(text) = doc.editor().buffer().slice(range.clone()) else { return };
         let key = xmlcraft_engine::schema::key_of(&text, doc.path());
         if view.helpers.requested_key != Some(key) {
             view.helpers.requested_key = Some(key);
-            self.schemas.submit(id, key, text, range.start, doc.path());
+            let (open, path, start) = (self.open_documents(), doc.path().map(Path::to_path_buf), range.start);
+            self.note_grammar_request(id, Source::Dtd);
+            self.schemas.submit(id, key, text, start, path.as_deref(), open);
         }
     }
 
@@ -440,17 +459,50 @@ impl XmlCraftApp {
                 }
             }
             crate::auto_validate::Decision::Now => {
-                view.auto.requested = Some(version);
-                view.auto.count += 1;
-                let open = self.open_documents();
-                if let Some(doc) = self.session.active_document() {
-                    if is_schema {
-                        self.validator.submit_schema(id, version, doc.editor().buffer(), doc.path(), open);
-                    } else {
-                        self.validator.submit_as(id, version, doc.editor().buffer(), doc.path(), open, doc.language());
-                    }
-                }
+                self.submit_validation(false);
             }
+        }
+    }
+
+    /// Ask for the document being shown to be validated: a schema as a schema, anything else against what it names, an electronic
+    /// invoice with its rules too when `invoice_rules` (seconds for a long one: F8 asks, typing does not).
+    fn submit_validation(&mut self, invoice_rules: bool) {
+        let Some(id) = self.session.active_document().map(Document::id) else { return };
+        let is_schema = self.session.active_document().is_some_and(|d| doc_kind(d.name(), self.active_analysis()) == DocKind::Xsd);
+        let open = self.open_documents();
+        self.note_grammar_request(id, Source::Validation);
+        let Some(doc) = self.session.active_document() else { return };
+        let version = doc.editor().version();
+        if let Some(view) = self.views.get_mut(&id) {
+            view.auto.requested = Some(version);
+            view.auto.count += 1;
+            view.auto.invoice_rules = invoice_rules;
+        }
+        if is_schema {
+            self.validator.submit_schema(id, version, doc.editor().buffer(), doc.path(), open);
+        } else if invoice_rules && doc.language().is_xml() {
+            self.validator.submit_with_invoice_rules(id, version, doc.editor().buffer(), doc.path(), open);
+            self.invoice_validation_asked((id, version));
+        } else {
+            self.validator.submit_as(id, version, doc.editor().buffer(), doc.path(), open, doc.language());
+        }
+    }
+
+    /// What the shown document was validated against changed: the validation that is shown (or on its way) is asked for again, and
+    /// Validate While Typing is given the text to look at again.
+    pub(crate) fn revalidate_expired(&mut self) {
+        let Some(doc) = self.session.active_document() else { return };
+        let (id, version) = (doc.id(), doc.editor().version());
+        let Some(view) = self.views.get_mut(&id) else { return };
+        if !std::mem::take(&mut view.expired) {
+            return;
+        }
+        let shown = view.validation.as_ref().is_some_and(|v| v.version == version);
+        if shown || view.auto.requested == Some(version) {
+            let invoice_rules = view.auto.invoice_rules;
+            self.submit_validation(invoice_rules);
+        } else {
+            view.auto.requested = None;
         }
     }
 
@@ -479,7 +531,6 @@ impl XmlCraftApp {
         }
         let (id, version) = (doc.id(), doc.editor().version());
         let name = doc.name().to_owned();
-        let is_schema = doc_kind(&name, self.active_analysis()) == DocKind::Xsd;
         let view = self.views.entry(id).or_insert_with(|| DocView::new(kind));
         // The well-formedness analysis of the same text is what Messages shows with it.
         if view.requested != Some(version) {
@@ -491,18 +542,7 @@ impl XmlCraftApp {
         view.validation = None;
         view.refresh_underlines();
         // The documents that are open are what a schema is read from first: one being edited is validated against as it is.
-        view.auto.requested = Some(version);
-        view.auto.count += 1;
-        let open = self.open_documents();
-        if is_schema {
-            self.validator.submit_schema(id, version, doc.editor().buffer(), doc.path(), open);
-        } else if doc.language().is_xml() {
-            // An electronic invoice is checked with the rules of its standard too (seconds for a long one: F8 asks, typing does not).
-            self.validator.submit_with_invoice_rules(id, version, doc.editor().buffer(), doc.path(), open);
-            self.invoice_validation_asked((id, version));
-        } else {
-            self.validator.submit_as(id, version, doc.editor().buffer(), doc.path(), open, doc.language());
-        }
+        self.submit_validation(true);
         self.validate_pending = Some((id, version));
         self.set_panel_visible(crate::Panel::Problems, true);
         self.status = fmt(tl!("Validating {name}…"), &[("name", &name)]);
@@ -1218,6 +1258,8 @@ impl XmlCraftApp {
                 self.reload_document(id);
             }
         }
+        // The DTDs, schemas and catalogs that are not open are looked at too.
+        self.check_grammar_files();
     }
 
     /// Accept the file as it is on disk without reading it (the user chose to keep their version): ask no more about this change. The
@@ -1294,7 +1336,8 @@ mod tests {
 
     #[test]
     fn a_validation_that_comes_late_does_not_replace_a_newer_one() {
-        let validation = |version| Validation { version, verdict: Verdict::Valid, problems: Vec::new(), truncated: false, invoice: None };
+        let validation =
+            |version| Validation { version, verdict: Verdict::Valid, problems: Vec::new(), truncated: false, invoice: None, consulted: Vec::new() };
         let mut view = DocView::new(ThemeKind::Light);
         view.set_validation(validation(5));
         view.set_validation(validation(3));

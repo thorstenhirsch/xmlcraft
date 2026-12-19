@@ -18,6 +18,14 @@ pub trait FileAccess: Send + Sync {
     fn identity(&self, path: &str) -> String {
         crate::location::normalized(path)
     }
+
+    /// What the file at `path` looks like now, without reading it: two equal answers mean that it was not written in between. `None`
+    /// when there is no such file, or the implementation cannot tell (a change of it is then not noticed, see [`Resolver::consulted`]).
+    ///
+    /// [`Resolver::consulted`]: crate::Resolver::consulted
+    fn fingerprint(&self, _path: &str) -> Option<u64> {
+        None
+    }
 }
 
 /// What the cache remembers about a copy, to ask the server whether it is still current.

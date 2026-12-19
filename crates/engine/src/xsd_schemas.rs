@@ -9,7 +9,7 @@ use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::sync::Arc;
 
-use xmlcraft_resolve::normalized;
+use xmlcraft_resolve::{Consulted, normalized};
 use xmlcraft_text::Buffer;
 use xmlcraft_validate::{SchemaHint, load_hinted};
 use xmlcraft_xsd::ResolvingLoader;
@@ -28,6 +28,8 @@ pub struct XsdAnswer {
     pub key: u64,
     /// The assembled schema, or why there is none. A schema with problems of its own is still one: what it declares can be offered.
     pub schema: Result<Arc<Schema>, String>,
+    /// The files that were read, or looked for, to assemble it.
+    pub consulted: Vec<Consulted>,
 }
 
 /// A number for a request: two requests with the same key have the same answer (as long as the files they read are the same).
@@ -107,13 +109,14 @@ fn run(resolvers: &ResolverFactory, request: Request) -> XsdAnswer {
     let loaded = crate::guard(|| {
         let resolver = resolvers(Arc::new(OpenDocuments::new(request.open)));
         let mut loader = ResolvingLoader::new(&resolver);
-        load_hinted(request.hints, &request.location, &mut loader).map(|loaded| Arc::new(loaded.assembly.schema)).map_err(|miss| miss.why)
+        let schema = load_hinted(request.hints, &request.location, &mut loader).map(|loaded| Arc::new(loaded.assembly.schema));
+        (schema.map_err(|miss| miss.why), resolver.consulted())
     });
-    let schema = loaded.unwrap_or_else(|message| {
+    let (schema, consulted) = loaded.unwrap_or_else(|message| {
         log::error!("loading a schema failed: {message}");
-        Err("loading the schema failed; this is a bug".to_owned())
+        (Err("loading the schema failed; this is a bug".to_owned()), Vec::new())
     });
-    XsdAnswer { key, schema }
+    XsdAnswer { key, schema, consulted }
 }
 
 #[cfg(test)]
