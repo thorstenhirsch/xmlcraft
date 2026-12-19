@@ -60,6 +60,7 @@ pub const STAGING_AGE: std::time::Duration = std::time::Duration::from_secs(24 *
 /// Remove the staging files (`.<name>.<pid>-<n>.craft_tmp`) that writes interrupted by a crash or a power cut left in `dir`, when they are
 /// older than [`STAGING_AGE`]. Only for folders the app owns (the recovery folder, the download cache), never a person's folder: a
 /// staging file there may belong to another program's save. Returns how many were removed; a folder that cannot be read is nothing to do.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn sweep_staging_files(dir: &std::path::Path) -> usize {
     craft_atomic::sweep_temp_files(dir, STAGING_AGE).unwrap_or(0)
 }
