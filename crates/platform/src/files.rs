@@ -13,7 +13,10 @@ pub struct Loaded {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DiskChange {
     Unchanged,
-    /// Its size, modification time or identity differs.
+    /// It holds the bytes it held, and only its attributes changed (macOS writes one when a file is opened from Finder): the stamp it has
+    /// now, to remember instead of the old one.
+    Touched(FileStamp),
+    /// Its size, modification time, identity or bytes differ.
     Modified,
     /// It is gone (or cannot be looked at).
     Missing,
@@ -48,6 +51,7 @@ mod imp {
     use std::io::{self, Read};
     use std::path::{Path, PathBuf};
 
+    use sha2::{Digest, Sha256};
     use xmlcraft_engine::{FileStamp, MAX_OPEN_BYTES};
 
     use super::{DiskChange, Loaded};
@@ -60,10 +64,19 @@ mod imp {
         };
         #[cfg(not(unix))]
         let (changed, file_id) = (None, None);
-        FileStamp { len: meta.len(), modified: meta.modified().ok(), changed, file_id }
+        FileStamp { len: meta.len(), modified: meta.modified().ok(), changed, file_id, digest: None }
     }
 
-    /// What a file looks like now.
+    /// Whether two stamps show the same size, times and file. The digest is no part of what a look at the file tells.
+    fn same_look(a: &FileStamp, b: &FileStamp) -> bool {
+        FileStamp { digest: None, ..*a } == FileStamp { digest: None, ..*b }
+    }
+
+    fn digest_of(bytes: &[u8]) -> Option<[u8; 32]> {
+        Some(Sha256::digest(bytes).into())
+    }
+
+    /// What a file looks like now (without reading it, so without a digest).
     pub fn stamp_of(path: &Path) -> io::Result<FileStamp> {
         Ok(stamp_from(&fs::metadata(path)?))
     }
@@ -102,7 +115,8 @@ mod imp {
             }
             let after = stamp_from(&file.metadata()?);
             if before == after && after.len == bytes.len() as u64 {
-                return Ok(Loaded { bytes, stamp: after });
+                let stamp = FileStamp { digest: digest_of(&bytes), ..after };
+                return Ok(Loaded { bytes, stamp });
             }
         }
         Err(io::Error::other("the file keeps changing while it is read"))
@@ -136,27 +150,36 @@ mod imp {
     /// it was. Returns the stamp of the new file.
     pub fn write_file(path: &Path, bytes: &[u8]) -> io::Result<FileStamp> {
         craft_atomic::atomic_write(&write_target(path)?, bytes)?;
-        stamp_of(path)
+        Ok(FileStamp { digest: digest_of(bytes), ..stamp_of(path)? })
     }
 
+    /// How the file at `path` compares with `stamp`. The file is read only when nothing but the inode's change time differs.
     pub fn changed_on_disk(path: &Path, stamp: &FileStamp) -> DiskChange {
-        match stamp_of(path) {
-            Ok(now) if now == *stamp => DiskChange::Unchanged,
-            Ok(_) => DiskChange::Modified,
-            Err(_) => DiskChange::Missing,
+        let Ok(now) = stamp_of(path) else { return DiskChange::Missing };
+        if same_look(&now, stamp) {
+            return DiskChange::Unchanged;
         }
+        // An attribute moves the change time, and so does a write that puts the modification time back: the bytes tell which it was.
+        if stamp.digest.is_some()
+            && same_look(&FileStamp { changed: stamp.changed, ..now }, stamp)
+            && let Ok(read) = read_file(path)
+            && read.stamp.digest == stamp.digest
+        {
+            return DiskChange::Touched(read.stamp);
+        }
+        DiskChange::Modified
     }
 
     /// Whether `path` is still the regular file (not a link) that `read` was read from: the same stamp (on Unix that includes which file it
     /// is, device and inode, and the inode's change time; elsewhere only the size and modification time, which a write can leave as they
     /// were) and, opened and read again, the very same bytes. The bytes are what makes this hold where the stamp cannot tell.
     fn still(path: &Path, read: &Loaded) -> bool {
-        if !fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && stamp_from(&m) == read.stamp) {
+        if !fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && same_look(&stamp_from(&m), &read.stamp)) {
             return false;
         }
         let Ok(mut file) = fs::File::open(path) else { return false };
         // The handle's own metadata: the file opened is the one looked at (and not a link that took its place in between).
-        if !file.metadata().is_ok_and(|m| m.is_file() && stamp_from(&m) == read.stamp) {
+        if !file.metadata().is_ok_and(|m| m.is_file() && same_look(&stamp_from(&m), &read.stamp)) {
             return false;
         }
         let mut now = Vec::with_capacity(read.bytes.len());
@@ -224,7 +247,7 @@ mod imp {
         between();
         let checked = Checked { path, read, changed: std::cell::Cell::new(false) };
         match craft_atomic::atomic_write_custom(&checked, craft_atomic::RenameRetry::platform(), path, bytes) {
-            Ok(()) => stamp_of(path).map_err(UnlessChanged::Io),
+            Ok(()) => stamp_of(path).map(|now| FileStamp { digest: digest_of(bytes), ..now }).map_err(UnlessChanged::Io),
             Err(_) if checked.changed.get() => Err(UnlessChanged::Changed),
             Err(e) => Err(UnlessChanged::Io(e)),
         }
@@ -358,6 +381,27 @@ mod tests {
         assert_eq!((now.len, now.modified), (loaded.stamp.len, loaded.stamp.modified), "size and modification time look the same");
         assert_eq!(changed_on_disk(&path, &loaded.stamp), DiskChange::Modified);
         assert_eq!(now.file_id, loaded.stamp.file_id, "it is the same file");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_change_of_attributes_only_is_not_a_change_of_the_file() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("a.xml");
+        let written = write_file(&path, b"<a/>").expect("writes");
+        let loaded = read_file(&path).expect("reads");
+        // The inode change time has a coarse clock on some systems: let it tick.
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        // Setting the permissions it has moves the inode change time and nothing else, as writing an extended attribute does.
+        fs::set_permissions(&path, fs::metadata(&path).expect("stats").permissions()).expect("sets");
+        assert_ne!(stamp_of(&path).expect("stats").changed, loaded.stamp.changed, "the change time moved");
+        for before in [written, loaded.stamp] {
+            let DiskChange::Touched(now) = changed_on_disk(&path, &before) else { panic!("the bytes are the same") };
+            assert_eq!(changed_on_disk(&path, &now), DiskChange::Unchanged);
+        }
+        // A stamp without a digest cannot tell, so it says what the look says.
+        let blind = FileStamp { digest: None, ..loaded.stamp };
+        assert_eq!(changed_on_disk(&path, &blind), DiskChange::Modified);
     }
 
     #[cfg(unix)]
