@@ -23,8 +23,8 @@ mod name;
 mod particle;
 
 pub use automaton::{
-    Ambiguity, Automaton, Competition, CompileError, Expected, MAX_CONFIGURATIONS, MAX_DEPTH, MAX_POSITIONS, MAX_SEARCH, MAX_WORK, State, Step,
-    Symbol, UNROLL_UP_TO,
+    Ambiguity, Automaton, Competition, CompileError, Expected, MAX_CONFIGURATIONS, MAX_DEPTH, MAX_POSITIONS, MAX_SEARCH, MAX_STEP_WORK, MAX_WORK,
+    State, Step, Symbol, UNROLL_UP_TO,
 };
 pub use model::{
     AttributeDecl, AttributeDefault, AttributeType, Content, ElementContent, ElementDecl, EntityDecl, EntityKind, Grammar, NO_DECLARATION,

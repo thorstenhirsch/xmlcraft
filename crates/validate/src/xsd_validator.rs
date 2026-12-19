@@ -387,7 +387,13 @@ impl<'s> XsdValidator<'s> {
                 let step = model.step(state, &Name { namespace: name.namespace.clone(), local: name.local.clone() });
                 match step {
                     Some((next, symbol)) => {
+                        let gave_up = state.is_exact() && !next.is_exact();
                         *state = next;
+                        if gave_up {
+                            let why =
+                                "its content model can have read the children so far in too many ways, so their counts are not checked from here on";
+                            self.report(Code::XsdLimitReached, range.clone(), &[&parent_shown, why]);
+                        }
                         match symbol {
                             Symbol::Element(id) => Selected::Declared(*id),
                             Symbol::Wildcard(w) => match (w.process_contents, schema.element_by_name(name)) {

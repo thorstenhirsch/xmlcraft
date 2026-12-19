@@ -26,9 +26,13 @@ pub const MAX_WORK: u64 = 10_000_000;
 pub const MAX_DEPTH: usize = 256;
 /// A counted particle is unrolled while its copies hold at most this many positions; past that it is counted.
 pub const UNROLL_UP_TO: usize = 1_000;
-/// The most configurations a state keeps (a model that is not deterministic, with counters, can be in many at once); past that the
-/// first ones, in order, are kept.
-pub const MAX_CONFIGURATIONS: usize = 10_000;
+/// The most configurations a state keeps (a model that is not deterministic, with counters, can be in many at once, even with
+/// their counts kept as ranges). Past that, or when one step would take more than [`MAX_STEP_WORK`], the state gives its counters up:
+/// it is then read on the positions alone, which lets in every content the model allows (and maybe more), and says so
+/// ([`State::is_exact`]).
+pub const MAX_CONFIGURATIONS: usize = 1_000;
+/// The most edges one step may look at before the state gives its counters up.
+pub const MAX_STEP_WORK: usize = 200_000;
 /// The most configurations [`Automaton::shortest_completion`] looks at before it gives up.
 pub const MAX_SEARCH: usize = 200_000;
 /// A follow list longer than this is looked up by name.
@@ -94,14 +98,17 @@ pub struct State {
     configs: Vec<Config>,
     /// How many different particles those configurations are at.
     particles: usize,
+    /// The counters were given up (too many configurations): the configurations are positions alone.
+    loose: bool,
 }
 
-/// A position, with the values of the counters of the counted particles it is in (outermost first): how many occurrences of each
-/// have been started. Without counters it is the position alone.
+/// A position, with the values the counters of the counted particles it is in (outermost first) may have, as ranges (`lo..=hi`):
+/// how many occurrences of each have been started. A configuration stands for every combination of values in its ranges. Without
+/// counters it is the position alone.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct Config {
     at: u32,
-    counts: Vec<u32>,
+    counts: Vec<(u32, u32)>,
 }
 
 /// A counted particle that is not unrolled.
@@ -120,11 +127,13 @@ impl Counter {
 }
 
 /// The counters of a model.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 struct Counting {
     /// The counters of the counted particles each position is in, outermost first (empty without counters).
     chain_of: Vec<Vec<u32>>,
     counters: Vec<Counter>,
+    /// The most configurations a state keeps before it gives its counters up ([`MAX_CONFIGURATIONS`]).
+    max_configurations: usize,
 }
 
 /// An edge to a position: made where the counters of the two positions are the first `level` of each, and starting another
@@ -141,6 +150,13 @@ impl State {
     /// of a counted particle are one particle: `(a?){1,3}` after `a` is at the first or the second copy of `a`, which is one particle.)
     pub fn alternatives(&self) -> usize {
         if self.at_start { 1 } else { self.particles }
+    }
+
+    /// Whether the state is exact. It is not once its counters were given up (more than [`MAX_CONFIGURATIONS`] configurations, or
+    /// a step of more than [`MAX_STEP_WORK`]): from then on the children are read on the positions alone, so nothing the model allows
+    /// is refused, but some counts it does not allow may be taken. A validator says the content was checked only in part.
+    pub fn is_exact(&self) -> bool {
+        !self.loose
     }
 }
 
@@ -234,11 +250,51 @@ struct Expander {
     unroll_up_to: usize,
 }
 
+/// `(x{a,b}){c,d}` as one count of `x`, where that is exact: the numbers of `x` it allows, every `k*a..=k*b` for `k` from `c` to
+/// `d`, are a range (or `0` and a range, which is the range made optional: the `bool`). They are when `(k+1)*a <= k*b + 1` for the
+/// smallest `k` that is followed by another (the condition only gets easier as `k` grows). A maximum past `u32::MAX` is `u32::MAX`.
+fn merged_counts(inner: Occurs, outer: Occurs) -> Option<(Occurs, bool)> {
+    let (a, b, c, d) = (u64::from(inner.min), inner.max.map(u64::from), u64::from(outer.min), outer.max.map(u64::from));
+    if b.is_some_and(|b| b < a || b == 0) || d.is_some_and(|d| d < c || d == 0) {
+        return None;
+    }
+    let max = match (b, d) {
+        (Some(b), Some(d)) => Some(u32::try_from(b.saturating_mul(d)).unwrap_or(u32::MAX)),
+        _ => None,
+    };
+    // Whether the ranges for `k` and `k + 1` meet, when there is a `k + 1`.
+    let meets = |k: u64| d.is_some_and(|d| k >= d) || b.is_none_or(|b| (k + 1).saturating_mul(a) <= k.saturating_mul(b).saturating_add(1));
+    if c == 0 {
+        if a <= 1 {
+            return Some((Occurs::new(0, max), false));
+        }
+        return meets(1).then_some((Occurs::new(inner.min, max), true));
+    }
+    let min = u32::try_from(c.saturating_mul(a)).unwrap_or(u32::MAX);
+    meets(c).then_some((Occurs::new(min, max), false))
+}
+
 impl Expander {
     /// The particle unrolled, and the number of positions that gives.
     fn expand(&mut self, particle: &Particle, depth: usize) -> Result<(Re, usize), CompileError> {
+        self.expand_as(particle, particle.occurs, depth)
+    }
+
+    /// The particle unrolled as if it occurred as `occurs` says.
+    fn expand_as(&mut self, particle: &Particle, occurs: Occurs, depth: usize) -> Result<(Re, usize), CompileError> {
         if depth > MAX_DEPTH {
             return Err(CompileError::TooDeep);
+        }
+        // A counted group of one counted particle is one count of that particle where that is exact: `(a{2,3}){0,1000000}` is
+        // `(a{2,3000000})?`, one counter instead of a counter for each.
+        if let ParticleKind::Sequence(items) | ParticleKind::Choice(items) = &particle.kind
+            && let [child] = items.as_slice()
+            && occurs != Occurs::ONCE
+            && occurs != Occurs::OPTIONAL
+            && let Some((merged, optional)) = merged_counts(child.occurs, occurs)
+        {
+            let (re, size) = self.expand_as(child, merged, depth + 1)?;
+            return if optional { occurring(re, size, Occurs::OPTIONAL, self.unroll_up_to) } else { Ok((re, size)) };
         }
         let (inner, size) = match &particle.kind {
             ParticleKind::Term { term, token } => {
@@ -271,7 +327,7 @@ impl Expander {
                 }
             }
         };
-        occurring(inner, size, particle.occurs, self.unroll_up_to)
+        occurring(inner, size, occurs, self.unroll_up_to)
     }
 }
 
@@ -606,13 +662,21 @@ impl Automaton {
                 Follow::new(items, &leaf_of, &leaves)
             })
             .collect();
-        let counting = Box::new(Counting { chain_of, counters });
+        let counting = Box::new(Counting { chain_of, counters, max_configurations: MAX_CONFIGURATIONS });
         Ok(Self { leaves, leaf_of, counting, start, follow, accepting, nullable: whole.nullable, competition })
     }
 
     /// The number of positions (occurrences of elements and wildcards once the counts that are unrolled are).
     pub fn position_count(&self) -> usize {
         self.leaf_of.len()
+    }
+
+    /// The same automaton, giving its counters up past `configurations` configurations instead of [`MAX_CONFIGURATIONS`]. For tests
+    /// of what happens then.
+    #[doc(hidden)]
+    pub fn giving_up_past(mut self, configurations: usize) -> Self {
+        self.counting.max_configurations = configurations;
+        self
     }
 
     /// Whether the model counts the occurrences of some particle rather than unrolling them.
@@ -636,19 +700,25 @@ impl Automaton {
 
     /// Where reading the children starts.
     pub fn start(&self) -> State {
-        State { at_start: true, configs: Vec::new(), particles: 0 }
+        State { at_start: true, configs: Vec::new(), particles: 0, loose: false }
+    }
+
+    /// The counter of the counted particle at `index` of the chain of position `at`.
+    fn counter_at(&self, at: u32, index: usize) -> Option<&Counter> {
+        let k = *self.counting.chain_of.get(at as usize)?.get(index)?;
+        self.counting.counters.get(k as usize)
     }
 
     /// Whether a configuration is at the end of a complete content: at a position that may come last, with every counted particle it
-    /// is in at its minimum.
+    /// is in able to be at its minimum.
     fn config_accepts(&self, config: &Config) -> bool {
         self.accepting.get(config.at as usize).copied().unwrap_or(false) && self.counts_reach_min(config, 0)
     }
 
-    /// Whether the counters of `config` from `level` on are at their minimum (so the particles they count may be left).
+    /// Whether the counters of `config` from `level` on can be at their minimum (so the particles they count may be left): the
+    /// highest value of each range reaches it.
     fn counts_reach_min(&self, config: &Config, level: usize) -> bool {
-        let Some(chain) = self.counting.chain_of.get(config.at as usize) else { return false };
-        chain.iter().zip(&config.counts).skip(level).all(|(&k, &value)| self.counting.counters.get(k as usize).is_some_and(|c| value >= c.min))
+        config.counts.iter().enumerate().skip(level).all(|(i, &(_, hi))| self.counter_at(config.at, i).is_some_and(|c| hi >= c.min))
     }
 
     /// Whether the children read so far are a complete content.
@@ -656,11 +726,16 @@ impl Automaton {
         if state.at_start { self.nullable } else { state.configs.iter().any(|c| self.config_accepts(c)) }
     }
 
-    /// Where `edge` leads from `from` (`None`: the start), or `None` when the counters do not let it be taken.
-    fn take(&self, from: Option<&Config>, edge: &Edge) -> Option<Config> {
+    /// Where `edge` leads from `from` (`None`: the start), or `None` when the counters do not let it be taken. Each range is taken
+    /// as far as the edge allows: the counters it leaves must reach their minimum, and the one it starts another occurrence of is
+    /// kept below its maximum and moved up by one. `loose`: the counters are left aside.
+    fn take(&self, from: Option<&Config>, edge: &Edge, loose: bool) -> Option<Config> {
+        if loose {
+            return Some(Config { at: edge.to, counts: Vec::new() });
+        }
         let chain_to = self.counting.chain_of.get(edge.to as usize)?;
         let level = edge.level as usize;
-        let mut counts: Vec<u32> = match from {
+        let mut counts: Vec<(u32, u32)> = match from {
             None => Vec::new(),
             Some(config) => {
                 if !self.counts_reach_min(config, level) {
@@ -669,13 +744,17 @@ impl Automaton {
                 let mut kept = config.counts.get(..level)?.to_vec();
                 if edge.again {
                     let i = level.checked_sub(1)?;
-                    let k = *self.counting.chain_of.get(config.at as usize)?.get(i)?;
-                    let counter = self.counting.counters.get(k as usize)?;
-                    let value = kept.get_mut(i)?;
-                    if counter.max.is_some_and(|max| *value >= max) {
+                    let counter = self.counter_at(config.at, i)?;
+                    let (lo, hi) = kept.get_mut(i)?;
+                    let below = match counter.max {
+                        Some(max) => (*hi).min(max.checked_sub(1)?),
+                        None => *hi,
+                    };
+                    if *lo > below {
                         return None;
                     }
-                    *value = value.saturating_add(1).min(counter.cap());
+                    let cap = counter.cap();
+                    (*lo, *hi) = (lo.saturating_add(1).min(cap), below.saturating_add(1).min(cap));
                 }
                 kept
             }
@@ -683,7 +762,7 @@ impl Automaton {
         if chain_to.len() < counts.len() {
             return None;
         }
-        counts.resize(chain_to.len(), 1);
+        counts.resize(chain_to.len(), (1, 1));
         Some(Config { at: edge.to, counts })
     }
 
@@ -696,34 +775,50 @@ impl Automaton {
         }
     }
 
+    /// Whether a step from `state` is to leave its counters aside: they are already, or the step would look at too many edges.
+    fn steps_loose(&self, state: &State) -> bool {
+        if state.loose || !self.has_counters() {
+            return state.loose;
+        }
+        let work: usize = self.sources(state).iter().map(|(_, f)| f.items.len()).fold(0, usize::saturating_add);
+        work > MAX_STEP_WORK
+    }
+
     /// The configurations that may come next, in order (by position first).
     fn successors(&self, state: &State) -> Vec<Config> {
+        let loose = self.steps_loose(state);
         let mut out: Vec<Config> = Vec::new();
         for (from, follow) in self.sources(state) {
-            out.extend(follow.items.iter().filter_map(|edge| self.take(from, edge)));
+            out.extend(follow.items.iter().filter_map(|edge| self.take(from, edge, loose)));
         }
-        out.sort_unstable();
-        out.dedup();
+        merge_ranges(&mut out);
         out
     }
 
-    /// The state of a set of configurations, at most [`MAX_CONFIGURATIONS`] of them.
-    fn state_of(&self, mut configs: Vec<Config>) -> State {
-        configs.sort_unstable();
-        configs.dedup();
-        configs.truncate(MAX_CONFIGURATIONS);
+    /// The state of a set of configurations: their ranges merged where that is exact, and the counters given up past
+    /// [`MAX_CONFIGURATIONS`].
+    fn state_of(&self, mut configs: Vec<Config>, mut loose: bool) -> State {
+        merge_ranges(&mut configs);
+        if !loose && configs.len() > self.counting.max_configurations {
+            loose = true;
+            for config in &mut configs {
+                config.counts.clear();
+            }
+            merge_ranges(&mut configs);
+        }
         let mut particles: Vec<u32> = configs.iter().filter_map(|c| self.leaf_of.get(c.at as usize).copied()).collect();
         particles.sort_unstable();
         particles.dedup();
-        State { at_start: false, configs, particles: particles.len() }
+        State { at_start: false, configs, particles: particles.len(), loose }
     }
 
     /// Read a child element called `name`: where that gets to and which particle took it, or `None` when it cannot come here.
     pub fn step(&self, state: &State, name: &Name) -> Option<Step> {
+        let loose = self.steps_loose(state);
         let mut next: Vec<Config> = Vec::new();
         for (from, follow) in self.sources(state) {
             follow.matching(self, name, |edge| {
-                if let Some(config) = self.take(from, edge) {
+                if let Some(config) = self.take(from, edge, loose) {
                     next.push(config);
                 }
             });
@@ -733,7 +828,7 @@ impl Automaton {
         {
             next.retain(|c| self.leaf(c.at).is_some_and(|leaf| matches!(leaf.term, Term::Element(_))));
         }
-        let state = self.state_of(next);
+        let state = self.state_of(next, loose);
         let token = self.leaf(state.configs.first()?.at)?.token;
         Some(Step { state, token })
     }
@@ -792,7 +887,7 @@ impl Automaton {
         if self.is_accepting(state) {
             return Some(Vec::new());
         }
-        if !self.has_counters() {
+        if !self.has_counters() || state.loose {
             return self.shortest_by_positions(state);
         }
         // Breadth first over configurations: each node is a configuration and the node it was reached from.
@@ -818,7 +913,7 @@ impl Automaton {
             }
             let config = config.clone();
             for edge in self.follow.get(config.at as usize).map(|f| f.items.as_slice()).unwrap_or_default() {
-                if let Some(after) = self.take(Some(&config), edge)
+                if let Some(after) = self.take(Some(&config), edge, false)
                     && !seen.contains(&after)
                 {
                     if nodes.len() >= MAX_SEARCH {
@@ -961,6 +1056,54 @@ impl Automaton {
         }
         None
     }
+}
+
+/// Sort the configurations, drop the repeated ones and merge those that differ in one range only, where the two ranges overlap or
+/// meet: the merged configuration stands for exactly what the two did. A few rounds, one per counter level each.
+fn merge_ranges(configs: &mut Vec<Config>) {
+    configs.sort_unstable();
+    configs.dedup();
+    let width = configs.iter().map(|c| c.counts.len()).max().unwrap_or(0);
+    for _round in 0..4 {
+        let mut changed = false;
+        for j in 0..width {
+            // Sorted by everything but range `j`, then by range `j`: what can merge along `j` is then side by side.
+            configs.sort_unstable_by(|x, y| {
+                x.at.cmp(&y.at)
+                    .then(x.counts.len().cmp(&y.counts.len()))
+                    .then_with(|| {
+                        fn others(c: &Config, j: usize) -> impl Iterator<Item = (u32, u32)> + '_ {
+                            c.counts.iter().enumerate().filter(move |(i, _)| *i != j).map(|(_, r)| *r)
+                        }
+                        others(x, j).cmp(others(y, j))
+                    })
+                    .then(x.counts.get(j).cmp(&y.counts.get(j)))
+            });
+            let mut out: Vec<Config> = Vec::with_capacity(configs.len());
+            for config in configs.drain(..) {
+                if let Some(last) = out.last_mut()
+                    && last.at == config.at
+                    && last.counts.len() == config.counts.len()
+                    && last.counts.iter().zip(&config.counts).enumerate().all(|(i, (x, y))| i == j || x == y)
+                    && let (Some(&(_, hi)), Some(&(lo2, hi2))) = (last.counts.get(j), config.counts.get(j))
+                    && lo2 <= hi.saturating_add(1)
+                {
+                    if let Some(range) = last.counts.get_mut(j) {
+                        range.1 = hi.max(hi2);
+                    }
+                    changed = true;
+                    continue;
+                }
+                out.push(config);
+            }
+            *configs = out;
+        }
+        if !changed {
+            break;
+        }
+    }
+    configs.sort_unstable();
+    configs.dedup();
 }
 
 impl Follow {

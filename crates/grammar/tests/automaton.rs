@@ -436,3 +436,57 @@ fn a_counted_model_reads_like_the_unrolled_one() {
     }
     assert_eq!(unrolled.check_deterministic().is_ok(), counted.check_deterministic().is_ok());
 }
+
+/// A count around a count is read in constant time per child, exactly: the counts are kept as ranges, and a count of one counted
+/// particle is one count where that is exact. (These took 13 to 57 seconds with a configuration for each counter value.)
+#[test]
+fn a_count_of_a_count_is_read_in_constant_time_per_child() {
+    let started = std::time::Instant::now();
+    let nest = |min: u32, max: u32| {
+        compile(&Particle::sequence(vec![el("a", 0).occurring(Occurs::new(min, Some(max)))]).occurring(Occurs::new(0, Some(1_000_000))))
+    };
+    let read_many = |m: &Automaton, n: usize| -> (bool, bool, usize) {
+        let mut state = m.start();
+        let mut most = 0;
+        for _ in 0..n {
+            state = match m.step(&state, &Name::local("a")) {
+                Some(step) => step.state,
+                None => return (false, state.is_exact(), most),
+            };
+            most = most.max(state.alternatives());
+        }
+        (m.is_accepting(&state), state.is_exact(), most)
+    };
+    // (a{2,3}){0,1000000} and (a{2,2000}){0,1000000}: every number of `a` from 2 on.
+    for m in [nest(2, 3), nest(2, 2000)] {
+        assert_eq!(read_many(&m, 100_000), (true, true, 1));
+        assert!(!accepts(&m, &["a"]) && accepts(&m, &[]) && accepts(&m, &["a", "a"]));
+    }
+    // (a{3,4}){0,1000000} has gaps (1, 2 and 5 are not allowed), so it is not one count; its ranges keep it small and exact.
+    let gaps = nest(3, 4);
+    for n in 0..12 {
+        assert_eq!(accepts(&gaps, &vec!["a"; n]), ![1, 2, 5].contains(&n), "{n}");
+    }
+    let (ok, exact, _) = read_many(&gaps, 100_000);
+    assert!(ok && exact);
+    // (a{3000,3001}){0,1000000}: two counters, gaps until 3000 * 3001.
+    let wide = nest(3000, 3001);
+    assert!(!accepts(&wide, &vec!["a"; 3002]) && accepts(&wide, &vec!["a"; 6001]) && !accepts(&wide, &vec!["a"; 6003]));
+    let (ok, exact, _) = read_many(&wide, 30_000);
+    assert!(ok && exact);
+    assert!(started.elapsed() < std::time::Duration::from_secs(4), "took {:?}", started.elapsed());
+}
+
+/// Past its limit a state gives its counters up: it is no longer exact, and it refuses nothing the model allows.
+#[test]
+fn past_the_limit_the_counters_are_given_up_and_nothing_valid_is_refused() {
+    let model = Particle::sequence(vec![el("a", 0).occurring(Occurs::new(3, Some(4)))]).occurring(Occurs::new(0, Some(1_000_000)));
+    let m = Automaton::compile_unrolling(&model, Competition::Forbidden, 0).expect("compiles").giving_up_past(0);
+    let a = m.step(&m.start(), &Name::local("a")).expect("a").state;
+    assert!(!a.is_exact());
+    for n in [0, 3, 4, 6, 7, 8, 100] {
+        assert!(accepts(&m, &vec!["a"; n]), "{n} is valid and must not be refused");
+    }
+    assert!(m.shortest_completion(&a).is_some());
+    assert!(read(&m, &["a", "b"]).is_err(), "an element the model has no place for is still refused");
+}
