@@ -365,3 +365,27 @@ fn generate_sample_makes_one_from_the_schema_the_document_names_starting_as_it_d
     assert!(sample.contains("<note ") && sample.contains("xsi:noNamespaceSchemaLocation=\"order.xsd\""), "{sample}");
     assert_eq!(text_of(&h, "note.xml"), note, "the document it was made for is not touched");
 }
+
+#[test]
+fn with_a_schema_for_each_namespace_the_one_of_the_root_element_is_offered() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut h = shell();
+    // The root's namespace sorts after the other one, so it is not simply the first file.
+    open(&mut h, &file(dir.path(), "order.xml", "<z:r xmlns:z=\"urn:z\" xmlns:b=\"urn:b\"><b:c/></z:r>"));
+    assert!(h.state_mut().execute("xml.generate_schema"));
+    h.run_steps(3);
+    h.get_by_label("Generate").click();
+    wait(&mut h, "both schemas", |h| names(h).contains(&"z.xsd".to_owned()) && names(h).contains(&"b.xsd".to_owned()));
+    assert!(h.state_mut().open_path(&dir.path().join("order.xml")));
+    let show = |h: &mut Harness<'static, XmlCraftApp>, name: &str| {
+        let index = names(h).iter().position(|n| n == name).expect("open");
+        h.state_mut().session.set_active(Some(index));
+        h.run_steps(3);
+    };
+    show(&mut h, "b.xsd");
+    save_as(&mut h, &dir.path().join("b.xsd"));
+    assert!(h.query_by_label("Not Now").is_none(), "not the schema of the root element");
+    show(&mut h, "z.xsd");
+    save_as(&mut h, &dir.path().join("z.xsd"));
+    assert!(h.query_by_label("Assign z.xsd to order.xml?").is_some(), "{}", h.state().status);
+}

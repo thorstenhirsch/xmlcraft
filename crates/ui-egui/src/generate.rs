@@ -305,10 +305,7 @@ impl XmlCraftApp {
                 Ok(generated) => {
                     let names: Vec<String> = generated.files.iter().map(|f| f.name.clone()).collect();
                     // With a file for each namespace, the one a document names is the one for the namespace of its root element.
-                    let namespace = from
-                        .and_then(|id| self.session.position_of(id))
-                        .and_then(|i| self.session.document(i))
-                        .and_then(|d| xmlcraft_engine::analysis::analyze(&d.editor().text(), 0).root_namespace);
+                    let namespace = from.and_then(|id| self.views.get(&id)).and_then(|v| v.analysis.as_ref()).and_then(|a| a.root_namespace.clone());
                     let main = generated.files.iter().position(|f| !dtd && f.namespace == namespace).unwrap_or(0);
                     for (i, file) in generated.files.iter().enumerate() {
                         let grammar = self.open_generated(&file.name, &file.text);
