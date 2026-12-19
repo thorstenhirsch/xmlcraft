@@ -56,9 +56,10 @@ xmlcraft-grid = { path = "crates/grid", version = "0.5.0" }
 xmlcraft-einvoice = { path = "crates/einvoice", version = "0.5.0" }
 xmlcraft-pdf = { path = "crates/pdf", version = "0.5.0" }
 xmlcraft-invoice-pdf = { path = "crates/invoice-pdf", version = "0.5.0" }
-# PdfCraft's PDF object layer (the sibling project, same owner; MIT OR Apache-2.0), at an immutable revision of its public repository:
-# the invoice PDF is written with it (`xmlcraft-invoice-pdf`).
-pdfcraft-cos = { git = "https://github.com/storytold/pdfcraft", version = "0.21.0", rev = "619a239cebe25054ba59486ce2b878b66613c0ce" }
+# The PDF object layer of craft-libs (`craft-pdf`'s `cos`, where PdfCraft moved its `pdfcraft-cos`; MIT OR Apache-2.0), at craft-atomic's
+# revision: the invoice PDF is written with it (`xmlcraft-invoice-pdf`). Its bounded JBIG2 decoder comes with it as a path dependency
+# inside craft-libs, so no `[patch]` is needed.
+craft-pdf = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "3d597d241e1480be136940bfa5b5ec39f19d73ee", default-features = false, features = ["cos"] }
 # Font tables (metrics, character map) for the embedded Inter face of the invoice PDF; already in the tree through egui.
 skrifa = "0.50"
 xmlcraft-infer = { path = "crates/infer", version = "0.5.0" }
@@ -153,6 +154,3 @@ xee-xpath-ast = { path = "vendor/xee-xpath-ast" }
 # take quadratic time, and the code generator returns errors instead of panicking (#220).
 xee-xpath-lexer = { path = "vendor/xee-xpath-lexer" }
 xee-ir = { path = "vendor/xee-ir" }
-# PdfCraft's patched JBIG2 decoder (a bounded `decode_within`), which `pdfcraft-filters` (under `pdfcraft-cos`) needs: PdfCraft patches it in
-# from its `vendor/`, and a dependent must do the same. The same immutable revision as `pdfcraft-cos`.
-hayro-jbig2 = { git = "https://github.com/storytold/pdfcraft", rev = "619a239cebe25054ba59486ce2b878b66613c0ce" }
