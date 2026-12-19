@@ -26,5 +26,8 @@ An XML document generated from an XML Schema or a DTD (layer L4, no UI, no I/O, 
   declares are made as attributes), attribute defaults are used, and an enumerated attribute takes its values in turn.
 - Checked: every global element of the bundled schemas gives a valid document; a schema inferred from random documents (`xmlcraft-infer`)
   gives valid samples from every root in every layout and option set, and so does an inferred DTD.
-- Not made: keys, keyrefs and uniqueness (a document with repeated items may repeat a key), mixed content text, `xs:any` with a namespace
+- **Identity constraints** (`identity.rs`): after the document is made, the fields of `unique` and `key` are given distinct values (a value
+  of the same type, checked by it) and those of `keyref` values of the key. What cannot be made so is left out where the content model lets
+  it be, and else said in a warning. The work and the values tried are bounded.
+- Not made: mixed content text, `xs:any` with a namespace
   that no global element is in, `nil` elements, `NOTATION` and `ENTITY` values beyond what the DTD declares.
