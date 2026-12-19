@@ -185,12 +185,16 @@ pub struct XmlStyler {
     /// The same for XQuery.
     xquery: bool,
     xquery_modes: Vec<xmlcraft_xquery::highlight::LineMode>,
+    /// The text is a DTD file, coloured by XML's rules from among declarations.
+    dtd: bool,
 }
 
 /// Whose rules colour a text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Colouring {
     Xml,
+    /// A DTD file: XML's colours, from the top level of an external subset.
+    Dtd,
     Json,
     Yaml,
     XQuery,
@@ -217,6 +221,7 @@ impl XmlStyler {
             yaml_modes: Vec::new(),
             xquery: false,
             xquery_modes: Vec::new(),
+            dtd: false,
         }
     }
 
@@ -228,9 +233,12 @@ impl XmlStyler {
     /// Colour the text by the rules of one language. Returns whether that changed.
     pub fn set_syntax(&mut self, colouring: Colouring) -> bool {
         let (json, yaml, xquery) = (colouring == Colouring::Json, colouring == Colouring::Yaml, colouring == Colouring::XQuery);
-        if self.json == json && self.yaml == yaml && self.xquery == xquery {
+        let dtd = colouring == Colouring::Dtd;
+        if self.json == json && self.yaml == yaml && self.xquery == xquery && self.dtd == dtd {
             return false;
         }
+        self.dtd = dtd;
+        self.highlighter.set_dtd_file(dtd);
         (self.json, self.yaml, self.xquery) = (json, yaml, xquery);
         self.json_modes.clear();
         self.yaml_modes.clear();

@@ -30,13 +30,12 @@ pub fn doc_kind(name: &str, analysis: Option<&Analysis>) -> DocKind {
         crate::language::Language::Yaml => return DocKind::Yaml,
         crate::language::Language::Html => return DocKind::Html,
         crate::language::Language::XQuery => return DocKind::XQuery,
+        crate::language::Language::Dtd => return DocKind::Dtd,
         crate::language::Language::Xml => {}
     }
     let extension = name.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase());
-    match extension.as_deref() {
-        Some("xsd") => return DocKind::Xsd,
-        Some("dtd" | "ent" | "mod") => return DocKind::Dtd,
-        _ => {}
+    if extension.as_deref() == Some("xsd") {
+        return DocKind::Xsd;
     }
     let is_schema = analysis.is_some_and(|a| {
         a.root_namespace.as_deref() == Some(XSD_NAMESPACE)
