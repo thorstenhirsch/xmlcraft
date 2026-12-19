@@ -358,7 +358,7 @@ mod tests {
 
     #[test]
     fn a_file_reached_by_another_path_is_the_same_document() {
-        let stamp = |id: Option<(u64, u64)>| Some(FileStamp { len: 4, modified: None, changed: None, file_id: id });
+        let stamp = |id: Option<(u64, u64)>| Some(FileStamp { len: 4, modified: None, changed: None, file_id: id, digest: None });
         let mut s = Session::new();
         let first = s.open(Some("/x/a.xml".into()), b"<a/>", stamp(Some((1, 77)))).expect("opens");
         // Another spelling (a link, a different folder name for the same one): the same file, the same document.

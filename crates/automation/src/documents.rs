@@ -1343,7 +1343,7 @@ fn doc_save(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
         && let Some(stamp) = doc.stamp()
     {
         match files::changed_on_disk(&target, stamp) {
-            DiskChange::Unchanged => {}
+            DiskChange::Unchanged | DiskChange::Touched(_) => {}
             DiskChange::Modified => {
                 return fail(format!(
                     "{} changed on disk since it was read: reopen it, save under another path, or pass force: true to replace it",

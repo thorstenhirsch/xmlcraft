@@ -50,6 +50,9 @@ pub struct FileStamp {
     pub changed: Option<(i64, i64)>,
     /// Which file it is, as (device, inode), so that two paths to one file are known to be one. Only where the platform has it (Unix).
     pub file_id: Option<(u64, u64)>,
+    /// The SHA-256 of the bytes that were read or written, where they are known. It tells a change of the file's attributes, which moves
+    /// `changed` and nothing else, from a write that left the size and the modification time as they were.
+    pub digest: Option<[u8; 32]>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -411,8 +414,8 @@ impl Document {
         self.stamp.as_ref()
     }
 
-    /// Remember the file as it is on disk now, without reading it or touching the text: the user chose to keep their version, so the
-    /// change that was noticed is not asked about again.
+    /// Remember the file as it is on disk now, without touching the text: only its attributes changed, or the user chose to keep their
+    /// version and the change that was noticed is not asked about again.
     pub fn set_stamp(&mut self, stamp: Option<FileStamp>) {
         self.stamp = stamp;
     }
@@ -1065,7 +1068,7 @@ mod tests {
     fn keeping_ones_version_remembers_the_stamp_and_changes_nothing_else() {
         let mut d = open(b"<a/>");
         d.editor_mut().type_text("x");
-        let stamp = FileStamp { len: 9, modified: None, changed: None, file_id: None };
+        let stamp = FileStamp { len: 9, modified: None, changed: None, file_id: None, digest: None };
         d.set_stamp(Some(stamp));
         assert_eq!(d.stamp(), Some(&stamp));
         assert!(d.is_dirty(), "the text is still not saved");
