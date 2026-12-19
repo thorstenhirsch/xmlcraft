@@ -246,6 +246,9 @@ pub fn tab_strip(app: &mut XmlCraftApp, ui: &mut egui::Ui) {
 
 /// The icon of a document by what its name says it is: a schema, a DTD, a stylesheet, or plain XML.
 pub(crate) fn file_icon(name: &str) -> &'static str {
+    if xmlcraft_engine::language::Language::of_name(name).is_data() {
+        return "braces";
+    }
     match name.rsplit_once('.').map(|(_, extension)| extension.to_ascii_lowercase()).as_deref() {
         Some("xsd") => "book-open",
         Some("dtd" | "ent" | "mod") => "file-code",
@@ -536,7 +539,11 @@ pub fn activity_rail(app: &mut XmlCraftApp, ui: &mut egui::Ui) {
         .show(ui, |ui| {
             let rail = ui.max_rect();
             ui.spacing_mut().item_spacing.y = RAIL_GAP;
-            ui.vertical(|ui| {
+            // In a low window the tool buttons scroll above the foot rather than run into it.
+            let foot_rows = if roomy { 2.0 } else { 1.0 };
+            let above_foot = (rail.height() - (RAIL_BUTTON + RAIL_GAP) * foot_rows).max(RAIL_BUTTON);
+            kit::show_overflow(ui);
+            egui::ScrollArea::vertical().id_salt("rail-tools").max_height(above_foot).min_scrolled_height(above_foot).show(ui, |ui| {
                 for (n, zone) in [Zone::Document, Zone::Workspace].into_iter().enumerate() {
                     if labels {
                         let caption = if zone == Zone::Document { tl!("Document") } else { tl!("Tools") };
@@ -691,8 +698,8 @@ fn rail_button(ui: &mut egui::Ui, rail: Rect, icon: &str, name: &str, tip: &str,
     if state.enabled { theme::hand(resp).on_hover_text(tip) } else { resp.on_hover_text(tip) }
 }
 
-/// The colour of a rail icon: faint while it cannot be clicked, the accent while its panel is shown, dimmed while the panel has nothing to
-/// say about the document.
+/// The colour of a rail icon: faint while it cannot be clicked, the accent while its panel is shown, dimmed while a panel that is not
+/// shown has nothing to say about the document. (A shown panel says so itself; an accent that is also dimmed reads as on and off at once.)
 fn rail_tint(t: &Tokens, state: RailState) -> Color32 {
     let tint = if !state.enabled {
         return t.text_faint;
@@ -701,7 +708,7 @@ fn rail_tint(t: &Tokens, state: RailState) -> Color32 {
     } else {
         t.icon
     };
-    if state.relevant { tint } else { tint.gamma_multiply(IRRELEVANT) }
+    if state.relevant || state.open { tint } else { tint.gamma_multiply(IRRELEVANT) }
 }
 
 /// The tone of the problem badge: errors are bad, warnings alone a warning, none no badge.
@@ -923,6 +930,14 @@ mod tests {
     }
 
     #[test]
+    fn a_tab_has_the_icon_of_what_the_file_is() {
+        for name in ["a.json", "a.JSON", "a.jsonc", "a.jsonl", "a.bson", "a.yaml", "a.yml"] {
+            assert_eq!(file_icon(name), "braces", "{name}");
+        }
+        assert_eq!([file_icon("a.xml"), file_icon("a.xsd"), file_icon("a.dtd"), file_icon("a")], ["code-xml", "book-open", "file-code", "code-xml"]);
+    }
+
+    #[test]
     fn long_tab_names_are_cut_at_a_char_boundary() {
         assert_eq!(tab_name("a.xml"), "a.xml");
         let long = "é".repeat(40);
@@ -940,6 +955,7 @@ mod tests {
         assert_eq!(rail_tint(&t, base), t.icon);
         assert_eq!(rail_tint(&t, RailState { open: true, ..base }), t.accent_text, "shown: the accent");
         assert_eq!(rail_tint(&t, RailState { relevant: false, ..base }), t.icon.gamma_multiply(IRRELEVANT), "not relevant: dimmed");
+        assert_eq!(rail_tint(&t, RailState { open: true, relevant: false, ..base }), t.accent_text, "shown: never dimmed as well");
         assert_eq!(rail_tint(&t, RailState { enabled: false, relevant: false, ..base }), t.text_faint, "disabled: faint, not dimmed twice");
         assert_eq!(badge_tone(base), None);
         assert_eq!(badge_tone(RailState { warnings: 2, ..base }), Some(Tone::Warn));

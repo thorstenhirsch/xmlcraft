@@ -590,3 +590,44 @@ fn after_the_filter_is_cleared_the_first_row_is_the_chosen_one_again() {
     h.run_steps(4);
     assert!(text(&h).contains("<a id='1'/><b>"), "b, the first offered, is inserted: {}", text(&h));
 }
+
+#[test]
+fn a_file_the_panel_lists_nothing_for_is_told_how_its_own_kind_names_a_schema() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut h = shell();
+    for (name, text, expected) in [
+        ("a.json", "{\"a\": 1}", "\"$schema\" member to the root object"),
+        ("a.yaml", "a: 1\n", "# yaml-language-server: $schema="),
+        ("a.jsonl", "{\"a\": 1}\n", "\"$schema\" member in the first object"),
+        ("p.html", "<!DOCTYPE html>\n<html><body/></html>", "This page names no DTD or schema."),
+        ("q.xq", "1 + 1", "A query has no DTD or schema."),
+        ("n.dtd", "<!ELEMENT a EMPTY>", "A DTD declares what XML documents may hold"),
+    ] {
+        assert!(h.state_mut().open_path(&file(dir.path(), name, text)));
+        h.run_steps(10);
+        assert!(h.query_by_label_contains(expected).is_some(), "{name} is not told {expected:?}");
+        assert!(h.query_by_label_contains("DOCTYPE, or").is_none(), "{name} is told of a DOCTYPE");
+    }
+}
+
+#[test]
+fn a_json_file_that_names_a_schema_is_told_where_it_comes_in() {
+    let dir = tempfile::tempdir().expect("dir");
+    file(dir.path(), "s.json", r#"{"type": "object"}"#);
+    let mut h = shell();
+    assert!(h.state_mut().open_path(&file(dir.path(), "d.json", r#"{"$schema": "s.json"}"#)));
+    wait(&mut h, "the schema", |app| app.has_data_schema());
+    assert!(h.query_by_label_contains("hover tips in the text come from s.json").is_some());
+    assert!(h.query_by_label("No schema").is_none() && h.query_by_label("No DTD or schema").is_none());
+}
+
+#[test]
+fn a_section_of_elements_is_headed_only_where_elements_can_go() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut h = shell();
+    open_at(&mut h, dir.path(), &format!("{DTD}¦<r></r>"));
+    assert!(h.query_by_label("ROOT ELEMENT").is_some() && h.query_by_label("ELEMENTS IN …").is_none(), "outside the root");
+    open_at(&mut h, dir.path(), &format!("{DTD}<r><a¦ id='x'/></r>"));
+    assert!(h.query_by_label("ATTRIBUTES OF A").is_some());
+    assert!(h.query_by_label_contains("ELEMENTS IN").is_none() && h.query_by_label("ROOT ELEMENT").is_none(), "inside a start tag");
+}
