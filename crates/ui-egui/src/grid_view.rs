@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use xmlcraft_engine::grid::read_grid;
-use xmlcraft_grid::{CellKind, Grid, Row, Table};
+use xmlcraft_grid::{CellKind, Grid, Row, RowKind, Table};
 
 use crate::XmlCraftApp;
 use crate::grid_table::{self, CellEdit, ColumnWidths, Naming, Pos, TableDo, TableKey, TableView, WidthKey};
@@ -153,6 +153,8 @@ impl XmlCraftApp {
             let root: TableKey = (Vec::new(), None);
             if state.table(&root).is_some_and(|t| t.rows.len() >= TABLE_AT) {
                 state.focus.push(root);
+            } else {
+                open_the_way_down(&mut state.expanded, &grid);
             }
         }
         let action = if state.focus.is_empty() { tree(ui, &t, &grid, state) } else { focused(ui, &t, &grid, state) };
@@ -519,6 +521,33 @@ fn open_to(state: &mut GridState, path: &[usize]) {
     }
 }
 
+/// How far down the first view of a document opens by itself.
+const OPENED_AT_FIRST: usize = 16;
+
+/// Open rows from the top while there is only one thing to open (an XML document's root element, the one member of a JSON object),
+/// so that the first view of a document shows what is in it rather than one closed row. Comments and processing instructions
+/// beside it do not count.
+fn open_the_way_down(expanded: &mut HashSet<Vec<usize>>, grid: &Grid) {
+    let beside = |row: &Row| matches!(row.kind, RowKind::Comment | RowKind::ProcessingInstruction);
+    let top = grid.rows(expanded);
+    let mut content = top.iter().filter(|row| !beside(row));
+    let (Some(only), None) = (content.next(), content.next()) else { return };
+    let mut row = only.clone();
+    for _ in 0..OPENED_AT_FIRST {
+        if row.child_count == 0 {
+            return;
+        }
+        expanded.insert(row.path.clone());
+        // (On down only where the one thing in it is all there is.)
+        let mut child = row.path.clone();
+        child.push(0);
+        match grid.row(&child) {
+            Some(next) if row.child_count == 1 => row = next,
+            _ => return,
+        }
+    }
+}
+
 /// Whether a text field (a cell, a filter, a dialog) has the keyboard.
 fn typing(ui: &egui::Ui) -> bool {
     ui.ctx().memory(|m| m.focused().is_some())
@@ -653,7 +682,7 @@ fn focused(ui: &mut egui::Ui, t: &Tokens, grid: &Grid, state: &mut GridState) ->
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.add_space(8.0);
-            if ui.button(tl!("Show as rows")).clicked() {
+            if crate::widgets::ghost_button(ui, "list-tree", tl!("Show as rows")).clicked() {
                 action = Some(Do::Unfocus(0));
             }
         });
