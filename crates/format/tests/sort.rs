@@ -32,6 +32,12 @@ fn json_members_move_with_their_comments_and_commas() {
     assert_eq!(json("{\n  // about b\n  \"b\": 1, // b's\n  \"a\": 2 // a's\n}\n"), "{\n  \"a\": 2, // a's\n  // about b\n  \"b\": 1 // b's\n}\n");
     // A trailing comma stays at the end; blank lines and a comment set apart stay where they are.
     assert_eq!(json("{\n  \"c\": 1,\n\n  \"b\": 2,\n  \"a\": 3,\n}"), "{\n  \"a\": 3,\n\n  \"b\": 2,\n  \"c\": 1,\n}");
+    // A comment with a blank line under it belongs to no member: it stays where it is, whatever follows it moves.
+    assert_eq!(
+        json("{\n  \"b\": 1,\n\n  // section\n\n  // about a\n  \"a\": 2\n}"),
+        "{\n  // about a\n  \"a\": 2,\n\n  // section\n\n  \"b\": 1\n}"
+    );
+    assert_eq!(json("{\n  // header\r\n\r\n  \"b\": 1,\r\n  \"a\": 2\r\n}"), "{\n  // header\r\n\r\n  \"a\": 2,\r\n  \"b\": 1\r\n}");
     // A comment on the line of `{` is about the object.
     assert_eq!(json("{ // the object\n  \"b\": 1,\n  \"a\": 2\n}"), "{ // the object\n  \"a\": 2,\n  \"b\": 1\n}");
     // Block comments before the comma move with the member; one after the last value too.

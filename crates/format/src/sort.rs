@@ -256,6 +256,12 @@ impl Json<'_> {
         self.text.get(a.min(b)..b.max(a)).is_some_and(|t| t.contains(['\n', '\r']))
     }
 
+    /// Whether there is a blank line between `a` and `b`, where there is only white space: two line breaks (`\n`, `\r\n` or `\r`).
+    fn blank_line(&self, a: usize, b: usize) -> bool {
+        let gap = self.text.get(a..b).unwrap_or_default();
+        gap.replace("\r\n", "\n").matches(['\n', '\r']).count() > 1
+    }
+
     // (Recursion is bounded by the reader's depth limit: deeper values are an error, and refused above.)
     fn node(&self, value: &Value) -> Node {
         let range = value.span.clone();
@@ -276,17 +282,19 @@ impl Json<'_> {
         let mut slots = Vec::with_capacity(members.len());
         for (i, member) in members.iter().enumerate() {
             let key = member.key_span.start;
-            // The comments before the key are the member's; for the first member not those on the line of `{` when the key is on a
-            // later line (they are about the object).
+            // The comments directly above the key (or before it on its line) are the member's; a blank line sets the ones above it apart,
+            // and for the first member those on the line of `{` with the key on a later line are about the object.
+            let before = self.tokens_in(anchor..key);
+            if before.iter().any(|t| !matches!(t.kind, TokenKind::LineComment | TokenKind::BlockComment)) {
+                return Err(odd());
+            }
             let mut start = key;
-            for token in self.tokens_in(anchor..key) {
-                if !matches!(token.kind, TokenKind::LineComment | TokenKind::BlockComment) {
-                    return Err(odd());
+            for token in before.iter().rev() {
+                let about_object = i == 0 && !self.broken(anchor, token.span.start) && self.broken(token.span.start, key);
+                if about_object || self.blank_line(token.span.end, start) {
+                    break;
                 }
-                if i == 0 && !self.broken(anchor, token.span.start) && self.broken(token.span.start, key) {
-                    continue;
-                }
-                start = start.min(token.span.start);
+                start = token.span.start;
             }
             let value_end = member.value.span.end;
             let next = members.get(i + 1).map_or(close, |m| m.key_span.start);
