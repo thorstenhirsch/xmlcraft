@@ -215,8 +215,12 @@ fn pdf_replace_file(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
     if changed.len() > MAX_BYTES {
         return fail(format!("the changed PDF would be larger than {} MB, which is more than is read back", MAX_BYTES / (1024 * 1024)));
     }
-    xmlcraft_platform::files::write_file(&target, &changed).map_err(|e| ToolError::Failed(format!("{}: {e}", target.display())))?;
-    json_result(
-        json!({ "written": target.display().to_string(), "bytes": changed.len(), "added": changed.len().saturating_sub(pdf.bytes().len()), "file": file.name }),
-    )
+    let written = xmlcraft_platform::files::write_file(&target, &changed).map_err(|e| ToolError::Failed(format!("{}: {e}", target.display())))?;
+    json_result(json!({
+        "written": target.display().to_string(),
+        "bytes": changed.len(),
+        "added": changed.len().saturating_sub(pdf.bytes().len()),
+        "file": file.name,
+        "warning": written.not_flushed,
+    }))
 }

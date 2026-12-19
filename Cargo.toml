@@ -12,13 +12,15 @@ rust-version = "1.95"
 repository = "https://github.com/thorstenhirsch/xmlcraft"
 
 [workspace.dependencies]
-# Shared frontend and platform libraries from the public storytold/craft-libs repository. Every
-# craft-* dependency is pinned to the SAME immutable revision (the one PdfCraft builds against), so
-# the shared code is audited once. Move them all together.
+# Shared frontend and platform libraries from the public storytold/craft-libs repository, pinned to immutable revisions. craft-ui,
+# craft-quit and craft-menu stay at 787a7a0f: from craft-libs a2676b8e on, craft-ui is a different
+# library (the dock model of craft-behavior instead of `DockArea`/`Workspace`, no `ime` composer, four icon sets embedded at build time),
+# so moving them is a port of the workbench and an asset decision of the owner, not a bump (vendor/README.md, 2026-12-18 review). Move
+# those three together. craft-atomic and craft-pdf are at PdfCraft's revision 3d597d24, independent of them.
 craft-ui = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "787a7a0f972fd1d7a7618fdbeca3a5267a0407ff", features = ["serde"] }
 craft-quit = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "787a7a0f972fd1d7a7618fdbeca3a5267a0407ff" }
 craft-menu = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "787a7a0f972fd1d7a7618fdbeca3a5267a0407ff" }
-craft-atomic = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "787a7a0f972fd1d7a7618fdbeca3a5267a0407ff" }
+craft-atomic = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "3d597d241e1480be136940bfa5b5ec39f19d73ee" }
 # macOS only: the Apple events for opening files and quitting, behind a safe main-thread API (MIT OR Apache-2.0; the one PdfCraft
 # uses). Pinned exactly: a new version is new `unsafe` code to review.
 fmv-macos-events = "=0.1.0"
@@ -127,22 +129,22 @@ lto = "thin"
 codegen-units = 1
 
 # The egui and winit crates are pinned to immutable storytold git revisions, the same ones PdfCraft builds against (egui
-# 6d518fc799681571963842f95b55a6b68431b15a, winit a517b3846ee8457d84ee4975110bfda6797c44dc): the forks carry the input-method,
+# c4550042e06a4bb43b2c453464b21e247e295dff, winit 3fd7ae64762f82a73b78bd24f453f82c4291067d): the forks carry the input-method,
 # DPI and surface fixes PdfCraft needs and the newer craft-ui uses their IME and right-to-left APIs. `vendor/winit` and
 # `vendor/egui-wgpu` are kept as provenance for the patches XmlCraft carried before (see vendor/README.md); they are not path patches.
 [patch.crates-io]
-ecolor = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }
-emath = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }
-epaint = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }
-epaint_default_fonts = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }
-egui = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }
-egui-winit = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }
-egui-wgpu = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }
-egui_glow = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }
-egui_extras = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }
-egui_kittest = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }
-eframe = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }
-winit = { git = "https://github.com/storytold/winit.git", rev = "a517b3846ee8457d84ee4975110bfda6797c44dc" }
+ecolor = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+emath = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+epaint = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+epaint_default_fonts = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+egui = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+egui-winit = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+egui-wgpu = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+egui_glow = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+egui_extras = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+egui_kittest = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+eframe = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+winit = { git = "https://github.com/storytold/winit.git", rev = "3fd7ae64762f82a73b78bd24f453f82c4291067d" }
 # The XPath engine with its NaN comparisons fixed (vendor/README.md): `NaN gt 0` was true.
 xee-interpreter = { path = "vendor/xee-interpreter" }
 # The XPath parser (vendor/README.md), vendored to fix its exponential parse time in bracket nesting (#217).

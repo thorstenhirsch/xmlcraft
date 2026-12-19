@@ -107,6 +107,11 @@ mod native {
             .collect()
     }
 
+    /// Remove what interrupted writes of snapshots left in `dir` (staging files a day old; the folder is the app's own). Returns how many.
+    pub fn sweep(dir: &Path) -> usize {
+        crate::files::sweep_staging_files(dir)
+    }
+
     /// Remove the snapshot `key` (it is not an error that there is none).
     pub fn remove(dir: &Path, key: &str) {
         if key_is_safe(key) {
@@ -131,7 +136,7 @@ mod native {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use native::{list, remove, remove_with_prefix, write};
+pub use native::{list, remove, remove_with_prefix, sweep, write};
 
 #[cfg(target_arch = "wasm32")]
 pub fn write(_dir: &std::path::Path, _snapshot: &Snapshot) -> std::io::Result<()> {
@@ -145,6 +150,11 @@ pub fn list(_dir: &std::path::Path) -> Vec<Snapshot> {
 
 #[cfg(target_arch = "wasm32")]
 pub fn remove(_dir: &std::path::Path, _key: &str) {}
+
+#[cfg(target_arch = "wasm32")]
+pub fn sweep(_dir: &std::path::Path) -> usize {
+    0
+}
 
 #[cfg(target_arch = "wasm32")]
 pub fn remove_with_prefix(_dir: &std::path::Path, _prefix: &str) {}
@@ -205,5 +215,27 @@ mod tests {
         assert_eq!(list(dir.path()).len(), 1);
         let big = snapshot("big-1", "n", None, &"x".repeat(MAX_TEXT_BYTES + 1));
         assert!(write(dir.path(), &big).is_err(), "too large to keep");
+    }
+
+    /// A staging file a crash left while a snapshot was written is removed once it is a day old; a younger one (a write may still be
+    /// going on), the snapshots and anything that is not a staging file stay.
+    #[test]
+    fn staging_files_a_crash_left_are_swept_when_a_day_old() {
+        let dir = tempfile::tempdir().expect("dir");
+        write(dir.path(), &snapshot("aaa-1", "n", None, "t")).expect("writes");
+        let old = dir.path().join(".aaa-2.recover.4242-7.craft_tmp");
+        let young = dir.path().join(".aaa-3.recover.4242-8.craft_tmp");
+        let lookalike = dir.path().join(".aaa-4.recover.craft_tmp");
+        for path in [&old, &young, &lookalike] {
+            std::fs::write(path, "half a snapshot").expect("writes");
+        }
+        let two_days_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 24 * 60 * 60);
+        for path in [&old, &lookalike] {
+            std::fs::File::options().write(true).open(path).expect("opens").set_modified(two_days_ago).expect("ages");
+        }
+        assert_eq!(sweep(dir.path()), 1);
+        assert!(!old.exists() && young.exists() && lookalike.exists());
+        assert_eq!(list(dir.path()).len(), 1, "the snapshot stays");
+        assert_eq!(sweep(&dir.path().join("nothing-here")), 0, "a missing folder is nothing to do");
     }
 }

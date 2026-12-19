@@ -22,6 +22,16 @@ pub enum DiskChange {
     Missing,
 }
 
+/// A write that was made: the new bytes are in place.
+#[derive(Debug)]
+pub struct Written {
+    /// What the new file looks like.
+    pub stamp: FileStamp,
+    /// Set when the new bytes are in place but the folder could not be flushed after the rename, so the save may not survive a power
+    /// cut: what the system said, for the person to be told. The file *was* written; this is not a failed save.
+    pub not_flushed: Option<String>,
+}
+
 /// Why [`write_file_unless_changed`] wrote nothing.
 #[derive(Debug)]
 pub enum UnlessChanged {
@@ -43,18 +53,29 @@ impl std::fmt::Display for UnlessChanged {
 
 impl std::error::Error for UnlessChanged {}
 
+/// How long a staging file of an interrupted write stays before [`sweep_staging_files`] removes it: a day, far longer than any write into
+/// the folders it is used on takes (craft-atomic removes a staging file a save is still flushing or renaming if it is swept too early).
+pub const STAGING_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+/// Remove the staging files (`.<name>.<pid>-<n>.craft_tmp`) that writes interrupted by a crash or a power cut left in `dir`, when they are
+/// older than [`STAGING_AGE`]. Only for folders the app owns (the recovery folder, the download cache), never a person's folder: a
+/// staging file there may belong to another program's save. Returns how many were removed; a folder that cannot be read is nothing to do.
+pub fn sweep_staging_files(dir: &std::path::Path) -> usize {
+    craft_atomic::sweep_temp_files(dir, STAGING_AGE).unwrap_or(0)
+}
+
 pub use imp::{changed_on_disk, read_file, stamp_of, write_file, write_file_unless_changed};
 
 #[cfg(not(target_arch = "wasm32"))]
 mod imp {
     use std::fs;
     use std::io::{self, Read};
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
 
     use sha2::{Digest, Sha256};
     use xmlcraft_engine::{FileStamp, MAX_OPEN_BYTES};
 
-    use super::{DiskChange, Loaded};
+    use super::{DiskChange, Loaded, Written};
 
     fn stamp_from(meta: &fs::Metadata) -> FileStamp {
         #[cfg(unix)]
@@ -122,35 +143,22 @@ mod imp {
         Err(io::Error::other("the file keeps changing while it is read"))
     }
 
-    /// How many symbolic links are followed to find where a write goes.
-    const MAX_LINK_HOPS: usize = 40;
-
-    /// The path a write should go to: symbolic links are followed (also a dangling one, whose target is then created), so that saving
-    /// replaces the file a link points to and keeps the link.
-    fn write_target(path: &Path) -> io::Result<PathBuf> {
-        let mut current = path.to_path_buf();
-        for _ in 0..MAX_LINK_HOPS {
-            match fs::symlink_metadata(&current) {
-                Ok(meta) if meta.file_type().is_symlink() => {
-                    let link = fs::read_link(&current)?;
-                    current = match current.parent() {
-                        Some(parent) if link.is_relative() => parent.join(link),
-                        _ => link,
-                    };
-                }
-                Ok(_) => return Ok(current),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(current), // a new file
-                Err(e) => return Err(e),
-            }
-        }
-        Err(io::Error::new(io::ErrorKind::InvalidInput, "too many levels of symbolic links"))
+    /// What became of a write that `craft_atomic` reported: done, done but the folder not flushed (the bytes are in place, so it is a
+    /// save with a warning, never a failure), or not done.
+    pub(super) fn written(path: &Path, bytes: &[u8], outcome: io::Result<()>) -> io::Result<Written> {
+        let not_flushed = match outcome {
+            Ok(()) => None,
+            Err(e) if craft_atomic::written_but_not_flushed(&e) => Some(e.to_string()),
+            Err(e) => return Err(e),
+        };
+        Ok(Written { stamp: FileStamp { digest: digest_of(bytes), ..stamp_of(path)? }, not_flushed })
     }
 
     /// Write a file atomically: the old bytes stay whole until the new ones are complete and on disk, and a failure leaves the old file as
-    /// it was. Returns the stamp of the new file.
-    pub fn write_file(path: &Path, bytes: &[u8]) -> io::Result<FileStamp> {
-        craft_atomic::atomic_write(&write_target(path)?, bytes)?;
-        Ok(FileStamp { digest: digest_of(bytes), ..stamp_of(path)? })
+    /// it was. A symbolic link is kept and the file it names is replaced (a dangling one's target is created; a loop is an error). The
+    /// file's permissions and extended attributes are kept. Returns the stamp of the new file, and whether its folder could not be flushed.
+    pub fn write_file(path: &Path, bytes: &[u8]) -> io::Result<Written> {
+        written(path, bytes, craft_atomic::atomic_write(path, bytes))
     }
 
     /// How the file at `path` compares with `stamp`. The file is read only when nothing but the inode's change time differs.
@@ -190,66 +198,49 @@ mod imp {
         now == read.bytes
     }
 
-    /// The real file system, except that the rename that puts the new bytes in place first looks at the file it replaces: if that is not
-    /// the file that was read, it renames nothing (and says so), and the staging file is removed as after any failed rename.
-    struct Checked<'a> {
-        path: &'a Path,
-        read: &'a Loaded,
-        changed: std::cell::Cell<bool>,
-    }
-
-    impl craft_atomic::AtomicFs for Checked<'_> {
-        fn create_new(&self, path: &Path, permissions: craft_atomic::NewFilePermissions) -> io::Result<fs::File> {
-            craft_atomic::RealFs.create_new(path, permissions)
-        }
-        fn sync(&self, file: &fs::File) -> io::Result<()> {
-            craft_atomic::RealFs.sync(file)
-        }
-        fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
-            if to != self.path || !still(self.path, self.read) {
-                self.changed.set(true);
-                return Err(io::Error::other("the file changed on disk since it was read"));
-            }
-            craft_atomic::RealFs.rename(from, to)
-        }
-        fn hard_link(&self, from: &Path, to: &Path) -> io::Result<()> {
-            craft_atomic::RealFs.hard_link(from, to)
-        }
-        fn remove(&self, path: &Path) -> io::Result<()> {
-            craft_atomic::RealFs.remove(path)
-        }
-        fn sync_dir(&self, dir: &Path) -> io::Result<()> {
-            craft_atomic::RealFs.sync_dir(dir)
-        }
-        fn set_permissions(&self, file: &fs::File, perms: fs::Permissions) -> io::Result<()> {
-            craft_atomic::RealFs.set_permissions(file, perms)
-        }
-    }
-
-    /// Write a file atomically, as [`write_file`] does (its permissions are kept), but only if it is still the regular file `read` was read
-    /// from, with the same stamp and the same bytes: that is checked before the new bytes are staged and again just before they are
-    /// renamed into place. A symbolic link is never written through (a link that took the file's place is a change). Returns the stamp of
-    /// the new file.
+    /// Write a file atomically, as [`write_file`] does (its permissions and attributes are kept), but only if it is still the regular file
+    /// `read` was read from, with the same stamp and the same bytes: that is checked before anything is staged, and again by
+    /// `craft_atomic::atomic_write_checked` on the file it is about to replace, after the new bytes are flushed and right before each
+    /// attempt to rename them into place. A symbolic link is never written through: one at `path` is a change, and so is one put there
+    /// while the bytes are written. On Linux, the BSDs and Apple systems the folder is opened once and the staging, the rename and the
+    /// folder flush go through it, so a folder swapped for another (or for a link) meanwhile never receives the file. Returns the stamp of
+    /// the new file, and whether its folder could not be flushed.
     ///
     /// Not promised: the last check and the rename are two steps (no file system offers a portable conditional replace), so a program
     /// that writes the file in the moment between them can still have its write replaced. The window is the time of one rename.
-    pub fn write_file_unless_changed(path: &Path, bytes: &[u8], read: &Loaded) -> Result<FileStamp, super::UnlessChanged> {
+    pub fn write_file_unless_changed(path: &Path, bytes: &[u8], read: &Loaded) -> Result<Written, super::UnlessChanged> {
         write_checked(path, bytes, read, || {})
     }
 
-    /// [`write_file_unless_changed`], with `between` run after the first look and before the new bytes are staged and renamed into place
+    /// [`write_file_unless_changed`], with `between` run after the first look and before the new bytes are flushed and renamed into place
     /// (for the tests: another program writing the file at the worst moment).
-    pub(super) fn write_checked(path: &Path, bytes: &[u8], read: &Loaded, between: impl FnOnce()) -> Result<FileStamp, super::UnlessChanged> {
+    pub(super) fn write_checked(path: &Path, bytes: &[u8], read: &Loaded, between: impl FnOnce()) -> Result<Written, super::UnlessChanged> {
         use super::UnlessChanged;
+        // Also refuses a link at `path` before anything is resolved: `atomic_write_checked` would follow it.
         if !still(path, read) {
             return Err(UnlessChanged::Changed);
         }
-        between();
-        let checked = Checked { path, read, changed: std::cell::Cell::new(false) };
-        match craft_atomic::atomic_write_custom(&checked, craft_atomic::RenameRetry::platform(), path, bytes) {
-            Ok(()) => stamp_of(path).map(|now| FileStamp { digest: digest_of(bytes), ..now }).map_err(UnlessChanged::Io),
-            Err(_) if checked.changed.get() => Err(UnlessChanged::Changed),
-            Err(e) => Err(UnlessChanged::Io(e)),
+        let changed = std::cell::Cell::new(false);
+        let outcome = craft_atomic::atomic_write_checked(
+            path,
+            |file| {
+                between();
+                io::Write::write_all(file, bytes)
+            },
+            // `target` is the file about to be replaced, in the folder that was opened: the very place the rename goes to. `path` is
+            // looked at again too: a link put there before the write resolved it would lead `target` elsewhere.
+            |target| {
+                if still(target, read) && still(path, read) {
+                    Ok(())
+                } else {
+                    changed.set(true);
+                    Err(io::Error::other("the file changed on disk since it was read"))
+                }
+            },
+        );
+        match outcome {
+            Err(_) if changed.get() => Err(UnlessChanged::Changed),
+            outcome => written(path, bytes, outcome).map_err(UnlessChanged::Io),
         }
     }
 }
@@ -262,7 +253,7 @@ mod imp {
 
     use xmlcraft_engine::FileStamp;
 
-    use super::{DiskChange, Loaded};
+    use super::{DiskChange, Loaded, Written};
 
     fn unsupported<T>() -> io::Result<T> {
         Err(io::Error::from(io::ErrorKind::Unsupported))
@@ -276,7 +267,7 @@ mod imp {
         unsupported()
     }
 
-    pub fn write_file(_path: &Path, _bytes: &[u8]) -> io::Result<FileStamp> {
+    pub fn write_file(_path: &Path, _bytes: &[u8]) -> io::Result<Written> {
         unsupported()
     }
 
@@ -284,7 +275,7 @@ mod imp {
         DiskChange::Missing
     }
 
-    pub fn write_file_unless_changed(_path: &Path, _bytes: &[u8], _read: &Loaded) -> Result<FileStamp, super::UnlessChanged> {
+    pub fn write_file_unless_changed(_path: &Path, _bytes: &[u8], _read: &Loaded) -> Result<Written, super::UnlessChanged> {
         Err(super::UnlessChanged::Io(io::Error::from(io::ErrorKind::Unsupported)))
     }
 }
@@ -302,13 +293,13 @@ mod tests {
     fn a_file_round_trips_and_its_stamp_follows() {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = dir.path().join("a.xml");
-        let stamp = write_file(&path, b"<a/>").expect("writes");
+        let stamp = write_file(&path, b"<a/>").expect("writes").stamp;
         assert_eq!(stamp.len, 4);
         let loaded = read_file(&path).expect("reads");
         assert_eq!((loaded.bytes.as_slice(), loaded.stamp), (&b"<a/>"[..], stamp));
         assert_eq!(changed_on_disk(&path, &stamp), DiskChange::Unchanged);
         // Overwriting replaces the whole file.
-        let second = write_file(&path, b"<a>longer</a>").expect("writes");
+        let second = write_file(&path, b"<a>longer</a>").expect("writes").stamp;
         assert_eq!(read_file(&path).expect("reads").bytes, b"<a>longer</a>");
         assert_eq!(changed_on_disk(&path, &stamp), DiskChange::Modified);
         assert_eq!(changed_on_disk(&path, &second), DiskChange::Unchanged);
@@ -388,7 +379,7 @@ mod tests {
     fn a_change_of_attributes_only_is_not_a_change_of_the_file() {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = dir.path().join("a.xml");
-        let written = write_file(&path, b"<a/>").expect("writes");
+        let written = write_file(&path, b"<a/>").expect("writes").stamp;
         let loaded = read_file(&path).expect("reads");
         // The inode change time has a coarse clock on some systems: let it tick.
         std::thread::sleep(std::time::Duration::from_millis(30));
@@ -451,8 +442,8 @@ mod tests {
         let path = dir.path().join("a.xml");
         fs::write(&path, b"old").expect("writes");
         let loaded = read_file(&path).expect("reads");
-        let stamp = write_file_unless_changed(&path, b"new", &loaded).expect("unchanged, so written");
-        assert_eq!((fs::read(&path).expect("reads"), stamp.len), (b"new".to_vec(), 3));
+        let written = write_file_unless_changed(&path, b"new", &loaded).expect("unchanged, so written");
+        assert_eq!((fs::read(&path).expect("reads"), written.stamp.len, written.not_flushed), (b"new".to_vec(), 3, None));
         // The stamp of the first read no longer describes the file.
         assert!(matches!(write_file_unless_changed(&path, b"again", &loaded), Err(UnlessChanged::Changed)));
         assert_eq!(fs::read(&path).expect("reads"), b"new");
@@ -510,5 +501,103 @@ mod tests {
         file.set_len(MAX_OPEN_BYTES as u64 + 1).expect("sparse file");
         let error = read_file(&path).expect_err("refused");
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
+
+    /// A name near the longest a file system takes, in characters of four bytes (60 × 4 = 240 bytes, plus `.xml`): the staging file
+    /// beside it must still have a name the system takes. craft-atomic before 3d597d24 kept 64 characters of the name in the staging name
+    /// (262 bytes here), so on a file system that counts 255 bytes (ext4 and most Linux ones) such a file could not be saved at all ("File
+    /// name too long"); APFS counts characters, so macOS did not show it. Since 3d597d24 at most 128 bytes are kept.
+    #[test]
+    fn a_file_with_a_long_name_in_four_byte_characters_is_saved() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let name = format!("{}.xml", "\u{1D4B3}".repeat(60));
+        assert_eq!(name.len(), 244);
+        let path = dir.path().join(&name);
+        // The system takes the name itself (on every system XmlCraft runs on a name may have 255 bytes or 255 UTF-16 units).
+        fs::write(&path, b"<a/>").expect("the system takes the name");
+        let written = write_file(&path, b"<b/>").expect("saved");
+        assert_eq!((fs::read(&path).expect("reads"), written.not_flushed), (b"<b/>".to_vec(), None));
+        let loaded = read_file(&path).expect("reads");
+        write_file_unless_changed(&path, b"<c/>", &loaded).expect("saved again");
+        assert_eq!(fs::read(&path).expect("reads"), b"<c/>");
+        let names: Vec<_> = fs::read_dir(dir.path()).expect("lists").map(|e| e.expect("entry").file_name()).collect();
+        assert_eq!(names, vec![std::ffi::OsString::from(name)], "no staging file is left");
+    }
+
+    /// A file system whose folder flush fails: everything else is the real one.
+    struct FolderFlushFails;
+
+    impl craft_atomic::AtomicFs for FolderFlushFails {
+        fn create_new(&self, path: &std::path::Path, permissions: craft_atomic::NewFilePermissions) -> io::Result<fs::File> {
+            craft_atomic::RealFs.create_new(path, permissions)
+        }
+        fn sync(&self, file: &fs::File) -> io::Result<()> {
+            craft_atomic::RealFs.sync(file)
+        }
+        fn rename(&self, from: &std::path::Path, to: &std::path::Path) -> io::Result<()> {
+            craft_atomic::RealFs.rename(from, to)
+        }
+        fn hard_link(&self, from: &std::path::Path, to: &std::path::Path) -> io::Result<()> {
+            craft_atomic::RealFs.hard_link(from, to)
+        }
+        fn remove(&self, path: &std::path::Path) -> io::Result<()> {
+            craft_atomic::RealFs.remove(path)
+        }
+        fn sync_dir(&self, _dir: &std::path::Path) -> io::Result<()> {
+            Err(io::Error::other("the disk went away"))
+        }
+        fn set_permissions(&self, file: &fs::File, perms: fs::Permissions) -> io::Result<()> {
+            craft_atomic::RealFs.set_permissions(file, perms)
+        }
+        #[cfg(unix)]
+        fn set_group(&self, file: &fs::File, gid: u32) -> io::Result<()> {
+            craft_atomic::RealFs.set_group(file, gid)
+        }
+    }
+
+    /// The bytes are in place and only the folder flush after the rename failed: that is a save (the document must not look unsaved, nor
+    /// its file changed by someone else) with a warning that says what happened, not a failed save. Any other error is a failure.
+    #[test]
+    fn a_save_whose_folder_flush_failed_is_written_with_a_warning() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("a.xml");
+        fs::write(&path, b"old").expect("writes");
+        let outcome = craft_atomic::atomic_write_custom(&FolderFlushFails, craft_atomic::RenameRetry::platform(), &path, b"new");
+        if cfg!(windows) {
+            // Windows has no folder flush: craft-atomic does not ask for one.
+            assert!(outcome.is_ok(), "{outcome:?}");
+            return;
+        }
+        assert!(outcome.as_ref().is_err_and(craft_atomic::written_but_not_flushed), "{outcome:?}");
+        let written = imp::written(&path, b"new", outcome).expect("the file was written");
+        assert_eq!(fs::read(&path).expect("reads"), b"new");
+        assert_eq!(FileStamp { digest: None, ..written.stamp }, stamp_of(&path).expect("stamp"), "the stamp is the new file's");
+        let warning = written.not_flushed.expect("and the person is told");
+        assert!(warning.contains("was saved") && warning.contains("power") && warning.contains("the disk went away"), "{warning}");
+        // A write that did not happen stays an error.
+        let failed = imp::written(&path, b"no", Err(io::Error::other("no")));
+        assert!(failed.is_err());
+    }
+
+    /// The checked write replaces nothing when the file is replaced by a link while the new bytes are written (the link is not followed,
+    /// and the file it names is not written either).
+    #[cfg(unix)]
+    #[test]
+    fn a_link_put_in_the_files_place_while_it_is_written_is_a_change() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("a.xml");
+        let elsewhere = dir.path().join("elsewhere.xml");
+        fs::write(&path, b"old").expect("writes");
+        let loaded = read_file(&path).expect("reads");
+        let raced = imp::write_checked(&path, b"mine", &loaded, || {
+            fs::rename(&path, &elsewhere).expect("moves");
+            std::os::unix::fs::symlink(&elsewhere, &path).expect("links");
+        });
+        assert!(matches!(raced, Err(UnlessChanged::Changed)), "{raced:?}");
+        assert!(fs::symlink_metadata(&path).expect("stats").file_type().is_symlink(), "the link is left as it is");
+        assert_eq!(fs::read(&elsewhere).expect("reads"), b"old");
+        let mut names: Vec<_> = fs::read_dir(dir.path()).expect("lists").map(|e| e.expect("entry").file_name()).collect();
+        names.sort();
+        assert_eq!(names, vec![std::ffi::OsString::from("a.xml"), std::ffi::OsString::from("elsewhere.xml")], "no staging file is left");
     }
 }

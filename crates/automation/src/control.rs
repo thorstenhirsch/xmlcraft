@@ -270,7 +270,8 @@ fn connection(stream: TcpStream, slot: Slot, dispatch: &dyn Dispatch, expected: 
 pub fn write_endpoint_file(path: &Path, endpoint: &Endpoint) -> std::io::Result<()> {
     let body = json!({ "port": endpoint.port, "token": endpoint.token, "pid": std::process::id() });
     let options = craft_atomic::WriteOptions::default().with_new_file_permissions(craft_atomic::NewFilePermissions::Private);
-    options.atomic_write(path, body.to_string().as_bytes())
+    // A file in place whose folder could not be flushed is written: the client reads it now, not after a power cut.
+    options.atomic_write(path, body.to_string().as_bytes()).or_else(|e| if craft_atomic::written_but_not_flushed(&e) { Ok(()) } else { Err(e) })
 }
 
 /// Read a control file written by [`write_endpoint_file`].
