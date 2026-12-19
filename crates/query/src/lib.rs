@@ -165,6 +165,14 @@ impl Prepared {
         Ok(collect(&sequence, query.program(), self.documents.xot(), &self.map, options, &self.source))
     }
 
+    /// [`Prepared::evaluate`], with the compiled expression taken from `cache` when it is there (and put there when it is not): for
+    /// expressions that are run again on other documents, such as the rules of a Schematron schema.
+    pub fn evaluate_cached(&mut self, expression: &str, options: &Options, cache: &mut QueryCache) -> Result<Evaluated, QueryError> {
+        let query = cache.get(expression, options)?;
+        let sequence = query.execute(&mut self.documents, self.document).map_err(|e| error_of(Phase::Run, &e))?;
+        Ok(collect(&sequence, query.program(), self.documents.xot(), &self.map, options, &self.source))
+    }
+
     /// Compile `expression`, then run it with the document as the context item and the hook `make` builds from the compiled program
     /// (it may read the map of the document and its text while the run goes on). The outer error is a compile error; the result of
     /// the run comes back with the hook.
@@ -189,6 +197,67 @@ impl Prepared {
             Err(e) => Err(error_of(Phase::Run, &e)),
         };
         Ok((result, hook))
+    }
+}
+
+/// An expression and the namespaces it was compiled with.
+type CacheKey = (String, Vec<(String, String)>);
+type CachedQuery = std::rc::Rc<xee_xpath::query::SequenceQuery>;
+
+/// Compiled expressions kept for [`Prepared::evaluate_cached`], by the expression's text and the namespaces it was compiled with (all
+/// that compiling depends on), so a changed expression is a new entry and never meets an old program. A compile error is kept too.
+///
+/// It is bounded: at most `max_entries` expressions of at most `max_bytes` of text in all (an expression longer than that is compiled
+/// and not kept); when one more would not fit, everything is dropped and the cache fills again. The engine's programs cannot be shared
+/// between threads, so a cache belongs to one thread (it is neither `Send` nor `Sync`).
+pub struct QueryCache {
+    entries: std::collections::HashMap<CacheKey, Result<CachedQuery, QueryError>>,
+    bytes: usize,
+    max_entries: usize,
+    max_bytes: usize,
+    hits: u64,
+    misses: u64,
+}
+
+impl QueryCache {
+    /// An empty cache with room for `max_entries` expressions of `max_bytes` of text in all.
+    pub fn new(max_entries: usize, max_bytes: usize) -> QueryCache {
+        QueryCache { entries: std::collections::HashMap::new(), bytes: 0, max_entries, max_bytes, hits: 0, misses: 0 }
+    }
+
+    /// How many expressions it holds, and their text's bytes.
+    pub fn size(&self) -> (usize, usize) {
+        (self.entries.len(), self.bytes)
+    }
+
+    /// How many lookups found their expression, and how many did not.
+    pub fn stats(&self) -> (u64, u64) {
+        (self.hits, self.misses)
+    }
+
+    /// Drop everything it holds.
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.bytes = 0;
+    }
+
+    fn get(&mut self, expression: &str, options: &Options) -> Result<CachedQuery, QueryError> {
+        let key = (expression.to_owned(), options.namespaces.clone());
+        if let Some(found) = self.entries.get(&key) {
+            self.hits = self.hits.saturating_add(1);
+            return found.clone();
+        }
+        self.misses = self.misses.saturating_add(1);
+        let compiled = compile_query(expression, options).map(std::rc::Rc::new);
+        let cost = key.0.len().saturating_add(key.1.iter().map(|(p, u)| p.len().saturating_add(u.len())).sum::<usize>());
+        if cost <= self.max_bytes && self.max_entries > 0 {
+            if self.entries.len() >= self.max_entries || self.bytes.saturating_add(cost) > self.max_bytes {
+                self.clear();
+            }
+            self.bytes = self.bytes.saturating_add(cost);
+            self.entries.insert(key, compiled.clone());
+        }
+        compiled
     }
 }
 

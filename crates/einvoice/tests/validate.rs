@@ -75,6 +75,24 @@ fn a_valid_xrechnung_invoice_in_ubl_and_in_cii_passes_every_stage() {
     assert_eq!(t.checks, t.passed + t.failed + t.not_fired + t.not_evaluated);
 }
 
+/// The rules are compiled for the first invoice of a thread and used again for the next ones: the reports are the same as with
+/// everything compiled afresh, and what is kept stays within the cache's bounds.
+#[test]
+fn a_second_invoice_uses_the_rules_compiled_for_the_first_with_the_same_report() {
+    use xmlcraft_schematron::{cached_expressions, clear_cached_expressions};
+    let broken = UBL.replacen("<cbc:BuyerReference>04011000-12345-67</cbc:BuyerReference>", "", 1);
+    for text in [UBL, CII, broken.as_str()] {
+        clear_cached_expressions();
+        let fresh = check(text);
+        let kept = cached_expressions();
+        assert!(kept.0 > 100, "the rules' expressions are kept: {kept:?}");
+        let again = check(text);
+        assert_eq!(fresh, again);
+        assert_eq!(cached_expressions(), kept, "nothing new was compiled");
+        eprintln!("kept {} expressions, {} bytes of text", kept.0, kept.1);
+    }
+}
+
 /// The severity of each finding of `rule`, by stage.
 fn severities(report: &Report, rule: &str) -> Vec<(Stage, Severity)> {
     report.findings.iter().filter(|f| f.rule.as_deref() == Some(rule)).map(|f| (f.stage, f.severity)).collect()

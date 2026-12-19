@@ -21,6 +21,8 @@
 //!   that is no XPath the engine compiles, an expression that fails, a function whose body XPath cannot say, the budget ran out). A check
 //!   that was not evaluated is never counted as passed or as failed. Once the context of a rule cannot be evaluated, which nodes the later
 //!   rules of its pattern get is not known, so their checks are not evaluated either.
+//! - The contexts and tests of the rules are compiled once per thread and kept, bounded, for the next document (keyed by their whole
+//!   text, so a changed schema compiles anew); messages and checks tried node by node are compiled each time.
 
 mod xpath;
 mod xslt;
@@ -45,6 +47,33 @@ const MAX_NODES: usize = 100_000;
 pub const MAX_FINDINGS: usize = 10_000;
 /// The most nodes of one rule that are checked one by one when a check fails on the whole of them.
 const MAX_ONE_BY_ONE: usize = 1_000;
+/// The most compiled expressions a thread keeps for the next document, and the most bytes of their text: room for the four bundled
+/// e-invoice rule sets together (about 4,000 contexts and tests).
+const MAX_CACHED: usize = 8_192;
+const MAX_CACHED_BYTES: usize = 64 * 1024 * 1024;
+
+std::thread_local! {
+    /// The contexts and tests of the rules, compiled once per thread and used again for the next document (compiling them is most of
+    /// the time of a validation). The key is an expression's whole text with its namespaces, so a schema that changed compiles anew;
+    /// the cache is bounded ([`MAX_CACHED`], [`MAX_CACHED_BYTES`]) and empties itself when full. The engine's programs cannot cross
+    /// threads, so each thread has its own (on the web there is one).
+    static QUERIES: std::cell::RefCell<xmlcraft_query::QueryCache> =
+        std::cell::RefCell::new(xmlcraft_query::QueryCache::new(MAX_CACHED, MAX_CACHED_BYTES));
+}
+
+/// How many compiled rule expressions this thread holds, and the bytes of their text (for tests and measurements).
+pub fn cached_expressions() -> (usize, usize) {
+    QUERIES.with(|q| q.try_borrow().map_or((0, 0), |q| q.size()))
+}
+
+/// Drop this thread's compiled rule expressions.
+pub fn clear_cached_expressions() {
+    QUERIES.with(|q| {
+        if let Ok(mut q) = q.try_borrow_mut() {
+            q.clear();
+        }
+    });
+}
 
 /// A schema that cannot be read.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1184,6 +1213,17 @@ impl Run<'_, '_> {
     }
 
     fn evaluate(&mut self, expression: &str) -> Result<xmlcraft_query::Evaluated, xmlcraft_query::QueryError> {
+        let Run { prepared, options, .. } = self;
+        QUERIES.with(|cache| match cache.try_borrow_mut() {
+            Ok(mut cache) => prepared.evaluate_cached(expression, options, &mut cache),
+            // (Only if a validation ran inside another one on this thread: it compiles without the cache.)
+            Err(_) => prepared.evaluate(expression, options),
+        })
+    }
+
+    /// Evaluate an expression that is made for one node of one document (a message, a check tried node by node): compiled, run and
+    /// not kept.
+    fn evaluate_once(&mut self, expression: &str) -> Result<xmlcraft_query::Evaluated, xmlcraft_query::QueryError> {
         self.prepared.evaluate(expression, self.options)
     }
 
@@ -1286,7 +1326,7 @@ impl Run<'_, '_> {
                         truths.insert(*i, Err("not tried: too many nodes failed or the time budget ran out".to_owned()));
                         continue;
                     }
-                    let one = match body(&format!("[position() = {}]", i + 1)).map(|e| self.evaluate(&e).map_err(|e| e.to_string())) {
+                    let one = match body(&format!("[position() = {}]", i + 1)).map(|e| self.evaluate_once(&e).map_err(|e| e.to_string())) {
                         Ok(Ok(r)) => r.items.first().map(|o| o.text.trim() == "true()").ok_or_else(|| "no value".to_owned()),
                         Ok(Err(why)) | Err(why) => Err(why),
                     };
@@ -1394,7 +1434,7 @@ impl Run<'_, '_> {
             }
         };
         let expression = format!("{prefix}{context}[position() = {at}]!(let ${CURRENT_VAR} := .{} return {text})", scope.lets);
-        match self.evaluate(&expression) {
+        match self.evaluate_once(&expression) {
             Ok(done) => done.items.first().map(|i| unquote(&i.text)).unwrap_or_default(),
             Err(e) => {
                 self.report.problems.push(format!("a message expression `{inner}` cannot be evaluated: {e}"));
