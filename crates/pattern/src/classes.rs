@@ -78,11 +78,6 @@ pub fn block_set(name: &str) -> Option<ClassUnicode> {
     block(name.strip_prefix("Is")?).map(from_ranges)
 }
 
-/// The set an XPath block name (`IsEmoticons`) stands for: a block of XML Schema, or else a block of Unicode 13.0.
-pub fn xpath_block_set(name: &str) -> Option<ClassUnicode> {
-    block_set(name).or_else(|| crate::unicode_blocks::unicode_block(name.strip_prefix("Is")?).map(|(lo, hi)| from_ranges(&[(lo, hi)])))
-}
-
 /// The characters that have case variants other than themselves, each with those variants (sorted by the character).
 ///
 /// XPath's `i` flag (Functions and Operators 3.1, §5.6.1.1): `d` is a case variant of `c` when `lower-case(c) = lower-case(d)` or

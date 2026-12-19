@@ -85,3 +85,13 @@ fn catastrophic_patterns_finish_at_once_in_xslt() {
     let text = result.expect("transforms");
     assert!(text.contains("<out>false true 1</out>"), "{text}");
 }
+
+#[test]
+fn blocks_of_unicode_and_categories_in_guarded_patterns() {
+    // XPath names the blocks of the Unicode database besides those of XML Schema (QT3 re00256, fn-replace-58).
+    assert_eq!(xpath("matches('\u{1F600}', '^\\p{IsEmoticons}$')"), Ok("true()".into()));
+    assert_eq!(xpath("matches('\u{20D0}', '\\p{IsCombiningDiacriticalMarksforSymbols}')"), Ok("true()".into()));
+    assert_eq!(xpath("matches('a', '\\p{IsNoSuchBlock}')"), Err("FORX0002".into()));
+    // The braces of `\p{…}` are no repetition: a back-reference pattern naming sets runs on long input.
+    assert_eq!(xpath("matches(string-join((1 to 100000) ! 'a'), '(\\p{L})\\1')"), Ok("true()".into()));
+}

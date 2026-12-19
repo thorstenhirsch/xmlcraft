@@ -4,8 +4,10 @@
 //! The engine of upstream xee, `regexml`, backtracks: `matches('aaaaaaaaaaaaaaaaaaaaaaaaaaa!', '^(a+)+$')` ran for more than 15 s and
 //! could not be stopped. A pattern is now translated by `xmlcraft-pattern` (the XML Schema regular expressions of the `pattern` facet,
 //! with the XPath extensions and flags) and run by the automata of the `regex` crates, which never backtrack. Only a pattern with a
-//! back-reference (`(a)\1`), which automata cannot have, or with a count above `MAX_COUNT` (`a{2147483647}`), too large to build as
-//! an automaton, still goes to `regexml`, and it is refused before it runs on an input it could take too long on ([`backtracking`]).
+//! back-reference (`(a)\1`), which automata cannot have, with a count above `MAX_COUNT` (`a{2147483647}`), too large to build as
+//! an automaton, or with a block name XML Schema does not list (`\p{IsEmoticons}`: XPath names the blocks of Unicode too, which
+//! `regexml` knows) still goes to `regexml`, and it is refused before it runs on an input it could take too long on
+//! ([`backtracking`]).
 
 use xmlcraft_pattern::{Analyzed, ErrorKind, MatchPart, XPathRegex, XPathRegexError};
 
@@ -26,7 +28,7 @@ pub const MAX_BACKTRACKING_WORK: f64 = 1e9;
 pub enum Compiled {
     /// Translated, run by automata (every pattern without a back-reference).
     Linear(XPathRegex),
-    /// A pattern with a back-reference or a count above `MAX_COUNT`, run by `regexml` (guarded by [`backtracking`]).
+    /// A pattern the translation leaves to `regexml` (see the module), guarded by [`backtracking`].
     Backtracking(regexml::Regex, String),
 }
 
@@ -35,8 +37,11 @@ impl Compiled {
     pub fn new(pattern: &str, flags: &str) -> error::Result<Self> {
         match XPathRegex::new(pattern, flags) {
             Ok(regex) => Ok(Self::Linear(regex)),
-            // A back-reference has no translation; a count above `MAX_COUNT` (`a{2147483647}`) is valid but not built as an automaton.
-            Err(XPathRegexError::Pattern(e)) if matches!(e.kind, ErrorKind::BackReference | ErrorKind::QuantifierTooLarge) => {
+            // A back-reference has no translation; a count above `MAX_COUNT` (`a{2147483647}`) is valid but not built as an
+            // automaton; a block XML Schema does not list is `regexml`'s to know (it refuses a name that is no block at all).
+            Err(XPathRegexError::Pattern(e))
+                if matches!(e.kind, ErrorKind::BackReference | ErrorKind::QuantifierTooLarge | ErrorKind::UnknownBlock(_)) =>
+            {
                 Ok(Self::Backtracking(regexml::Regex::xpath(pattern, flags)?, pattern.to_owned()))
             }
             Err(e) => Err(e.into()),
@@ -138,7 +143,14 @@ fn choices(pattern: &str) -> (u32, f64) {
         let previous = std::mem::replace(&mut not_optional, false);
         match c {
             '\\' => {
-                chars.next();
+                // The braces of `\p{…}` name a set of characters; they are no quantifier.
+                if matches!(chars.next(), Some('p' | 'P')) {
+                    for n in chars.by_ref() {
+                        if n == '}' {
+                            break;
+                        }
+                    }
+                }
             }
             '[' => class_depth = class_depth.saturating_add(1),
             ']' => class_depth = class_depth.saturating_sub(1),

@@ -157,13 +157,10 @@ fn the_work_of_a_search_is_bounded() {
 }
 
 #[test]
-fn blocks_of_unicode_and_categories_of_one_character() {
-    // XPath names the blocks of the Unicode database (QT3 re00256, fn-replace-58), besides those of XML Schema.
-    assert!(matches("\u{1F600}", "^\\p{IsEmoticons}$", ""));
-    assert!(matches("\u{F0000}", "\\p{IsSupplementaryPrivateUseArea-A}", ""));
-    assert!(matches("\u{20D0}", "\\p{IsCombiningDiacriticalMarksforSymbols}", ""));
+fn blocks_and_categories_of_one_character() {
     assert!(matches("a", "\\p{IsBasicLatin}", ""));
-    assert!(XPathRegex::new("\\p{IsNoSuchBlock}", "").is_err());
+    // A block XML Schema does not list is left to the caller: the XPath engine knows the blocks of Unicode.
+    assert!(XPathRegex::new("\\p{IsEmoticons}", "").is_err());
     // `Zl` and `Zp` have one character each (QT3 re00163, re00164); they were read as no category.
     assert!(matches("\u{2028}", "^\\p{Zl}$", ""));
     assert!(matches("\u{2029}", "^\\P{Zl}$", ""));
