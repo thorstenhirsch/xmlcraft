@@ -556,6 +556,8 @@ mod tests {
         }
     }
 
+    /// (The real file system of Windows has no folder flush to fail; this one fails it everywhere.)
+    ///
     /// The bytes are in place and only the folder flush after the rename failed: that is a save (the document must not look unsaved, nor
     /// its file changed by someone else) with a warning that says what happened, not a failed save. Any other error is a failure.
     #[test]
@@ -564,11 +566,6 @@ mod tests {
         let path = dir.path().join("a.xml");
         fs::write(&path, b"old").expect("writes");
         let outcome = craft_atomic::atomic_write_custom(&FolderFlushFails, craft_atomic::RenameRetry::platform(), &path, b"new");
-        if cfg!(windows) {
-            // Windows has no folder flush: craft-atomic does not ask for one.
-            assert!(outcome.is_ok(), "{outcome:?}");
-            return;
-        }
         assert!(outcome.as_ref().is_err_and(craft_atomic::written_but_not_flushed), "{outcome:?}");
         let written = imp::written(&path, b"new", outcome).expect("the file was written");
         assert_eq!(fs::read(&path).expect("reads"), b"new");
