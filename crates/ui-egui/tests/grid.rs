@@ -330,3 +330,71 @@ fn json_lines_open_as_their_table_and_delete_clears_the_chosen_cell() {
     h.run_steps(3);
     assert_eq!(text(&h), "{\"id\": 1}\n{}\n{\"id\": 3}\n", "Delete clears the cell");
 }
+
+/// Press on `from`, move by `by` and release.
+fn drag(h: &mut Harness<'static, XmlCraftApp>, from: egui::Pos2, by: f32) {
+    let to = from + egui::vec2(by, 0.0);
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    h.hover_at(from);
+    h.run_steps(1);
+    h.event(button(from, true));
+    h.run_steps(1);
+    h.hover_at(from + egui::vec2(by / 2.0, 0.0));
+    h.run_steps(1);
+    h.hover_at(to);
+    h.run_steps(1);
+    h.event(button(to, false));
+    h.run_steps(3);
+}
+
+#[test]
+fn a_column_width_that_was_set_stays_through_edits_and_tabs_until_it_is_made_automatic_again() {
+    let dir = tempfile::tempdir().expect("dir");
+    // Short frames: two clicks given one after the other are a double click.
+    let mut h = Harness::builder().with_size(egui::vec2(1280.0, 800.0)).with_step_dt(0.02).build_eframe(|cc| XmlCraftApp::new(cc));
+    h.run_steps(4);
+    let xml = "<lib>\n  <book id=\"1\"><title>One</title></book>\n  <book id=\"2\"><title>Two</title></book>\n  <book id=\"3\"><title>Three</title></book>\n</lib>\n";
+    grid_of(&mut h, dir.path(), "lib.xml", xml);
+    h.get_by_label("Open lib as a table").click_accesskit();
+    h.run_steps(3);
+    let width = |h: &Harness<'static, XmlCraftApp>, when: &str| match h.query_by_label("Column title") {
+        Some(header) => header.rect().width(),
+        None => panic!("the table is not shown {when}"),
+    };
+    let automatic = width(&h, "at first");
+    let grip = h.get_by_label("Width of column title").rect().center();
+    drag(&mut h, grip, 90.0);
+    let set = width(&h, "after the drag");
+    assert!((set - automatic - 90.0).abs() < 2.0, "{automatic} dragged by 90 is {set}");
+    // A value that would make the column wider on its own, and an item above: the width stays.
+    let editor = h.state_mut().session.active_document_mut().expect("shown").editor_mut();
+    let at = editor.text().find("<book").expect("there");
+    editor.set_selection(at, at);
+    editor.paste("<book id=\"0\"><title>A very much longer title than any of the others is</title></book>\n  ");
+    h.run_steps(3);
+    assert!((width(&h, "after the edit") - set).abs() < 0.5, "kept through an edit");
+    // Another tab and back.
+    let shown = h.state().session.active().expect("shown");
+    open(&mut h, &file(dir.path(), "other.json", JSON));
+    h.state_mut().session.set_active(Some(shown));
+    h.run_steps(3);
+    assert!((width(&h, "back in the tab") - set).abs() < 0.5, "kept in another tab");
+    // The text and back.
+    for _ in 0..2 {
+        assert!(h.state_mut().execute("view.grid"));
+        h.run_steps(3);
+    }
+    h.get_by_label("Open lib as a table").click_accesskit();
+    h.run_steps(3);
+    assert!((width(&h, "back from the text") - set).abs() < 0.5, "kept while the text was shown");
+    // A double click on the grip gives the width back to the content.
+    let grip = h.get_by_label("Width of column title").rect().center();
+    h.run_steps(30);
+    h.hover_at(grip);
+    for pressed in [true, false, true, false] {
+        h.event(egui::Event::PointerButton { pos: grip, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+    }
+    h.run_steps(3);
+    let again = width(&h, "after the double click");
+    assert!(again > set, "the long title decides again: {again} after {set}");
+}

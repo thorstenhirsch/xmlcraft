@@ -52,6 +52,8 @@ pub(crate) struct DocView {
     pub(crate) fixes: Option<crate::quick_fix::FixCache>,
     /// The document is shown as a grid (View ▸ Grid) when this is set.
     pub(crate) grid: Option<crate::grid_view::GridState>,
+    /// The column widths set in the grid, while it is not shown.
+    pub(crate) grid_widths: std::collections::HashMap<crate::grid_table::WidthKey, crate::grid_table::ColumnWidths>,
     /// The JSON Schema a JSON or YAML document names, for completion and hover.
     pub(crate) data_schema: crate::data_assist::DataSchema,
     /// What the header says of a business document (an e-invoice, an XBRL instance).
@@ -89,6 +91,7 @@ impl DocView {
             auto: AutoValidation::default(),
             fixes: None,
             grid: None,
+            grid_widths: Default::default(),
             data_schema: Default::default(),
             business: Default::default(),
             bar_traits: Default::default(),
