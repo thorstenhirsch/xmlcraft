@@ -274,3 +274,75 @@ fn generate_json_sample_makes_a_value_from_the_schema_being_shown_on_a_worker() 
     wait(&mut h, "the answer", |h| h.state().status.contains("not valid JSON"));
     assert_eq!(names(&h).len(), before, "nothing was made");
 }
+
+/// Save the document being shown as `target`, answering the save panel with it.
+fn save_as(h: &mut Harness<'static, XmlCraftApp>, target: &Path) {
+    h.state_mut().pick_override = Some(vec![target.to_path_buf()]);
+    h.key_press_modifiers(Modifiers::COMMAND, egui::Key::S);
+    h.run_steps(4);
+}
+
+/// Generate a schema (a DTD when `dtd`) from `order.xml` in `dir`, which leaves the new document shown.
+fn generate_from_order(h: &mut Harness<'static, XmlCraftApp>, dir: &Path, dtd: bool) {
+    open(h, &file(dir, "order.xml", ORDER));
+    assert!(h.state_mut().execute("xml.generate_schema"));
+    h.run_steps(3);
+    if dtd {
+        h.get_by_label("DTD").click();
+        h.run_steps(3);
+    }
+    h.get_by_label("Generate").click();
+    let name = if dtd { "schema.dtd" } else { "schema.xsd" };
+    wait(h, "the grammar", |h| names(h).contains(&name.to_owned()));
+}
+
+#[test]
+fn a_saved_generated_schema_is_offered_to_the_document_it_came_from_and_one_click_assigns_it() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut h = shell();
+    generate_from_order(&mut h, dir.path(), false);
+    assert!(h.query_by_label("Assign order.xsd to order.xml?").is_none(), "not before it is a file");
+    save_as(&mut h, &dir.path().join("order.xsd"));
+    assert!(h.query_by_label("Assign order.xsd to order.xml?").is_some(), "{:?}", h.state().status);
+    h.get_by_label("Assign").click();
+    h.run_steps(4);
+    let shown = h.state().session.active_document().expect("shown");
+    assert_eq!(shown.name(), "order.xml", "the change is seen");
+    let expected = ORDER.replacen(
+        "<order id=\"7\"",
+        "<order id=\"7\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:noNamespaceSchemaLocation=\"order.xsd\"",
+        1,
+    );
+    assert_eq!(shown.editor().text(), expected, "a minimal edit");
+    wait(&mut h, "a valid document", |h| h.state().validity() == Some((0, 0)));
+    // One undo takes it away, and saving again does not ask again.
+    h.state_mut().session.active_document_mut().expect("shown").editor_mut().undo();
+    assert_eq!(text_of(&h, "order.xml"), ORDER);
+    assert!(h.state_mut().open_path(&dir.path().join("order.xsd")));
+    save_as(&mut h, &dir.path().join("again.xsd"));
+    assert!(h.query_by_label("Not Now").is_none(), "offered once");
+}
+
+#[test]
+fn a_saved_generated_dtd_is_offered_too_and_not_now_leaves_the_document_alone() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut h = shell();
+    generate_from_order(&mut h, dir.path(), true);
+    save_as(&mut h, &dir.path().join("order.dtd"));
+    assert!(h.query_by_label("Assign order.dtd to order.xml?").is_some(), "{:?}", h.state().status);
+    h.get_by_label("Not Now").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Assign order.dtd to order.xml?").is_none());
+    assert_eq!(text_of(&h, "order.xml"), ORDER);
+}
+
+#[test]
+fn a_schema_that_cannot_be_named_says_why_instead_of_offering() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut h = shell();
+    generate_from_order(&mut h, dir.path(), false);
+    // A schema location holds no spaces.
+    save_as(&mut h, &dir.path().join("my order.xsd"));
+    assert!(h.query_by_label("Not Now").is_none());
+    assert!(h.state().status.contains("cannot be assigned to order.xml"), "{}", h.state().status);
+}

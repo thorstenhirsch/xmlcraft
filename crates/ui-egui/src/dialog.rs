@@ -45,6 +45,12 @@ pub(crate) enum Dialog {
         count: usize,
         names: String,
     },
+    /// A grammar made from a document was saved: assign it to that document?
+    OfferAssign {
+        offer: crate::generate::AssignOffer,
+        /// What would be written for the grammar.
+        location: String,
+    },
     /// Asks for a line (and column) to go to; the answer is typed into the app's `goto_input`.
     GoToLine,
     /// Which DTD or schema to assign to the document (drawn by `assign.rs`).
@@ -83,6 +89,7 @@ fn icon_of(dialog: &Dialog) -> (&'static str, Tone) {
         Dialog::GoToLine => ("text-cursor-input", Tone::Accent),
         Dialog::Recover { .. } => ("file-check", Tone::Accent),
         Dialog::Reload { .. } => ("info", Tone::Accent),
+        Dialog::OfferAssign { .. } => ("book-open", Tone::Accent),
         // Messages report a failure (a file that could not be saved or read).
         Dialog::Message { .. } => ("circle-x", Tone::Bad),
         Dialog::Information { .. } => ("info", Tone::Accent),
@@ -103,6 +110,7 @@ impl Dialog {
             | Dialog::Message { .. }
             | Dialog::Information { .. }
             | Dialog::GoToLine
+            | Dialog::OfferAssign { .. }
             | Dialog::AssignSchema(_)
             | Dialog::About(_)
             | Dialog::Preferences
@@ -130,6 +138,7 @@ enum Choice {
     Recover,
     Revert,
     Go,
+    Assign,
     Ok,
 }
 
@@ -199,6 +208,15 @@ impl XmlCraftApp {
                 title: fmt(tl!("Revert {name}?"), &[("name", &self.document_name(*id))]),
                 text: tl!("This discards your unsaved changes and reads the file again.").to_owned(),
                 buttons: vec![(tl!("Cancel"), Choice::Cancel), (tl!("Revert"), Choice::Revert)],
+                input: false,
+            },
+            Dialog::OfferAssign { offer, location } => Describe {
+                title: fmt(tl!("Assign {location} to {name}?"), &[("location", location), ("name", &self.document_name(offer.document()))]),
+                text: fmt(
+                    tl!("It was made from {name}. Assigning it adds a reference to that document, so that it is checked and completed with it. One Undo takes the reference away."),
+                    &[("name", &self.document_name(offer.document()))],
+                ),
+                buttons: vec![(tl!("Assign"), Choice::Assign), (tl!("Not Now"), Choice::Cancel)],
                 input: false,
             },
             Dialog::GoToLine => Describe {
@@ -319,6 +337,7 @@ impl XmlCraftApp {
             (Dialog::Reload { id }, Choice::Reload) | (Dialog::ConfirmRevert { id }, Choice::Revert) => self.reload_document(id),
             (Dialog::Reload { id }, Choice::Keep) => self.keep_version(id),
             (Dialog::Recover { .. }, Choice::Recover) => self.recover_found(),
+            (Dialog::OfferAssign { offer, .. }, Choice::Assign) => self.accept_assignment(offer),
             (Dialog::Recover { .. }, Choice::Discard) => self.discard_found(),
             (Dialog::GoToLine, Choice::Go) => {
                 let input = std::mem::take(&mut self.goto_input);

@@ -1,6 +1,7 @@
 //! The Generate Schema and Generate Sample XML dialogs: forms for the options of the generators. The work is done on worker threads
 //! (`xmlcraft_engine::generate`), so the window does not wait; the results are opened as new documents.
 
+use xmlcraft_engine::assign::{Assignment, assign, relative_location, schema_namespace};
 use xmlcraft_engine::generate::{GrammarKind, SampleJob, SchemaJob};
 use xmlcraft_engine::json_infer::{InferJob, Options as JsonInferOptions};
 use xmlcraft_engine::json_sample::{Options as JsonSampleOptions, SampleJob as JsonSampleJob};
@@ -37,6 +38,23 @@ pub(crate) struct SchemaForm {
     /// The request being waited for (0: none).
     waiting: u64,
     error: Option<String>,
+}
+
+/// A grammar that was made from a document, not saved yet: assigning it to that document is offered when it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AssignOffer {
+    /// The new document that holds the grammar.
+    grammar: u64,
+    /// The document it was made from.
+    document: u64,
+    dtd: bool,
+}
+
+impl AssignOffer {
+    /// The document the grammar was made from.
+    pub(crate) fn document(self) -> u64 {
+        self.document
+    }
 }
 
 /// Where the sample dialog is: reading the schema to learn its elements, ready, or making the document.
@@ -195,28 +213,102 @@ impl XmlCraftApp {
         })
     }
 
-    /// A new document that is not a file yet, with `text`, shown.
-    pub(crate) fn open_generated(&mut self, name: &str, text: &str) {
+    /// A new document that is not a file yet, with `text`, shown; its id.
+    pub(crate) fn open_generated(&mut self, name: &str, text: &str) -> Option<u64> {
         let index = self.session.new_document();
-        if let Some(doc) = self.session.document_mut(index) {
-            doc.name_untitled(name);
-            doc.editor_mut().load(text);
-        }
         self.focus_editor = true;
+        let doc = self.session.document_mut(index)?;
+        doc.name_untitled(name);
+        doc.editor_mut().load(text);
+        Some(doc.id())
+    }
+
+    /// The edits that assign the grammar in document `grammar`, which is a file now, to document `document`, and the location they
+    /// write. `None` when one of the two is gone, or the grammar is not a file.
+    fn assignment_of(&self, grammar: u64, document: u64, dtd: bool) -> Option<(String, Result<Vec<xmlcraft_text::Edit>, String>)> {
+        let of = |id: u64| self.session.position_of(id).and_then(|i| self.session.document(i));
+        let (grammar, document) = (of(grammar)?, of(document)?);
+        let path = grammar.path()?;
+        let location = match document.path() {
+            Some(from) => relative_location(from, path),
+            None => path.to_string_lossy().replace('\\', "/"),
+        };
+        let namespace = if dtd { None } else { schema_namespace(&grammar.editor().text()) };
+        let what = if dtd {
+            Assignment::Dtd { public: None, location: &location }
+        } else {
+            Assignment::Schema { namespace: namespace.as_deref(), location: &location }
+        };
+        let edits = assign(&document.editor().text(), &what).map_err(|e| e.to_string());
+        Some((location, edits))
+    }
+
+    /// The document `saved` was written: when it holds a grammar made from another document, offer (once) to assign it to that one.
+    pub(crate) fn offer_assignment(&mut self, saved: u64) {
+        let Some(at) = self.assign_offers.iter().position(|o| o.grammar == saved) else { return };
+        let offer = self.assign_offers.remove(at);
+        let Some((location, edits)) = self.assignment_of(offer.grammar, offer.document, offer.dtd) else { return };
+        match edits {
+            // Assigned already, as it would be written: there is nothing to offer.
+            Ok(edits) if edits.is_empty() => {}
+            Ok(_) => self.dialog = Some(Dialog::OfferAssign { offer, location }),
+            Err(why) => {
+                let name = self.session.position_of(offer.document).and_then(|i| self.session.document(i)).map(|d| d.name().to_owned());
+                self.status = fmt(
+                    tl!("Saved. {location} cannot be assigned to {name}: {why}"),
+                    &[("location", &location), ("name", &name.unwrap_or_default()), ("why", &why)],
+                );
+            }
+        }
+    }
+
+    /// Assign the grammar the offer is about: one edit of the document, shown so that it is seen (and can be undone).
+    pub(crate) fn accept_assignment(&mut self, offer: AssignOffer) {
+        let Some((location, edits)) = self.assignment_of(offer.grammar, offer.document, offer.dtd) else {
+            self.status = tl!("The document is gone.").to_owned();
+            return;
+        };
+        let Some(index) = self.session.position_of(offer.document) else { return };
+        let changed = match edits {
+            Ok(edits) => edits.is_empty() || self.session.document_mut(index).is_some_and(|doc| doc.editor_mut().apply_edits(&edits)),
+            Err(why) => {
+                self.status = why;
+                return;
+            }
+        };
+        self.session.set_active(Some(index));
+        self.focus_editor = true;
+        let name = self.session.document(index).map(|d| d.name().to_owned()).unwrap_or_default();
+        self.status = if changed {
+            fmt(tl!("Assigned {location} to {name}"), &[("location", &location), ("name", &name)])
+        } else {
+            tl!("The text could not be changed.").to_owned()
+        };
     }
 
     /// Collect what the generators finished, and act on what the dialog waited for. Called every frame.
     pub(crate) fn pump_generate(&mut self) {
         for outcome in self.schema_generator.poll() {
-            let waiting = matches!(&self.dialog, Some(Dialog::GenerateSchema(form)) if form.waiting == outcome.serial);
-            if !waiting {
-                continue; // cancelled meanwhile
-            }
+            let (from, dtd) = match &self.dialog {
+                Some(Dialog::GenerateSchema(form)) if form.waiting == outcome.serial => (form.inputs.iter().find(|i| i.used).map(|i| i.id), form.dtd),
+                _ => continue, // cancelled meanwhile
+            };
             match outcome.result {
                 Ok(generated) => {
                     let names: Vec<String> = generated.files.iter().map(|f| f.name.clone()).collect();
-                    for file in &generated.files {
-                        self.open_generated(&file.name, &file.text);
+                    // With a file for each namespace, the one a document names is the one for the namespace of its root element.
+                    let namespace = from
+                        .and_then(|id| self.session.position_of(id))
+                        .and_then(|i| self.session.document(i))
+                        .and_then(|d| xmlcraft_engine::analysis::analyze(&d.editor().text(), 0).root_namespace);
+                    let main = generated.files.iter().position(|f| !dtd && f.namespace == namespace).unwrap_or(0);
+                    for (i, file) in generated.files.iter().enumerate() {
+                        let grammar = self.open_generated(&file.name, &file.text);
+                        if i == main
+                            && let (Some(grammar), Some(document)) = (grammar, from)
+                        {
+                            self.assign_offers.push(AssignOffer { grammar, document, dtd });
+                        }
                     }
                     self.dialog = None;
                     self.status = fmt(tl!("Generated {names}"), &[("names", &names.join(", "))]);

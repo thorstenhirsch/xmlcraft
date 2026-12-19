@@ -1125,6 +1125,10 @@ impl XmlCraftApp {
                         self.information(tl!("Saved, but it may not survive a power cut"), warning);
                     }
                 }
+                // A grammar made from a document can be assigned to it now that it has a place (not on the way to closing).
+                if then.is_none() && self.dialog.is_none() {
+                    self.offer_assignment(id);
+                }
             }
             Err(e) => {
                 if let Some(doc) = self.session.document_mut(index) {
