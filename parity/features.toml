@@ -1789,11 +1789,11 @@ title = "Single instance and open-file requests"
 area = "K"
 tier = "P1"
 milestone = "M1"
-status = "planned"
+status = "partial"
 commands = []
 tools = []
-evidence = []
-notes = ""
+evidence = ["crates/ui-egui/tests/os_requests.rs::files_the_system_hands_over_open_in_tabs_and_the_window_comes_forward", "crates/ui-egui/tests/os_requests.rs::a_file_the_system_opens_is_not_taken_to_have_changed"]
+notes = "macOS: files opened from Finder, Open With, the Dock icon or `open -a` arrive as tabs in the running window, which comes to the front (the open-documents Apple event). Missing: on Windows and Linux (and with `open -n` or a second run from a terminal) another launch starts another process, and nothing hands its files to the first."
 
 [[feature]]
 id = "app.file-associations"
