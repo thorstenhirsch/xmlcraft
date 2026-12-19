@@ -1,5 +1,8 @@
 //! Sets of characters: the categories, blocks and the multi-character escapes of XML Schema regular expressions.
 
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
 use regex_syntax::ParserBuilder;
 use regex_syntax::hir::{Class, ClassUnicode, ClassUnicodeRange, HirKind};
 
@@ -57,6 +60,15 @@ pub fn category(name: &str) -> Option<ClassUnicode> {
     let hir = ParserBuilder::new().build().parse(&format!("\\p{{{name}}}")).ok()?;
     match hir.kind() {
         HirKind::Class(Class::Unicode(set)) => Some(set.clone()),
+        // A category of one character (`Zl` is U+2028, `Zp` U+2029) is read as that character.
+        HirKind::Literal(literal) => {
+            let text = std::str::from_utf8(&literal.0).ok()?;
+            let mut chars = text.chars();
+            match (chars.next(), chars.next()) {
+                (Some(c), None) => Some(single(c)),
+                _ => None,
+            }
+        }
         _ => None,
     }
 }
@@ -64,6 +76,79 @@ pub fn category(name: &str) -> Option<ClassUnicode> {
 /// The set a block name (`IsBasicLatin`, with the `Is`) stands for.
 pub fn block_set(name: &str) -> Option<ClassUnicode> {
     block(name.strip_prefix("Is")?).map(from_ranges)
+}
+
+/// The characters that have case variants other than themselves, each with those variants (sorted by the character).
+///
+/// XPath's `i` flag (Functions and Operators 3.1, §5.6.1.1): `d` is a case variant of `c` when `lower-case(c) = lower-case(d)` or
+/// `upper-case(c) = upper-case(d)`, the mappings being the full default ones of Unicode (those of `char::to_lowercase`).
+fn variant_table() -> &'static [(char, Vec<char>)] {
+    static TABLE: OnceLock<Vec<(char, Vec<char>)>> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        // The characters with a lower or upper case other than themselves ("cased" here), grouped by their lower and their upper case.
+        // A character without either is its own lower and upper case, so it is in the group of its own string.
+        let mut by_lower: HashMap<String, Vec<char>> = HashMap::new();
+        let mut by_upper: HashMap<String, Vec<char>> = HashMap::new();
+        for c in (0..=0x10FFFF_u32).filter_map(char::from_u32) {
+            if unchanged(c, c.to_lowercase()) && unchanged(c, c.to_uppercase()) {
+                continue;
+            }
+            by_lower.entry(c.to_lowercase().collect()).or_default().push(c);
+            by_upper.entry(c.to_uppercase().collect()).or_default().push(c);
+        }
+        // A character without cases joins the groups named by its own string (it is the lower or upper case of the characters there).
+        let keys: Vec<String> = by_lower.keys().chain(by_upper.keys()).cloned().collect();
+        for key in keys {
+            let mut chars = key.chars();
+            if let (Some(c), None) = (chars.next(), chars.next())
+                && unchanged(c, c.to_lowercase())
+                && unchanged(c, c.to_uppercase())
+            {
+                for group in [&mut by_lower, &mut by_upper] {
+                    let members = group.entry(key.clone()).or_default();
+                    if !members.contains(&c) {
+                        members.push(c);
+                    }
+                }
+            }
+        }
+        let mut members: Vec<char> = by_lower.values().chain(by_upper.values()).flatten().copied().collect();
+        members.sort_unstable();
+        members.dedup();
+        let mut table = Vec::new();
+        for c in members {
+            let lower: String = c.to_lowercase().collect();
+            let upper: String = c.to_uppercase().collect();
+            let mut variants: Vec<char> =
+                by_lower.get(&lower).into_iter().chain(by_upper.get(&upper)).flatten().copied().filter(|&d| d != c).collect();
+            variants.sort_unstable();
+            variants.dedup();
+            if !variants.is_empty() {
+                table.push((c, variants));
+            }
+        }
+        table
+    })
+}
+
+/// `set` with the case variants of each of its characters (XPath's `i` flag).
+pub fn case_variants(set: &ClassUnicode) -> ClassUnicode {
+    let mut out = set.clone();
+    for (c, variants) in variant_table() {
+        if contains(set, *c) {
+            for d in variants {
+                add_range(&mut out, *d as u32, *d as u32);
+            }
+        }
+    }
+    out
+}
+
+/// Whether `set` holds `c`.
+pub fn contains(set: &ClassUnicode, c: char) -> bool {
+    let ranges = set.ranges();
+    let at = ranges.partition_point(|r| r.end() < c);
+    ranges.get(at).is_some_and(|r| r.start() <= c)
 }
 
 /// The complement of a set, among all characters.
@@ -143,4 +228,9 @@ pub fn multi_char(letter: char) -> Option<ClassUnicode> {
         'W' => negated(&word()?),
         _ => return None,
     })
+}
+
+/// Whether a case mapping of `c` is `c` itself.
+fn unchanged(c: char, mut mapped: impl Iterator<Item = char>) -> bool {
+    mapped.next() == Some(c) && mapped.next().is_none()
 }

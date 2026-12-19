@@ -450,6 +450,10 @@ impl SchemaXPath {
             Err(e) if matches!(e.error, EngineError::XPDY0130) => {
                 Truth::NotChecked("it would build a value larger than the limits of a schema expression".to_owned())
             }
+            // A back-reference pattern that could backtrack for ever on this input (#216).
+            Err(e) if matches!(e.error, EngineError::XPDY0130Regex) => {
+                Truth::NotChecked("its regular expression could run too long on this input".to_owned())
+            }
             Err(e) if matches!(e.error, EngineError::StackOverflow) => Truth::NotChecked("its functions call each other too deeply".to_owned()),
             Err(_) => Truth::False,
         }

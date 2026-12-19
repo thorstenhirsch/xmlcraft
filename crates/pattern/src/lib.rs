@@ -15,11 +15,13 @@ mod blocks;
 mod classes;
 mod error;
 mod parse;
+mod xpath;
 
 use regex_automata::meta::Regex;
-use regex_syntax::hir::{Class, Hir, Look, Repetition};
+use regex_syntax::hir::{Capture, Class, ClassUnicode, Hir, Look, Repetition};
 
 pub use error::{ErrorKind, PatternError};
+pub use xpath::{Analyzed, MAX_WORK, MatchPart, XPathRegex, XPathRegexError};
 
 use parse::Node;
 
@@ -72,15 +74,29 @@ impl Pattern {
     }
 }
 
-fn to_hir(node: &Node) -> Hir {
+/// The syntax tree of the regex crates for `node`.
+pub(crate) fn to_hir(node: &Node) -> Hir {
+    to_hir_with(node, &class_hir, &Hir::look)
+}
+
+/// The syntax tree of a character class (a literal for a class of one character).
+pub(crate) fn class_hir(set: &ClassUnicode) -> Hir {
+    match set.ranges() {
+        [only] if only.start() == only.end() => Hir::literal(only.start().to_string().into_bytes()),
+        _ => Hir::class(Class::Unicode(set.clone())),
+    }
+}
+
+/// The syntax tree of the regex crates for `node`; `class` makes the tree of a character class, `look` of an anchor.
+pub(crate) fn to_hir_with(node: &Node, class: &dyn Fn(&ClassUnicode) -> Hir, look: &dyn Fn(Look) -> Hir) -> Hir {
+    let sub = |node: &Node| to_hir_with(node, class, look);
     match node {
         Node::Empty => Hir::empty(),
-        Node::Class(set) => match set.ranges() {
-            [only] if only.start() == only.end() => Hir::literal(only.start().to_string().into_bytes()),
-            _ => Hir::class(Class::Unicode(set.clone())),
-        },
-        Node::Concat(nodes) => Hir::concat(nodes.iter().map(to_hir).collect()),
-        Node::Alt(nodes) => Hir::alternation(nodes.iter().map(to_hir).collect()),
-        Node::Repeat { node, min, max } => Hir::repetition(Repetition { min: *min, max: *max, greedy: true, sub: Box::new(to_hir(node)) }),
+        Node::Class(set) => class(set),
+        Node::Concat(nodes) => Hir::concat(nodes.iter().map(sub).collect()),
+        Node::Alt(nodes) => Hir::alternation(nodes.iter().map(sub).collect()),
+        Node::Repeat { node, min, max, greedy } => Hir::repetition(Repetition { min: *min, max: *max, greedy: *greedy, sub: Box::new(sub(node)) }),
+        Node::Group { index, node } => Hir::capture(Capture { index: *index, name: None, sub: Box::new(sub(node)) }),
+        Node::Look(l) => look(*l),
     }
 }

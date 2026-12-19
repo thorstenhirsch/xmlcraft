@@ -5,7 +5,7 @@
 //!
 //! - **Layer:** L4, no UI and no I/O (the caller reads and writes files), so it compiles for the web.
 //! - The invoice is read into the neutral model of `xmlcraft-einvoice`; a [`template`] says what the pages show; [`layout`] places
-//!   it; [`pdf`] writes it with PdfCraft's object layer (`pdfcraft-cos`), with the Inter faces embedded as subsets.
+//!   it; [`pdf`] writes it with craft-libs' PDF object layer (`craft-pdf`'s `cos`), with the Inter faces embedded as subsets.
 //! - The XML is embedded byte for byte. A CII invoice with a Factur-X profile (or the XRECHNUNG reference profile) is embedded as
 //!   `factur-x.xml` (`xrechnung.xml` for XRECHNUNG) with the Factur-X XMP; a UBL invoice is attached as a plain associated file
 //!   (Factur-X is CII only).

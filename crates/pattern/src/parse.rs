@@ -1,13 +1,18 @@
-//! The syntax of XML Schema regular expressions (XML Schema Part 2, appendix F), read into a tree.
+//! The syntax of XML Schema regular expressions (XML Schema Part 2, appendix F), read into a tree, and the extensions XPath makes to
+//! it (XPath and XQuery Functions and Operators 3.1, §5.6.1).
 //!
 //! What differs from the regular expressions most programmers know: the whole value must match (there are no anchors, and `^` and `$`
 //! are ordinary characters), there is no way to ask for a lazy repetition, a group, a look-around or a back reference, `.` stands for
 //! anything but a line end, a class can have another class taken out of it (`[a-z-[aeiou]]`), `\p{IsBlock}` names a Unicode block, and
 //! `\i`, `\c` (and `\I`, `\C`) are the characters XML names are made of.
+//!
+//! The XPath dialect adds the anchors `^` and `$`, reluctant quantifiers (`*?`, `+?`, `??`, `{n,m}?`), capturing groups and
+//! non-capturing ones (`(?:…)`), back-references (`\1`; reported as [`ErrorKind::BackReference`], since the translation has none), the
+//! escape `\$`, and the flags (`s`, `m`, `i`; `x` and `q` are applied before the parser runs, in `crate::xpath`).
 
-use regex_syntax::hir::ClassUnicode;
+use regex_syntax::hir::{ClassUnicode, Look};
 
-use crate::classes::{add_range, block_set, category, from_ranges, multi_char, negated, single};
+use crate::classes::{add_range, block_set, case_variants, category, from_ranges, multi_char, negated, single};
 use crate::error::{ErrorKind, PatternError};
 use crate::{MAX_COUNT, MAX_DEPTH, MAX_PATTERN_CHARS};
 
@@ -24,19 +29,53 @@ pub(crate) enum Node {
         node: Box<Node>,
         min: u32,
         max: Option<u32>,
+        /// `false` for a reluctant quantifier (XPath only).
+        greedy: bool,
     },
+    /// A capturing group, numbered from 1 by its opening parenthesis (XPath only).
+    Group {
+        index: u32,
+        node: Box<Node>,
+    },
+    /// `^` or `$` (XPath only).
+    Look(Look),
+}
+
+/// Which language a pattern is read in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Dialect {
+    /// The XPath extensions (anchors, reluctant quantifiers, groups, back-references, `\$`).
+    pub xpath: bool,
+    /// The `i` flag: a character, and a range in a class, also stand for their case variants.
+    pub case_insensitive: bool,
+    /// The `s` flag: `.` is any character.
+    pub dot_all: bool,
+    /// The `m` flag: `^` and `$` are the start and end of a line.
+    pub multi_line: bool,
+}
+
+/// What reading a pattern gives besides the tree.
+pub(crate) struct Parsed {
+    pub node: Node,
+    /// The number of capturing groups.
+    pub groups: u32,
 }
 
 /// Read `pattern`.
 pub(crate) fn parse(pattern: &str) -> Result<Node, PatternError> {
+    parse_dialect(pattern, Dialect::default()).map(|parsed| parsed.node)
+}
+
+/// Read `pattern` in `dialect`.
+pub(crate) fn parse_dialect(pattern: &str, dialect: Dialect) -> Result<Parsed, PatternError> {
     let chars: Vec<char> = pattern.chars().take(MAX_PATTERN_CHARS + 1).collect();
     if chars.len() > MAX_PATTERN_CHARS {
         return Err(PatternError::new(MAX_PATTERN_CHARS, ErrorKind::TooLong));
     }
-    let mut parser = Parser { chars, pos: 0 };
+    let mut parser = Parser { chars, pos: 0, dialect, groups: 0 };
     let node = parser.alternation(0)?;
     match parser.peek() {
-        None => Ok(node),
+        None => Ok(Parsed { node, groups: parser.groups }),
         Some(_) => Err(PatternError::new(parser.pos, ErrorKind::UnbalancedClose)),
     }
 }
@@ -44,6 +83,9 @@ pub(crate) fn parse(pattern: &str) -> Result<Node, PatternError> {
 struct Parser {
     chars: Vec<char>,
     pos: usize,
+    dialect: Dialect,
+    /// The capturing groups opened so far.
+    groups: u32,
 }
 
 /// One thing in a character class: a character (that can start a range) or a set.
@@ -58,11 +100,17 @@ impl Parser {
     }
 
     fn peek_at(&self, ahead: usize) -> Option<char> {
-        self.chars.get(self.pos + ahead).copied()
+        self.chars.get(self.pos.saturating_add(ahead)).copied()
     }
 
     fn error<T>(&self, position: usize, kind: ErrorKind) -> Result<T, PatternError> {
         Err(PatternError::new(position, kind))
+    }
+
+    /// The set a literal character stands for: itself, and with the `i` flag its case variants.
+    fn literal(&self, c: char) -> ClassUnicode {
+        let set = single(c);
+        if self.dialect.case_insensitive { case_variants(&set) } else { set }
     }
 
     /// `branch ('|' branch)*`
@@ -92,10 +140,15 @@ impl Parser {
     fn piece(&mut self, depth: usize) -> Result<Node, PatternError> {
         let atom = self.atom(depth)?;
         let Some((min, max)) = self.quantifier()? else { return Ok(atom) };
+        let mut greedy = true;
+        if self.dialect.xpath && self.peek() == Some('?') {
+            self.pos += 1;
+            greedy = false;
+        }
         if matches!(self.peek(), Some('?' | '*' | '+' | '{')) {
             return self.error(self.pos, ErrorKind::DoubleQuantifier);
         }
-        Ok(Node::Repeat { node: Box::new(atom), min, max })
+        Ok(Node::Repeat { node: Box::new(atom), min, max, greedy })
     }
 
     fn atom(&mut self, depth: usize) -> Result<Node, PatternError> {
@@ -107,22 +160,41 @@ impl Parser {
                 if depth + 1 > MAX_DEPTH {
                     return self.error(start, ErrorKind::TooDeep);
                 }
+                let capture = if self.dialect.xpath && self.peek() == Some('?') {
+                    if self.peek_at(1) != Some(':') {
+                        return self.error(self.pos, ErrorKind::NothingToRepeat('?'));
+                    }
+                    self.pos += 2;
+                    None
+                } else if self.dialect.xpath {
+                    self.groups = self.groups.saturating_add(1);
+                    Some(self.groups)
+                } else {
+                    None
+                };
                 let inner = self.alternation(depth + 1)?;
                 if self.peek() != Some(')') {
                     return self.error(start, ErrorKind::UnclosedGroup);
                 }
                 self.pos += 1;
-                Ok(inner)
+                Ok(match capture {
+                    Some(index) => Node::Group { index, node: Box::new(inner) },
+                    None => inner,
+                })
             }
             '[' => Ok(Node::Class(self.class(depth + 1, start)?)),
+            '.' if self.dialect.dot_all => Ok(Node::Class(from_ranges(&[(0, 0x10FFFF)]))),
             '.' => Ok(Node::Class(negated(&from_ranges(&[(0x0A, 0x0A), (0x0D, 0x0D)])))),
+            '^' if self.dialect.xpath => Ok(Node::Look(if self.dialect.multi_line { Look::StartLF } else { Look::Start })),
+            '$' if self.dialect.xpath => Ok(Node::Look(if self.dialect.multi_line { Look::EndLF } else { Look::End })),
+            '\\' if self.dialect.xpath && self.peek().is_some_and(|d| d.is_ascii_digit() && d != '0') => self.error(start, ErrorKind::BackReference),
             '\\' => Ok(Node::Class(match self.escape(start)? {
-                Item::Char(c) => single(c),
+                Item::Char(c) => self.literal(c),
                 Item::Set(set) => set,
             })),
             '?' | '*' | '+' => self.error(start, ErrorKind::NothingToRepeat(c)),
             '{' | '}' | ']' => self.error(start, ErrorKind::NeedsEscape(c)),
-            other => Ok(Node::Class(single(other))),
+            other => Ok(Node::Class(self.literal(other))),
         }
     }
 
@@ -180,6 +252,7 @@ impl Parser {
             'r' => Ok(Item::Char('\r')),
             't' => Ok(Item::Char('\t')),
             '\\' | '|' | '.' | '?' | '*' | '+' | '(' | ')' | '{' | '}' | '-' | '[' | ']' | '^' => Ok(Item::Char(c)),
+            '$' if self.dialect.xpath => Ok(Item::Char(c)),
             's' | 'S' | 'i' | 'I' | 'c' | 'C' | 'd' | 'D' | 'w' | 'W' => match multi_char(c) {
                 Some(set) => Ok(Item::Set(set)),
                 None => self.error(start, ErrorKind::UnknownEscape(c)),
@@ -218,7 +291,9 @@ impl Parser {
         if negate {
             self.pos += 1;
         }
+        // With the `i` flag the characters and ranges stand for their case variants too; the sets (`\p{Lu}`, `\d`) do not.
         let mut set = ClassUnicode::empty();
+        let mut chars = ClassUnicode::empty();
         let mut first = true;
         loop {
             let at = self.pos;
@@ -236,6 +311,7 @@ impl Parser {
                     // `-[…]` takes a class out of this one, and ends it.
                     self.pos += 2;
                     let sub = self.class(depth + 1, at + 1)?;
+                    let set = self.finish_class(set, &chars);
                     let mut base = if negate { negated(&set) } else { set };
                     base.difference(&sub);
                     if self.peek() != Some(']') {
@@ -246,7 +322,7 @@ impl Parser {
                 }
                 '-' if first || self.peek_at(1) == Some(']') => {
                     self.pos += 1;
-                    add_range(&mut set, '-' as u32, '-' as u32);
+                    add_range(&mut chars, '-' as u32, '-' as u32);
                 }
                 '-' if self.peek_at(1).is_none() => return self.error(start, ErrorKind::UnclosedClass),
                 '-' => return self.error(at, ErrorKind::BadRange),
@@ -274,9 +350,9 @@ impl Parser {
                                 if hi < lo {
                                     return self.error(dash, ErrorKind::BadRange);
                                 }
-                                add_range(&mut set, lo as u32, hi as u32);
+                                add_range(&mut chars, lo as u32, hi as u32);
                             } else {
-                                add_range(&mut set, lo as u32, lo as u32);
+                                add_range(&mut chars, lo as u32, lo as u32);
                             }
                         }
                     }
@@ -284,7 +360,18 @@ impl Parser {
             }
             first = false;
         }
+        let set = self.finish_class(set, &chars);
         Ok(if negate { negated(&set) } else { set })
+    }
+
+    /// The sets of a class joined with its characters and ranges (and their case variants with the `i` flag).
+    fn finish_class(&self, mut set: ClassUnicode, chars: &ClassUnicode) -> ClassUnicode {
+        if self.dialect.case_insensitive {
+            set.union(&case_variants(chars));
+        } else {
+            set.union(chars);
+        }
+        set
     }
 
     /// One character or escape inside a class.
