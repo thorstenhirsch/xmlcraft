@@ -4,8 +4,8 @@
 //! The engine of upstream xee, `regexml`, backtracks: `matches('aaaaaaaaaaaaaaaaaaaaaaaaaaa!', '^(a+)+$')` ran for more than 15 s and
 //! could not be stopped. A pattern is now translated by `xmlcraft-pattern` (the XML Schema regular expressions of the `pattern` facet,
 //! with the XPath extensions and flags) and run by the automata of the `regex` crates, which never backtrack. Only a pattern with a
-//! back-reference (`(a)\1`), which automata cannot have, still goes to `regexml`, and it is refused before it runs on an input it could
-//! take too long on ([`backtracking`]).
+//! back-reference (`(a)\1`), which automata cannot have, or with a count above `MAX_COUNT` (`a{2147483647}`), too large to build as
+//! an automaton, still goes to `regexml`, and it is refused before it runs on an input it could take too long on ([`backtracking`]).
 
 use xmlcraft_pattern::{Analyzed, ErrorKind, MatchPart, XPathRegex, XPathRegexError};
 
@@ -17,8 +17,8 @@ use crate::error;
 pub const MAX_NESTED_REPETITION_INPUT: usize = 16;
 
 /// The most a back-reference pattern may cost on an input, as `n^k` for an input of `n` characters and a pattern with `k` unbounded
-/// repetitions (`*`, `+`, `{n,}`): a backtracking engine can try every way of dividing the input among them. About ten seconds of
-/// `regexml`.
+/// repetitions (`*`, `+`, `{n,}`, and a count above `MAX_COUNT` taken as two): a backtracking engine can try every way of dividing the
+/// input among them. About ten seconds of `regexml`.
 pub const MAX_BACKTRACKING_WORK: f64 = 1e9;
 
 /// A compiled XPath regular expression.
@@ -26,7 +26,7 @@ pub const MAX_BACKTRACKING_WORK: f64 = 1e9;
 pub enum Compiled {
     /// Translated, run by automata (every pattern without a back-reference).
     Linear(XPathRegex),
-    /// A pattern with a back-reference, run by `regexml` (guarded by [`backtracking`]).
+    /// A pattern with a back-reference or a count above `MAX_COUNT`, run by `regexml` (guarded by [`backtracking`]).
     Backtracking(regexml::Regex, String),
 }
 
@@ -35,7 +35,8 @@ impl Compiled {
     pub fn new(pattern: &str, flags: &str) -> error::Result<Self> {
         match XPathRegex::new(pattern, flags) {
             Ok(regex) => Ok(Self::Linear(regex)),
-            Err(XPathRegexError::Pattern(e)) if e.kind == ErrorKind::BackReference => {
+            // A back-reference has no translation; a count above `MAX_COUNT` (`a{2147483647}`) is valid but not built as an automaton.
+            Err(XPathRegexError::Pattern(e)) if matches!(e.kind, ErrorKind::BackReference | ErrorKind::QuantifierTooLarge) => {
                 Ok(Self::Backtracking(regexml::Regex::xpath(pattern, flags)?, pattern.to_owned()))
             }
             Err(e) => Err(e.into()),
@@ -147,6 +148,9 @@ fn unbounded_repetitions(pattern: &str) -> u32 {
                 }
                 if body.trim_end().ends_with(',') {
                     count = count.saturating_add(1);
+                } else if body.split(',').any(|n| n.trim().parse::<u64>().ok().is_none_or(|n| n > u64::from(xmlcraft_pattern::MAX_COUNT))) {
+                    // A count too large for the automata: the backtracking engine can take the input length times it.
+                    count = count.saturating_add(2);
                 }
             }
             _ => {}
@@ -159,6 +163,8 @@ impl From<XPathRegexError> for error::Error {
     fn from(e: XPathRegexError) -> Self {
         match e {
             XPathRegexError::Flags(_) => error::Error::FORX0001,
+            // Valid, but its automaton would need more memory than a pattern may use: a limit, not an invalid pattern.
+            XPathRegexError::Pattern(e) if e.kind == ErrorKind::TooComplex => error::Error::XPDY0130Regex,
             XPathRegexError::Pattern(_) => error::Error::FORX0002,
             XPathRegexError::MatchesEmpty => error::Error::FORX0003,
             XPathRegexError::Replacement(_) => error::Error::FORX0004,

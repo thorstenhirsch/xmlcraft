@@ -15,6 +15,7 @@ mod blocks;
 mod classes;
 mod error;
 mod parse;
+mod unicode_blocks;
 mod xpath;
 
 use regex_automata::meta::Regex;

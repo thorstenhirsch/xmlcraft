@@ -62,8 +62,10 @@ fn a_back_reference_pattern_that_could_backtrack_for_ever_is_refused_and_others_
 
 #[test]
 fn a_pattern_too_large_for_its_input_is_refused_not_run_for_minutes() {
-    // A pattern whose automaton would need more than 32 MiB is refused when compiled (FORX0002), not built; `a{1000000}` fits.
-    assert_eq!(xpath("matches('a', '(\\w{1000}){1000}')"), Err("FORX0002".into()));
+    // A pattern whose automaton would need more than 32 MiB is refused when compiled (XPDY0130, a limit), not built; `a{1000000}`
+    // fits, and a count above a million goes to the backtracking engine (QT3 cbcl-matches-038).
+    assert_eq!(xpath("matches('a', '(\\w{1000}){1000}')"), Err("XPDY0130".into()));
+    assert_eq!(xpath("matches('aaa', 'a{2147483647}')"), Ok("false()".into()));
     assert_eq!(xpath("matches('a', 'a{1000000}')"), Ok("false()".into()));
     assert_eq!(xpath("matches('aaa', 'a{3}')"), Ok("true()".into()));
 }

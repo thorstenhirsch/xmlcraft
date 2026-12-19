@@ -60,6 +60,15 @@ pub fn category(name: &str) -> Option<ClassUnicode> {
     let hir = ParserBuilder::new().build().parse(&format!("\\p{{{name}}}")).ok()?;
     match hir.kind() {
         HirKind::Class(Class::Unicode(set)) => Some(set.clone()),
+        // A category of one character (`Zl` is U+2028, `Zp` U+2029) is read as that character.
+        HirKind::Literal(literal) => {
+            let text = std::str::from_utf8(&literal.0).ok()?;
+            let mut chars = text.chars();
+            match (chars.next(), chars.next()) {
+                (Some(c), None) => Some(single(c)),
+                _ => None,
+            }
+        }
         _ => None,
     }
 }
@@ -67,6 +76,11 @@ pub fn category(name: &str) -> Option<ClassUnicode> {
 /// The set a block name (`IsBasicLatin`, with the `Is`) stands for.
 pub fn block_set(name: &str) -> Option<ClassUnicode> {
     block(name.strip_prefix("Is")?).map(from_ranges)
+}
+
+/// The set an XPath block name (`IsEmoticons`) stands for: a block of XML Schema, or else a block of Unicode 13.0.
+pub fn xpath_block_set(name: &str) -> Option<ClassUnicode> {
+    block_set(name).or_else(|| crate::unicode_blocks::unicode_block(name.strip_prefix("Is")?).map(|(lo, hi)| from_ranges(&[(lo, hi)])))
 }
 
 /// The characters that have case variants other than themselves, each with those variants (sorted by the character).

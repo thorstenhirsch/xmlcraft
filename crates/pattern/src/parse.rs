@@ -12,7 +12,7 @@
 
 use regex_syntax::hir::{ClassUnicode, Look};
 
-use crate::classes::{add_range, block_set, case_variants, category, from_ranges, multi_char, negated, single};
+use crate::classes::{add_range, block_set, case_variants, category, from_ranges, multi_char, negated, single, xpath_block_set};
 use crate::error::{ErrorKind, PatternError};
 use crate::{MAX_COUNT, MAX_DEPTH, MAX_PATTERN_CHARS};
 
@@ -272,7 +272,8 @@ impl Parser {
                 let name: String = self.chars.get(from..self.pos).unwrap_or_default().iter().collect();
                 self.pos += 1;
                 let set = if name.starts_with("Is") {
-                    block_set(&name).ok_or_else(|| PatternError::new(start, ErrorKind::UnknownBlock(name.clone())))?
+                    let found = if self.dialect.xpath { xpath_block_set(&name) } else { block_set(&name) };
+                    found.ok_or_else(|| PatternError::new(start, ErrorKind::UnknownBlock(name.clone())))?
                 } else {
                     category(&name).ok_or_else(|| PatternError::new(start, ErrorKind::UnknownCategory(name.clone())))?
                 };
