@@ -311,3 +311,24 @@ fn long_flat_queries_run_or_are_refused_never_a_crash() {
     // More than 65,536 inline functions in one program: the engine's limit (it panicked).
     assert_eq!(functions, Err("XPDY0130".to_owned()));
 }
+
+/// A regular expression cannot run for ever (#216): `^(a+)+$` on 40 `a`s and a `!` took the backtracking engine longer than anyone
+/// waits; it is now answered at once, and a back-reference pattern that could backtrack for ever is refused (XPDY0130).
+#[test]
+fn a_regular_expression_that_used_to_backtrack_for_ever_is_answered_at_once() {
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let input = format!("'{}!'", "a".repeat(40));
+        let answers = [
+            format!("matches({input}, '^(a+)+$')"),
+            format!("for $s in analyze-string({input}, '(\\w+\\s?)+b')/* return local-name($s)"),
+            format!("matches({input}, '^(a+)+\\1$')"),
+        ]
+        .map(|q| with(&q, None, Options::default()).map_err(|e| e.0));
+        let _ = send.send(answers);
+    });
+    let [plain, analyzed, back_reference] = receive.recv_timeout(std::time::Duration::from_secs(10)).expect("finishes in time");
+    assert_eq!(plain, Ok("false".to_owned()));
+    assert_eq!(analyzed, Ok("non-match".to_owned()));
+    assert_eq!(back_reference, Err("XPDY0130".to_owned()));
+}

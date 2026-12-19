@@ -223,11 +223,15 @@ fn a_small_budget_is_a_budget() {
 
 #[test]
 fn a_regular_expression_that_can_backtrack_for_ever_is_not_run_on_long_input() {
-    // The regex engine backtracks: on `^(\w+\s?)+$` and an input that does not match, its time doubles with each character.
+    // A pattern without a back-reference runs in linear time (#216): `^(\w+\s?)+$` on an input that does not match, which doubled the
+    // time of the backtracking engine with each character, is answered at once.
     let started = std::time::Instant::now();
-    assert!(not_checked(&assert_on(r"matches(string-join(for $i in 1 to 60 return 'a') || '!', '^(\w+\s?)+$')")));
-    assert!(not_checked(&assert_on(r"tokenize(string-join(for $i in 1 to 60 return 'a'), '(a+)+b')")));
+    assert_eq!(assert_on(r"matches(string-join(for $i in 1 to 60 return 'a') || '!', '^(\w+\s?)+$')"), Truth::False);
+    assert_eq!(assert_on(r"tokenize(string-join(for $i in 1 to 60 return 'a'), '(a+)+b') = string-join(for $i in 1 to 60 return 'a')"), Truth::True);
+    // A back-reference needs the backtracking engine, and with a nested repetition it is not run on long input.
+    assert!(not_checked(&assert_on(r"matches(string-join(for $i in 1 to 60 return 'a') || '!', '^(a+)+\1$')")));
     assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+    assert_eq!(assert_on(r"matches('aaaa', '^(a+)+\1$')"), Truth::True);
     // Short input, other patterns, and literal patterns run as usual.
     assert_eq!(assert_on(r"matches('ab cd', '^(\w+\s?)+$')"), Truth::True);
     assert_eq!(assert_on(r"matches(string-join(for $i in 1 to 200 return '7'), '^\d+(\.\d+)?$')"), Truth::True);

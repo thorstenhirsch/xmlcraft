@@ -6,7 +6,8 @@ use ahash::{HashMap, HashMapExt, HashSet, HashSetExt};
 use ibig::IBig;
 use icu::normalizer::{ComposingNormalizer, DecomposingNormalizer};
 
-use regexml::{AnalyzeEntry, MatchEntry};
+// XmlCraft patch (#216): the results of `crate::xpath_regex`.
+use xmlcraft_pattern::{Analyzed, MatchPart};
 use xee_name::{Name, FN_NAMESPACE};
 use xee_schema_type::Xs;
 use xee_xpath_macros::xpath_fn;
@@ -576,9 +577,8 @@ fn matches(
 ) -> error::Result<bool> {
     let regex = interpreter.regex(pattern, flags)?;
     let input = input.unwrap_or("");
-    // XmlCraft patch: a pattern the backtracking engine may take exponential time on is refused on long inputs (`crate::limits`).
-    crate::limits::regex(pattern, flags, input.chars().count())?;
-    Ok(regex.is_match(input))
+    // XmlCraft patch (#216): linear time, or a guarded back-reference pattern (`crate::xpath_regex`).
+    regex.is_match(input)
 }
 
 #[xpath_fn("fn:replace($input as xs:string?, $pattern as xs:string, $replacement as xs:string, $flags as xs:string) as xs:string")]
@@ -611,8 +611,6 @@ fn replace(
 ) -> error::Result<String> {
     let regex = interpreter.regex(pattern, flags)?;
     let input = input.unwrap_or("");
-    // XmlCraft patch: a pattern the backtracking engine may take exponential time on is refused on long inputs (`crate::limits`).
-    crate::limits::regex(pattern, flags, input.chars().count())?;
     // XmlCraft patch: the most the result can be (every position a match) is checked against the installed limits before it is
     // built (`crate::limits`).
     if !replacement.is_empty() {
@@ -622,7 +620,8 @@ fn replace(
             .saturating_mul(replacement.len().saturating_add(1));
         crate::limits::string(most)?;
     }
-    Ok(regex.replace_all(input, replacement)?)
+    // XmlCraft patch (#216): linear time, or a guarded back-reference pattern (`crate::xpath_regex`).
+    regex.replace(input, replacement)
 }
 
 #[xpath_fn(
@@ -654,9 +653,8 @@ fn tokenize(
 ) -> error::Result<Vec<String>> {
     let regex = interpreter.regex(pattern, flags)?;
     let input = input.unwrap_or("");
-    // XmlCraft patch: a pattern the backtracking engine may take exponential time on is refused on long inputs (`crate::limits`).
-    crate::limits::regex(pattern, flags, input.chars().count())?;
-    Ok(regex.tokenize(input)?.collect::<Vec<_>>())
+    // XmlCraft patch (#216): linear time, or a guarded back-reference pattern (`crate::xpath_regex`).
+    regex.tokenize(input)
 }
 
 #[xpath_fn("fn:analyze-string($input as xs:string?, $pattern as xs:string) as element()")]
@@ -713,8 +711,7 @@ fn analyze_string(
 ) -> error::Result<sequence::Sequence> {
     let regex = interpreter.regex(pattern, flags)?;
     let input = input.unwrap_or("");
-    // XmlCraft patch: a pattern the backtracking engine may take exponential time on is refused on long inputs (`crate::limits`).
-    crate::limits::regex(pattern, flags, input.chars().count())?;
+    // XmlCraft patch (#216): linear time, or a guarded back-reference pattern (`crate::xpath_regex`).
     let analyze_results = regex.analyze(input)?;
 
     let xot = interpreter.state.xot_mut();
@@ -730,19 +727,19 @@ fn analyze_string(
     );
     for entry in analyze_results {
         let child = match entry {
-            AnalyzeEntry::Match(match_entries) => {
+            Analyzed::Match(match_entries) => {
                 let match_node = xot.new_element(analyze_string_names.match_);
-                serialize_match_entries(xot, &analyze_string_names, match_node, &match_entries);
+                serialize_match_entries(xot, &analyze_string_names, match_node, &match_entries)?;
                 match_node
             }
-            AnalyzeEntry::NonMatch(s) => {
+            Analyzed::NonMatch(s) => {
                 let non_match_node = xot.new_element(analyze_string_names.non_match);
                 let text = xot.new_text(&s);
-                xot.append(non_match_node, text).unwrap();
+                xot.append(non_match_node, text)?;
                 non_match_node
             }
         };
-        xot.append(analyze_string_result, child).unwrap();
+        xot.append(analyze_string_result, child)?;
     }
     let item: sequence::Item = analyze_string_result.into();
     let sequence: sequence::Sequence = item.into();
@@ -753,21 +750,22 @@ fn serialize_match_entries(
     xot: &mut Xot,
     analyze_string_names: &AnalyzeStringNames,
     node: xot::Node,
-    match_entries: &[MatchEntry],
-) {
+    match_entries: &[MatchPart],
+) -> error::Result<()> {
     for entry in match_entries {
         let child = match entry {
-            MatchEntry::String(s) => xot.new_text(s),
-            MatchEntry::Group { nr, value } => {
+            MatchPart::Text(s) => xot.new_text(s),
+            MatchPart::Group { number, parts } => {
                 let group = xot.new_element(analyze_string_names.group_name);
                 let mut attributes = xot.attributes_mut(group);
-                attributes.insert(analyze_string_names.group_nr, nr.to_string());
-                serialize_match_entries(xot, analyze_string_names, group, value);
+                attributes.insert(analyze_string_names.group_nr, number.to_string());
+                serialize_match_entries(xot, analyze_string_names, group, parts)?;
                 group
             }
         };
-        xot.append(node, child).unwrap();
+        xot.append(node, child)?;
     }
+    Ok(())
 }
 
 pub(crate) fn static_function_descriptions() -> Vec<StaticFunctionDescription> {

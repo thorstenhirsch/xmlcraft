@@ -42,7 +42,8 @@ pub struct State<'a> {
     stack: Vec<stack::Value>,
     build_stack: Vec<BuildStackEntry>,
     frames: Vec<Frame>,
-    regex_cache: RefCell<HashMap<RegexKey, Rc<regexml::Regex>>>,
+    // XmlCraft patch (#216): the linear-time translation, or regexml for a back-reference.
+    regex_cache: RefCell<HashMap<RegexKey, Rc<crate::xpath_regex::Compiled>>>,
     pub(crate) xot: &'a mut Xot,
 }
 
@@ -275,7 +276,7 @@ impl<'a> State<'a> {
         &self.stack
     }
 
-    pub fn regex(&self, pattern: &str, flags: &str) -> error::Result<Rc<regexml::Regex>> {
+    pub fn regex(&self, pattern: &str, flags: &str) -> error::Result<Rc<crate::xpath_regex::Compiled>> {
         // TODO: would be nice if we could not do to_string here but use &str
         // but unfortunately otherwise lifetime issues bubble up all the way to
         // the library bindings if we do so
@@ -284,11 +285,16 @@ impl<'a> State<'a> {
             flags: flags.to_string(),
         };
         let mut cache = self.regex_cache.borrow_mut();
+        // XmlCraft patch (#216): a run that builds patterns as it goes keeps at most this many compiled (each can hold a cache of its
+        // automaton).
+        if cache.len() >= 256 && !cache.contains_key(&key) {
+            cache.clear();
+        }
         let entry = cache.entry(key);
         match entry {
             std::collections::hash_map::Entry::Occupied(entry) => Ok(entry.get().clone()),
             std::collections::hash_map::Entry::Vacant(entry) => {
-                let v = entry.insert(Rc::new(regexml::Regex::xpath(pattern, flags)?));
+                let v = entry.insert(Rc::new(crate::xpath_regex::Compiled::new(pattern, flags)?));
                 Ok(v.clone())
             }
         }
