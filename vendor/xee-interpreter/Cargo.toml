@@ -116,6 +116,12 @@ version = "0.6.0"
 [dependencies.regexml]
 version = "0.2.1"
 
+# XmlCraft patch (#216): XPath regular expressions translated for linear-time automata (`src/xpath_regex.rs`).
+[dependencies.xmlcraft-pattern]
+path = "../../crates/pattern"
+# Not a wildcard (cargo deny), and open above so that `cargo xtask version` need not edit this manifest.
+version = ">=0.5.0"
+
 [dependencies.rust_decimal]
 version = "1.36.0"
 
