@@ -60,6 +60,12 @@ impl XmlCraftApp {
     /// Keep recoverable text in `dir` (none: not at all), and offer what an earlier session left there.
     pub fn set_recovery_dir(&mut self, dir: Option<PathBuf>) {
         self.recovery.found = dir.as_deref().map(recovery::list).unwrap_or_default();
+        // What an interrupted write of a snapshot left (the folder is the app's own; a day old at least).
+        if let Some(dir) = dir.clone() {
+            in_background(move || {
+                recovery::sweep(&dir);
+            });
+        }
         self.recovery.dir = dir;
         self.offer_recovery();
     }

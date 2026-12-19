@@ -222,9 +222,16 @@ impl ResourceCache for DiskCache {
         }
         let Some(bytes) = encode(&entry) else { return };
         let path = self.path_of(&entry.url);
-        let stored = fs::create_dir_all(&self.dir).and_then(|()| craft_atomic::atomic_write(&path, &bytes));
+        // A copy whose folder could not be flushed is kept all the same: it is in place, and the worst a power cut does is a download.
+        let stored = fs::create_dir_all(&self.dir).and_then(|()| {
+            craft_atomic::atomic_write(&path, &bytes).or_else(|e| if craft_atomic::written_but_not_flushed(&e) { Ok(()) } else { Err(e) })
+        });
         match stored {
-            Ok(()) => self.trim(&path),
+            Ok(()) => {
+                // The folder is the app's own: what an interrupted write of a copy left there (a day old) goes.
+                crate::files::sweep_staging_files(&self.dir);
+                self.trim(&path);
+            }
             Err(e) => log::debug!("{}: the copy is not kept: {e}", entry.url),
         }
     }

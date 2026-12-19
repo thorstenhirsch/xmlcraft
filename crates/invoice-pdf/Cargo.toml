@@ -17,7 +17,7 @@ xmlcraft-xsd = { workspace = true }
 xmlcraft-text = { workspace = true }
 xmlcraft-pdf = { workspace = true }
 chrono = { workspace = true }
-pdfcraft-cos = { workspace = true }
+craft-pdf = { workspace = true }
 skrifa = { workspace = true }
 
 [dev-dependencies]

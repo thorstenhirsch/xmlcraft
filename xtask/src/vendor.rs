@@ -39,18 +39,18 @@ mod tests {
 
     /// The crates `[patch.crates-io]` takes from the storytold forks, and the repository and revision each is pinned to.
     const FORKED: &[(&str, &str, &str)] = &[
-        ("egui", "https://github.com/storytold/egui.git", "6d518fc799681571963842f95b55a6b68431b15a"),
-        ("egui-winit", "https://github.com/storytold/egui.git", "6d518fc799681571963842f95b55a6b68431b15a"),
-        ("egui-wgpu", "https://github.com/storytold/egui.git", "6d518fc799681571963842f95b55a6b68431b15a"),
-        ("eframe", "https://github.com/storytold/egui.git", "6d518fc799681571963842f95b55a6b68431b15a"),
-        ("ecolor", "https://github.com/storytold/egui.git", "6d518fc799681571963842f95b55a6b68431b15a"),
-        ("emath", "https://github.com/storytold/egui.git", "6d518fc799681571963842f95b55a6b68431b15a"),
-        ("epaint", "https://github.com/storytold/egui.git", "6d518fc799681571963842f95b55a6b68431b15a"),
-        ("epaint_default_fonts", "https://github.com/storytold/egui.git", "6d518fc799681571963842f95b55a6b68431b15a"),
-        ("egui_glow", "https://github.com/storytold/egui.git", "6d518fc799681571963842f95b55a6b68431b15a"),
-        ("egui_extras", "https://github.com/storytold/egui.git", "6d518fc799681571963842f95b55a6b68431b15a"),
-        ("egui_kittest", "https://github.com/storytold/egui.git", "6d518fc799681571963842f95b55a6b68431b15a"),
-        ("winit", "https://github.com/storytold/winit.git", "a517b3846ee8457d84ee4975110bfda6797c44dc"),
+        ("egui", "https://github.com/storytold/egui.git", "c4550042e06a4bb43b2c453464b21e247e295dff"),
+        ("egui-winit", "https://github.com/storytold/egui.git", "c4550042e06a4bb43b2c453464b21e247e295dff"),
+        ("egui-wgpu", "https://github.com/storytold/egui.git", "c4550042e06a4bb43b2c453464b21e247e295dff"),
+        ("eframe", "https://github.com/storytold/egui.git", "c4550042e06a4bb43b2c453464b21e247e295dff"),
+        ("ecolor", "https://github.com/storytold/egui.git", "c4550042e06a4bb43b2c453464b21e247e295dff"),
+        ("emath", "https://github.com/storytold/egui.git", "c4550042e06a4bb43b2c453464b21e247e295dff"),
+        ("epaint", "https://github.com/storytold/egui.git", "c4550042e06a4bb43b2c453464b21e247e295dff"),
+        ("epaint_default_fonts", "https://github.com/storytold/egui.git", "c4550042e06a4bb43b2c453464b21e247e295dff"),
+        ("egui_glow", "https://github.com/storytold/egui.git", "c4550042e06a4bb43b2c453464b21e247e295dff"),
+        ("egui_extras", "https://github.com/storytold/egui.git", "c4550042e06a4bb43b2c453464b21e247e295dff"),
+        ("egui_kittest", "https://github.com/storytold/egui.git", "c4550042e06a4bb43b2c453464b21e247e295dff"),
+        ("winit", "https://github.com/storytold/winit.git", "3fd7ae64762f82a73b78bd24f453f82c4291067d"),
     ];
 
     #[test]

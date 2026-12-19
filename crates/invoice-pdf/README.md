@@ -5,8 +5,8 @@ Factur-X hybrid for a UN/CEFACT CII invoice. Tool: `einvoice_render_pdf`.
 
 - `render(xml, bytes, &Options)`: reads the invoice into the neutral model of `xmlcraft-einvoice`, lays it out with a template and
   writes the PDF. `bytes` (the file's own bytes) are embedded as they are.
-- Writing goes through PdfCraft's object layer, `pdfcraft-cos` (git dependency on `storytold/pdfcraft` at a pinned revision, with
-  PdfCraft's patched `hayro-jbig2` patched in the same way in the root manifest). Text is set in Inter Regular and SemiBold
+- Writing goes through the PDF object layer of craft-libs, `craft-pdf` with its `cos` feature (where PdfCraft moved its
+  `pdfcraft-cos`; git dependency on `storytold/craft-libs` at a pinned revision, no `[patch]`). Text is set in Inter Regular and SemiBold
   (`assets/fonts/`, OFL), embedded as subsets (Type 0 / CIDFontType2, Identity-H, `/ToUnicode`).
 - The embedding follows the Factur-X 1.07.2 specification (= ZUGFeRD 2.3) §6.2–6.3: `factur-x.xml` (`xrechnung.xml` for the
   XRECHNUNG reference profile), `text/xml`, `/Params /ModDate`, `/AF` in the catalog and the `/EmbeddedFiles` name tree,

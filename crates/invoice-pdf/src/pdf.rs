@@ -1,4 +1,4 @@
-//! Writing the laid-out invoice as a PDF with PdfCraft's object layer (`pdfcraft-cos`): pages of text and rules, the two embedded
+//! Writing the laid-out invoice as a PDF with craft-libs' PDF object layer (`craft-pdf`'s `cos`, formerly PdfCraft's `pdfcraft-cos`): pages of text and rules, the two embedded
 //! faces, the invoice XML as an associated embedded file, and the XMP metadata of Factur-X and PDF/A-3.
 //!
 //! The structure follows the Factur-X 1.07.2 specification (= ZUGFeRD 2.3), section 6: the XML is embedded at document level, named
@@ -7,7 +7,7 @@
 //! its PDF/A description. PDF/A-3 (ISO 19005-3) further needs every font embedded (done), no encryption (none), and an output intent
 //! with an ICC profile: the built-in sRGB profile unless the caller gives one; a file is identified as PDF/A-3b (`pdfaid`) when it has one.
 
-use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString, SaveOptions, Stream, write_full};
+use craft_pdf::cos::{Dict, Document, ObjRef, Object, PdfString, SaveOptions, Stream, write_full};
 
 use crate::font::{Face, Font, Piece};
 use crate::layout::{Item, Laid};
