@@ -57,6 +57,12 @@ fn a_back_reference_pattern_that_could_backtrack_for_ever_is_refused_and_others_
     // A back-reference pattern whose input length raised to its number of unbounded repetitions is over 10^9 is refused too.
     assert_eq!(xpath("matches(string-join((1 to 100000) ! 'word '), '(\\w+) \\1')"), Ok("true()".into()));
     assert_eq!(xpath("matches(string-join((1 to 100000) ! 'word '), '(\\w+).*\\1')"), Err("XPDY0130".into()));
+    // Optional and bounded repetitions multiply the ways too: forty `a?` in a row ran past 20 s with no unbounded repetition at all.
+    let optional = "a?".repeat(40);
+    assert_eq!(xpath(&format!("matches({input}, '^(x?)\\1{optional}$')")), Err("XPDY0130".into()));
+    assert_eq!(xpath(&format!("matches({input}, '^(x?)\\1{}$')", "a{0,3}".repeat(40))), Err("XPDY0130".into()));
+    // A few of them, reluctant quantifiers and `(?:…)` groups are no reason to refuse.
+    assert_eq!(xpath(&format!("matches({input}, '^(?:a)(a)?\\1a*?a??!$')")), Ok("true()".into()));
     assert_eq!(xpath("replace('Mum mom Dad', '([md])[aeiou]\\1', 'x', 'i')"), Ok("\"x x x\"".into()));
 }
 

@@ -201,7 +201,7 @@ pub enum Error {
     ///
     /// A pattern with a back-reference that repeats a group holding an unbounded repetition (`^(a+)+\1$`) is not run on more than
     /// 16 characters, nor one whose input length raised to its number of unbounded repetitions is over 10^9: the engine that has
-    /// back-references backtracks. Any other pattern is refused when its compiled size times the length of the input is over 2^40.
+    /// back-references backtracks, and each `?` or `{n,m}` multiplies that figure by the ways it can match. Any other pattern is refused when its compiled size times the length of the input is over 2^40.
     #[strum(to_string = "XPDY0130")]
     XPDY0130Regex,
     /// Namespace axis not supported.

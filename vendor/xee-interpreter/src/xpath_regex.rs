@@ -16,9 +16,9 @@ use crate::error;
 /// (`^(\w+\s?)+$` takes seconds on 26 characters).
 pub const MAX_NESTED_REPETITION_INPUT: usize = 16;
 
-/// The most a back-reference pattern may cost on an input, as `n^k` for an input of `n` characters and a pattern with `k` unbounded
-/// repetitions (`*`, `+`, `{n,}`, and a count above `MAX_COUNT` taken as two): a backtracking engine can try every way of dividing the
-/// input among them. About ten seconds of `regexml`.
+/// The most a back-reference pattern may cost on an input: `n^k` for an input of `n` characters and a pattern with `k` unbounded
+/// repetitions (`*`, `+`, `{n,}`, and a count above `MAX_COUNT` taken as two), times the ways its optional and bounded ones can
+/// match ([`choices`]): a backtracking engine can try them all. About ten seconds of `regexml`.
 pub const MAX_BACKTRACKING_WORK: f64 = 1e9;
 
 /// A compiled XPath regular expression.
@@ -109,36 +109,50 @@ fn match_parts(entries: &[regexml::MatchEntry]) -> Vec<MatchPart> {
 }
 
 /// Refuse to run a back-reference pattern on an input it could backtrack on for too long (XPDY0130): one that repeats a group holding
-/// an unbounded repetition on more than [`MAX_NESTED_REPETITION_INPUT`] characters, and any whose `n^k` (above) is over
+/// an unbounded repetition on more than [`MAX_NESTED_REPETITION_INPUT`] characters, and any whose cost (above) is over
 /// [`MAX_BACKTRACKING_WORK`].
 pub fn backtracking(pattern: &str, input: &str) -> error::Result<()> {
     let chars = input.chars().count();
     if chars > MAX_NESTED_REPETITION_INPUT && crate::limits::nested_repetition(pattern) {
         return Err(error::Error::XPDY0130Regex);
     }
-    let repetitions = unbounded_repetitions(pattern);
-    // Saturates to infinity for large values, never NaN: both operands are finite and non-negative.
-    let work = (chars as f64).powi(i32::try_from(repetitions).unwrap_or(i32::MAX));
+    let (unbounded, bounded) = choices(pattern);
+    // Saturates to infinity for large values, never NaN: the factors are non-negative and the second one finite.
+    let work = (chars as f64).powi(i32::try_from(unbounded).unwrap_or(i32::MAX)) * bounded;
     if work > MAX_BACKTRACKING_WORK {
         return Err(error::Error::XPDY0130Regex);
     }
     Ok(())
 }
 
-/// The number of unbounded quantifiers (`*`, `+`, `{n,}`) of `pattern` outside character classes.
-fn unbounded_repetitions(pattern: &str) -> u32 {
-    let mut count = 0u32;
+/// What a backtracking engine may have to choose between: the number of unbounded quantifiers (`*`, `+`, `{n,}`), and the product
+/// of the ways each optional or bounded one can match (`a?` two, `{2,5}` four), both outside character classes.
+fn choices(pattern: &str) -> (u32, f64) {
+    let mut unbounded = 0u32;
+    let mut bounded = 1.0f64;
     let mut chars = pattern.chars().peekable();
     let mut class_depth = 0usize;
+    // Whether the character before opened a group (`(?:`) or ended a quantifier (`*?` is reluctant): that `?` is not a choice.
+    let mut not_optional = false;
     while let Some(c) = chars.next() {
+        let previous = std::mem::replace(&mut not_optional, false);
         match c {
             '\\' => {
                 chars.next();
             }
             '[' => class_depth = class_depth.saturating_add(1),
             ']' => class_depth = class_depth.saturating_sub(1),
-            '*' | '+' if class_depth == 0 => count = count.saturating_add(1),
-            '{' if class_depth == 0 => {
+            _ if class_depth > 0 => {}
+            '(' => not_optional = true,
+            '?' if !previous => {
+                bounded *= 2.0;
+                not_optional = true;
+            }
+            '*' | '+' => {
+                unbounded = unbounded.saturating_add(1);
+                not_optional = true;
+            }
+            '{' => {
                 let mut body = String::new();
                 for n in chars.by_ref() {
                     if n == '}' {
@@ -146,17 +160,25 @@ fn unbounded_repetitions(pattern: &str) -> u32 {
                     }
                     body.push(n);
                 }
-                if body.trim_end().ends_with(',') {
-                    count = count.saturating_add(1);
-                } else if body.split(',').any(|n| n.trim().parse::<u64>().ok().is_none_or(|n| n > u64::from(xmlcraft_pattern::MAX_COUNT))) {
-                    // A count too large for the automata: the backtracking engine can take the input length times it.
-                    count = count.saturating_add(2);
+                not_optional = true;
+                let count = |n: &str| n.trim().parse::<u32>().ok().filter(|n| *n <= xmlcraft_pattern::MAX_COUNT);
+                let (low, high) = body.split_once(',').unwrap_or((&body, &body));
+                if high.trim().is_empty() {
+                    unbounded = unbounded.saturating_add(1);
+                } else {
+                    match (count(low), count(high)) {
+                        (Some(low), Some(high)) => bounded *= f64::from(high.saturating_sub(low)) + 1.0,
+                        // A count too large for the automata: the backtracking engine can take the input length times it.
+                        _ => unbounded = unbounded.saturating_add(2),
+                    }
                 }
             }
             _ => {}
         }
+        // (Kept finite: an infinity times the zero of an empty input would be NaN.)
+        bounded = bounded.min(1e18);
     }
-    count
+    (unbounded, bounded)
 }
 
 impl From<XPathRegexError> for error::Error {
