@@ -2,7 +2,7 @@
 
 **Stage: 0.5.0 released** (XQuery Update, modules and completion, the XSLT and XQuery debuggers and profilers, soft wrap, fonts for other scripts, `xs:redefine` and restriction checks; the Windows builds are unsigned, the macOS app is ad-hoc signed) · now: the way to the next release (M5–M10, docs/roadmap.md); what is left of M3 and M4 (quick fixes beyond the common ones: undeclared names, wrong values, XSD authoring, the OASIS and other bundled sets that need the owner's decision, Preferences ▸ Schemas, the xsdtests failures in gap 21); M0's release dry run builds all six targets, install-and-launch is verified on Windows ARM64 only
 
-> **Last reviewed:** 2026-12-19 · **Last updated:** 2026-12-19 · **Change:** Sort Keys and YAML quick fixes (M5.26, M5.27), and a UI pass over narrow windows and wording. Earlier changes are in the progress log. · **Target:** the leading commercial XML editors, 2026 (public documentation)
+> **Last reviewed:** 2026-12-19 · **Last updated:** 2026-12-19 · **Change:** Schema workflow (changed DTDs, schemas and catalogs are read again; samples from the schema a document names, with keys) and DTD files read as DTDs. Earlier changes are in the progress log. · **Target:** the leading commercial XML editors, 2026 (public documentation)
 
 XmlCraft is a clean-room, open-source XML editor built to match the feature set of the leading commercial XML editors, written in Rust with egui, like its sibling [PdfCraft](https://github.com/storytold/pdfcraft). The first release (0.1.0) is an XML editor with XSD and DTD support, validation, schema generation from XML, and sample XML generation from schemas. JSON and YAML follow.
 
