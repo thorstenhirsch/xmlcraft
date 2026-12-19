@@ -75,6 +75,75 @@ fn a_valid_xrechnung_invoice_in_ubl_and_in_cii_passes_every_stage() {
     assert_eq!(t.checks, t.passed + t.failed + t.not_fired + t.not_evaluated);
 }
 
+/// The rules are compiled for the first invoice of a thread and used again for the next ones: the reports are the same as with
+/// everything compiled afresh, and what is kept stays within the cache's bounds.
+#[test]
+fn a_second_invoice_uses_the_rules_compiled_for_the_first_with_the_same_report() {
+    use xmlcraft_schematron::{cached_expressions, clear_cached_expressions};
+    let broken = UBL.replacen("<cbc:BuyerReference>04011000-12345-67</cbc:BuyerReference>", "", 1);
+    for text in [UBL, CII, broken.as_str()] {
+        clear_cached_expressions();
+        let fresh = check(text);
+        let kept = cached_expressions();
+        assert!(kept.0 > 100, "the rules' expressions are kept: {kept:?}");
+        let again = check(text);
+        assert_eq!(fresh, again);
+        assert_eq!(cached_expressions(), kept, "nothing new was compiled");
+        eprintln!("kept {} expressions, {} bytes of text", kept.0, kept.1);
+    }
+}
+
+/// The severity of each finding of `rule`, by stage.
+fn severities(report: &Report, rule: &str) -> Vec<(Stage, Severity)> {
+    report.findings.iter().filter(|f| f.rule.as_deref() == Some(rule)).map(|f| (f.stage, f.severity)).collect()
+}
+
+const XRECHNUNG_ID: &str = "urn:cen.eu:en16931:2017#compliant#urn:xeinkauf.de:kosit:xrechnung_3.0";
+
+/// KoSIT's validator configuration gives some CEN rules another level for the XRechnung extension and CVD profiles (its
+/// `customLevel`s): a DiGA identifier scheme (`XR01`) breaks CEN BR-CL-10, which the extension makes information, and the
+/// classification scheme `CVD` breaks CEN BR-CL-13, which the CVD profile makes information. The finding is still reported, with
+/// that level, and does not fail the stage; in a plain XRechnung invoice both stay fatal.
+#[test]
+fn the_extension_and_cvd_profiles_report_the_cen_rules_they_relax_as_information() {
+    let diga = UBL.replacen(
+        "<cac:PartyName>",
+        "<cac:PartyIdentification><cbc:ID schemeID=\"XR01\">1234567</cbc:ID></cac:PartyIdentification><cac:PartyName>",
+        1,
+    );
+    let plain = check(&diga);
+    assert_eq!(severities(&plain, "BR-CL-10"), [(Stage::En16931, Severity::Fatal)], "{:?}", plain.findings);
+    assert_eq!(plain.stage(Stage::En16931).map(|s| &s.status), Some(&Status::Failed));
+    let extension = diga.replacen(
+        &format!("<cbc:CustomizationID>{XRECHNUNG_ID}</cbc:CustomizationID>"),
+        &format!("<cbc:CustomizationID>{XRECHNUNG_ID}#conformant#urn:xeinkauf.de:kosit:extension:xrechnung_3.0</cbc:CustomizationID>"),
+        1,
+    );
+    let report = check(&extension);
+    assert_eq!(severities(&report, "BR-CL-10"), [(Stage::En16931, Severity::Information)], "{:?}", report.findings);
+    assert_eq!(report.stage(Stage::En16931).map(|s| &s.status), Some(&Status::Passed), "{:?}", report.findings);
+
+    let classified = UBL.replacen(
+        "<cac:ClassifiedTaxCategory>",
+        "<cac:CommodityClassification><cbc:ItemClassificationCode listID=\"CVD\">1</cbc:ItemClassificationCode></cac:CommodityClassification><cac:ClassifiedTaxCategory>",
+        1,
+    );
+    let plain = check(&classified);
+    assert_eq!(severities(&plain, "BR-CL-13"), [(Stage::En16931, Severity::Fatal)], "{:?}", plain.findings);
+    let cvd = classified.replacen(
+        &format!("<cbc:CustomizationID>{XRECHNUNG_ID}</cbc:CustomizationID>"),
+        &format!("<cbc:CustomizationID>{XRECHNUNG_ID}#compliant#urn:xeinkauf.de:kosit:xrechnung:cvd_0.9</cbc:CustomizationID>"),
+        1,
+    );
+    let report = check(&cvd);
+    assert_eq!(report.detection.as_ref().and_then(|d| d.profile.as_deref()), Some("CVD"));
+    assert_eq!(severities(&report, "BR-CL-13"), [(Stage::En16931, Severity::Information)], "{:?}", report.findings);
+    assert_eq!(report.stage(Stage::En16931).map(|s| &s.status), Some(&Status::Passed), "{:?}", report.findings);
+    // The extension does not relax BR-CL-13, nor the CVD profile BR-CL-10.
+    let cvd_diga = diga.replacen(XRECHNUNG_ID, &format!("{XRECHNUNG_ID}#compliant#urn:xeinkauf.de:kosit:xrechnung:cvd_0.9"), 1);
+    assert_eq!(severities(&check(&cvd_diga), "BR-CL-10"), [(Stage::En16931, Severity::Fatal)]);
+}
+
 #[test]
 fn a_wrong_total_is_br_co_15_at_the_invoice() {
     // The amount with VAT is not the amount without VAT plus the VAT (the amount due is changed with it, so BR-CO-16 still holds).

@@ -28,8 +28,8 @@
 //! **not evaluated**: never a pass, counted on its own, and its baseline line says so (`… | not evaluated`). A rule the instruction
 //! names that the bundled rules do not have is a failure too. A panic while validating one document is that document's failure.
 //!
-//! The documents are validated on `EINVOICE_JOBS` threads (else the processors there are, at most 8); a debug build takes seconds
-//! per invoice with every stage, most of it compiling the rules' XPath again for every document.
+//! The documents are validated on `EINVOICE_JOBS` threads (else the processors there are, at most 8); each thread compiles the
+//! rules' XPath for its first document and uses it again for the next ones (`xmlcraft_schematron`'s per-thread cache).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;

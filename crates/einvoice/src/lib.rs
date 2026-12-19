@@ -102,8 +102,8 @@ pub struct Detection {
     /// `Invoice`, `Credit note`, `Order`, … (the element the document is).
     pub document: String,
     pub standard: Standard,
-    /// The profile within the standard: `minimum`, `basic WL`, `basic`, `EN 16931`, `extended` for Factur-X and ZUGFeRD; the
-    /// transmission format for FatturaPA (`FPR12`).
+    /// The profile within the standard: `minimum`, `basic WL`, `basic`, `EN 16931`, `extended` for Factur-X and ZUGFeRD; `CVD` for
+    /// the XRechnung profile for clean vehicles (Clean Vehicles Directive); the transmission format for FatturaPA (`FPR12`).
     pub profile: Option<String>,
     /// The version of the standard when the document says it (XRechnung `3.0`, FatturaPA `1.2`).
     pub version: Option<String>,
@@ -193,7 +193,8 @@ fn ubl(tree: &Dom, root: &El, document: &str) -> Detection {
     let process = child(tree, root, UBL_CBC, "ProfileID").and_then(text_of);
     let syntax_version = child(tree, root, UBL_CBC, "UBLVersionID").and_then(text_of);
     let (standard, version) = identifier.as_deref().map_or((Standard::Unspecified, None), classify_identifier);
-    Detection { syntax: Syntax::Ubl, document: document.to_owned(), standard, profile: None, version, syntax_version, identifier, process }
+    let profile = identifier.as_deref().and_then(|id| xrechnung_profile(id, standard));
+    Detection { syntax: Syntax::Ubl, document: document.to_owned(), standard, profile, version, syntax_version, identifier, process }
 }
 
 fn cii(tree: &Dom, root: &El) -> Detection {
@@ -203,7 +204,7 @@ fn cii(tree: &Dom, root: &El) -> Detection {
         .and_then(|g| child(tree, g, CII_RAM, "ID"))
         .and_then(text_of);
     let (standard, version) = identifier.as_deref().map_or((Standard::Unspecified, None), classify_identifier);
-    let profile = identifier.as_deref().and_then(|id| factur_x_profile(id, standard));
+    let profile = identifier.as_deref().and_then(|id| factur_x_profile(id, standard).or_else(|| xrechnung_profile(id, standard)));
     Detection { syntax: Syntax::Cii, document: "Invoice".to_owned(), standard, profile, version, syntax_version: None, identifier, process: None }
 }
 
@@ -262,6 +263,12 @@ fn classify_identifier(id: &str) -> (Standard, Option<String>) {
     (Standard::Unspecified, None)
 }
 
+/// The profile of an XRechnung identifier: `CVD` when it claims the XRechnung profile for the Clean Vehicles Directive
+/// (`…#compliant#urn:xeinkauf.de:kosit:xrechnung:cvd_0.9`); plain XRechnung and its extension have none.
+fn xrechnung_profile(id: &str, standard: Standard) -> Option<String> {
+    (standard == Standard::XRechnung && id.to_ascii_lowercase().contains(":xrechnung:cvd")).then(|| "CVD".to_owned())
+}
+
 /// The profile of a Factur-X or ZUGFeRD identifier (the last part of `urn:factur-x.eu:1p0:basicwl`), or `EN 16931` for the plain
 /// European identifier of a CII document.
 fn factur_x_profile(id: &str, standard: Standard) -> Option<String> {
@@ -312,7 +319,12 @@ mod tests {
         let old = detect(&ubl_invoice("urn:cen.eu:en16931:2017#compliant#urn:xoev-de:kosit:standard:xrechnung_2.3", "")).expect("recognised");
         assert_eq!((old.standard, old.version.as_deref()), (Standard::XRechnung, Some("2.3")));
         let ext = detect(&ubl_invoice("urn:cen.eu:en16931:2017#conformant#urn:xeinkauf.de:kosit:extension:xrechnung_3.0", "")).expect("recognised");
-        assert_eq!(ext.standard, Standard::XRechnungExtension);
+        assert_eq!((ext.standard, ext.profile), (Standard::XRechnungExtension, None));
+        let cvd = "urn:cen.eu:en16931:2017#compliant#urn:xeinkauf.de:kosit:xrechnung_3.0#compliant#urn:xeinkauf.de:kosit:xrechnung:cvd_0.9";
+        for d in [detect(&ubl_invoice(cvd, "")), detect(&cii_invoice(cvd))] {
+            let d = d.expect("recognised");
+            assert_eq!((d.standard, d.profile.as_deref(), d.version.as_deref()), (Standard::XRechnung, Some("CVD"), Some("3.0")));
+        }
     }
 
     #[test]
