@@ -17,7 +17,7 @@ use xmlcraft_engine::grid::read_grid;
 use xmlcraft_grid::{CellKind, Grid, Row, Table};
 
 use crate::XmlCraftApp;
-use crate::grid_table::{self, CellEdit, Naming, Pos, TableDo, TableKey, TableView};
+use crate::grid_table::{self, CellEdit, ColumnWidths, Naming, Pos, TableDo, TableKey, TableView, WidthKey};
 use crate::i18n::{fmt, tl};
 use crate::theme::{self, Tokens};
 
@@ -52,6 +52,8 @@ pub(crate) struct GridState {
     focus: Vec<TableKey>,
     /// What each table keeps (sort, filter, selection).
     tables: HashMap<TableKey, TableView>,
+    /// The column widths a person has set (kept by the document's view while the grid is not shown).
+    pub(crate) widths: HashMap<WidthKey, ColumnWidths>,
     /// The tables of this version of the text (none: the node holds no table).
     built: HashMap<TableKey, Option<Arc<Table>>>,
     /// The table in the tree that has the keyboard (its selection).
@@ -253,6 +255,8 @@ impl XmlCraftApp {
             col: head.col.saturating_add_signed(dc).min(last_col),
         };
         let mut status: Option<String> = None;
+        // A renamed column takes its width along: its header before and after.
+        let mut renamed = None;
         let edits = match what {
             TableDo::Select(pos, extend) => {
                 if !extend || view.anchor.is_none() {
@@ -371,7 +375,14 @@ impl XmlCraftApp {
                 None
             }
             TableDo::FinishNaming => match view.naming.take() {
-                Some(Naming::Rename(c, name)) => Some((grid.rename_column(&text, &table, c, name.trim()), tl!("Not renamed: {why}"))),
+                Some(Naming::Rename(c, name)) => {
+                    renamed = table.columns.get(c).map(|column| {
+                        let old = column.label();
+                        let new = if old.starts_with('@') { format!("@{}", name.trim().trim_start_matches('@')) } else { name.trim().to_owned() };
+                        (grid_table::width_key(grid, &key, &table), old, new)
+                    });
+                    Some((grid.rename_column(&text, &table, c, name.trim()), tl!("Not renamed: {why}")))
+                }
                 Some(Naming::Insert(after, name)) => {
                     let name = name.trim().to_owned();
                     match grid.insert_column(&text, &table, &name, after) {
@@ -399,8 +410,13 @@ impl XmlCraftApp {
         if let Some(message) = status {
             self.status = message;
         }
-        if let Some((result, failed)) = edits {
-            self.apply_table_edits(id, result, failed);
+        if let Some((result, failed)) = edits
+            && self.apply_table_edits(id, result, failed)
+            && let Some((place, old, new)) = renamed
+            && let Some(widths) = self.views.get_mut(&id).and_then(|v| v.grid.as_mut()).and_then(|state| state.widths.get_mut(&place))
+            && let Some(width) = widths.remove(&old)
+        {
+            widths.insert(new, width);
         }
     }
 
@@ -455,7 +471,13 @@ impl XmlCraftApp {
         let Some(doc) = self.session.document(index) else { return };
         let (id, kind) = (doc.id(), self.applied.unwrap_or(theme::ThemeKind::Light));
         let view = self.views.entry(id).or_insert_with(|| crate::documents::DocView::new(kind));
-        view.grid = if view.grid.is_some() { None } else { Some(GridState::default()) };
+        view.grid = match view.grid.take() {
+            Some(state) => {
+                view.grid_widths = state.widths;
+                None
+            }
+            None => Some(GridState { widths: std::mem::take(&mut view.grid_widths), ..GridState::default() }),
+        };
         // The editor has the keyboard again when the text comes back.
         self.focus_editor = view.grid.is_none();
     }
@@ -572,9 +594,10 @@ fn tree(ui: &mut egui::Ui, t: &Tokens, grid: &Grid, state: &mut GridState) -> Op
                     let mut inner = ui.max_rect();
                     inner.min.x += (key.0.len() as f32) * INDENT + 12.0;
                     inner.max.x -= 8.0;
+                    let widths = state.widths.entry(grid_table::width_key(grid, key, &table)).or_default();
                     ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
                         let bar = grid_table::bar(ui, t, &table, view);
-                        let body = grid_table::draw(ui, t, key, &table, view, h - grid_table::BAR_H - 6.0);
+                        let body = grid_table::draw(ui, t, key, &table, view, widths, h - grid_table::BAR_H - 6.0);
                         body.or(bar).map(|d| Do::Table(key.clone(), d))
                     })
                     .inner
@@ -651,7 +674,8 @@ fn focused(ui: &mut egui::Ui, t: &Tokens, grid: &Grid, state: &mut GridState) ->
     }
     let bar = grid_table::bar(ui, t, &table, view);
     let height = ui.available_height() - 4.0;
-    let body = grid_table::draw(ui, t, &key, &table, view, height);
+    let widths = state.widths.entry(grid_table::width_key(grid, &key, &table)).or_default();
+    let body = grid_table::draw(ui, t, &key, &table, view, widths, height);
     action.or(body.or(bar).map(|d| Do::Table(key, d)))
 }
 

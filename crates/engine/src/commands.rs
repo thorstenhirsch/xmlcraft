@@ -163,6 +163,8 @@ pub struct CommandSpec {
     pub kind: Kind,
     /// A separator is drawn before it in its menu.
     pub separator_before: bool,
+    /// The submenu of its menu it is in, by the submenu's name; commands of one submenu follow each other.
+    pub submenu: Option<&'static str>,
     /// The shortcut also works while a text field has focus.
     pub in_text: bool,
     /// Lucide icon name for palettes and toolbars.
@@ -177,8 +179,11 @@ const fn c(
     needs: Needs,
     icon: &'static str,
 ) -> CommandSpec {
-    CommandSpec { id, label, menu, shortcut, needs, kind: Kind::Action, separator_before: false, in_text: true, icon }
+    CommandSpec { id, label, menu, shortcut, needs, kind: Kind::Action, separator_before: false, submenu: None, in_text: true, icon }
 }
+
+/// The submenu of the sort orders other than by code point.
+const SORT_BY: &str = "Sort Keys By";
 
 impl CommandSpec {
     const fn toggle(mut self) -> Self {
@@ -199,6 +204,11 @@ impl CommandSpec {
 
     const fn sep(mut self) -> Self {
         self.separator_before = true;
+        self
+    }
+
+    const fn under(mut self, submenu: &'static str) -> Self {
+        self.submenu = Some(submenu);
         self
     }
 }
@@ -261,6 +271,10 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("xml.copy_xpath", "Copy XPath", DOCUMENT, None, Needs::Document, "copy"),
     c("file.sort_keys", "Sort Keys", DOCUMENT, None, Needs::Document, "list").sep(),
     c("file.sort_keys_recursive", "Sort Keys Recursively", DOCUMENT, None, Needs::Document, "list"),
+    c("file.sort_keys_natural", "Sort Keys in Natural Order", DOCUMENT, None, Needs::Document, "list").under(SORT_BY),
+    c("file.sort_keys_natural_recursive", "Sort Keys in Natural Order Recursively", DOCUMENT, None, Needs::Document, "list").under(SORT_BY),
+    c("file.sort_keys_ignoring_case", "Sort Keys Ignoring Case", DOCUMENT, None, Needs::Document, "list").under(SORT_BY),
+    c("file.sort_keys_ignoring_case_recursive", "Sort Keys Ignoring Case Recursively", DOCUMENT, None, Needs::Document, "list").under(SORT_BY),
     c("file.convert", "Convert…", DOCUMENT, None, Needs::Document, "arrow-left-right").sep(),
     c("xml.check", "Check Well-formedness", SCHEMA, Some(Shortcut::key("F7")), Needs::Document, "file-check"),
     c("xml.validate", "Validate", SCHEMA, Some(Shortcut::key("F8")), Needs::Document, "shield-check"),
@@ -479,6 +493,10 @@ mod tests {
                 "xml.copy_xpath",
                 "file.sort_keys",
                 "file.sort_keys_recursive",
+                "file.sort_keys_natural",
+                "file.sort_keys_natural_recursive",
+                "file.sort_keys_ignoring_case",
+                "file.sort_keys_ignoring_case_recursive",
                 "file.convert"
             ]
         );

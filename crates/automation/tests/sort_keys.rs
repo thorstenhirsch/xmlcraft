@@ -67,3 +67,22 @@ fn yaml_problems_get_their_quick_fixes() {
     ok(&mut a, "doc_quick_fix", json!({ "id": id, "apply": 0 }));
     assert_eq!(ok(&mut a, "doc_text", json!({ "id": id }))["text"], "path: \"C:\\\\path\\\\q\"\n");
 }
+
+#[test]
+fn keys_are_sorted_in_the_order_asked_for() {
+    let mut a = Automation::new();
+    let text = "{\"item10\": 1, \"Item3\": 2, \"item2\": 3}";
+    let sorted =
+        |a: &mut Automation, order: Value| ok(a, "json_sort_keys", json!({ "text": text, "language": "json", "order": order }))["text"].clone();
+    let default = ok(&mut a, "json_sort_keys", json!({ "text": text, "language": "json" }))["text"].clone();
+    assert_eq!(default, "{\"Item3\": 2, \"item10\": 1, \"item2\": 3}");
+    assert_eq!(sorted(&mut a, json!("code_point")), "{\"Item3\": 2, \"item10\": 1, \"item2\": 3}");
+    assert_eq!(sorted(&mut a, json!("natural")), "{\"Item3\": 2, \"item2\": 3, \"item10\": 1}");
+    assert_eq!(sorted(&mut a, json!("ignore_case")), "{\"item10\": 1, \"item2\": 3, \"Item3\": 2}");
+    for wrong in [json!("Natural"), json!(1)] {
+        assert!(matches!(
+            call(&mut a, "json_sort_keys", json!({ "text": text, "language": "json", "order": wrong })),
+            Err(ToolError::InvalidArgs(_))
+        ));
+    }
+}

@@ -375,7 +375,9 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
         widgets::empty_state(ui, 16.0, tl!("No document open"), tl!("The element tree of the open file appears here."));
         return;
     };
-    let (caret, document, language) = (doc.editor().primary().head(), doc.id(), doc.language());
+    // The outline is in the places of the analysed text, and so is what is compared with it.
+    let caret = app.active_shift().map_back(doc.editor().primary().head());
+    let (document, language) = (doc.id(), doc.language());
     let toolbar = toolbar(ui, &mut app.outline_filter);
     let filter = app.outline_filter.trim().to_lowercase();
     let Some(analysis) = app.active_analysis() else {
@@ -643,6 +645,12 @@ fn menu(ui: &mut egui::Ui, item: &OutlineItem, language: Language) -> Option<Men
             ui.separator();
             entry(ui, tl!("Sort Keys"), MenuAction::Command("file.sort_keys"));
             entry(ui, tl!("Sort Keys Recursively"), MenuAction::Command("file.sort_keys_recursive"));
+            ui.menu_button(tl!("Sort Keys By"), |ui| {
+                entry(ui, tl!("Sort Keys in Natural Order"), MenuAction::Command("file.sort_keys_natural"));
+                entry(ui, tl!("Sort Keys in Natural Order Recursively"), MenuAction::Command("file.sort_keys_natural_recursive"));
+                entry(ui, tl!("Sort Keys Ignoring Case"), MenuAction::Command("file.sort_keys_ignoring_case"));
+                entry(ui, tl!("Sort Keys Ignoring Case Recursively"), MenuAction::Command("file.sort_keys_ignoring_case_recursive"));
+            });
         }
     }
     if language == Language::Xml {
@@ -823,6 +831,10 @@ fn apply(app: &mut XmlCraftApp, document: u64, asked: Asked) {
     if let Some((index, _)) = goto.as_ref().or(whole.as_ref()) {
         state.caret = state.key(*index);
     }
+    // Where those places are now.
+    let shift = app.active_shift();
+    let (goto, whole, target) =
+        (goto.map(|(i, r)| (i, shift.map_range(&r))), whole.map(|(i, r)| (i, shift.map_range(&r))), target.map(|r| shift.map_range(&r)));
     if let Some((_, range)) = whole.or(goto) {
         app.jump_to(range);
     }

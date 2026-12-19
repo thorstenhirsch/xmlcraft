@@ -52,6 +52,8 @@ pub(crate) struct DocView {
     pub(crate) fixes: Option<crate::quick_fix::FixCache>,
     /// The document is shown as a grid (View ▸ Grid) when this is set.
     pub(crate) grid: Option<crate::grid_view::GridState>,
+    /// The column widths set in the grid, while it is not shown.
+    pub(crate) grid_widths: std::collections::HashMap<crate::grid_table::WidthKey, crate::grid_table::ColumnWidths>,
     /// The JSON Schema a JSON or YAML document names, for completion and hover.
     pub(crate) data_schema: crate::data_assist::DataSchema,
     /// What the header says of a business document (an e-invoice, an XBRL instance).
@@ -89,6 +91,7 @@ impl DocView {
             auto: AutoValidation::default(),
             fixes: None,
             grid: None,
+            grid_widths: Default::default(),
             data_schema: Default::default(),
             business: Default::default(),
             bar_traits: Default::default(),
@@ -98,7 +101,8 @@ impl DocView {
 
     /// Keep `analysis`, underline its problems in the editor and offer what it says can be folded.
     fn set_analysis(&mut self, analysis: Analysis) {
-        self.styler.set_folds(analysis.folds.clone());
+        self.styler.set_analysed(analysis.version);
+        self.styler.set_folds(analysis.folds.clone(), analysis.fold_anchors.clone());
         self.analysis = Some(analysis);
         self.refresh_underlines();
     }
@@ -303,7 +307,7 @@ impl XmlCraftApp {
                 view.validation = None;
                 view.auto = AutoValidation::default();
                 view.fixes = None;
-                view.styler.set_folds(Vec::new());
+                view.styler.set_folds(Vec::new(), Vec::new());
                 view.refresh_underlines();
             }
             if view.requested != Some(version) {
@@ -382,7 +386,8 @@ impl XmlCraftApp {
             return;
         }
         view.helpers.checked_version = Some(analysis.version);
-        let Some(range) = analysis.doctype.clone() else {
+        let shift = view.styler.shift_for(doc.editor());
+        let Some(range) = analysis.doctype.as_ref().map(|range| shift.map_range(range)) else {
             // No DOCTYPE any more: no grammar.
             view.helpers.requested_key = None;
             view.helpers.grammar_key = None;
@@ -653,8 +658,15 @@ impl XmlCraftApp {
 
     /// The places in the text of the document being shown that are underlined as wrong: the ranges and how serious each is.
     pub fn underlined(&self) -> Vec<(std::ops::Range<usize>, xmlcraft_syntax::Severity)> {
-        let Some(id) = self.session.active_document().map(Document::id) else { return Vec::new() };
-        self.views.get(&id).map(|v| v.styler.problems().to_vec()).unwrap_or_default()
+        let Some(doc) = self.session.active_document() else { return Vec::new() };
+        self.views.get(&doc.id()).map(|v| v.styler.underlines(doc.editor())).unwrap_or_default()
+    }
+
+    /// How the places of what was analysed in the document being shown have moved since: everything taken from an analysis or a
+    /// validation (problems, the outline) is in the places of the analysed text, and is moved through this before it is used.
+    pub(crate) fn active_shift(&self) -> xmlcraft_text::Shift {
+        let Some(doc) = self.session.active_document() else { return Default::default() };
+        self.views.get(&doc.id()).map(|v| v.styler.shift_for(doc.editor())).unwrap_or_default()
     }
 
     /// The validity problems found in the text of the document being shown, as (errors, warnings), once a validation of the text as it is
@@ -701,10 +713,10 @@ impl XmlCraftApp {
     /// Sort the keys of the object or mapping at the caret of the shown document (Document ▸ Sort Keys; `recursive`: every one under it
     /// too). One undoable edit; a refusal (a syntax error, or a YAML text that would mean something else sorted) says why and changes
     /// nothing.
-    pub(crate) fn sort_keys(&mut self, recursive: bool) {
+    pub(crate) fn sort_keys(&mut self, recursive: bool, order: xmlcraft_format::sort::KeyOrder) {
         let Some(doc) = self.session.active_document_mut() else { return };
         let name = doc.name().to_owned();
-        match doc.sort_keys(recursive) {
+        match doc.sort_keys(recursive, order) {
             Ok(true) => {
                 self.status = fmt(
                     if recursive { tl!("Sorted the keys in {name}, all the way down") } else { tl!("Sorted the keys in {name}") },
@@ -932,9 +944,6 @@ impl XmlCraftApp {
         view.styler.set_matches(matches);
         view.styler.set_tag_match(Self::matching_tag_names(view, doc.editor()));
         Self::link_tag_names(view, doc.editor_mut());
-        // What can be folded is right for the lines above the first one that changed since the analysis (and for none before there is one).
-        let valid_before = view.analysis.as_ref().map_or(0, |a| doc.editor().first_changed_line_since(a.version).unwrap_or(usize::MAX));
-        view.styler.set_folds_valid_before(valid_before);
         let salt = egui::Id::unique(("xmlcraft-editor", id));
         if focus {
             let widget = ui.make_persistent_id(salt);

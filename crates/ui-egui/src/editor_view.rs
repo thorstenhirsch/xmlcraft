@@ -5,11 +5,12 @@ use std::ops::Range;
 
 use std::sync::Arc;
 use xmlcraft_code_editor::{EditorColors, FoldRegion, Highlight, LineStyler, Mark, StyleSpan};
+use xmlcraft_editor::Editor;
 use xmlcraft_editor::find::Matcher;
 use xmlcraft_engine::folding::FoldRange;
 use xmlcraft_json_syntax::{JsonClass, Mode as JsonMode, highlight_line as json_line};
 use xmlcraft_syntax::{FarJump, HighlightClass, Highlighter, Severity};
-use xmlcraft_text::Buffer;
+use xmlcraft_text::{Buffer, Shift, Side};
 use xmlcraft_yaml_syntax::{Mode as YamlMode, highlight_line as yaml_line};
 
 use crate::theme::{ThemeKind, Tokens};
@@ -172,10 +173,16 @@ pub struct XmlStyler {
     matches: Option<Matches>,
     /// The names of the two tags of the element the caret is at (byte ranges of the whole text), highlighted.
     tag_match: Option<[Range<usize>; 2]>,
-    /// What the last analysis says can be folded, in the order of the text, and how many lines from the top of the text it is still right
-    /// about (the lines above the first that changed since).
+    /// What the last analysis says can be folded, in the order of the text, with a place on the first and on the last line of each
+    /// (`Analysis::fold_anchors`).
     folds: Vec<FoldRange>,
-    folds_valid_before: usize,
+    fold_anchors: Vec<(usize, usize)>,
+    /// The version of the text that was analysed, the version the text has now been followed to, and how its places moved in between.
+    /// Problems and folds are kept in the places of the analysed text and moved when they are asked for, so typing costs nothing for
+    /// each of them.
+    analysed: Option<u64>,
+    followed: u64,
+    shift: Shift,
     /// The text is JSON: coloured by its own line rules, with the mode each line starts in (known for the lines before `json_modes.len()`).
     json: bool,
     json_modes: Vec<JsonMode>,
@@ -214,7 +221,10 @@ impl XmlStyler {
             matches: None,
             tag_match: None,
             folds: Vec::new(),
-            folds_valid_before: 0,
+            fold_anchors: Vec::new(),
+            analysed: None,
+            followed: 0,
+            shift: Shift::default(),
             json: false,
             json_modes: Vec::new(),
             yaml: false,
@@ -261,7 +271,9 @@ impl XmlStyler {
         self.problems.clear();
         self.reach.clear();
         self.folds.clear();
-        self.folds_valid_before = 0;
+        self.fold_anchors.clear();
+        self.analysed = None;
+        self.shift = Shift::default();
     }
 
     /// Highlight these matches; `None` for no highlights.
@@ -274,16 +286,31 @@ impl XmlStyler {
         self.tag_match = names;
     }
 
-    /// What can be folded (replacing the last): the ranges of an analysis, which are right for every line until [`Self::set_folds_valid_before`]
-    /// says otherwise.
-    pub fn set_folds(&mut self, folds: Vec<FoldRange>) {
+    /// What can be folded (replacing the last): the ranges of an analysis and their places.
+    pub fn set_folds(&mut self, folds: Vec<FoldRange>, anchors: Vec<(usize, usize)>) {
         self.folds = folds;
-        self.folds_valid_before = usize::MAX;
+        self.fold_anchors = anchors;
     }
 
-    /// The lines before `line` are still as they were when the folds were worked out (the text changed from `line` on).
-    pub fn set_folds_valid_before(&mut self, line: usize) {
-        self.folds_valid_before = line;
+    /// The problems and folds that are set next are those of version `version` of the text.
+    pub fn set_analysed(&mut self, version: u64) {
+        (self.analysed, self.followed) = (Some(version), version);
+        self.shift = Shift::default();
+    }
+
+    /// How the places of the analysed text have moved to where they are in `editor`'s text now.
+    pub fn shift_for(&self, editor: &Editor) -> Shift {
+        let Some(analysed) = self.analysed else { return Shift::default() };
+        if self.followed == editor.version() {
+            return self.shift.clone();
+        }
+        editor.shift_since(analysed).unwrap_or_else(Shift::lost)
+    }
+
+    /// The underlines as they are on `editor`'s text: the problems moved to where their text is now, without those whose text is gone.
+    pub fn underlines(&self, editor: &Editor) -> Vec<(Range<usize>, Severity)> {
+        let shift = self.shift_for(editor);
+        self.problems.iter().filter_map(|(range, severity)| Some((shift.map_span(range)?, *severity))).collect()
     }
 
     /// The tag names highlighted now.
@@ -397,6 +424,13 @@ impl XmlStyler {
 }
 
 impl LineStyler for XmlStyler {
+    fn follow(&mut self, editor: &Editor) {
+        if self.analysed.is_some() && self.followed != editor.version() {
+            self.shift = self.shift_for(editor);
+            self.followed = editor.version();
+        }
+    }
+
     fn text_changed(&mut self, first_line: usize) {
         self.highlighter.invalidate_from(first_line);
         self.json_modes.truncate(first_line.saturating_add(1));
@@ -453,26 +487,39 @@ impl LineStyler for XmlStyler {
         out
     }
 
-    fn fold_at(&mut self, _buffer: &Buffer, line: usize) -> Option<FoldRegion> {
-        if line >= self.folds_valid_before {
-            return None;
+    fn fold_at(&mut self, buffer: &Buffer, line: usize) -> Option<FoldRegion> {
+        if self.shift.is_identity() {
+            let at = self.folds.partition_point(|range| range.first_line < line);
+            return self.folds.get(at).filter(|range| range.first_line == line).map(|range| FoldRegion { last_line: range.last_line });
         }
-        let at = self.folds.partition_point(|range| range.first_line < line);
-        self.folds.get(at).filter(|range| range.first_line == line).map(|range| FoldRegion { last_line: range.last_line })
+        // The text has changed since the analysis: find the fold whose first line is here now.
+        let around = self.shift.old_around(&buffer.line_range_with_break(line)?);
+        let from = self.fold_anchors.partition_point(|(first, _)| *first < around.start);
+        for &(first, last) in self.fold_anchors.get(from..)?.iter().take_while(|(first, _)| *first <= around.end) {
+            let Some(now) = self.shift.map_span(&(first..first.saturating_add(1))) else { continue };
+            if buffer.line_of(now.start) != line {
+                continue;
+            }
+            let last_line = buffer.line_of(self.shift.map(last, Side::After));
+            return (last_line > line).then_some(FoldRegion { last_line });
+        }
+        None
     }
 
     fn marks(&mut self, buffer: &Buffer, line: usize) -> Vec<Mark> {
         let Some(range) = buffer.line_range(line) else { return Vec::new() };
         let text_len = buffer.len();
         // Problems are sorted by start: those that start after the line's end cannot touch it, and neither can the ones before the first
-        // that reaches into it.
-        let end = self.problems.partition_point(|(r, _)| r.start <= range.end);
-        let first = self.reach.partition_point(|reach| *reach <= range.start);
+        // that reaches into it. They are places of the analysed text: the line is looked for there, and what is found is moved here.
+        let around = if self.shift.is_identity() { range.clone() } else { self.shift.old_around(&range) };
+        let end = self.problems.partition_point(|(r, _)| r.start <= around.end);
+        let first = self.reach.partition_point(|reach| *reach < around.start);
         self.problems
             .get(first..end)
             .unwrap_or_default()
             .iter()
-            .filter(|(r, _)| r.end.max(r.start + 1) > range.start && r.start <= text_len)
+            .filter_map(|(r, severity)| Some((self.shift.map_span(r)?, severity)))
+            .filter(|(r, _)| r.end.max(r.start.saturating_add(1)) > range.start && r.start <= range.end && r.start <= text_len)
             .map(|(r, severity)| {
                 let start = r.start.max(range.start) - range.start;
                 let finish = r.end.min(range.end).max(r.start.max(range.start)) - range.start;
@@ -642,27 +689,79 @@ mod tests {
     }
 
     #[test]
-    fn fold_marks_are_offered_for_the_lines_the_analysis_is_still_right_about() {
-        use xmlcraft_engine::folding::FoldKind;
+    fn fold_marks_move_with_their_lines_and_go_with_their_text() {
+        use xmlcraft_engine::folding::{FoldKind, fold_anchors};
         let range = |first, last| FoldRange { first_line: first, last_line: last, end_line: last + 1, level: 1, kind: FoldKind::Element };
-        let buffer = Buffer::from_text(&"x\n".repeat(10));
+        let text = "<r>\n<a>\nx\n</a>\n<b>\ny\n</b>\n</r>\n";
+        let folds = vec![range(1, 2), range(4, 5)];
+        let mut editor = Editor::new(text);
         let mut styler = XmlStyler::new(ThemeKind::Light);
-        assert_eq!(styler.fold_at(&buffer, 1), None, "before there is an analysis");
-        styler.set_folds(vec![range(1, 3), range(6, 8)]);
-        assert_eq!(
-            (styler.fold_at(&buffer, 1), styler.fold_at(&buffer, 2), styler.fold_at(&buffer, 6)),
-            (Some(FoldRegion { last_line: 3 }), None, Some(FoldRegion { last_line: 8 }))
-        );
-        // The text changed from line 5 on: what was worked out for the lines above is still right.
-        styler.set_folds_valid_before(5);
-        assert_eq!((styler.fold_at(&buffer, 1).is_some(), styler.fold_at(&buffer, 6)), (true, None));
-        styler.set_folds_valid_before(0);
-        assert_eq!(styler.fold_at(&buffer, 1), None, "with no analysis at all, none");
-        // Another text was loaded: what was worked out for the last one is gone, whatever is said about its validity.
-        styler.set_folds(vec![range(1, 3)]);
+        assert_eq!(styler.fold_at(editor.buffer(), 1), None, "before there is an analysis");
+        styler.set_analysed(editor.version());
+        styler.set_folds(folds.clone(), fold_anchors(text, &folds));
+        let marked = |styler: &mut XmlStyler, editor: &Editor| {
+            (0..editor.buffer().line_count())
+                .filter_map(|line| styler.fold_at(editor.buffer(), line).map(|r| (line, r.last_line)))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(marked(&mut styler, &editor), [(1, 2), (4, 5)]);
+        // Two lines typed at the top: both marks move with their elements.
+        editor.set_selection(3, 3);
+        editor.paste("\n\n");
+        styler.follow(&editor);
+        assert_eq!(marked(&mut styler, &editor), [(3, 4), (6, 7)]);
+        // A line typed inside the first: its fold grows.
+        let x = editor.text().find('x').expect("there");
+        editor.set_selection(x, x);
+        editor.paste("z\n");
+        styler.follow(&editor);
+        assert_eq!(marked(&mut styler, &editor), [(3, 5), (7, 8)]);
+        // The first element deleted: its mark goes, the other stays with its own.
+        let (from, to) = (editor.text().find("<a>").expect("there"), editor.text().find("<b>").expect("there"));
+        editor.set_selection(from, to);
+        editor.delete_forward();
+        styler.follow(&editor);
+        assert_eq!(marked(&mut styler, &editor), [(3, 4)]);
         styler.reset();
-        styler.set_folds_valid_before(usize::MAX);
-        assert_eq!(styler.fold_at(&buffer, 1), None);
+        assert_eq!(marked(&mut styler, &editor), [], "another text was loaded: what was worked out for the last one is gone");
+    }
+
+    #[test]
+    fn underlines_stay_on_their_characters_while_the_text_is_typed_in() {
+        let text = "<a>\n  <b></c>\n</a>\n";
+        let at = text.find("</c").expect("there");
+        let mut editor = Editor::new(text);
+        let mut styler = XmlStyler::new(ThemeKind::Light);
+        styler.set_analysed(editor.version());
+        styler.set_problems(vec![(at..at + 3, Severity::Error)]);
+        let underlined = |styler: &mut XmlStyler, editor: &Editor| {
+            (0..editor.buffer().line_count())
+                .flat_map(|line| {
+                    let start = editor.buffer().line_start(line).unwrap_or(0);
+                    let marks = styler.marks(editor.buffer(), line);
+                    marks.into_iter().map(move |m| (line, start + m.range.start..start + m.range.end))
+                })
+                .map(|(line, range)| (line, editor.buffer().slice(range).expect("inside")))
+                .collect::<Vec<_>>()
+        };
+        for (place, typed) in [(0, "<!-- é -->\n\n"), (0, "x")] {
+            editor.set_selection(place, place);
+            editor.paste(typed);
+            styler.follow(&editor);
+            assert_eq!(underlined(&mut styler, &editor), [(3, "</c".to_owned())]);
+        }
+        editor.undo();
+        editor.undo();
+        styler.follow(&editor);
+        assert_eq!(underlined(&mut styler, &editor), [(1, "</c".to_owned())], "undone");
+        editor.redo();
+        styler.follow(&editor);
+        assert_eq!(underlined(&mut styler, &editor), [(3, "</c".to_owned())], "redone");
+        let (from, all) = (editor.text().find("<b>").expect("there"), editor.buffer().len());
+        editor.set_selection(from, all);
+        editor.delete_forward();
+        styler.follow(&editor);
+        assert_eq!(underlined(&mut styler, &editor), [], "the text it was about is gone");
     }
 
     /// `over` (a translucent colour) painted on `under`.

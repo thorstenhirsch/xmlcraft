@@ -347,7 +347,7 @@ fn waiting(ui: &mut egui::Ui, app: &XmlCraftApp, id: u64) -> bool {
         let names_a_dtd = view
             .analysis
             .as_ref()
-            .and_then(|a| a.doctype.clone())
+            .and_then(|a| a.doctype.as_ref().map(|range| view.styler.shift_for(doc.editor()).map_range(range)))
             .is_some_and(|range| doc.editor().buffer().slice(range).is_ok_and(|text| !crate::header::is_bare_doctype(&text)));
         if !names_a_dtd && view.analysis.as_ref().is_none_or(|a| a.schema_hints.is_empty()) {
             widgets::empty_state(ui, 24.0, tl!("Nothing to list here"), tl!("This page names no DTD or schema."));

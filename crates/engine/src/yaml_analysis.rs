@@ -46,6 +46,7 @@ pub(crate) fn analyze_yaml(text: &str, version: u64) -> Analysis {
         outline_truncated: walk.outline_truncated,
         folds: walk.folds,
         folds_truncated: walk.folds_truncated,
+        fold_anchors: Vec::new(),
         doctype: None,
         doctype_ids: None,
         schema_hints: Vec::new(),

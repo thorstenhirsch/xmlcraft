@@ -7,6 +7,7 @@
 //!   Offsets are **byte offsets** into that UTF-8; columns are counted in characters.
 //! - [`Edit`]s change it; every edit is checked (a range outside the text, or inside a character, is a [`TextError`], never a
 //!   panic) and returns its own inverse, which is how [`History`] undoes.
+//! - A [`Shift`] moves the places of an older text to where they are now (underlines and folds while a newer analysis is worked out).
 //! - [`encoding`] turns file bytes into text and back without losing a byte: the encoding, the byte-order mark and the line endings
 //!   are remembered, so saving an unedited file writes it back exactly (CLAUDE.md, "The text is the model").
 //!
@@ -17,6 +18,8 @@ mod buffer;
 pub mod encoding;
 pub mod eol;
 mod history;
+mod shift;
 
 pub use buffer::{Buffer, Edit, Position, TextError, apply_edits};
 pub use history::{Applied, EditKind, History, Selection};
+pub use shift::{Change, Shift, Side};

@@ -140,3 +140,25 @@ fn sort_keys_sorts_the_mapping_at_the_caret_or_all_as_one_undoable_step_and_refu
     h.run_steps(2);
     assert_eq!(text(&h), alias);
 }
+
+#[test]
+fn sort_keys_by_is_a_submenu_of_the_document_menu_with_the_other_orders() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut h = shell();
+    open(&mut h, &file(dir.path(), "o.yaml", "item10: 1\nItem3: 2\nitem2: 3\n"));
+    h.get_by_label("Menu").click();
+    h.run_steps(3);
+    // (A button that opens a submenu has an arrow after its name.)
+    for label in ["Document", "Sort Keys By"] {
+        h.get_by_label_contains(label).click();
+        h.run_steps(3);
+    }
+    // (An item without a shortcut has a space after its name.)
+    h.get_by_label("Sort Keys in Natural Order ").click();
+    h.run_steps(3);
+    let text = |h: &Harness<'static, XmlCraftApp>| h.state().session.active_document().map(|d| d.editor().text()).unwrap_or_default();
+    assert_eq!(text(&h), "Item3: 2\nitem2: 3\nitem10: 1\n");
+    assert!(h.state_mut().execute("file.sort_keys_ignoring_case"));
+    h.run_steps(2);
+    assert_eq!(text(&h), "item10: 1\nitem2: 3\nItem3: 2\n");
+}
