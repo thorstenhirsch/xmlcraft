@@ -28,13 +28,14 @@ pub fn quick_fixes(text: &str, diagnostic: &Diagnostic, all: &[Diagnostic]) -> V
 
 /// [`quick_fixes`] for a document of `language`: the problems of JSON, JSONC, JSON5, JSON Lines and BSON (Extended JSON) text have
 /// fixes of their own (a trailing comma, a missing comma, single quotes, an unquoted name, comments in strict JSON, brackets left open,
-/// a control character in a string); a problem of YAML has none.
+/// a control character in a string), and so have some problems of YAML (a byte-order mark inside the text, a backslash that starts no
+/// escape, a string left open on the last line, a key repeated with the same value).
 pub fn quick_fixes_for(language: Language, text: &str, diagnostic: &Diagnostic, all: &[Diagnostic]) -> Vec<QuickFix> {
     if language.is_json_like() {
         return crate::json_quickfix::fixes(language, text, diagnostic, all);
     }
     if language == Language::Yaml {
-        return Vec::new();
+        return crate::yaml_quickfix::fixes(text, diagnostic);
     }
     let span = &diagnostic.span;
     let arg = |i: usize| diagnostic.args.get(i).map(String::as_str);

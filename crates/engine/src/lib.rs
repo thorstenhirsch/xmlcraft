@@ -57,6 +57,7 @@ pub mod xslt;
 pub mod xslt_complete;
 mod yaml_analysis;
 mod yaml_assist;
+mod yaml_quickfix;
 
 pub use document::{Document, FileStamp, MAX_OPEN_BYTES, OpenError, PdfEmbedded, SaveAsPrep, SaveError};
 pub use recent::Recent;

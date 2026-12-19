@@ -1,4 +1,4 @@
-//! `json_sort_keys`: sorting the keys of an open document (one undoable edit), a file or a text.
+//! `json_sort_keys`: sorting the keys of an open document (one undoable edit), a file or a text; YAML quick fixes through `doc_quick_fix`.
 
 use serde_json::{Value, json};
 use xmlcraft_automation::{Automation, Content, ToolError};
@@ -55,3 +55,15 @@ fn a_text_is_returned_sorted_and_refusals_say_why() {
     assert!(matches!(half, Err(ToolError::InvalidArgs(_))));
 }
 
+#[test]
+fn yaml_problems_get_their_quick_fixes() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("p.yaml");
+    std::fs::write(&path, "path: \"C:\\path\\q\"\n").expect("writes");
+    let mut a = Automation::new();
+    let id = ok(&mut a, "doc_open", json!({ "path": path.to_str().expect("utf-8") }))["id"].clone();
+    let listed = ok(&mut a, "doc_quick_fix", json!({ "id": id }));
+    assert_eq!(listed["count"], 1, "{listed}");
+    ok(&mut a, "doc_quick_fix", json!({ "id": id, "apply": 0 }));
+    assert_eq!(ok(&mut a, "doc_text", json!({ "id": id }))["text"], "path: \"C:\\\\path\\\\q\"\n");
+}
