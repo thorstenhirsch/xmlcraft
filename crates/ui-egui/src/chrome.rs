@@ -76,12 +76,14 @@ pub fn tab_strip(app: &mut XmlCraftApp, ui: &mut egui::Ui) {
     let mac = cfg!(target_os = "macos") && app.integrated_titlebar;
     let left = if mac { MAC_CONTENT_LEFT as i8 } else { 8 };
     let (tab_h, button) = if mac { (MAC_TITLE_BAR - 2.0, 24.0) } else { (TAB_HEIGHT, STRIP_BUTTON) };
+    let margin = egui::Margin { left, right: 10, top: 0, bottom: 0 };
     egui::Panel::top("tab_strip")
         .exact_size(if mac { MAC_TITLE_BAR } else { TAB_STRIP })
-        .frame(egui::Frame::NONE.fill(t.titlebar).inner_margin(egui::Margin { left, right: 10, top: 0, bottom: 0 }))
+        .frame(egui::Frame::NONE.fill(t.titlebar).inner_margin(margin))
         .show(ui, |ui| {
-            // The strip is the window's drag handle where the system title bar is hidden.
-            let drag = ui.interact(ui.max_rect(), ui.scope_id().with("titledrag"), Sense::click_and_drag());
+            // The strip is the window's drag handle where the system title bar is hidden: all of it, the margins beside the traffic
+            // lights and at the right edge too.
+            let drag = ui.interact(ui.max_rect() + margin, ui.scope_id().with("titledrag"), Sense::click_and_drag());
             if mac && drag.drag_started() {
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
             }
