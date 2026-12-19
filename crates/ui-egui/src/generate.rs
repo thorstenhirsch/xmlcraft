@@ -75,9 +75,12 @@ pub(crate) struct SampleForm {
     roots: Vec<String>,
     root: usize,
     options: SampleOptions,
-    /// Say where the schema is (it has to be a file).
+    /// Say where the schema is (it has to be a file, or be said by the document the sample is made for).
     location: bool,
     has_file: bool,
+    /// The document shown names its grammar, and the sample is made from that: what names it, and where the document says it is.
+    named: Option<String>,
+    written: Option<String>,
     phase: Phase,
     error: Option<String>,
 }
@@ -154,8 +157,8 @@ impl XmlCraftApp {
         })));
     }
 
-    /// Ask how to make a document from the schema or the DTD being shown (Generate Sample XML…), and start reading it to learn the
-    /// elements it can start with.
+    /// Ask how to make a document from the schema or the DTD being shown, or from the one the document being shown names (Generate
+    /// Sample XML…), and start reading it to learn the elements it can start with.
     pub(crate) fn open_generate_sample(&mut self) {
         let Some(doc) = self.session.active_document() else { return };
         let (source, name, has_file) = (doc.id(), doc.name().to_owned(), doc.path().is_some());
@@ -169,6 +172,8 @@ impl XmlCraftApp {
             options: SampleOptions::default(),
             location: false,
             has_file,
+            named: None,
+            written: None,
             phase: Phase::Reading(serial),
             error: None,
         };
@@ -198,8 +203,11 @@ impl XmlCraftApp {
     fn sample_job(&self, form: &SampleForm, serial: u64) -> Option<SampleJob> {
         let doc = self.session.position_of(form.source).and_then(|i| self.session.document(i))?;
         let mut options = form.options.clone();
-        if form.location && form.has_file {
-            options.schema_location = doc.path().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
+        if form.location {
+            options.schema_location = match form.named {
+                Some(_) => form.written.clone(),
+                None => doc.path().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()),
+            };
         }
         let root = form.root.checked_sub(1).and_then(|i| form.roots.get(i)).cloned();
         Some(SampleJob {
@@ -353,6 +361,13 @@ impl XmlCraftApp {
             match (phase, outcome.result) {
                 (Phase::Reading(serial), Ok(done)) if serial == outcome.serial => {
                     if let Some(Dialog::GenerateSample(form)) = &mut self.dialog {
+                        // The sample of a document starts as the document does.
+                        if done.grammar.is_some() {
+                            let own = done.root.as_ref().and_then(|root| done.roots.iter().position(|r| r == root));
+                            form.root = own.map_or(0, |i| i + 1);
+                        }
+                        form.named = done.grammar;
+                        form.written = done.schema_location;
                         form.roots = done.roots;
                         form.kind = Some(done.kind);
                         form.phase = Phase::Ready;
@@ -388,11 +403,14 @@ impl XmlCraftApp {
                     Some(GrammarKind::Dtd) => tl!("a DTD"),
                     None => tl!("a schema"),
                 };
-                (
-                    "sparkles",
-                    tl!("Generate Sample XML").to_owned(),
-                    fmt(tl!("Make a document that is valid against {name}, {what}."), &[("name", &form.name), ("what", what)]),
-                )
+                let subtitle = match &form.named {
+                    Some(grammar) => fmt(
+                        tl!("Make a document that is valid against {grammar}, {what} that {name} names."),
+                        &[("grammar", grammar), ("what", what), ("name", &form.name)],
+                    ),
+                    None => fmt(tl!("Make a document that is valid against {name}, {what}."), &[("name", &form.name), ("what", what)]),
+                };
+                ("sparkles", tl!("Generate Sample XML").to_owned(), subtitle)
             }
             _ => ("sparkles", String::new(), String::new()),
         };
@@ -603,7 +621,8 @@ fn sample_form(ui: &mut egui::Ui, form: &mut SampleForm) -> Option<Action> {
         });
         kit::section(ui, tl!("Content"), |ui| {
             ui.add(widgets::checkbox(&mut form.options.optional, tl!("Optional elements and attributes")));
-            ui.add_enabled(form.has_file, widgets::checkbox(&mut form.location, tl!("Say where the schema is (xsi:schemaLocation)")));
+            let can_say = if form.named.is_some() { form.written.is_some() } else { form.has_file };
+            ui.add_enabled(can_say, widgets::checkbox(&mut form.location, tl!("Say where the schema is (xsi:schemaLocation)")));
             ui.add_space(4.0);
             kit::row(ui, tl!("Repetitions"), tl!("How often an element that may repeat occurs."), |ui| {
                 number(ui, &mut form.options.repeat, 0..=100, tl!("How often an element repeats"));

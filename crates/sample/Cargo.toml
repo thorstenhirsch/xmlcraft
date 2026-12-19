@@ -11,6 +11,8 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+# Date and time values that differ (keys of samples).
+chrono = { workspace = true }
 regex-syntax = { workspace = true }
 xmlcraft-datatypes = { workspace = true }
 xmlcraft-dtd = { workspace = true }

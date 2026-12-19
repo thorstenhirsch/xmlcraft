@@ -3,12 +3,14 @@
 
 use std::sync::Arc;
 
-use xmlcraft_dtd::{LoadRequest, Loaded, SubsetLoader, read_doctype};
+use xmlcraft_dtd::{Dtd, LoadRequest, Loaded, SubsetLoader, doctype_parts, read_doctype};
 use xmlcraft_infer::{Generated, Options as InferOptions, infer};
 use xmlcraft_resolve::Resolver;
 use xmlcraft_sample::{Options as SampleOptions, QName, dtd_roots, sample_from_dtd, sample_from_schema, schema_roots};
 use xmlcraft_syntax::{Severity, parse};
 use xmlcraft_text::Buffer;
+use xmlcraft_validate::{SchemaHint, load_hinted, root_namespace, schema_hints};
+use xmlcraft_xsd::schema::Schema;
 use xmlcraft_xsd::{ResolvingLoader, XSD_NAMESPACE, assemble, dom, load};
 
 use crate::validation::{OpenDocuments, ResolverFactory};
@@ -59,6 +61,10 @@ pub struct SampleDone {
     pub root: Option<String>,
     /// The elements it could start with (a namespaced name is `{namespace}name`).
     pub roots: Vec<String>,
+    /// When the sample was made from the grammar a document names (and not from a grammar itself): what names it.
+    pub grammar: Option<String>,
+    /// Where that document says the XML Schema of its root element is, as it writes it.
+    pub schema_location: Option<String>,
 }
 
 /// `{namespace}local` or `local` as a name.
@@ -86,9 +92,151 @@ impl SubsetLoader for OwnDtd<'_> {
     }
 }
 
+/// Whether `text` is a document that is checked against a grammar rather than a grammar: after its declaration, comments and
+/// processing instructions comes a DOCTYPE or an element, and the element is not `schema` of XML Schema. (A DTD starts with a
+/// declaration, a conditional section or a parameter entity reference.)
+pub fn is_instance(text: &str) -> bool {
+    let mut rest = text.trim_start_matches('\u{feff}');
+    loop {
+        rest = rest.trim_start();
+        let skipped = if let Some(comment) = rest.strip_prefix("<!--") {
+            comment.split_once("-->")
+        } else if let Some(instruction) = rest.strip_prefix("<?") {
+            instruction.split_once("?>")
+        } else {
+            break;
+        };
+        match skipped {
+            Some((_, after)) => rest = after,
+            None => return false,
+        }
+    }
+    if rest.starts_with("<!DOCTYPE") {
+        return true;
+    }
+    let element = rest.strip_prefix('<').and_then(|r| r.chars().next()).is_some_and(|c| c.is_alphabetic() || c == '_' || c == ':');
+    if !element {
+        return false;
+    }
+    let tree = dom::build(&parse(text).syntax());
+    !tree.elements.first().is_some_and(|root| root.local == "schema" && root.namespace.as_deref() == Some(XSD_NAMESPACE))
+}
+
+/// The first few of `errors`, after `what` has them.
+fn refused(what: &str, errors: &[String]) -> String {
+    let shown: Vec<&str> = errors.iter().take(MAX_REPORTED).map(String::as_str).collect();
+    format!("{what} has {} error(s), so no document is made from it: {}", errors.len(), shown.join(" "))
+}
+
+fn from_schema(schema: &Schema, root: Option<QName>, options: &SampleOptions) -> Result<SampleDone, String> {
+    let made = sample_from_schema(schema, root.as_ref(), options).map_err(|e| e.to_string())?;
+    let roots: Vec<String> = schema_roots(schema).iter().map(|q| q.to_string()).collect();
+    Ok(SampleDone {
+        kind: GrammarKind::Xsd,
+        text: made.text,
+        warnings: made.warnings,
+        root: root.map(|q| q.to_string()).or_else(|| roots.first().cloned()),
+        roots,
+        grammar: None,
+        schema_location: None,
+    })
+}
+
+fn from_dtd(dtd: &Dtd, root: Option<&str>, options: &SampleOptions) -> Result<SampleDone, String> {
+    let made = sample_from_dtd(dtd, root, options).map_err(|e| e.to_string())?;
+    let roots = dtd_roots(dtd);
+    Ok(SampleDone {
+        kind: GrammarKind::Dtd,
+        text: made.text,
+        warnings: made.warnings,
+        root: root.map(str::to_owned).or_else(|| roots.first().cloned()),
+        roots,
+        grammar: None,
+        schema_location: None,
+    })
+}
+
+/// A document made from the grammar the document `text`, at `location`, names, as validation finds it: the DTD of its DOCTYPE, else
+/// the XML Schema of its root element's `xsi:schemaLocation` or `xsi:noNamespaceSchemaLocation`, else the one known for the
+/// namespace of its root element. Unless `root` says otherwise the sample starts with the document's own root element.
+fn sample_of_named(
+    text: &str,
+    location: &str,
+    root: Option<&str>,
+    options: &SampleOptions,
+    resolver: &Resolver,
+    subsets: &mut dyn SubsetLoader,
+) -> Result<SampleDone, String> {
+    let parsed = parse(text);
+    let syntax = parsed.syntax();
+    let doctype = doctype_parts(&syntax).filter(|p| p.system.is_some() || p.public.is_some() || p.subset.is_some());
+    if let Some(parts) = doctype {
+        let named = parts.system.clone().or_else(|| parts.public.clone()).unwrap_or_else(|| "the DTD of its DOCTYPE".to_owned());
+        let Some((read, name)) = read_doctype(&syntax, text, location, subsets) else {
+            return Err("the DTD the document names could not be read".to_owned());
+        };
+        let errors: Vec<String> =
+            read.diagnostics.iter().filter(|d| d.diagnostic.severity() == Severity::Error).map(|d| d.diagnostic.message()).collect();
+        if !errors.is_empty() {
+            return Err(refused("the DTD", &errors));
+        }
+        if dtd_roots(&read.dtd).is_empty() {
+            let why = read.diagnostics.first().map(|d| d.diagnostic.message()).unwrap_or_default();
+            return Err(format!("{named} declares no element that could be read. {why}"));
+        }
+        let wanted = root.map(str::to_owned).or(name).filter(|n| root.is_some() || dtd_roots(&read.dtd).contains(n));
+        let mut done = from_dtd(&read.dtd, wanted.as_deref(), options)?;
+        done.grammar = Some(named);
+        return Ok(done);
+    }
+    let tree = dom::build(&syntax);
+    let own = tree.elements.first().map(|e| QName::new(e.namespace.as_deref(), &e.local));
+    let mut hints = schema_hints(&syntax);
+    if hints.is_empty() {
+        // As validation: the schemas that ship with the app for an electronic invoice, else what the catalogs know for the namespace.
+        if let Some(bundled) = crate::validation::implicit_schema(text) {
+            hints = vec![SchemaHint { namespace: root_namespace(&syntax), location: bundled }];
+        } else if let Some(namespace) = root_namespace(&syntax) {
+            hints = crate::xsd_schemas::implicit_hints(&namespace);
+        }
+    }
+    let nothing = "the document names no DTD and no XML Schema: assign one (Assign Schema), or make the sample from the schema itself";
+    if hints.is_empty() {
+        return Err(nothing.to_owned());
+    }
+    // (What the document writes for its own namespace, to be written in the sample.)
+    let written = schema_hints(&syntax)
+        .into_iter()
+        .find(|h| own.as_ref().is_some_and(|o| o.namespace == h.namespace) && !h.location.is_empty())
+        .map(|h| h.location);
+    let named: Vec<&str> =
+        hints.iter().map(|h| if h.location.is_empty() { h.namespace.as_deref().unwrap_or_default() } else { &h.location }).collect();
+    let named = named.join(", ");
+    crate::validation::install_schema_xpath();
+    let mut loader = ResolvingLoader::new(resolver);
+    let loaded = load_hinted(hints, location, &mut loader).map_err(|miss| miss.why)?;
+    let errors: Vec<String> = loaded.problems.iter().filter(|d| d.diagnostic.severity() == Severity::Error).map(|d| d.diagnostic.message()).collect();
+    if !errors.is_empty() {
+        return Err(refused("the schema", &errors));
+    }
+    let schema = &loaded.assembly.schema;
+    let asked = root.map(qname_of);
+    let declared = own.clone().filter(|q| schema.element_by_name(q).is_some());
+    let undeclared = asked.is_none() && declared.is_none();
+    let mut done = from_schema(schema, asked.or(declared), options)?;
+    if undeclared && let Some(own) = own {
+        let first = done.root.clone().unwrap_or_default();
+        done.warnings.insert(0, format!("The schema declares no element '{own}', so the sample starts with '{first}'."));
+    }
+    done.grammar = Some(named);
+    done.schema_location = written;
+    Ok(done)
+}
+
 /// A document made from the grammar `grammar` (the text of an XML Schema or of a DTD, which is at `location` when it is a file: what
-/// relative references in it are taken from). `resolver` finds the schema documents it includes and imports, `subsets` the files a DTD
-/// refers to. A grammar with errors is refused, naming the first few.
+/// relative references in it are taken from). With no `kind` said, `grammar` may also be a document that names its grammar with a
+/// DOCTYPE or `xsi:schemaLocation`, and the sample is made from that one. `resolver` finds the schema documents it includes and
+/// imports, `subsets` the files a DTD refers to. A grammar with errors is refused, naming the first few.
 pub fn sample_document(
     grammar: &str,
     location: &str,
@@ -98,6 +246,9 @@ pub fn sample_document(
     resolver: &Resolver,
     subsets: &mut dyn SubsetLoader,
 ) -> Result<SampleDone, String> {
+    if kind.is_none() && is_instance(grammar) {
+        return sample_of_named(grammar, location, root, options, resolver, subsets);
+    }
     let kind = kind.unwrap_or_else(|| grammar_kind(grammar));
     match kind {
         GrammarKind::Xsd => {
@@ -113,19 +264,9 @@ pub fn sample_document(
                 .map(|d| d.diagnostic.message())
                 .collect();
             if !errors.is_empty() {
-                let shown: Vec<&str> = errors.iter().take(MAX_REPORTED).map(String::as_str).collect();
-                return Err(format!("the schema has {} error(s), so no document is made from it: {}", errors.len(), shown.join(" ")));
+                return Err(refused("the schema", &errors));
             }
-            let wanted = root.map(qname_of);
-            let made = sample_from_schema(&assembly.schema, wanted.as_ref(), options).map_err(|e| e.to_string())?;
-            let roots: Vec<String> = schema_roots(&assembly.schema).iter().map(|q| q.to_string()).collect();
-            Ok(SampleDone {
-                kind,
-                text: made.text,
-                warnings: made.warnings,
-                root: wanted.map(|q| q.to_string()).or_else(|| roots.first().cloned()),
-                roots,
-            })
+            from_schema(&assembly.schema, root.map(qname_of), options)
         }
         GrammarKind::Dtd => {
             let mut loader = OwnDtd {
@@ -141,12 +282,9 @@ pub fn sample_document(
             let errors: Vec<String> =
                 read.diagnostics.iter().filter(|d| d.diagnostic.severity() == Severity::Error).map(|d| d.diagnostic.message()).collect();
             if !errors.is_empty() {
-                let shown: Vec<&str> = errors.iter().take(MAX_REPORTED).map(String::as_str).collect();
-                return Err(format!("the DTD has {} error(s), so no document is made from it: {}", errors.len(), shown.join(" ")));
+                return Err(refused("the DTD", &errors));
             }
-            let made = sample_from_dtd(&read.dtd, root, options).map_err(|e| e.to_string())?;
-            let roots = dtd_roots(&read.dtd);
-            Ok(SampleDone { kind, text: made.text, warnings: made.warnings, root: root.map(str::to_owned).or_else(|| roots.first().cloned()), roots })
+            from_dtd(&read.dtd, root, options)
         }
     }
 }
@@ -325,6 +463,67 @@ mod tests {
         assert_eq!((dtd.kind, dtd.root.as_deref(), dtd.roots), (GrammarKind::Dtd, Some("a"), vec!["a".to_owned(), "b".to_owned()]));
         // The kind can be told, which decides what the text is read as.
         assert!(sample_document(XSD, "", Some(GrammarKind::Dtd), None, &options, &resolver(), &mut NoLoader).is_err());
+    }
+
+    #[test]
+    fn a_document_is_told_from_a_grammar() {
+        for instance in ["<a/>", "\u{feff}<?xml version=\"1.0\"?>\n<!-- c --><?p?> <a>", "<!DOCTYPE a SYSTEM \"a.dtd\"><a/>", "<schema/>"] {
+            assert!(is_instance(instance), "{instance}");
+        }
+        for grammar in [
+            XSD,
+            DTD,
+            "",
+            "<!ENTITY e \"<b>x</b>\">",
+            "%p;",
+            "<![INCLUDE[<!ELEMENT a ANY>]]>",
+            "<?xml encoding=\"UTF-8\"?><!ELEMENT a ANY>",
+            "<!-- <a/> -->",
+            "<!-- open",
+        ] {
+            assert!(!is_instance(grammar), "{grammar}");
+        }
+    }
+
+    /// Resolvers that find only what is open.
+    fn with_open(path: &str, text: &str) -> Resolver {
+        resolvers()(Arc::new(OpenDocuments::new(vec![(path.to_owned(), Buffer::from_text(text))])))
+    }
+
+    #[test]
+    fn a_sample_is_made_from_the_schema_a_document_names_and_starts_as_it_does() {
+        let options = SampleOptions::default();
+        let document = "<z xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:noNamespaceSchemaLocation=\"s.xsd\"/>";
+        let resolver = with_open("/w/s.xsd", XSD);
+        let done = sample_document(document, "/w/d.xml", None, None, &options, &resolver, &mut NoLoader).expect("a sample");
+        assert_eq!((done.kind, done.root.as_deref(), done.grammar.as_deref()), (GrammarKind::Xsd, Some("z"), Some("s.xsd")));
+        assert_eq!((done.schema_location.as_deref(), done.roots), (Some("s.xsd"), vec!["a".to_owned(), "z".to_owned()]));
+        // Another root may be asked for, and one the schema does not declare gives way to the first, which is said.
+        let other = sample_document(document, "/w/d.xml", None, Some("a"), &options, &resolver, &mut NoLoader).expect("a sample");
+        assert_eq!(other.root.as_deref(), Some("a"));
+        let unknown = document.replace("<z ", "<q ");
+        let done = sample_document(&unknown, "/w/d.xml", None, None, &options, &resolver, &mut NoLoader).expect("a sample");
+        assert!(done.warnings[0].contains("no element 'q'"), "{:?}", done.warnings);
+        let err = sample_document("<z/>", "/w/d.xml", None, None, &options, &resolver, &mut NoLoader).expect_err("names none");
+        assert!(err.contains("names no DTD and no XML Schema"), "{err}");
+        let gone = document.replace("s.xsd", "gone.xsd");
+        let err = sample_document(&gone, "/w/d.xml", None, None, &options, &resolver, &mut NoLoader).expect_err("not there");
+        assert!(err.contains("gone.xsd"), "{err}");
+    }
+
+    #[test]
+    fn a_sample_is_made_from_the_dtd_of_a_doctype() {
+        let options = SampleOptions::default();
+        let document = "<!DOCTYPE b [<!ELEMENT a (b)><!ELEMENT b (#PCDATA)>]><b/>";
+        let done = sample_document(document, "", None, None, &options, &resolver(), &mut NoLoader).expect("a sample");
+        assert_eq!((done.kind, done.root.as_deref(), done.schema_location), (GrammarKind::Dtd, Some("b"), None));
+        let external = "<!DOCTYPE a SYSTEM \"d.dtd\"><a/>";
+        let resolver = with_open("/w/d.dtd", DTD);
+        let mut subsets = xmlcraft_dtd::ResolvingSubsetLoader::new(&resolver);
+        let done = sample_document(external, "/w/d.xml", None, None, &options, &resolver, &mut subsets).expect("a sample");
+        assert_eq!((done.root.as_deref(), done.grammar.as_deref()), (Some("a"), Some("d.dtd")));
+        let err = sample_document(external, "/w/d.xml", None, None, &options, &resolver, &mut NoLoader).expect_err("not read");
+        assert!(err.contains("d.dtd") || err.contains("DTD"), "{err}");
     }
 
     #[test]

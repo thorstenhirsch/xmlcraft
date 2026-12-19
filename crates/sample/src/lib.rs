@@ -13,8 +13,11 @@
 //!   value of the kind the type is; each is checked by the type itself, so a value that is written is a valid one ([`value`]). When none
 //!   fits, a warning says so.
 //! - Abstract elements are replaced by a member of their substitution group, abstract types by a type derived from them (`xsi:type`).
+//! - Identity constraints hold: after the document is made, the fields of `unique` and `key` are given distinct values and those of
+//!   `keyref` values of the key; what cannot be made so is left out where the content model lets it be, and else said in a warning.
 
 mod dtd;
+mod identity;
 mod tree;
 mod value;
 mod xsd;

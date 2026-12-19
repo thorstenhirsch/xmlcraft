@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 
+use chrono::{Days, NaiveDate, NaiveTime};
 use regex_syntax::hir::{Class, Hir, HirKind};
 use xmlcraft_datatypes::{Facets, NoNamespaces, Primitive, SimpleType, Value, Variety, to_base64, to_hex};
 use xmlcraft_pattern::Pattern;
@@ -78,6 +79,118 @@ impl Values {
         self.turn = *count;
         *count += 1;
         self.make_at(ty, hint, 0)
+    }
+
+    /// Candidates for the `n`-th other value of `ty` (`n` from 1), for something called `hint`: what a key is given when the value it
+    /// had is taken. They are not checked against the type. `None` when the type has no more values to try.
+    pub fn distinct(&mut self, ty: &SimpleType, hint: &str, n: usize) -> Option<Vec<String>> {
+        self.distinct_at(ty, hint, n.max(1), 0)
+    }
+
+    fn distinct_at(&mut self, ty: &SimpleType, hint: &str, n: usize, depth: usize) -> Option<Vec<String>> {
+        if depth > MAX_NESTING {
+            return None;
+        }
+        let steps = chain(ty);
+        if let Some(values) = steps.iter().find_map(|f| f.enumeration.as_ref()).filter(|v| !v.is_empty()) {
+            return values.get(n - 1).map(|v| vec![v.canonical()]);
+        }
+        match ty.variety() {
+            Variety::List(item) => {
+                let wanted = first(&steps, |f| f.length).or_else(|| first(&steps, |f| f.min_length)).unwrap_or(1);
+                let count = wanted.min(first(&steps, |f| f.max_length).unwrap_or(usize::MAX)).clamp(1, MAX_ITEMS);
+                let items = self.distinct_at(item, hint, n, depth + 1)?;
+                Some(items.into_iter().map(|one| vec![one; count].join(" ")).collect())
+            }
+            Variety::Union(members) => {
+                // The members in turn: the first value of each, then the second of each.
+                let at = (n - 1) % members.len().max(1);
+                let turn = (n - 1) / members.len().max(1) + 1;
+                Some(members.get(at).and_then(|m| self.distinct_at(m, hint, turn, depth + 1)).unwrap_or_default())
+            }
+            Variety::Atomic(primitive) => self.distinct_atomic(ty, *primitive, hint, &steps, n),
+        }
+    }
+
+    fn distinct_atomic(&mut self, ty: &SimpleType, primitive: Primitive, hint: &str, steps: &[&Facets], n: usize) -> Option<Vec<String>> {
+        if ty.is_derived_from_builtin("ID") {
+            self.ids += 1;
+            return Some(vec![format!("id{}", self.ids)]);
+        }
+        if ty.is_derived_from_builtin("IDREF") {
+            return (n <= self.ids).then(|| vec![format!("id{n}")]);
+        }
+        let mut out: Vec<String> = Vec::new();
+        match primitive {
+            Primitive::String | Primitive::AnySimple => {
+                let exact = first(steps, |f| f.length);
+                let least = exact.or_else(|| first(steps, |f| f.min_length)).unwrap_or(0).min(MAX_GENERATED);
+                let most = exact.or_else(|| first(steps, |f| f.max_length));
+                let name = self.name_value(hint);
+                out.push(fit(&format!("{name}{}", n + 1), least, most));
+                out.push(letters(n, least.max(1).min(most.unwrap_or(usize::MAX))));
+            }
+            Primitive::Boolean => return (n == 1).then(|| vec!["false".to_owned(), "true".to_owned()]),
+            Primitive::Decimal | Primitive::Float | Primitive::Double => {
+                let at = |get: fn(&Facets) -> Option<&Value>| first(steps, |f| get(f).map(Value::canonical)).as_deref().and_then(parse_number);
+                let low = at(|f| f.min_inclusive.as_ref()).or_else(|| at(|f| f.min_exclusive.as_ref()));
+                let high = at(|f| f.max_inclusive.as_ref()).or_else(|| at(|f| f.max_exclusive.as_ref()));
+                let step = n as f64;
+                let show = |x: f64| if x.fract() == 0.0 { format!("{x:.0}") } else { format!("{x}") };
+                out.push(show(low.unwrap_or(0.0) + step));
+                if let Some(high) = high {
+                    out.push(show(high - step));
+                }
+                if !ty.is_derived_from_builtin("integer") {
+                    out.push(show(low.unwrap_or(0.0) + step / 100.0));
+                }
+            }
+            Primitive::Duration => out.push(format!("P{n}D")),
+            Primitive::DateTime | Primitive::Date | Primitive::GMonthDay => {
+                let low = bounds(steps).first().and_then(|b| NaiveDate::parse_from_str(b.get(..10)?, "%Y-%m-%d").ok());
+                let base = low.or_else(|| NaiveDate::from_ymd_opt(2000, 1, 1))?;
+                let day = base.checked_add_days(Days::new(n as u64))?;
+                let earlier = base.checked_sub_days(Days::new(n as u64));
+                for day in std::iter::once(day).chain(earlier) {
+                    match primitive {
+                        Primitive::Date => out.push(day.format("%Y-%m-%d").to_string()),
+                        Primitive::GMonthDay if n < 366 => out.push(day.format("--%m-%d").to_string()),
+                        Primitive::GMonthDay => return None,
+                        _ => {
+                            let time = day.format("%Y-%m-%dT00:00:00").to_string();
+                            out.push(format!("{time}Z"));
+                            out.push(time);
+                        }
+                    }
+                }
+            }
+            Primitive::Time => {
+                let second = u32::try_from(n).ok().filter(|n| *n < 86_400)?;
+                let time = NaiveTime::from_num_seconds_from_midnight_opt(second, 0)?.format("%H:%M:%S").to_string();
+                out.push(format!("{time}Z"));
+                out.push(time);
+            }
+            Primitive::GYear => out.push(format!("{:04}", 2000usize.saturating_add(n))),
+            Primitive::GYearMonth => out.push(format!("{:04}-{:02}", 2000usize.saturating_add(n / 12), n % 12 + 1)),
+            Primitive::GMonth => return (n <= 12).then(|| vec![format!("--{:02}", (n % 12) + 1)]),
+            Primitive::GDay => return (n <= 31).then(|| vec![format!("---{:02}", (n % 31) + 1)]),
+            Primitive::HexBinary | Primitive::Base64Binary => {
+                let length = first(steps, |f| f.length).or_else(|| first(steps, |f| f.min_length)).unwrap_or(1).clamp(1, MAX_GENERATED / 2);
+                let mut bytes = vec![0u8; length];
+                for (byte, from) in bytes.iter_mut().rev().zip((n as u64).to_le_bytes()) {
+                    *byte = from;
+                }
+                out.push(if primitive == Primitive::HexBinary { to_hex(&bytes) } else { to_base64(&bytes) });
+            }
+            Primitive::AnyUri => out.push(format!("http://example.com/{n}")),
+            Primitive::QName => out.push(format!("a{n}")),
+            Primitive::Notation => return None,
+        }
+        // Strings that match the patterns: the most derived step that has some decides which.
+        if let Some(facets) = steps.iter().find(|f| !f.patterns.is_empty()) {
+            out.extend(facets.patterns.iter().filter_map(|p| numbered_from_pattern(p, n)));
+        }
+        Some(out)
     }
 
     /// Whether a reference to an ID was made and no ID: the document is not valid then, and cannot be made so by this value alone.
@@ -216,6 +329,68 @@ fn fit(text: &str, least: usize, most: Option<usize>) -> String {
         s = s.chars().take(most).collect();
     }
     s
+}
+
+/// `n` written with the letters `a` to `z`, at least `least` of them.
+fn letters(mut n: usize, least: usize) -> String {
+    let mut out = Vec::new();
+    while (n > 0 || out.len() < least) && out.len() < MAX_GENERATED {
+        out.push(char::from(b'a' + u8::try_from(n % 26).unwrap_or(0)));
+        n /= 26;
+    }
+    out.iter().rev().collect()
+}
+
+/// The most parts of a pattern walked to make one string.
+const MAX_STEPS: usize = 20_000;
+
+/// A string that matches `pattern`, another one for each `n` as far as the pattern has them.
+fn numbered_from_pattern(pattern: &Pattern, mut n: usize) -> Option<String> {
+    let mut out = String::new();
+    let mut steps = MAX_STEPS;
+    numbered(pattern.hir(), &mut n, &mut steps, &mut out).then_some(out).filter(|s| pattern.is_match(s))
+}
+
+/// The characters a class is counted through, when it has them.
+const COUNTED: &str = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+
+/// Write a string of `hir`, using up `n` as the digits that say which one: each class, alternative and repetition takes its share.
+fn numbered(hir: &Hir, n: &mut usize, steps: &mut usize, out: &mut String) -> bool {
+    if out.len() > MAX_GENERATED || *steps == 0 {
+        return false;
+    }
+    *steps -= 1;
+    let take = |n: &mut usize, choices: usize| {
+        let choices = choices.max(1);
+        let at = *n % choices;
+        *n /= choices;
+        at
+    };
+    match hir.kind() {
+        HirKind::Class(Class::Unicode(class)) => {
+            let contains = |c: char| class.ranges().iter().any(|r| r.start() <= c && c <= r.end());
+            let counted: Vec<char> = COUNTED.chars().filter(|c| contains(*c)).collect();
+            let chosen = if counted.is_empty() { class.ranges().first().map(|r| r.start()) } else { counted.get(take(n, counted.len())).copied() };
+            match chosen {
+                Some(c) => {
+                    out.push(c);
+                    true
+                }
+                None => false,
+            }
+        }
+        HirKind::Repetition(repetition) => {
+            let min = usize::try_from(repetition.min).unwrap_or(usize::MAX);
+            let most = repetition.max.map_or(usize::MAX, |m| usize::try_from(m).unwrap_or(usize::MAX));
+            let spread = most.saturating_sub(min).min(3) + 1;
+            let count = min.saturating_add(take(n, spread));
+            count <= MAX_GENERATED && (0..count).all(|_| numbered(&repetition.sub, n, steps, out))
+        }
+        HirKind::Capture(capture) => numbered(&capture.sub, n, steps, out),
+        HirKind::Concat(parts) => parts.iter().all(|p| numbered(p, n, steps, out)),
+        HirKind::Alternation(branches) => branches.get(take(n, branches.len())).is_some_and(|b| numbered(b, n, steps, out)),
+        _ => generate(hir, 0, out),
+    }
 }
 
 /// The bounds a type puts on its values, as they are written (the ones that can be values themselves first).

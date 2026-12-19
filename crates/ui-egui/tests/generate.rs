@@ -197,10 +197,10 @@ fn generate_sample_from_a_dtd_and_from_something_that_is_no_grammar() {
     h.get_by_label("Generate").click();
     wait(&mut h, "the sample", |h| names(h).contains(&"sample.xml".to_owned()));
     assert!(text_of(&h, "sample.xml").contains("<lib>") && text_of(&h, "sample.xml").contains("<book>"), "{}", text_of(&h, "sample.xml"));
-    // A document that is neither is said so, and the button stays off.
+    // A document that is no grammar and names none is told so, and the button stays off.
     open(&mut h, &file(dir.path(), "plain.xml", "<a><b/></a>"));
     assert!(h.state_mut().execute("xml.generate_sample"));
-    wait(&mut h, "the answer", |h| h.query_by_label_contains("error").is_some());
+    wait(&mut h, "the answer", |h| h.query_by_label_contains("names no DTD and no XML Schema").is_some());
     assert!(h.query_by_label("Generate Sample XML").is_some(), "the form stays");
     h.get_by_label("Cancel").click();
     h.run_steps(2);
@@ -345,4 +345,23 @@ fn a_schema_that_cannot_be_named_says_why_instead_of_offering() {
     save_as(&mut h, &dir.path().join("my order.xsd"));
     assert!(h.query_by_label("Not Now").is_none());
     assert!(h.state().status.contains("cannot be assigned to order.xml"), "{}", h.state().status);
+}
+
+#[test]
+fn generate_sample_makes_one_from_the_schema_the_document_names_starting_as_it_does() {
+    let dir = tempfile::tempdir().expect("dir");
+    file(dir.path(), "order.xsd", SCHEMA);
+    let mut h = shell();
+    let note = "<note xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:noNamespaceSchemaLocation=\"order.xsd\">hello</note>";
+    open(&mut h, &file(dir.path(), "note.xml", note));
+    assert!(h.state_mut().execute("xml.generate_sample"));
+    wait_until_read(&mut h, "the schema");
+    h.get_by_label("Say where the schema is (xsi:schemaLocation)").click();
+    h.run_steps(3);
+    h.get_by_label("Generate").click();
+    wait(&mut h, "the sample", |h| names(h).contains(&"sample.xml".to_owned()));
+    let sample = text_of(&h, "sample.xml");
+    // The schema declares `order` first; the document is a `note`, so the sample is one too.
+    assert!(sample.contains("<note ") && sample.contains("xsi:noNamespaceSchemaLocation=\"order.xsd\""), "{sample}");
+    assert_eq!(text_of(&h, "note.xml"), note, "the document it was made for is not touched");
 }

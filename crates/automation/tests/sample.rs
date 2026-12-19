@@ -145,3 +145,32 @@ fn nothing_outside_the_root_is_read_not_even_through_an_include() {
     let err = sample(&mut a, json!({ "path": "main.xsd" })).expect_err("the include is outside");
     assert!(err.to_string().contains("error"), "{err}");
 }
+
+#[test]
+fn a_document_that_names_its_schema_gives_a_sample_of_its_own_root() {
+    let dir = tempfile::tempdir().expect("dir");
+    write(dir.path(), "order.xsd", ORDER_XSD);
+    let document = "<order xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:noNamespaceSchemaLocation=\"order.xsd\"/>";
+    let path = write(dir.path(), "empty.xml", document);
+    let mut a = Automation::with_root(dir.path()).expect("root");
+    let result = sample(&mut a, json!({ "path": path })).expect("runs");
+    assert_eq!((result["root"].clone(), result["grammar"].clone()), (json!("order"), json!("order.xsd")), "{result}");
+    let text = text_of(&result);
+    assert!(text.contains("<id>") && text.contains("<item>"), "{text}");
+    // A grammar itself names none.
+    let result = sample(&mut a, json!({ "path": "order.xsd" })).expect("runs");
+    assert_eq!(result["grammar"], Value::Null, "{result}");
+}
+
+#[test]
+fn the_schema_a_document_names_is_read_inside_the_root_only() {
+    let outside = tempfile::tempdir().expect("outside");
+    let schema = write(outside.path(), "order.xsd", ORDER_XSD);
+    let dir = tempfile::tempdir().expect("dir");
+    let location = schema.replace('\\', "/");
+    let document = format!("<order xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:noNamespaceSchemaLocation=\"{location}\"/>");
+    let path = write(dir.path(), "empty.xml", &document);
+    let mut a = Automation::with_root(dir.path()).expect("root");
+    let err = sample(&mut a, json!({ "path": path })).expect_err("outside the root");
+    assert!(err.to_string().contains("order.xsd"), "{err}");
+}
