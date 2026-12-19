@@ -599,11 +599,6 @@ fn-json-to-xml/json-to-xml-error-038
 fn-json-to-xml/json-to-xml-error-039
 fn-json-to-xml/json-to-xml-error-040
 fn-json-to-xml/json-to-xml-error-041
-fn-matches.re/re00056
-fn-matches.re/re00086
-fn-matches.re/re00102a
-fn-matches/K2-MatchesFunc-16a
-fn-matches/fn-matches-50
 fn-namespace-uri-for-prefix/fn-namespace-uri-for-prefix-4
 fn-namespace-uri-from-QName/K2-NamespaceURIFromQNameFunc-1
 fn-namespace-uri-from-QName/K2-NamespaceURIFromQNameFunc-3

@@ -133,6 +133,7 @@ fn files_replace(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
                 "count": f.count,
                 "open": f.is_open(),
                 "written": f.written,
+                "warning": f.not_flushed,
                 "changes": f.changes.iter().map(|c| json!({ "line": c.line, "column": c.column, "before": c.before, "after": c.after })).collect::<Vec<_>>(),
             })
         })

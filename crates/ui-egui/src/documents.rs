@@ -1068,14 +1068,23 @@ impl XmlCraftApp {
             }
         };
         match files::write_file(&path, &bytes) {
-            Ok(stamp) => {
+            Ok(written) => {
                 let canonical = std::fs::canonicalize(&path).unwrap_or(path);
                 if let Some(doc) = self.session.document_mut(index) {
-                    doc.mark_saved_bytes(canonical.clone(), Some(stamp), Some(&bytes));
+                    doc.mark_saved_bytes(canonical.clone(), Some(written.stamp), Some(&bytes));
                     self.status = fmt(tl!("Saved {name}"), &[("name", doc.name())]);
                 }
                 self.session.remember_recent(canonical);
+                let quitting = matches!(then, Some(AfterClose::Quit));
                 self.after_save(ctx, id, then);
+                // The new bytes are in place (the document is saved), but the folder could not be flushed: say so. While quitting, a
+                // question would hold the quit up for something the person cannot change, so it goes to the log.
+                if let Some(warning) = written.not_flushed {
+                    log::warn!("{warning}");
+                    if !quitting {
+                        self.information(tl!("Saved, but it may not survive a power cut"), warning);
+                    }
+                }
             }
             Err(e) => {
                 if let Some(doc) = self.session.document_mut(index) {

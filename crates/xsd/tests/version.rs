@@ -62,22 +62,22 @@ fn every_document_of_a_schema_is_read_by_the_root_documents_version() {
     assert_eq!(documents.version, XsdVersion::V1_1);
     assert_eq!(documents.list.len(), 2);
     assert_eq!(documents.list.iter().map(|d| d.asks_for).collect::<Vec<_>>(), [XsdVersion::V1_1, XsdVersion::V1_0]);
-    assert_eq!(codes(&documents), [(Code::XsdUnsupported11, Severity::Warning)]);
-    assert_eq!(documents.diagnostics[0].source, 1, "in the included document");
-    // A root that asks for nothing reads the included document as 1.0, where `xs:assert` is not allowed.
+    // Read as 1.1, the included document's `xpathDefaultNamespace` is allowed.
+    assert_eq!(codes(&documents), []);
+    // A root that asks for nothing reads the included document as 1.0, where `xpathDefaultNamespace` is not allowed.
     let documents = load(&schema("", "<xs:include schemaLocation=\"b.xsd\"/>"), "/s/a.xsd", &mut Two(included));
     assert_eq!(documents.version, XsdVersion::V1_0);
     assert_eq!(codes(&documents), [(Code::XsdUnknownAttribute, Severity::Error)]);
 }
 
-/// An identity constraint whose selector has an `xpathDefaultNamespace` (XSD 1.1, not supported yet).
+/// An identity constraint whose selector has an `xpathDefaultNamespace` (XSD 1.1, read since M10.18).
 const UNIQUE_1_1: &str = "<xs:element name=\"e\"><xs:unique name=\"u\"><xs:selector xpath=\"a\" xpathDefaultNamespace=\"##local\"/>\
     <xs:field xpath=\"@k\"/></xs:unique></xs:element>";
 
-/// What XSD 1.1 adds and is not supported yet: each is an error when the schema is read as 1.0 (as it always was), and a warning that
-/// names it when it is read as 1.1, with nothing else said of it.
+/// What XSD 1.1 adds to identity constraints: an error when the schema is read as 1.0 (as it always was), read without a word when it
+/// is read as 1.1 (it was a warning, left out, until M10.18).
 #[test]
-fn what_1_1_adds_is_said_and_left_out_when_a_schema_is_read_as_1_1() {
+fn what_1_1_adds_to_identity_constraints_is_read_as_1_1() {
     let cases: &[(&str, &str)] = &[
         (UNIQUE_1_1, "the attribute 'xpathDefaultNamespace' of xs:selector"),
         (
@@ -93,12 +93,11 @@ fn what_1_1_adds_is_said_and_left_out_when_a_schema_is_read_as_1_1() {
         let refused = as_1_0.diagnostics.iter().chain(&assembled_1_0.diagnostics).any(|d| d.diagnostic.severity() == Severity::Error);
         assert!(refused, "1.0 refuses {what}: {:?} {:?}", as_1_0.diagnostics, assembled_1_0.diagnostics);
         let as_1_1 = load_with(&text, "/s/a.xsd", &mut NoLoader, Some(XsdVersion::V1_1));
-        assert_eq!(codes(&as_1_1), [(Code::XsdUnsupported11, Severity::Warning)], "{what}");
-        assert_eq!(as_1_1.diagnostics[0].diagnostic.args.first().map(String::as_str), Some(*what));
+        assert_eq!(codes(&as_1_1), [], "{what}");
         let assembly = assemble(&as_1_1);
         assert!(assembly.diagnostics.iter().all(|d| d.diagnostic.severity() != Severity::Error), "{what}: {:?}", assembly.diagnostics);
         assert_eq!(assembly.schema.version, XsdVersion::V1_1);
-        assert_eq!(assembly.schema.unsupported.iter().map(|(w, _)| w.as_str()).collect::<Vec<_>>(), [*what]);
+        assert!(assembly.schema.unsupported.is_empty(), "{what}");
     }
 }
 

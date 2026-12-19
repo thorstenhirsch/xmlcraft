@@ -1402,17 +1402,22 @@ fn doc_save(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
             return fail(why);
         }
     };
-    let stamp = match files::write_file(&target, &bytes) {
-        Ok(stamp) => stamp,
+    let written = match files::write_file(&target, &bytes) {
+        Ok(written) => written,
         Err(e) => {
             doc.undo_save_as(prep);
             return Err(ToolError::Failed(format!("{}: {e}", target.display())));
         }
     };
-    doc.mark_saved_bytes(target.clone(), Some(stamp), Some(&bytes));
+    // Written but its folder not flushed is a save (the bytes are in place) with a warning, never a failure.
+    doc.mark_saved_bytes(target.clone(), Some(written.stamp), Some(&bytes));
     let described = describe(doc);
     a.session.remember_recent(target.clone());
-    json_result(json!({ "saved": target.display().to_string(), "bytes": bytes.len(), "document": described }))
+    let mut result = json!({ "saved": target.display().to_string(), "bytes": bytes.len(), "document": described });
+    if let (Some(warning), Some(object)) = (written.not_flushed, result.as_object_mut()) {
+        object.insert("warning".to_owned(), Value::String(warning));
+    }
+    json_result(result)
 }
 
 fn unmappable_error(doc: &Document, e: xmlcraft_text::encoding::EncodeError) -> ToolError {

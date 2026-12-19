@@ -1142,7 +1142,7 @@ impl<'a> Interpreter<'a> {
         a.effective_boolean_value()
     }
 
-    pub(crate) fn regex(&self, pattern: &str, flags: &str) -> error::Result<Rc<regexml::Regex>> {
+    pub(crate) fn regex(&self, pattern: &str, flags: &str) -> error::Result<Rc<crate::xpath_regex::Compiled>> {
         self.state.regex(pattern, flags)
     }
 

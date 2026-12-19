@@ -6,7 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
-use xmlcraft_datatypes::{NamespaceContext, Value};
+use xmlcraft_datatypes::{NamespaceContext, Value, XsdVersion};
 use xmlcraft_syntax::Code;
 use xmlcraft_xsd::model::{IdentityKind, QName};
 use xmlcraft_xsd::schema::{ConstraintId, IdentityConstraint};
@@ -67,7 +67,15 @@ fn class(value: &Value) -> &'static str {
     }
 }
 
-fn key_of(value: &Value) -> (String, String) {
+/// The key a value is compared by, and its canonical form. In XSD 1.1 a list of one item is the same as that item (Structures §3.11.4,
+/// after clause 4.3); in XSD 1.0 a list and an atomic value are never equal.
+fn key_of(value: &Value, version: XsdVersion) -> (String, String) {
+    if version == XsdVersion::V1_1
+        && let Value::List(items) = value
+        && let [item] = items.as_slice()
+    {
+        return key_of(item, version);
+    }
     (format!("{}|{}", class(value), value.canonical()), value.canonical())
 }
 
@@ -194,8 +202,8 @@ impl<'s> XsdValidator<'s> {
             })
         });
         match declared {
-            Some(decl) => decl.type_.validate(attribute.value, ns).ok().map(|v| key_of(&v)),
-            None => Some(key_of(&Value::String(attribute.value.to_owned()))),
+            Some(decl) => decl.type_.validate(attribute.value, ns).ok().map(|v| key_of(&v, schema.version)),
+            None => Some(key_of(&Value::String(attribute.value.to_owned()), schema.version)),
         }
     }
 
@@ -210,12 +218,12 @@ impl<'s> XsdValidator<'s> {
                 if frame.text.is_empty()
                     && let Some(c) = frame.constraint
                 {
-                    let (key, shown) = key_of(&c.value);
+                    let (key, shown) = key_of(&c.value, self.schema.version);
                     return Found::Value(key, shown);
                 }
                 match ty.validate(&frame.text, ns) {
                     Ok(value) => {
-                        let (key, shown) = key_of(&value);
+                        let (key, shown) = key_of(&value, self.schema.version);
                         Found::Value(key, shown)
                     }
                     Err(_) => Found::Absent,
