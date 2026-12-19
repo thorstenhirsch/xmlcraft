@@ -844,7 +844,11 @@ impl<'s> XsdValidator<'s> {
             // Validation Root Valid (ID/IDREF), §3.3.4.5: no ID or IDREF value is bound to no element.
             let bound = |id: &str| self.bindings.get(id).is_some_and(|b| b.element.is_some());
             let mut missing: Vec<(String, Range<usize>)> = self.idrefs.iter().filter(|(id, _)| !bound(id)).cloned().collect();
-            missing.extend(self.bindings.iter().filter(|(_, b)| b.element.is_none()).map(|(id, b)| (id.clone(), b.range.clone())));
+            let mut rootless: Vec<_> =
+                self.bindings.iter().filter(|(_, b)| b.element.is_none()).map(|(id, b)| (id.clone(), b.range.clone())).collect();
+            // The map's order changes from run to run; the IDs of one list share their range.
+            rootless.sort_by(|a, b| a.0.cmp(&b.0));
+            missing.extend(rootless);
             missing.sort_by_key(|(_, range)| (range.start, range.end));
             for (id, range) in missing {
                 self.report(Code::CvcIdrefNotFound, range, &[&id]);
