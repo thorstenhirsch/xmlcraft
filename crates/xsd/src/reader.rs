@@ -70,22 +70,9 @@ pub fn read_with(text: &str, location: &str, version: Option<XsdVersion>) -> Rea
         xpath_default_is_target: false,
         target_namespace: None,
         asserts: Vec::new(),
-        identity_constraints: 0,
     };
     let document = reader.document();
     diagnostics.extend(reader.diags);
-    // The schema's `xpathDefaultNamespace` would apply to the paths of identity constraints too, which do not take it yet.
-    if (reader.xpath_default.is_some() || reader.xpath_default_in_scope)
-        && reader.identity_constraints > 0
-        && let Some(attr) = dom
-            .root()
-            .and_then(|r| dom.elements.get(r))
-            .and_then(|el| el.attrs.iter().find(|a| a.namespace.is_none() && a.local == "xpathDefaultNamespace"))
-    {
-        let what = "the attribute 'xpathDefaultNamespace' of xs:schema for the paths of identity constraints".to_owned();
-        diagnostics.push(Diagnostic::new(Code::XsdUnsupported11, attr.name_range.clone(), vec![what.clone(), UNSUPPORTED_WHY.to_owned()]));
-        unsupported.push(Unsupported { what, span: attr.name_range.clone() });
-    }
     diagnostics.sort_by_key(|d| (d.span.start, d.span.end));
     Read {
         document: document.map(|mut d| {
@@ -137,8 +124,6 @@ struct Reader<'a> {
     target_namespace: Option<String>,
     /// The `xs:assert`s read since the nearest `complexType` started (its derivation's).
     asserts: Vec<XPathExpression>,
-    /// How many identity constraints the document has.
-    identity_constraints: usize,
 }
 
 /// A derivation is a restriction of a type other than `xs:anyType`: where a local declaration may name another target namespace.
@@ -801,27 +786,35 @@ impl Reader<'_> {
         })
     }
 
-    /// The `test` of element `i` (`xs:assert`, `xs:assertion`, `xs:alternative`) as an expression with its static context; `None`
-    /// when it has no `test`.
-    fn xpath_expression(&mut self, i: usize, kind: XPathKind) -> Option<XPathExpression> {
-        let a = self.attr(i, "test")?;
+    /// The default namespace of the element names of the XPath expression written at element `i` (XSD 1.1, §3.13.2): its own
+    /// `xpathDefaultNamespace`, else the schema's; and whether that is `##targetNamespace` of a document without a target namespace
+    /// (a chameleon include gives it the including namespace).
+    fn xpath_default_at(&mut self, i: usize) -> (Option<String>, bool) {
         let own = self.attr(i, "xpathDefaultNamespace").map(|a| collapse(&a.value));
-        let default_element_namespace = match self.xpath_default_namespace(i) {
+        let namespace = match self.xpath_default_namespace(i) {
             Some(resolved) => resolved,
             None if self.xpath_default_in_scope => self.dom.in_scope(i).into_iter().find(|(p, _)| p.is_none()).map(|(_, uri)| uri),
             None => self.xpath_default.clone(),
         };
-        let default_is_target_namespace = match own.as_deref() {
+        let is_target = match own.as_deref() {
             Some(v) => v == "##targetNamespace",
             None => self.xpath_default_is_target,
         };
+        (namespace, is_target && self.target_namespace.is_none())
+    }
+
+    /// The `test` of element `i` (`xs:assert`, `xs:assertion`, `xs:alternative`) as an expression with its static context; `None`
+    /// when it has no `test`.
+    fn xpath_expression(&mut self, i: usize, kind: XPathKind) -> Option<XPathExpression> {
+        let a = self.attr(i, "test")?;
+        let (default_element_namespace, default_is_target_namespace) = self.xpath_default_at(i);
         let namespaces = self.dom.in_scope(i).into_iter().filter_map(|(prefix, uri)| prefix.map(|p| (p, uri))).collect();
         Some(XPathExpression {
             kind,
             test: a.value.clone(),
             namespaces,
             default_element_namespace,
-            default_is_target_namespace: default_is_target_namespace && self.target_namespace.is_none(),
+            default_is_target_namespace,
             document: 0,
             span: a.value_range.clone(),
         })
@@ -1345,12 +1338,37 @@ impl Reader<'_> {
     }
 
     fn identity_constraint(&mut self, i: usize) -> Option<IdentityConstraintDef> {
-        self.identity_constraints = self.identity_constraints.saturating_add(1);
         let kind = match self.el(i)?.local.as_str() {
             "unique" => IdentityKind::Unique,
             "key" => IdentityKind::Key,
             _ => IdentityKind::Keyref,
         };
+        let v1_1 = self.version == XsdVersion::V1_1;
+        // XSD 1.1 `ref` (Identity-constraint Definition Representation OK, §3.11.3): the constraint is the named one it refers to, so
+        // nothing but an `id` and an annotation may come with it.
+        if v1_1 && self.attr(i, "ref").is_some() {
+            self.attrs(i, if kind == IdentityKind::Keyref { &["name", "ref", "refer"] } else { &["name", "ref"] });
+            for other in ["name", "refer"] {
+                if let Some(a) = self.attr(i, other) {
+                    self.report(Code::XsdConflict, a.name_range.clone(), &[other, "ref"]);
+                }
+            }
+            let found = self.sequence(i, &[ANNOTATION]);
+            self.annotation_of(&found[0]);
+            let reference = self.qname_attr(i, "ref");
+            let el = self.el(i)?;
+            return Some(IdentityConstraintDef {
+                kind,
+                name: None,
+                reference,
+                refer: None,
+                selector: None,
+                fields: Vec::new(),
+                namespaces: self.dom.in_scope(i),
+                span: el.range.clone(),
+                name_span: el.name_range.clone(),
+            });
+        }
         self.attrs(i, if kind == IdentityKind::Keyref { &["name", "refer"] } else { &["name"] });
         let found = self.sequence(
             i,
@@ -1368,18 +1386,21 @@ impl Reader<'_> {
         } else {
             None
         };
-        let xpath = |this: &mut Self, c: usize| -> Option<(String, Range<usize>)> {
-            this.attrs(c, &["xpath"]);
+        let xpath = |this: &mut Self, c: usize| -> Option<ConstraintPathDef> {
+            this.attrs(c, if v1_1 { &["xpath", "xpathDefaultNamespace"] } else { &["xpath"] });
             let f = this.sequence(c, &[ANNOTATION]);
             this.annotation_of(&f[0]);
             let a = this.require(c, "xpath")?;
-            Some((a.value.clone(), a.value_range.clone()))
+            // XSD 1.0 has no default namespace for the names of the paths: an unprefixed name is in no namespace.
+            let (default_namespace, default_is_target_namespace) = if v1_1 { this.xpath_default_at(c) } else { (None, false) };
+            Some(ConstraintPathDef { xpath: a.value.clone(), span: a.value_range.clone(), default_namespace, default_is_target_namespace })
         };
         let selector = found[1].first().and_then(|&c| xpath(self, c));
         let fields = found[2].iter().filter_map(|&c| xpath(self, c)).collect();
         Some(IdentityConstraintDef {
             kind,
             name,
+            reference: None,
             refer,
             selector,
             fields,
