@@ -148,9 +148,8 @@ fn what_conditional_inclusion_leaves_out_moves_nothing_else() {
 }
 
 #[test]
-fn conditional_inclusion_comes_before_what_is_not_supported() {
-    // An identity constraint for a later version is not the schema's; one for 1.1 is, and its selector's `xpathDefaultNamespace` is not
-    // supported yet.
+fn conditional_inclusion_comes_before_reading() {
+    // An identity constraint for a later version is not the schema's; one for 1.1 is, with its selector's `xpathDefaultNamespace`.
     let text = schema(
         "",
         "<xs:element name=\"d\"><xs:unique name=\"t\" vc:minVersion=\"2.0\"><xs:selector xpath=\"a\" xpathDefaultNamespace=\"##local\"/>\
@@ -159,8 +158,10 @@ fn conditional_inclusion_comes_before_what_is_not_supported() {
          <xs:field xpath=\"@k\"/></xs:unique></xs:element>",
     );
     let documents = load(&text, XsdVersion::V1_1);
-    assert_eq!(codes(&documents), [(Code::XsdUnsupported11, Severity::Warning)]);
-    assert_eq!(assemble(&documents).schema.unsupported.len(), 1);
+    assert_eq!(codes(&documents), []);
+    let schema = assemble(&documents).schema;
+    assert!(schema.unsupported.is_empty());
+    assert_eq!(schema.constraints.iter().map(|c| c.name.local.as_str()).collect::<Vec<_>>(), ["u"]);
 }
 
 #[test]

@@ -180,7 +180,7 @@ impl<'a> Builder<'a> {
                 id
             }
         };
-        let constraints = self.identity_constraints(doc, e);
+        let constraints = self.identity_constraints(doc, id, e);
         let type_table = self.type_table(doc, id, e);
         if let Some(decl) = self.schema.elements.get_mut(id.0) {
             decl.identity_constraints = constraints;
@@ -341,23 +341,29 @@ impl<'a> Builder<'a> {
 
     // ---- identity constraints ----
 
-    fn identity_constraints(&mut self, doc: usize, e: &'a ElementDecl) -> Vec<ConstraintId> {
+    /// The named identity constraints of the element declaration `element` (written as `e`); those it refers to (XSD 1.1 `ref`) are
+    /// added once every constraint is known ([`Self::finish_constraint_refs`]).
+    fn identity_constraints(&mut self, doc: usize, element: ElementId, e: &'a ElementDecl) -> Vec<ConstraintId> {
         let mut ids = Vec::new();
         for c in &e.identity_constraints {
-            let (Some(name), Some((selector, selector_span))) = (c.name.as_deref(), c.selector.as_ref()) else { continue };
+            if let Some(reference) = &c.reference {
+                self.pending_constraint_refs.push(PendingConstraintRef { document: doc, element, kind: c.kind, reference: reference.clone() });
+                continue;
+            }
+            let (Some(name), Some(selector)) = (c.name.as_deref(), c.selector.as_ref()) else { continue };
             let qname = self.named(doc, name);
             if self.constraint_names.contains_key(&qname) {
                 self.report(doc, Code::XsdDuplicateComponent, c.name_span.clone(), &["identity constraint", &qname.to_string()]);
                 continue;
             }
-            let paths = self.constraint_paths(doc, &qname, selector, selector_span, c);
+            let paths = self.constraint_paths(doc, &qname, selector, c);
             let id = ConstraintId(self.schema.constraints.len());
             self.schema.constraints.push(s::IdentityConstraint {
                 kind: c.kind,
                 name: qname.clone(),
                 refer: None,
-                selector: selector.clone(),
-                fields: c.fields.iter().map(|(f, _)| f.clone()).collect(),
+                selector: selector.xpath.clone(),
+                fields: c.fields.iter().map(|f| f.xpath.clone()).collect(),
                 namespaces: c.namespaces.clone(),
                 paths,
                 origin: Self::origin(doc, &c.span),
@@ -374,30 +380,26 @@ impl<'a> Builder<'a> {
     }
 
     /// The selector and the fields of a constraint, parsed; what is wrong with them is reported.
-    fn constraint_paths(
-        &mut self,
-        doc: usize,
-        name: &QName,
-        selector: &str,
-        selector_span: &Range<usize>,
-        c: &IdentityConstraintDef,
-    ) -> Option<ConstraintPaths> {
+    fn constraint_paths(&mut self, doc: usize, name: &QName, selector: &ConstraintPathDef, c: &IdentityConstraintDef) -> Option<ConstraintPaths> {
         let shown = format!("the identity constraint '{name}'");
         let mut ok = true;
-        let selector = match parse_selector(selector, &c.namespaces) {
+        let default = self.path_default_namespace(doc, selector);
+        let selector = match parse_selector(&selector.xpath, &c.namespaces, default.as_deref()) {
             Ok(path) => Some(path),
             Err(problem) => {
-                self.report(doc, Code::XsdComponent, selector_span.clone(), &[&shown, &format!("its selector is not valid: {problem}")]);
+                self.report(doc, Code::XsdComponent, selector.span.clone(), &[&shown, &format!("its selector is not valid: {problem}")]);
                 ok = false;
                 None
             }
         };
         let mut fields = Vec::new();
-        for (text, span) in &c.fields {
-            match parse_field(text, &c.namespaces) {
+        for field in &c.fields {
+            let default = self.path_default_namespace(doc, field);
+            match parse_field(&field.xpath, &c.namespaces, default.as_deref()) {
                 Ok(path) => fields.push(path),
                 Err(problem) => {
-                    self.report(doc, Code::XsdComponent, span.clone(), &[&shown, &format!("the field '{text}' is not valid: {problem}")]);
+                    let text = &field.xpath;
+                    self.report(doc, Code::XsdComponent, field.span.clone(), &[&shown, &format!("the field '{text}' is not valid: {problem}")]);
                     ok = false;
                 }
             }
@@ -408,8 +410,41 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// Resolve what the keyrefs refer to.
+    /// The namespace of the unprefixed element names of a selector or field written in `doc` (XSD 1.1 `xpathDefaultNamespace`): a
+    /// chameleon document's `##targetNamespace` is the namespace it is included into.
+    fn path_default_namespace(&self, doc: usize, path: &ConstraintPathDef) -> Option<String> {
+        match self.docs.list.get(doc) {
+            Some(d) if path.default_is_target_namespace && d.chameleon => d.namespace.clone(),
+            _ => path.default_namespace.clone(),
+        }
+    }
+
+    /// Resolve the identity constraints that elements refer to (XSD 1.1 `ref`, §3.11.2), and what the keyrefs refer to.
     pub(super) fn finish_constraint_refs(&mut self) {
+        for p in std::mem::take(&mut self.pending_constraint_refs) {
+            let Some(name) = self.visible_name(p.document, &p.reference, "identity constraint") else { continue };
+            let Some(&target) = self.constraint_names.get(&name) else {
+                self.report(p.document, Code::XsdUnresolved, p.reference.span.clone(), &["identity constraint", &name.to_string()]);
+                continue;
+            };
+            let Some(kind) = self.schema.constraints.get(target.0).map(|c| c.kind) else { continue };
+            // Identity-constraint Definition Representation OK 5: a `key` refers to a key, a `unique` to a unique, a `keyref` to a keyref.
+            if kind != p.kind {
+                let what = |k: IdentityKind| match k {
+                    IdentityKind::Unique => "a unique constraint",
+                    IdentityKind::Key => "a key",
+                    IdentityKind::Keyref => "a keyref",
+                };
+                let why = format!("{}, where {} is needed", what(kind), what(p.kind));
+                self.report(p.document, Code::XsdWrongKind, p.reference.span.clone(), &[&name.to_string(), &why]);
+                continue;
+            }
+            if let Some(decl) = self.schema.elements.get_mut(p.element.0)
+                && !decl.identity_constraints.contains(&target)
+            {
+                decl.identity_constraints.push(target);
+            }
+        }
         for p in std::mem::take(&mut self.pending_refers) {
             let name = self.qualify(p.document, &p.refer.name);
             let Some(&target) = self.constraint_names.get(&name) else {

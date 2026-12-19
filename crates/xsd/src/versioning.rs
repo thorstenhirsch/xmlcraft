@@ -143,13 +143,10 @@ fn unsupported_element(child: &El) -> Option<String> {
     None
 }
 
-/// The attributes XSD 1.1 adds to an element and that are not supported yet.
-fn unsupported_attributes(el: &El) -> &'static [&'static str] {
-    match el.local.as_str() {
-        "selector" | "field" => &["xpathDefaultNamespace"],
-        "unique" | "key" | "keyref" => &["ref"],
-        _ => &[],
-    }
+/// The attributes XSD 1.1 adds to an element and that are not supported yet. (None is left: the `ref` of `xs:unique`, `xs:key` and
+/// `xs:keyref` and the `xpathDefaultNamespace` of `xs:selector` and `xs:field` are read since M10.18.)
+fn unsupported_attributes(_el: &El) -> &'static [&'static str] {
+    &[]
 }
 
 /// Take the XSD 1.1 constructs that are not supported yet out of `dom` and say what they were. The `schema` element itself stays;

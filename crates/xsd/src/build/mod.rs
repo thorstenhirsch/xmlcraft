@@ -92,6 +92,14 @@ struct PendingRefer {
     refer: QRef,
 }
 
+/// An element's XSD 1.1 `ref` to an identity constraint, resolved once all the constraints are known.
+struct PendingConstraintRef {
+    document: usize,
+    element: ElementId,
+    kind: IdentityKind,
+    reference: QRef,
+}
+
 /// How many particles all the content models of a schema may have, group references expanded, before the schema is refused.
 const MAX_PARTICLES: usize = 500_000;
 
@@ -123,6 +131,7 @@ pub(super) struct Builder<'a> {
     particle_limit_reported: bool,
     constraint_names: HashMap<QName, ConstraintId>,
     pending_refers: Vec<PendingRefer>,
+    pending_constraint_refs: Vec<PendingConstraintRef>,
     /// Elements with a substitution group: the member, the head and where the member was written.
     pending_substitutions: Vec<(usize, ElementId, ElementId, Range<usize>)>,
     /// The references of redefinitions to the originals they redefine (the document and the span of the name), and the name the
@@ -215,6 +224,7 @@ impl<'a> Builder<'a> {
             particle_limit_reported: false,
             constraint_names: HashMap::new(),
             pending_refers: Vec::new(),
+            pending_constraint_refs: Vec::new(),
             pending_substitutions: Vec::new(),
             self_references: HashMap::new(),
             renamed_types: Vec::new(),

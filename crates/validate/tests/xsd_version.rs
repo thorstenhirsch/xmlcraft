@@ -5,14 +5,16 @@ use xmlcraft_syntax::{Code, Severity, parse};
 use xmlcraft_validate::{SchemaHint, load_hinted_with, validate_against_schema};
 use xmlcraft_xsd::{LoadRequest, Loaded, NoLoader, SchemaLoader, XsdVersion, assemble, load_with};
 
-/// A schema with something XSD 1.1 adds that is not supported yet: the `xpathDefaultNamespace` of an identity constraint's selector.
-const NOT_ALL_SUPPORTED: &str = "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\">\
+/// A schema read as 1.1 that is said to use something not supported. Since M10.18 nothing XSD 1.1 adds is taken out of a schema, so
+/// the schema is told so here: the validator's part, a document not called valid, is what these tests hold.
+const SCHEMA: &str = "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\">\
     <xs:element name=\"r\"><xs:complexType><xs:sequence><xs:element name=\"a\" minOccurs=\"0\"/></xs:sequence>\
-    </xs:complexType><xs:unique name=\"u\"><xs:selector xpath=\"a\" xpathDefaultNamespace=\"##local\"/><xs:field xpath=\"@k\"/></xs:unique>\
-    </xs:element></xs:schema>";
+    </xs:complexType></xs:element></xs:schema>";
 
-fn problems(schema: &str, version: XsdVersion, xml: &str) -> Vec<(Code, Severity, std::ops::Range<usize>)> {
-    let assembly = assemble(&load_with(schema, "/s/r.xsd", &mut NoLoader, Some(version)));
+fn problems(version: XsdVersion, xml: &str) -> Vec<(Code, Severity, std::ops::Range<usize>)> {
+    let mut assembly = assemble(&load_with(SCHEMA, "/s/r.xsd", &mut NoLoader, Some(version)));
+    let origin = assembly.schema.elements[0].origin.clone();
+    assembly.schema.unsupported.push(("the construct 'x'".to_owned(), origin));
     let parsed = parse(xml);
     validate_against_schema(&parsed.syntax(), &assembly.schema).into_iter().map(|d| (d.code, d.severity(), d.span.clone())).collect()
 }
@@ -20,27 +22,31 @@ fn problems(schema: &str, version: XsdVersion, xml: &str) -> Vec<(Code, Severity
 #[test]
 fn a_schema_with_what_1_1_adds_and_is_not_checked_does_not_call_a_document_valid() {
     let xml = "<r><a/></r>";
-    assert_eq!(problems(NOT_ALL_SUPPORTED, XsdVersion::V1_1, xml), [(Code::CvcUnsupported11, Severity::Error, 1..2)], "once, at the root's name");
+    assert_eq!(problems(XsdVersion::V1_1, xml), [(Code::CvcUnsupported11, Severity::Error, 1..2)], "once, at the root's name");
     // The rest is still checked, and said as well.
-    let found = problems(NOT_ALL_SUPPORTED, XsdVersion::V1_1, "<r><b/></r>");
+    let found = problems(XsdVersion::V1_1, "<r><b/></r>");
     assert_eq!(found.first().map(|p| p.0), Some(Code::CvcUnsupported11));
     assert!(found.len() > 1, "{found:?}");
 }
 
 #[test]
 fn the_message_names_what_is_not_checked() {
-    let assembly = assemble(&load_with(NOT_ALL_SUPPORTED, "/s/r.xsd", &mut NoLoader, Some(XsdVersion::V1_1)));
+    let mut assembly = assemble(&load_with(SCHEMA, "/s/r.xsd", &mut NoLoader, Some(XsdVersion::V1_1)));
+    let origin = assembly.schema.elements[0].origin.clone();
+    assembly.schema.unsupported.push(("the construct 'x'".to_owned(), origin));
     let parsed = parse("<r/>");
     let found = validate_against_schema(&parsed.syntax(), &assembly.schema);
     assert_eq!(found.len(), 1);
-    assert!(found[0].message().contains("xpathDefaultNamespace"), "{}", found[0].message());
+    assert!(found[0].message().contains("the construct 'x'"), "{}", found[0].message());
 }
 
 #[test]
 fn a_1_1_schema_with_nothing_unsupported_validates_as_before() {
-    let plain = NOT_ALL_SUPPORTED.replace(" xpathDefaultNamespace=\"##local\"", "");
-    assert!(problems(&plain, XsdVersion::V1_1, "<r><a/></r>").is_empty());
-    assert!(problems(&plain, XsdVersion::V1_0, "<r><a/></r>").is_empty());
+    for version in [XsdVersion::V1_1, XsdVersion::V1_0] {
+        let assembly = assemble(&load_with(SCHEMA, "/s/r.xsd", &mut NoLoader, Some(version)));
+        let parsed = parse("<r><a/></r>");
+        assert!(validate_against_schema(&parsed.syntax(), &assembly.schema).is_empty(), "{version:?}");
+    }
 }
 
 #[test]

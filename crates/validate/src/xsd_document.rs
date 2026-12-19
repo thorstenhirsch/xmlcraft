@@ -1,11 +1,13 @@
 //! Validating a document that has been parsed against a schema: the syntax tree is walked, the names are resolved with the namespace
 //! declarations in scope, and the validator is told what is in it.
 
+use std::collections::HashSet;
 use std::ops::Range;
 
 use rowan::NodeOrToken;
 use rowan::api::SyntaxElementChildren;
 use xmlcraft_datatypes::NamespaceContext;
+use xmlcraft_dtd::{DoctypeInput, NoLoader, doctype_parts, parse_doctype};
 use xmlcraft_syntax::{Diagnostic, SyntaxKind, SyntaxNode, XmlLanguage, char_ref_value};
 use xmlcraft_xsd::model::QName;
 use xmlcraft_xsd::schema::Schema;
@@ -69,6 +71,9 @@ pub fn validate_against_schema(root: &SyntaxNode, schema: &Schema) -> Vec<Diagno
     // What the XPath expressions of the schema take is bounded for the whole document, not only for each evaluation.
     let _run = xmlcraft_xsd::xdm::begin_run();
     let mut validator = XsdValidator::new(schema);
+    if schema.version == xmlcraft_datatypes::XsdVersion::V1_1 {
+        validator.set_unparsed_entities(unparsed_entities(root));
+    }
     let mut scope = Scope(Vec::new());
     let mut stack: Vec<Level> = Vec::new();
     let Some(first) = root.children().find(|c| c.kind() == SyntaxKind::Element) else { return Vec::new() };
@@ -115,6 +120,27 @@ pub fn validate_against_schema(root: &SyntaxNode, schema: &Schema) -> Vec<Diagno
         }
     }
     validator.finish()
+}
+
+/// The unparsed entities the document's internal subset declares (none without a DOCTYPE); `None` when the DTD has parts outside the
+/// document, which are not read here and may declare more.
+fn unparsed_entities(root: &SyntaxNode) -> Option<HashSet<String>> {
+    let Some(parts) = doctype_parts(root) else { return Some(HashSet::new()) };
+    if parts.public.is_some() || parts.system.is_some() {
+        return None;
+    }
+    let doctype = root.children().find(|n| n.kind() == SyntaxKind::Doctype)?;
+    let start = usize::from(doctype.text_range().start());
+    let text = doctype.text().to_string();
+    let internal = parts.subset.and_then(|range| {
+        let relative = range.start.checked_sub(start)?..range.end.checked_sub(start)?;
+        text.get(relative).map(|subset| (subset, range.start))
+    });
+    let read = parse_doctype(&DoctypeInput { external: None, internal, location: "" }, &mut NoLoader);
+    if read.dtd.incomplete || read.dtd.has_external_parts {
+        return None;
+    }
+    Some(read.dtd.general_entities.into_iter().filter(|e| e.notation.is_some()).map(|e| e.name).collect())
 }
 
 /// An element: its start tag is told to the validator, and its content is read next.

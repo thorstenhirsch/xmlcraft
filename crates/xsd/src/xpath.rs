@@ -6,8 +6,9 @@
 //! Step     ::= '.' | NameTest            NameTest ::= QName | '*' | NCName ':' '*'
 //! ```
 //!
-//! A name without a prefix is in no namespace (the default namespace does not apply). The explicit axes `child::` and `attribute::` are
-//! accepted for `Step` and `@`.
+//! An element name without a prefix is in the namespace `xpathDefaultNamespace` gives (XSD 1.1; none in XSD 1.0, and none when it is
+//! not given: the default namespace of the schema document does not apply); an attribute name without a prefix is in no namespace.
+//! The explicit axes `child::` and `attribute::` are accepted for `Step` and `@`.
 
 use xmlcraft_datatypes::is_ncname;
 
@@ -81,6 +82,8 @@ struct Parser<'a> {
     text: &'a str,
     at: usize,
     namespaces: &'a Namespaces,
+    /// The namespace of unprefixed element names.
+    default_namespace: Option<&'a str>,
     field: bool,
 }
 
@@ -103,8 +106,9 @@ impl Parser<'_> {
         }
     }
 
-    /// A name: `*`, `prefix:*`, `name` or `prefix:name`.
-    fn name_test(&mut self) -> Result<NameTest, String> {
+    /// A name: `*`, `prefix:*`, `name` or `prefix:name`; an unprefixed `name` of an element (not of an attribute) is in the default
+    /// namespace.
+    fn name_test(&mut self, element: bool) -> Result<NameTest, String> {
         if self.eat("*") {
             return Ok(NameTest::Any);
         }
@@ -121,7 +125,8 @@ impl Parser<'_> {
         match word.split_once(':') {
             None => {
                 if is_ncname(&word) {
-                    Ok(NameTest::Name(QName { namespace: None, local: word }))
+                    let namespace = if element { self.default_namespace.map(str::to_owned) } else { None };
+                    Ok(NameTest::Name(QName { namespace, local: word }))
                 } else {
                     Err(format!("'{word}' is not a name"))
                 }
@@ -154,13 +159,13 @@ impl Parser<'_> {
                     self.eat("attribute::");
                 }
                 self.skip_space();
-                attribute = Some(self.name_test()?);
+                attribute = Some(self.name_test(false)?);
             } else if self.rest().starts_with('.') && !self.rest().starts_with(".//") {
                 self.eat(".");
             } else {
                 self.eat("child::");
                 self.skip_space();
-                steps.push(self.name_test()?);
+                steps.push(self.name_test(true)?);
             }
             self.skip_space();
             if attribute.is_some() || !self.eat("/") {
@@ -192,12 +197,12 @@ impl Parser<'_> {
     }
 }
 
-/// Parse the `xpath` of a `selector`.
-pub fn parse_selector(text: &str, namespaces: &Namespaces) -> Result<Path, String> {
-    Parser { text, at: 0, namespaces, field: false }.path()
+/// Parse the `xpath` of a `selector`; `default_namespace` is the namespace of its unprefixed element names.
+pub fn parse_selector(text: &str, namespaces: &Namespaces, default_namespace: Option<&str>) -> Result<Path, String> {
+    Parser { text, at: 0, namespaces, default_namespace, field: false }.path()
 }
 
-/// Parse the `xpath` of a `field`.
-pub fn parse_field(text: &str, namespaces: &Namespaces) -> Result<Path, String> {
-    Parser { text, at: 0, namespaces, field: true }.path()
+/// Parse the `xpath` of a `field`; `default_namespace` is the namespace of its unprefixed element names.
+pub fn parse_field(text: &str, namespaces: &Namespaces, default_namespace: Option<&str>) -> Result<Path, String> {
+    Parser { text, at: 0, namespaces, default_namespace, field: true }.path()
 }
