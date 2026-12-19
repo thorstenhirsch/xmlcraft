@@ -31,6 +31,8 @@ mod kit;
 mod load_schema;
 mod motion;
 mod new_from_template;
+mod os_requests;
+pub use os_requests::OsRequest;
 mod outline;
 pub use outline::OutlineRowInfo;
 mod palette;
@@ -295,6 +297,8 @@ pub struct XmlCraftApp {
     control: Option<control::Control>,
     /// The file that tells clients where the control channel is; removed when the window closes for good.
     control_file: Option<std::path::PathBuf>,
+    /// What the operating system asks for (macOS Apple events), once the app binary has connected it.
+    os_requests: Option<Box<dyn FnMut() -> Vec<OsRequest>>>,
     /// On macOS the tab strip is the title bar.
     pub integrated_titlebar: bool,
     /// The colours currently installed in egui, so they are applied only when they change.
@@ -486,6 +490,7 @@ impl XmlCraftApp {
             status: String::new(),
             control: None,
             control_file: None,
+            os_requests: None,
             integrated_titlebar: cfg!(target_os = "macos"),
             applied: None,
         }
@@ -613,6 +618,7 @@ impl eframe::App for XmlCraftApp {
         self.handle_shortcuts(ctx);
         self.process_picks(ctx);
         self.handle_dropped_files(ctx);
+        self.handle_os_requests(ctx);
         // Getting the window back: another program may have changed the files in the meantime.
         let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
         if focused && !self.was_focused {
@@ -640,8 +646,12 @@ impl eframe::App for XmlCraftApp {
                 self.release_control_file();
                 self.close_preview();
             } else {
-                // Unsaved work: stop the close and ask, document by document.
+                // Unsaved work: stop the close and ask, document by document. The request may have come from the Dock menu or at log
+                // out, with the app hidden, minimized or behind another: the question has to be seen. (Focusing does nothing for a
+                // window that is not visible, so it is shown first.)
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                os_requests::bring_to_front(ctx);
                 self.request_quit(ctx);
             }
         }
