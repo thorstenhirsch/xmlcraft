@@ -8,7 +8,7 @@ use std::ops::Range;
 
 use xmlcraft_text::Buffer;
 
-use crate::lexer::{Lexer, Mode, Return, TokenKind};
+use crate::lexer::{Checkpoint, Lexer, Mode, Return, TokenKind};
 
 /// What a stretch of text is, for colouring.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -51,7 +51,7 @@ pub type Span = (Range<usize>, HighlightClass);
 /// does, and carries that across line breaks.
 pub fn highlight_line(line: &str, start: Mode) -> (Vec<Span>, Mode) {
     let mut spans = Vec::new();
-    let (mode, _) = lex_line(line, start, false, Some(&mut spans));
+    let (mode, _) = lex_line(line, start, false, false, Some(&mut spans));
     (spans, mode)
 }
 
@@ -65,10 +65,32 @@ struct LineStart {
 
 /// Lex one line from `start`, with `after_open` saying whether the line before ended by opening a tag. Fills `spans` when it is given
 /// (a pass that only needs where the line ends leaves it out and skips the classification). Returns the mode and `after_open` at the end.
-fn lex_line(line: &str, start: Mode, after_open: bool, mut spans: Option<&mut Vec<Span>>) -> (Mode, bool) {
+/// With `dtd`, the text is a DTD file: an external subset, whose top level is the subset's (a text declaration does not lead to content,
+/// and a `]` does not end it), with conditional sections (`<![INCLUDE[`, `]]>`), which the lexer of documents does not know.
+fn lex_line(line: &str, start: Mode, after_open: bool, dtd: bool, mut spans: Option<&mut Vec<Span>>) -> (Mode, bool) {
     let mut lexer = Lexer::with_mode(line, start);
     let mut after_open = after_open;
     loop {
+        if dtd {
+            if matches!(lexer.mode(), Mode::Content | Mode::Doctype) {
+                lexer = Lexer::resume(line, Checkpoint { offset: lexer.offset(), mode: Mode::Subset });
+            }
+            let at = lexer.offset();
+            if lexer.mode() == Mode::Subset
+                && let Some(len) = line.get(at..).and_then(section_markup)
+            {
+                let end = at.saturating_add(len);
+                if let Some(spans) = spans.as_deref_mut() {
+                    match spans.last_mut() {
+                        Some((range, HighlightClass::Declaration)) if range.end == at => range.end = end,
+                        _ => spans.push((at..end, HighlightClass::Declaration)),
+                    }
+                }
+                after_open = false;
+                lexer = Lexer::resume(line, Checkpoint { offset: end, mode: Mode::Subset });
+                continue;
+            }
+        }
         // What kind of markup the token is in depends on where the lexer was when it started.
         let before = lexer.mode();
         let Some(token) = lexer.next() else { break };
@@ -88,6 +110,22 @@ fn lex_line(line: &str, start: Mode, after_open: bool, mut spans: Option<&mut Ve
         }
     }
     (lexer.mode(), after_open)
+}
+
+/// The length of the markup of a conditional section at the start of `rest` (at the top level of a DTD file): `<![`, its keyword,
+/// its `[` and its `]]>`.
+fn section_markup(rest: &str) -> Option<usize> {
+    if rest.starts_with("<![") || rest.starts_with("]]>") {
+        return Some(3);
+    }
+    if rest.starts_with('[') {
+        return Some(1);
+    }
+    let first = rest.chars().next()?;
+    if !(first.is_alphabetic() || first == '_') {
+        return None;
+    }
+    Some(rest.find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | ':'))).unwrap_or(rest.len()))
 }
 
 fn classify(kind: TokenKind, before: Mode, after_open: bool) -> HighlightClass {
@@ -140,12 +178,12 @@ fn window_before(buffer: &Buffer, at: usize) -> Range<usize> {
 /// [`window_before`]) from the state of content, which is the state at the start of most lines. Everything the lexer knows is
 /// found that way (a comment, a CDATA section, a processing instruction, a tag, a value or a declaration that goes over lines, and what a
 /// comment inside a DOCTYPE returns to), as long as it begins in the window.
-fn estimate_start(buffer: &Buffer, line: usize) -> LineStart {
-    let Some(at) = buffer.line_start(line) else { return LineStart::default() };
-    let Ok(window) = buffer.slice(window_before(buffer, at)) else { return LineStart::default() };
-    let mut state = LineStart::default();
+fn estimate_start(buffer: &Buffer, line: usize, first: LineStart, dtd: bool) -> LineStart {
+    let Some(at) = buffer.line_start(line) else { return first };
+    let Ok(window) = buffer.slice(window_before(buffer, at)) else { return first };
+    let mut state = first;
     for text in window.split_inclusive('\n') {
-        let (mode, after_open) = lex_line(text, state.mode, state.after_open, None);
+        let (mode, after_open) = lex_line(text, state.mode, state.after_open, dtd, None);
         state = LineStart { mode, after_open };
     }
     state
@@ -160,6 +198,8 @@ pub struct Highlighter {
     islands: Vec<Island>,
     /// How a jump far past what is known is treated; none (the default): the lines before it are all read, so the answer is exact.
     far_jump: Option<FarJump>,
+    /// The text is a DTD file (see [`Highlighter::set_dtd_file`]).
+    dtd: bool,
 }
 
 /// How a very large text is coloured at a place far past what has been looked at. The colour of a line depends on where the lexer is at
@@ -211,6 +251,20 @@ impl Highlighter {
         }
     }
 
+    /// Colour the text as a DTD file (an external subset: it starts among declarations, and has conditional sections), or as a
+    /// document again. Forgets what is known when that changes.
+    pub fn set_dtd_file(&mut self, dtd: bool) {
+        if self.dtd != dtd {
+            self.dtd = dtd;
+            self.reset();
+        }
+    }
+
+    /// The state the first line starts in.
+    fn first(&self) -> LineStart {
+        LineStart { mode: if self.dtd { Mode::Subset } else { Mode::Content }, after_open: false }
+    }
+
     /// Forget everything from `line` on: an edit started there (or earlier).
     pub fn invalidate_from(&mut self, line: usize) {
         self.starts.truncate(line.saturating_add(1));
@@ -243,7 +297,7 @@ impl Highlighter {
     /// where they end, without building their spans.
     fn start_of(&mut self, buffer: &Buffer, line: usize) -> LineStart {
         if self.starts.is_empty() {
-            self.starts.push(LineStart::default());
+            self.starts.push(self.first());
         }
         if let Some(far) = self.far_jump
             && line >= self.starts.len().saturating_add(far.lines)
@@ -252,24 +306,24 @@ impl Highlighter {
         }
         while self.starts.len() <= line {
             let at = self.starts.len() - 1;
-            let start = self.starts.get(at).copied().unwrap_or_default();
+            let start = self.starts.get(at).copied().unwrap_or_else(|| self.first());
             let next = match Self::line_with_break(buffer, at) {
                 Some(text) => {
-                    let (mode, after_open) = lex_line(&text, start.mode, start.after_open, None);
+                    let (mode, after_open) = lex_line(&text, start.mode, start.after_open, self.dtd, None);
                     LineStart { mode, after_open }
                 }
                 None => break, // past the end of the text
             };
             self.starts.push(next);
         }
-        self.starts.get(line).copied().unwrap_or_default()
+        self.starts.get(line).copied().unwrap_or_else(|| self.first())
     }
 
     /// The state at the start of `line`, far past what is known: from the island that has it, or one made for it.
     fn start_in_island(&mut self, buffer: &Buffer, line: usize, far: FarJump) -> LineStart {
         // A line the text does not have is not worth an island (and `line` can be anything: it is the caller's).
         if line >= buffer.line_count() {
-            return LineStart::default();
+            return self.first();
         }
         // Islands that start in what is known now are not needed any more.
         let known = self.starts.len();
@@ -281,7 +335,7 @@ impl Highlighter {
             Some((i, end)) if line < end.saturating_add(far.lines) => i,
             _ => {
                 let first = line.saturating_sub(far.lookbehind).max(known);
-                let island = Island { first, starts: vec![estimate_start(buffer, first)] };
+                let island = Island { first, starts: vec![estimate_start(buffer, first, self.first(), self.dtd)] };
                 let insert_at = self.islands.partition_point(|other| other.first <= first);
                 self.islands.insert(insert_at, island);
                 insert_at
@@ -293,9 +347,9 @@ impl Highlighter {
             if next > line {
                 break;
             }
-            let last = island.starts.last().copied().unwrap_or_default();
+            let last = island.starts.last().copied().unwrap_or_else(|| self.first());
             let Some(text) = Self::line_with_break(buffer, next - 1) else { break };
-            let (mode, after_open) = lex_line(&text, last.mode, last.after_open, None);
+            let (mode, after_open) = lex_line(&text, last.mode, last.after_open, self.dtd, None);
             if let Some(island) = self.islands.get_mut(index) {
                 island.starts.push(LineStart { mode, after_open });
             }
@@ -303,7 +357,7 @@ impl Highlighter {
                 self.islands.remove(index + 1);
             }
         }
-        self.islands.get(index).and_then(|island| island.starts.get(line.saturating_sub(island.first))).copied().unwrap_or_default()
+        self.islands.get(index).and_then(|island| island.starts.get(line.saturating_sub(island.first))).copied().unwrap_or_else(|| self.first())
     }
 
     /// Where in the markup `offset` is, as the lexer sees it: in content, in a tag, in an attribute value (and which quote opened it), a
@@ -316,7 +370,7 @@ impl Highlighter {
         let start = self.start_of(buffer, line);
         let Some(line_start) = buffer.line_start(line) else { return start.mode };
         let Ok(before) = buffer.slice(line_start..offset) else { return start.mode };
-        lex_line(&before, start.mode, start.after_open, None).0
+        lex_line(&before, start.mode, start.after_open, self.dtd, None).0
     }
 
     /// The coloured parts of `line` (byte ranges of the line's text without its break).
@@ -324,7 +378,7 @@ impl Highlighter {
         let start = self.start_of(buffer, line);
         let Some(text) = Self::line_with_break(buffer, line) else { return Vec::new() };
         let mut spans = Vec::new();
-        lex_line(&text, start.mode, start.after_open, Some(&mut spans));
+        lex_line(&text, start.mode, start.after_open, self.dtd, Some(&mut spans));
         // The line break is not part of the line the view draws.
         let visible = buffer.line_range(line).map_or(text.len(), |r| r.len());
         spans.retain_mut(|(range, _)| {
@@ -349,6 +403,39 @@ mod tests {
         let offset = text.find('|').expect("a caret");
         let buffer = Buffer::from_text(&text.replacen('|', "", 1));
         Highlighter::new().mode_at(&buffer, offset)
+    }
+
+    #[test]
+    fn a_dtd_file_is_coloured_as_declarations_from_its_first_line_to_its_last() {
+        let text = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!ELEMENT a (#PCDATA)>\n<![ %draft; [\n<!ELEMENT b ANY>\n]]>\n<![IGNORE[ <!ATTLIST a x CDATA 'y'> ]]>\n";
+        let buffer = Buffer::from_text(text);
+        let mut highlighter = Highlighter::new();
+        highlighter.set_dtd_file(true);
+        let mut errors = Vec::new();
+        let mut words = Vec::new();
+        for line in 0..buffer.line_count() {
+            let Some(start) = buffer.line_start(line) else { continue };
+            let Ok(line_text) = buffer.slice(buffer.line_range(line).unwrap_or(start..start)) else { continue };
+            for (range, class) in highlighter.spans(&buffer, line) {
+                let piece = line_text.get(range).unwrap_or_default().to_owned();
+                if class == Error {
+                    errors.push(piece.clone());
+                }
+                words.push((piece, class));
+            }
+        }
+        assert_eq!(errors, Vec::<String>::new(), "{words:?}");
+        for (piece, class) in
+            [("<!ELEMENT", Declaration), ("<![", Declaration), ("IGNORE[", Declaration), ("]]>", Declaration), ("%draft;", Reference)]
+        {
+            assert!(words.iter().any(|(p, c)| p.contains(piece) && *c == class), "{piece} as {class:?}: {words:?}");
+        }
+        // As a document, the same text is not right (and was coloured that way).
+        let mut document = Highlighter::new();
+        assert!((0..buffer.line_count()).flat_map(|l| document.spans(&buffer, l)).any(|(_, c)| c == Error));
+        // Switching back and forth forgets what was known.
+        highlighter.set_dtd_file(false);
+        assert!((0..buffer.line_count()).flat_map(|l| highlighter.spans(&buffer, l)).any(|(_, c)| c == Error));
     }
 
     #[test]

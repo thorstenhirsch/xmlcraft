@@ -705,7 +705,16 @@ fn check(
                         );
                     }
                     if result["well_formed"] == true && result["warnings"].as_u64() == Some(0) && result["errors"].as_u64() == Some(0) && !doubtful {
-                        say(out, &format!("{file}: {}", if tool == "xml_validate" { "valid" } else { "well-formed" }));
+                        // ("Well-formed" is XML's word; a JSON, YAML or DTD file has no syntax errors.)
+                        let xml = result["language"].as_str().is_none_or(|l| l == "xml");
+                        let verdict = if tool == "xml_validate" {
+                            "valid"
+                        } else if xml {
+                            "well-formed"
+                        } else {
+                            "no syntax errors"
+                        };
+                        say(out, &format!("{file}: {verdict}"));
                     }
                 }
                 results.push(json!({ "file": file, "result": result }));
@@ -1256,6 +1265,35 @@ mod tests {
         let (code, _, err) = run(Command::Check { files: vec![format!("{good}.missing").into()], root: None, json: false });
         assert_eq!(code, 1);
         assert!(err.contains("missing"), "{err}");
+    }
+
+    #[test]
+    fn a_dtd_file_is_checked_and_validated_as_a_dtd() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = |name: &str, text: &str| {
+            let p = dir.path().join(name);
+            std::fs::write(&p, text).expect("writes");
+            p.to_str().expect("utf-8").to_owned()
+        };
+        path("inline.mod", "<!ENTITY % inline \"#PCDATA | b\">\n<!ELEMENT b (#PCDATA)>\n<!ELEMENT b ANY>\n");
+        let good = path(
+            "note.dtd",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!ELEMENT note (#PCDATA)>\n<![INCLUDE[ <!ATTLIST note id ID #IMPLIED> ]]>\n",
+        );
+        let bad = path("bad.dtd", "<!ELEMENT note (to, from>\n<!ELEMENT to (#PCDATA)>\n");
+        let driver = path("main.dtd", "<!ENTITY % m SYSTEM \"inline.mod\">\n%m;\n<!ELEMENT p (%inline;)*>\n");
+        // Not "no root element" and "unexpected '<!'" on every declaration: a DTD has no syntax errors, and is not called well-formed.
+        let (code, out, _) = run(Command::Check { files: vec![(&good).into()], root: None, json: false });
+        assert_eq!((code, out.trim()), (0, format!("{good}: no syntax errors").as_str()));
+        let (code, out, _) = run(Command::Check { files: vec![(&bad).into()], root: None, json: false });
+        assert_eq!((code, out.trim().lines().count()), (1, 1), "{out}");
+        assert!(out.starts_with(&format!("{bad}:1:25: error: The content model is malformed")), "{out}");
+        let (code, out, _) = run(Command::Validate { files: vec![good.into()], schema: None, xsd_version: None, root: None, json: false });
+        assert_eq!(code, 0, "{out}");
+        // Validating reads the module it references: what is wrong there is there.
+        let (code, out, _) = run(Command::Validate { files: vec![driver.into()], schema: None, xsd_version: None, root: None, json: false });
+        assert_eq!(code, 1);
+        assert!(out.contains("inline.mod:3:") && out.contains("declared more than once"), "{out}");
     }
 
     #[test]

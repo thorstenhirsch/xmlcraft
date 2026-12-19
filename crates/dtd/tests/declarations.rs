@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use xmlcraft_dtd::{
     AttType, ContentSpec, Default as AttDefault, DoctypeInput, EntityValue, ExternalRef, LoadRequest, Loaded, NoLoader, Occurs, Parsed, Particle,
-    ParticleKind, SubsetLoader, parse_doctype, parse_external_subset, parse_internal_subset,
+    ParticleKind, SubsetLoader, parse_doctype, parse_dtd_file, parse_external_subset, parse_internal_subset,
 };
 use xmlcraft_syntax::Code;
 
@@ -701,5 +701,46 @@ proptest::proptest! {
                 proptest::prop_assert!(d.diagnostic.span.start <= d.diagnostic.span.end && d.diagnostic.span.end <= text.len(), "{:?} in {} bytes: {text:?}", d.diagnostic.span, text.len());
             }
         }
+    }
+}
+
+#[test]
+fn a_reference_to_a_text_that_is_not_known_does_not_make_its_declaration_wrong() {
+    // A module uses parameter entities its driver declares: what they stand for is not known, and that is said once, as a warning.
+    let parsed = parse_external_subset("<!ELEMENT p (%inline;)*>\n<!ATTLIST p %attrs;>\n<!ELEMENT q (a, b>");
+    let found: Vec<(Code, usize)> = parsed.diagnostics.iter().map(|d| (d.diagnostic.code, d.diagnostic.span.start)).collect();
+    assert_eq!(found.iter().filter(|(c, _)| *c == Code::DtdUndeclaredPeUnread).count(), 2, "{found:?}");
+    // The mistake in a declaration that has no such reference is still found, where it is.
+    assert!(found.iter().any(|(c, at)| *c != Code::DtdUndeclaredPeUnread && *at >= 46), "{found:?}");
+    assert!(found.iter().all(|(c, at)| *c == Code::DtdUndeclaredPeUnread || *at >= 46), "{found:?}");
+    // The same for an external parameter entity that cannot be read.
+    let parsed = parse_external_subset("<!ENTITY % m SYSTEM 'm.ent'>\n<!ELEMENT p (%m;)*>");
+    assert_eq!(codes(&parsed), [Code::DtdExternalNotRead]);
+}
+
+#[test]
+fn a_dtd_file_reads_its_modules_relative_to_where_it_is() {
+    struct Modules;
+    impl SubsetLoader for Modules {
+        fn load(&mut self, request: &LoadRequest<'_>) -> Result<Loaded, String> {
+            match (request.system, request.base) {
+                ("inline.mod", "mem:/d/main.dtd") => {
+                    Ok(Loaded { text: "<!ENTITY % inline '#PCDATA | b'>\n<!ELEMENT b (#PCDATA>".into(), location: "mem:/d/inline.mod".into() })
+                }
+                other => Err(format!("not here: {other:?}")),
+            }
+        }
+    }
+    let text = "<?xml version='1.0' encoding='UTF-8'?>\n<!ENTITY % i SYSTEM 'inline.mod'>\n%i;\n<!ELEMENT p (%inline;)*>\n";
+    let parsed = parse_dtd_file(text, "mem:/d/main.dtd", &mut Modules);
+    assert_eq!(parsed.sources.get(1).map(String::as_str), Some("mem:/d/main.dtd"));
+    // (What the module declares is known: `%inline;` is, so `p` is read.)
+    assert!(parsed.dtd.element("p").is_some());
+    // The mistake in the module is in the module (source 2), at its place there; the file itself has none.
+    let module = "<!ENTITY % inline '#PCDATA | b'>\n<!ELEMENT b (#PCDATA>";
+    assert!(!parsed.diagnostics.is_empty());
+    for d in &parsed.diagnostics {
+        assert_eq!(d.source, 2, "{d:?}");
+        assert!(d.diagnostic.span.start > module.find("<!ELEMENT").unwrap_or_default(), "{d:?}");
     }
 }

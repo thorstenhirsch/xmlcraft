@@ -18,6 +18,10 @@ pub enum FoldKind {
     Cdata,
     ProcessingInstruction,
     Doctype,
+    /// A declaration of a DTD file that goes over lines (`<!ELEMENT`, `<!ATTLIST`, `<!ENTITY`, `<!NOTATION`).
+    Declaration,
+    /// A conditional section of a DTD file (`<![INCLUDE[ … ]]>`, `<![IGNORE[ … ]]>`).
+    Section,
     /// A JSON object or array.
     Object,
     Array,
@@ -32,6 +36,8 @@ impl FoldKind {
             FoldKind::Cdata => "cdata",
             FoldKind::ProcessingInstruction => "processing_instruction",
             FoldKind::Doctype => "doctype",
+            FoldKind::Declaration => "declaration",
+            FoldKind::Section => "conditional_section",
             FoldKind::Object => "object",
             FoldKind::Array => "array",
         }
@@ -144,6 +150,19 @@ impl<'a> Lines<'a> {
     }
 }
 
+/// The fold of something that has no end tag (a comment, a declaration, a section): its first line stays visible and the lines after
+/// it are hidden, up to its last line, unless something follows it there.
+pub(crate) fn span_fold(lines: &Lines<'_>, span: std::ops::Range<usize>, level: usize, kind: FoldKind) -> Option<FoldRange> {
+    let (first, last) = (lines.line_of(span.start), lines.line_of_last_char(span.end));
+    if first >= last {
+        return None;
+    }
+    // Something after it on its last line would be hidden with that line: the fold stops a line short of it.
+    let line = lines.text_of(last)?;
+    let hidden_to = if lines.is_blank(span.end.min(line.end), line.end)? { last } else { last - 1 };
+    (hidden_to > first).then_some(FoldRange { first_line: first, last_line: hidden_to, end_line: last, level, kind })
+}
+
 fn range_of(node: &SyntaxNode, lines: &Lines<'_>, level: usize) -> Option<FoldRange> {
     let span = usize::from(node.text_range().start())..usize::from(node.text_range().end());
     let kind = match node.kind() {
@@ -155,14 +174,7 @@ fn range_of(node: &SyntaxNode, lines: &Lines<'_>, level: usize) -> Option<FoldRa
         _ => return None,
     };
     if kind != FoldKind::Element {
-        let (first, last) = (lines.line_of(span.start), lines.line_of_last_char(span.end));
-        if first >= last {
-            return None;
-        }
-        // Something after it on its last line would be hidden with that line: the fold stops a line short of it.
-        let line = lines.text_of(last)?;
-        let hidden_to = if lines.is_blank(span.end.min(line.end), line.end)? { last } else { last - 1 };
-        return (hidden_to > first).then_some(FoldRange { first_line: first, last_line: hidden_to, end_line: last, level, kind });
+        return span_fold(lines, span, level, kind);
     }
     let start_tag = node.children().find(|n| n.kind() == SyntaxKind::StartTag)?;
     let end_tag = node.children().find(|n| n.kind() == SyntaxKind::EndTag)?;

@@ -26,6 +26,10 @@ use crate::{XmlCraftApp, editor_view, icons};
 pub const COLUMN_WIDTH: f32 = 264.0;
 /// Height of the bottom frame (Problems, Search) in the default layout: the Search form and a handful of hits.
 pub const BOTTOM_HEIGHT: f32 = 360.0;
+/// In a window too short for that and an editor this high, the bottom frame gives way (until someone resizes it), down to
+/// [`BOTTOM_SHARE`] of the height.
+const EDITOR_KEEPS: f32 = 420.0;
+const BOTTOM_SHARE: f32 = 0.4;
 /// Width of the right column in the default layout: the tool windows put forms in it.
 pub const RIGHT_COLUMN_WIDTH: f32 = 340.0;
 /// The egui id of the dock area.
@@ -560,6 +564,21 @@ impl Workbench {
     }
 }
 
+/// The bottom frame's default height is for a tall window: in a short one (`height` is what there is) the editor comes first
+/// ([`EDITOR_KEEPS`]). A height someone has chosen is left as it is.
+fn fit_bottom(node: &mut Node<Panel>, height: f32, depth: usize) {
+    if depth > MAX_DEPTH {
+        return;
+    }
+    if let Node::Split { axis, size, first, second, .. } = node {
+        if *axis == SplitAxis::Vertical && *size == SplitSize::FixedSecond(BOTTOM_HEIGHT) && holds_editor(first, 0) {
+            *size = SplitSize::FixedSecond((height - EDITOR_KEEPS).max(height * BOTTOM_SHARE).clamp(120.0, BOTTOM_HEIGHT));
+        }
+        fit_bottom(first, height, depth + 1);
+        fit_bottom(second, height, depth + 1);
+    }
+}
+
 /// Whether the editor is in `node`.
 fn holds_editor(node: &Node<Panel>, depth: usize) -> bool {
     if depth > MAX_DEPTH {
@@ -679,7 +698,11 @@ fn labels(style: &mut DockStyle) {
 /// left out and the arrangement cannot be changed (it is the documents' arrangement); the others can still be closed.
 pub fn show(app: &mut XmlCraftApp, ui: &mut egui::Ui) {
     let home = app.session.active().is_none();
-    let layout = if home { app.workbench.home_layout() } else { app.workbench.workspace.layout.clone() };
+    // (What is drawn, not what is kept: a taller window gets the default height back.)
+    let mut layout = if home { app.workbench.home_layout() } else { app.workbench.workspace.layout.clone() };
+    if let Some(root) = layout.root.as_mut() {
+        fit_bottom(root, ui.available_height(), 0);
+    }
     let style = style(ui);
     let groups = groups_of(&layout);
     let mut content = Content { app, close: Vec::new(), groups: &groups, active_text: style.text };
@@ -1253,6 +1276,24 @@ mod tests {
         let only = serde_json::json!({ "workspace": { "layout": { "root": { "Tabs": { "panels": ["Gizmo"], "active": 0 } }, "floating": [] } } });
         let bench = Workbench::load(&only);
         assert!(bench.is_visible(Panel::Editor) && bench.workspace().validate().is_ok());
+    }
+
+    #[test]
+    fn a_short_window_is_not_given_over_to_the_bottom_frame() {
+        let fitted = |chosen: f32, height: f32| {
+            let tabs = |panel| Box::new(Node::Tabs { panels: vec![panel], active: 0 });
+            let (first, second) = (tabs(Panel::Editor), tabs(Panel::Problems));
+            let mut node = Node::Split { axis: SplitAxis::Vertical, size: SplitSize::FixedSecond(chosen), first, second };
+            fit_bottom(&mut node, height, 0);
+            let Node::Split { size, .. } = node else { panic!("a split") };
+            size
+        };
+        assert_eq!(fitted(BOTTOM_HEIGHT, 600.0), SplitSize::FixedSecond(240.0));
+        assert_eq!(fitted(BOTTOM_HEIGHT, 1200.0), SplitSize::FixedSecond(BOTTOM_HEIGHT));
+        // A window of 900 has room for both.
+        assert_eq!(fitted(BOTTOM_HEIGHT, 790.0), SplitSize::FixedSecond(BOTTOM_HEIGHT));
+        // A height someone chose is theirs.
+        assert_eq!(fitted(500.0, 600.0), SplitSize::FixedSecond(500.0));
     }
 
     #[test]

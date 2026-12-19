@@ -156,6 +156,42 @@ pub fn validate_with(
     finish(version, problems)
 }
 
+/// Check `text`, a DTD file on its own (`.dtd`, `.mod`, `.ent`) at `location`: it is read as an external subset, with the external
+/// parameter entities it references (its other modules) read through `loader`, and its declarations are put together as a grammar. What
+/// is found in those other texts, the validity constraints the declarations break (an element declared twice, say) and what could not
+/// be read are listed; the file's own syntax errors are the analysis's ([`crate::analysis::analyze_as`] with
+/// [`Language::Dtd`]): with one, the verdict is [`Verdict::NotWellFormed`] and nothing is listed, as for a document.
+pub fn check_dtd_file(text: &str, version: u64, location: &str, loader: &mut dyn SubsetLoader) -> Validation {
+    if text.len() > MAX_ANALYSED_BYTES {
+        return Validation::skipped(version, Skipped::TooLarge);
+    }
+    const FILE: usize = 1;
+    let parsed = xmlcraft_dtd::parse_dtd_file(text, location, loader);
+    let compiled = xmlcraft_dtd::compile(&parsed.dtd, None);
+    let in_the_file = |p: &xmlcraft_dtd::DtdDiagnostic| {
+        p.source == FILE && !p.diagnostic.code.is_validity() && !crate::dtd_analysis::is_about_what_was_not_read(p.diagnostic.code)
+    };
+    if parsed.diagnostics.iter().any(|p| in_the_file(p) && p.diagnostic.severity() == Severity::Error) {
+        return Validation { version, verdict: Verdict::NotWellFormed, problems: Vec::new(), truncated: false, invoice: None };
+    }
+    let problems = parsed
+        .diagnostics
+        .iter()
+        .chain(compiled.diagnostics.iter())
+        .filter(|p| !in_the_file(p))
+        .map(|p| {
+            let file = (p.source != FILE).then(|| parsed.sources.get(p.source).cloned()).flatten();
+            let mut diagnostic = p.diagnostic.clone();
+            if file.is_none() {
+                let start = diagnostic.span.start.min(text.len());
+                diagnostic.span = start..diagnostic.span.end.clamp(start, text.len());
+            }
+            ValidityProblem { diagnostic, file }
+        })
+        .collect();
+    finish(version, problems)
+}
+
 /// Check that `text`, an XML Schema document, is itself a valid schema: that it is well-formed, that every document it includes or imports
 /// can be read, and that its components assemble (a type it names exists, a group it refers to is defined, and so on). `schemas` reads
 /// the other documents of the schema. Problems in the document itself have no [`ValidityProblem::file`]; those in another document name
@@ -452,6 +488,14 @@ impl Validator {
 
 fn run(resolvers: &ResolverFactory, request: Request) -> Validation {
     let resolver = resolvers(Arc::new(OpenDocuments(request.open)));
+    if request.language == Language::Dtd {
+        let (text, version, location) = (request.text.text(), request.version, request.location);
+        let mut subsets = ResolvingSubsetLoader::new(&resolver);
+        return crate::guard(|| check_dtd_file(&text, version, &location, &mut subsets)).unwrap_or_else(|message| {
+            log::error!("checking the DTD failed: {message}");
+            Validation::skipped(version, Skipped::Failed)
+        });
+    }
     if request.language != Language::Xml {
         let (text, version, location, language) = (request.text.text(), request.version, request.location, request.language);
         return crate::guard(|| crate::json_validation::validate_data(&text, language, version, &location, &resolver)).unwrap_or_else(|message| {
@@ -995,6 +1039,28 @@ mod tests {
     #[test]
     fn a_document_that_is_not_well_formed_is_not_validated() {
         let v = validate("<!DOCTYPE r [<!ELEMENT r EMPTY>]><r><x></r>", 1, "", &mut NoLoader, &mut NoSchemas);
+        assert_eq!((v.verdict, v.problems.len()), (Verdict::NotWellFormed, 0));
+    }
+
+    #[test]
+    fn a_dtd_file_is_checked_as_a_dtd_with_the_modules_it_reads() {
+        let mut files = Files(HashMap::new());
+        files.0.insert("inline.mod".into(), "<!ENTITY % inline \"#PCDATA | b\">\n<!ELEMENT b (#PCDATA)>\n<!ELEMENT b ANY>".into());
+        let driver =
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!ENTITY % inline.mod SYSTEM \"inline.mod\">\n%inline.mod;\n<!ELEMENT p (%inline;)*>\n";
+        let v = check_dtd_file(driver, 1, "mem:doc.dtd", &mut files);
+        // The module is read: what it declares is known, and what is wrong in it is in it.
+        assert_eq!(codes(&v), [Code::VcDuplicateElement], "{:?}", v.problems);
+        assert_eq!(v.problems.first().and_then(|p| p.file.as_deref()), Some("mem:inline.mod"));
+        assert_eq!(v.verdict, Verdict::Invalid);
+        let v = check_dtd_file("<!ELEMENT p (#PCDATA)>\n<!ATTLIST p id ID #IMPLIED>", 1, "mem:ok.dtd", &mut NoLoader);
+        assert_eq!((v.verdict, v.problems.len()), (Verdict::Valid, 0));
+        // A module whose parts cannot be read is not wrong for that: it is said, as a warning.
+        let v = check_dtd_file("<!ENTITY % m SYSTEM \"missing.mod\">\n%m;\n<!ELEMENT p (%inline;)*>", 1, "mem:m.dtd", &mut NoLoader);
+        assert_eq!(v.verdict, Verdict::Valid, "{:?}", v.problems);
+        assert!(v.problems.iter().all(|p| p.diagnostic.severity() == Severity::Warning) && !v.problems.is_empty());
+        // Its own syntax errors are the analysis's: not listed twice.
+        let v = check_dtd_file("<!ELEMENT p (a, b>", 1, "", &mut NoLoader);
         assert_eq!((v.verdict, v.problems.len()), (Verdict::NotWellFormed, 0));
     }
 
