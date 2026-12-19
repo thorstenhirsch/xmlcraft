@@ -78,12 +78,15 @@ pub struct Symbol<'a> {
 pub struct State {
     at_start: bool,
     positions: Vec<u32>,
+    /// How many different particles those positions are occurrences of.
+    particles: usize,
 }
 
 impl State {
-    /// How many positions the children read so far may be at: one for a deterministic model (and for the start).
+    /// How many particles the last child read may have been taken by: one for a deterministic model (and for the start). (The copies
+    /// of a counted particle are one particle: `(a?){1,3}` after `a` is at the first or the second copy of `a`, which is one particle.)
     pub fn alternatives(&self) -> usize {
-        if self.at_start { 1 } else { self.positions.len() }
+        if self.at_start { 1 } else { self.particles }
     }
 }
 
@@ -507,7 +510,7 @@ impl Automaton {
 
     /// Where reading the children starts.
     pub fn start(&self) -> State {
-        State { at_start: true, positions: Vec::new() }
+        State { at_start: true, positions: Vec::new(), particles: 0 }
     }
 
     /// Whether the children read so far are a complete content.
@@ -541,7 +544,10 @@ impl Automaton {
             next.retain(|&p| self.leaf(p).is_some_and(|leaf| matches!(leaf.term, Term::Element(_))));
         }
         let token = self.leaf(*next.first()?)?.token;
-        Some(Step { state: State { at_start: false, positions: next }, token })
+        let mut particles: Vec<u32> = next.iter().filter_map(|&p| self.leaf_of.get(p as usize).copied()).collect();
+        particles.sort_unstable();
+        particles.dedup();
+        Some(Step { state: State { at_start: false, positions: next, particles: particles.len() }, token })
     }
 
     /// What may come next. `mandatory` is set for what the content cannot be finished without (every way on passes through it); it is
@@ -632,6 +638,8 @@ impl Automaton {
 
     /// Whether the model is deterministic: whatever has been read, an element can be taken by at most one particle ("Unique Particle
     /// Attribution" in XML Schema; the same rule of XML 1.0 for content models). The first two particles that compete are the error.
+    /// Two copies of one counted particle do not compete: whichever takes the element, the particle is the same (XML Schema 1.0
+    /// §3.8.6 cos-nonambig and 1.1 §3.8.6.4 ask that the *particle* be determined, so `(a{1,2}, b?){2}` is deterministic).
     pub fn check_deterministic(&self) -> Result<(), Ambiguity> {
         for follow in std::iter::once(&self.start).chain(self.follow.iter()) {
             if let Some(ambiguity) = self.ambiguity_in(&follow.items) {
@@ -646,12 +654,13 @@ impl Automaton {
             let first = self.leaf(a)?;
             Some(Ambiguity { first: first.token, second: self.leaf(b)?.token, term: first.term.clone() })
         };
+        let particle = |p: u32| self.leaf_of.get(p as usize).copied();
         let mut seen: HashMap<&Name, u32> = HashMap::new();
         let mut wildcards: Vec<u32> = Vec::new();
         for &p in items {
             match &self.leaf(p)?.term {
                 Term::Element(name) => match seen.get(name) {
-                    Some(&q) if q != p => return ambiguity(q, p),
+                    Some(&q) if particle(q) != particle(p) => return ambiguity(q, p),
                     Some(_) => {}
                     None => {
                         seen.insert(name, p);
@@ -664,7 +673,8 @@ impl Automaton {
             let term = &self.leaf(w)?.term;
             for &p in items {
                 let element_wins = self.competition == Competition::ElementWins;
-                if p != w && self.leaf(p).is_some_and(|other| term.overlaps(&other.term) && !(element_wins && matches!(other.term, Term::Element(_))))
+                if particle(p) != particle(w)
+                    && self.leaf(p).is_some_and(|other| term.overlaps(&other.term) && !(element_wins && matches!(other.term, Term::Element(_))))
                 {
                     return ambiguity(w.min(p), w.max(p));
                 }

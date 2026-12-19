@@ -170,11 +170,19 @@ fn a_model_that_is_not_deterministic_is_found_and_both_particles_are_named() {
         ambiguous(&Particle::choice(vec![Particle::sequence(vec![el("a", 0), el("b", 1)]), Particle::sequence(vec![el("a", 2), el("c", 3)])]))
             .is_err()
     );
-    // A counted group whose copies compete: `(a?){1,3}`.
-    assert!(ambiguous(&Particle::sequence(vec![el("a", 0).occurring(Occurs::OPTIONAL)]).occurring(Occurs::new(1, Some(3)))).is_err());
-    // The same when the whole count is optional, and when the competing copies are of a group.
-    assert!(ambiguous(&Particle::sequence(vec![el("a", 0).occurring(Occurs::OPTIONAL)]).occurring(Occurs::new(0, Some(3)))).is_err());
-    assert!(ambiguous(&Particle::sequence(vec![el("a", 0), el("b", 1).occurring(Occurs::OPTIONAL)]).occurring(Occurs::new(0, Some(3)))).is_ok());
+    // The copies of one counted particle do not compete: whichever copy takes `a`, the particle is the same (cos-nonambig asks for the
+    // particle). `(a?){1,3}`, `(a{1,2}, b?){2}` (xsdtests ctZ008) and `(a+){1,100}, b, (a+){1,100}` (particlesZ034_a).
+    ok(&Particle::sequence(vec![el("a", 0).occurring(Occurs::OPTIONAL)]).occurring(Occurs::new(1, Some(3))));
+    ok(&Particle::sequence(vec![el("a", 0).occurring(Occurs::OPTIONAL)]).occurring(Occurs::new(0, Some(3))));
+    ok(&Particle::sequence(vec![el("a", 0).occurring(Occurs::new(1, Some(2))), el("b", 1).occurring(Occurs::OPTIONAL)])
+        .occurring(Occurs::new(2, Some(2))));
+    let a_plus = || Particle::sequence(vec![el("a", 0).occurring(Occurs::ONE_OR_MORE)]).occurring(Occurs::new(1, Some(100)));
+    ok(&Particle::sequence(vec![a_plus(), el("b", 1), a_plus()]));
+    ok(&Particle::sequence(vec![el("a", 0), el("b", 1).occurring(Occurs::OPTIONAL)]).occurring(Occurs::new(0, Some(3))));
+    // Two particles still compete when one is counted: `(a{1,2}, a)`.
+    assert!(ambiguous(&Particle::sequence(vec![el("a", 0).occurring(Occurs::new(1, Some(2))), el("a", 1)])).is_err());
+    let any_counted = Particle::wildcard(NamespaceConstraint::Any, 0).occurring(Occurs::new(0, Some(1)));
+    ok(&Particle::sequence(vec![any_counted]).occurring(Occurs::new(1, Some(3))));
     // Wildcards compete with the elements they let in, and with each other.
     let any = || Particle::wildcard(NamespaceConstraint::Any, 9);
     assert_eq!(
