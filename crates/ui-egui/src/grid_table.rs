@@ -6,6 +6,8 @@
 //! text applied to the editor buffer as one undoable step, so undo and the text view stay in step. Sorting and filtering are views;
 //! "Apply order" writes the order into the text.
 
+use std::collections::HashMap;
+
 use xmlcraft_grid::{CellKind, Grid, GridError, Table};
 use xmlcraft_text::Edit;
 
@@ -23,9 +25,25 @@ const NUMBER_W: f32 = 44.0;
 pub(crate) const BAR_H: f32 = 30.0;
 /// The most rows an inline table shows before it scrolls.
 const INLINE_ROWS: usize = 12;
+/// The narrowest and the widest a person can make a column, and how wide the grip between two headers is.
+const MIN_W: f32 = 32.0;
+const MAX_W: f32 = 1200.0;
+const GRIP_W: f32 = 8.0;
 
 /// Which table: the node and (for XML) the name of the elements that are its rows.
 pub(crate) type TableKey = (Vec<usize>, Option<String>);
+
+/// The widths a person has given columns of a table, by their headers; the others are as wide as what they hold.
+pub(crate) type ColumnWidths = HashMap<String, f32>;
+
+/// What tables that share their widths have in common: the names along the way to the node (the position of an item of an array left
+/// out, so that the arrays of all items are alike, and adding an item before one changes nothing) and the name of the rows.
+pub(crate) type WidthKey = (Vec<String>, Option<String>);
+
+pub(crate) fn width_key(grid: &Grid, key: &TableKey, table: &Table) -> WidthKey {
+    let along = grid.names_along(&key.0).into_iter().map(|name| if name.starts_with('[') { "[]".to_owned() } else { name }).collect();
+    (along, table.item_name.clone().or_else(|| key.1.clone()))
+}
 
 /// A cell, in the order the table is shown: a position among the rows shown, and a column.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,13 +151,16 @@ pub(crate) enum TableDo {
     Move(isize, isize, bool),
 }
 
-/// The width of each column: enough for its header and the first values, within bounds.
-fn widths(table: &Table) -> Vec<f32> {
+/// The width of each column: the one it was given, or else enough for its header and the first values, within bounds.
+fn widths(table: &Table, given: &ColumnWidths) -> Vec<f32> {
     table
         .columns
         .iter()
         .enumerate()
         .map(|(c, col)| {
+            if let Some(&width) = given.get(&col.label()) {
+                return width;
+            }
             let longest = table.rows.iter().take(60).filter_map(|r| r.cells.get(c)).map(|cell| cell.text.chars().count()).max().unwrap_or(0);
             let chars = longest.max(col.label().chars().count() + 2) as f32;
             (chars * 7.6 + 20.0).clamp(64.0, 300.0)
@@ -213,9 +234,8 @@ pub(crate) fn bar(ui: &mut egui::Ui, t: &Tokens, table: &Table, view: &mut Table
             }
             None => {
                 ui.add_space(8.0);
-                let filter = ui
-                    .add(egui::TextEdit::singleline(&mut view.filter).hint_text(tl!("Filter rows")).desired_width(150.0).font(theme::regular(12.0)));
-                crate::widgets::name_for_assistive_technology(ui, &filter, tl!("Filter the rows of the table"));
+                let id = ui.make_persistent_id("table-filter");
+                crate::outline::compact_filter(ui, &mut view.filter, id, tl!("Filter the rows of the table"), 180.0);
                 if view.sort.is_some() {
                     ui.label(egui::RichText::new(tl!("sorted view")).color(t.text_muted).font(theme::regular(12.0)));
                     if ui.small_button(tl!("Apply order to document")).clicked() {
@@ -229,9 +249,17 @@ pub(crate) fn bar(ui: &mut egui::Ui, t: &Tokens, table: &Table, view: &mut Table
 }
 
 /// Draw a table in `height` (the rest of the view when drilled in) and say what was done to it.
-pub(crate) fn draw(ui: &mut egui::Ui, t: &Tokens, key: &TableKey, table: &Table, view: &mut TableView, height: f32) -> Option<TableDo> {
+pub(crate) fn draw(
+    ui: &mut egui::Ui,
+    t: &Tokens,
+    key: &TableKey,
+    table: &Table,
+    view: &mut TableView,
+    given: &mut ColumnWidths,
+    height: f32,
+) -> Option<TableDo> {
     let order = view.order(table);
-    let widths = widths(table);
+    let widths = widths(table, given);
     let mut lefts = Vec::with_capacity(widths.len());
     let mut x = NUMBER_W;
     for w in &widths {
@@ -410,7 +438,36 @@ pub(crate) fn draw(ui: &mut egui::Ui, t: &Tokens, key: &TableKey, table: &Table,
                     action = Some(TableDo::DeleteColumn(c));
                     ui.close();
                 }
+                ui.separator();
+                if ui.add_enabled(given.contains_key(&col.label()), egui::Button::new(tl!("Automatic Width"))).clicked() {
+                    given.remove(&col.label());
+                    ui.close();
+                }
+                if ui.add_enabled(!given.is_empty(), egui::Button::new(tl!("Automatic Widths for All Columns"))).clicked() {
+                    given.clear();
+                    ui.close();
+                }
             });
+        }
+        // The grips between the headers (over them, so that they are what is pressed there): dragged, they set a width; a double click
+        // gives it back to the content.
+        for &c in &cols {
+            let (Some(&l), Some(&w), Some(col)) = (lefts.get(c), widths.get(c), table.columns.get(c)) else { continue };
+            let edge = origin.x + l + w;
+            let grip = egui::Rect::from_center_size(egui::pos2(edge, sticky_top + HEAD_H / 2.0), egui::vec2(GRIP_W, HEAD_H));
+            let response = ui.interact(grip, egui::Id::unique("xmlcraft-grid-grip").with((key, c)), egui::Sense::click_and_drag());
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Splitter, true, format!("{} {}", tl!("Width of column"), col.label())));
+            if response.hovered() || response.dragged() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                painter.vline(edge, head.y_range(), egui::Stroke::new(2.0, t.accent));
+            }
+            if response.double_clicked() {
+                given.remove(&col.label());
+            } else if response.dragged() && response.drag_delta().x != 0.0 {
+                let from = given.get(&col.label()).copied().unwrap_or(w);
+                given.insert(col.label(), (from + response.drag_delta().x).clamp(MIN_W, MAX_W));
+            }
+            response.on_hover_text(tl!("Drag to set the width; double-click for automatic"));
         }
         // The corner over the row numbers.
         let corner = egui::Rect::from_min_size(egui::pos2(sticky_left, sticky_top), egui::vec2(NUMBER_W, HEAD_H));

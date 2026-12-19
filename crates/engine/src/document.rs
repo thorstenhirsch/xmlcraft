@@ -524,9 +524,9 @@ impl Document {
     /// with the caret in none, those at the top), moving whole members and changing no other byte, as one undoable edit. Returns whether
     /// anything changed: a sorted object is left as it is. A text with a syntax error, and a YAML text that would mean something else
     /// sorted, are refused (see `xmlcraft_format::sort`).
-    pub fn sort_keys(&mut self, recursive: bool) -> Result<bool, FormatError> {
+    pub fn sort_keys(&mut self, recursive: bool, order: xmlcraft_format::sort::KeyOrder) -> Result<bool, FormatError> {
         let caret = self.editor.primary().head();
-        let edits = self.language().sort_keys(&self.editor.text(), Some(caret), recursive)?;
+        let edits = self.language().sort_keys(&self.editor.text(), Some(caret), recursive, order)?;
         Ok(!edits.is_empty() && self.editor.apply_edits(&edits))
     }
 

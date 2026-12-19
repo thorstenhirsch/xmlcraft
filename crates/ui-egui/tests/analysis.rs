@@ -326,3 +326,24 @@ fn f7_reports_the_text_as_it_is_now_without_waiting_on_the_window() {
     wait(&mut h, "the check of the new text", |app| app.status == "a.xml is well-formed");
     assert!(h.state().panel_visible(Panel::Problems));
 }
+
+#[test]
+fn underlines_and_problems_stay_on_their_text_before_it_is_read_again() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut h = shell();
+    open(&mut h, &file(dir.path(), "bad.xml", "<a>\n  <b></c>\n</a>\n"));
+    let underlined = |app: &XmlCraftApp| {
+        let text = app.session.active_document().expect("shown").editor().text();
+        app.underlined().iter().filter_map(|(range, _)| text.get(range.clone()).map(str::to_owned)).collect::<Vec<_>>()
+    };
+    assert_eq!(underlined(h.state()), ["</c"]);
+    // No frame runs between the edit and what is asked, so the analysis is still the one of the old text.
+    let editor = h.state_mut().session.active_document_mut().expect("shown").editor_mut();
+    editor.place_caret(0, false);
+    editor.paste("<!-- é -->\n\n");
+    assert_eq!(underlined(h.state()), ["</c"]);
+    assert!(h.state_mut().execute("xml.next_problem"));
+    let editor = h.state().session.active_document().expect("shown").editor();
+    let selected = editor.primary().sel;
+    assert_eq!(editor.text().get(selected.start()..selected.end()), Some("</c"), "the jump goes where the problem is now");
+}

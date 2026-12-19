@@ -14,10 +14,10 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use xmlcraft_engine::grid::read_grid;
-use xmlcraft_grid::{CellKind, Grid, Row, Table};
+use xmlcraft_grid::{CellKind, Grid, Row, RowKind, Table};
 
 use crate::XmlCraftApp;
-use crate::grid_table::{self, CellEdit, Naming, Pos, TableDo, TableKey, TableView};
+use crate::grid_table::{self, CellEdit, ColumnWidths, Naming, Pos, TableDo, TableKey, TableView, WidthKey};
 use crate::i18n::{fmt, tl};
 use crate::theme::{self, Tokens};
 
@@ -52,6 +52,8 @@ pub(crate) struct GridState {
     focus: Vec<TableKey>,
     /// What each table keeps (sort, filter, selection).
     tables: HashMap<TableKey, TableView>,
+    /// The column widths a person has set (kept by the document's view while the grid is not shown).
+    pub(crate) widths: HashMap<WidthKey, ColumnWidths>,
     /// The tables of this version of the text (none: the node holds no table).
     built: HashMap<TableKey, Option<Arc<Table>>>,
     /// The table in the tree that has the keyboard (its selection).
@@ -151,6 +153,8 @@ impl XmlCraftApp {
             let root: TableKey = (Vec::new(), None);
             if state.table(&root).is_some_and(|t| t.rows.len() >= TABLE_AT) {
                 state.focus.push(root);
+            } else {
+                open_the_way_down(&mut state.expanded, &grid);
             }
         }
         let action = if state.focus.is_empty() { tree(ui, &t, &grid, state) } else { focused(ui, &t, &grid, state) };
@@ -253,6 +257,8 @@ impl XmlCraftApp {
             col: head.col.saturating_add_signed(dc).min(last_col),
         };
         let mut status: Option<String> = None;
+        // A renamed column takes its width along: its header before and after.
+        let mut renamed = None;
         let edits = match what {
             TableDo::Select(pos, extend) => {
                 if !extend || view.anchor.is_none() {
@@ -371,7 +377,14 @@ impl XmlCraftApp {
                 None
             }
             TableDo::FinishNaming => match view.naming.take() {
-                Some(Naming::Rename(c, name)) => Some((grid.rename_column(&text, &table, c, name.trim()), tl!("Not renamed: {why}"))),
+                Some(Naming::Rename(c, name)) => {
+                    renamed = table.columns.get(c).map(|column| {
+                        let old = column.label();
+                        let new = if old.starts_with('@') { format!("@{}", name.trim().trim_start_matches('@')) } else { name.trim().to_owned() };
+                        (grid_table::width_key(grid, &key, &table), old, new)
+                    });
+                    Some((grid.rename_column(&text, &table, c, name.trim()), tl!("Not renamed: {why}")))
+                }
                 Some(Naming::Insert(after, name)) => {
                     let name = name.trim().to_owned();
                     match grid.insert_column(&text, &table, &name, after) {
@@ -399,8 +412,13 @@ impl XmlCraftApp {
         if let Some(message) = status {
             self.status = message;
         }
-        if let Some((result, failed)) = edits {
-            self.apply_table_edits(id, result, failed);
+        if let Some((result, failed)) = edits
+            && self.apply_table_edits(id, result, failed)
+            && let Some((place, old, new)) = renamed
+            && let Some(widths) = self.views.get_mut(&id).and_then(|v| v.grid.as_mut()).and_then(|state| state.widths.get_mut(&place))
+            && let Some(width) = widths.remove(&old)
+        {
+            widths.insert(new, width);
         }
     }
 
@@ -455,7 +473,13 @@ impl XmlCraftApp {
         let Some(doc) = self.session.document(index) else { return };
         let (id, kind) = (doc.id(), self.applied.unwrap_or(theme::ThemeKind::Light));
         let view = self.views.entry(id).or_insert_with(|| crate::documents::DocView::new(kind));
-        view.grid = if view.grid.is_some() { None } else { Some(GridState::default()) };
+        view.grid = match view.grid.take() {
+            Some(state) => {
+                view.grid_widths = state.widths;
+                None
+            }
+            None => Some(GridState { widths: std::mem::take(&mut view.grid_widths), ..GridState::default() }),
+        };
         // The editor has the keyboard again when the text comes back.
         self.focus_editor = view.grid.is_none();
     }
@@ -494,6 +518,33 @@ impl XmlCraftApp {
 fn open_to(state: &mut GridState, path: &[usize]) {
     for depth in 1..=path.len() {
         state.expanded.insert(path.get(..depth).unwrap_or_default().to_vec());
+    }
+}
+
+/// How far down the first view of a document opens by itself.
+const OPENED_AT_FIRST: usize = 16;
+
+/// Open rows from the top while there is only one thing to open (an XML document's root element, the one member of a JSON object),
+/// so that the first view of a document shows what is in it rather than one closed row. Comments and processing instructions
+/// beside it do not count.
+fn open_the_way_down(expanded: &mut HashSet<Vec<usize>>, grid: &Grid) {
+    let beside = |row: &Row| matches!(row.kind, RowKind::Comment | RowKind::ProcessingInstruction);
+    let top = grid.rows(expanded);
+    let mut content = top.iter().filter(|row| !beside(row));
+    let (Some(only), None) = (content.next(), content.next()) else { return };
+    let mut row = only.clone();
+    for _ in 0..OPENED_AT_FIRST {
+        if row.child_count == 0 {
+            return;
+        }
+        expanded.insert(row.path.clone());
+        // (On down only where the one thing in it is all there is.)
+        let mut child = row.path.clone();
+        child.push(0);
+        match grid.row(&child) {
+            Some(next) if row.child_count == 1 => row = next,
+            _ => return,
+        }
     }
 }
 
@@ -572,9 +623,10 @@ fn tree(ui: &mut egui::Ui, t: &Tokens, grid: &Grid, state: &mut GridState) -> Op
                     let mut inner = ui.max_rect();
                     inner.min.x += (key.0.len() as f32) * INDENT + 12.0;
                     inner.max.x -= 8.0;
+                    let widths = state.widths.entry(grid_table::width_key(grid, key, &table)).or_default();
                     ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
                         let bar = grid_table::bar(ui, t, &table, view);
-                        let body = grid_table::draw(ui, t, key, &table, view, h - grid_table::BAR_H - 6.0);
+                        let body = grid_table::draw(ui, t, key, &table, view, widths, h - grid_table::BAR_H - 6.0);
                         body.or(bar).map(|d| Do::Table(key.clone(), d))
                     })
                     .inner
@@ -630,7 +682,7 @@ fn focused(ui: &mut egui::Ui, t: &Tokens, grid: &Grid, state: &mut GridState) ->
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.add_space(8.0);
-            if ui.button(tl!("Show as rows")).clicked() {
+            if crate::widgets::ghost_button(ui, "list-tree", tl!("Show as rows")).clicked() {
                 action = Some(Do::Unfocus(0));
             }
         });
@@ -651,7 +703,8 @@ fn focused(ui: &mut egui::Ui, t: &Tokens, grid: &Grid, state: &mut GridState) ->
     }
     let bar = grid_table::bar(ui, t, &table, view);
     let height = ui.available_height() - 4.0;
-    let body = grid_table::draw(ui, t, &key, &table, view, height);
+    let widths = state.widths.entry(grid_table::width_key(grid, &key, &table)).or_default();
+    let body = grid_table::draw(ui, t, &key, &table, view, widths, height);
     action.or(body.or(bar).map(|d| Do::Table(key, d)))
 }
 

@@ -151,12 +151,14 @@ fn what_is_wrong_at_a_place_is_what_the_hover_tip_says() {
     assert!(messages.len() <= 4);
     let fine = BROKEN.find("<c/>").expect("in the text");
     assert!(h.state().problem_messages_at(fine + 1).is_empty(), "nothing is wrong there");
-    // Text that was edited since the analysis has other places: no tip rather than a wrong one.
-    // (At the end, so that the old places are still where they were: only the version says the analysis is old.)
+    // Text that was edited since the analysis has other places: the tip is where the mistake is now (no frame runs, so the
+    // analysis is still the old one).
     let editor = h.state_mut().session.active_document_mut().expect("shown").editor_mut();
-    editor.place_caret(BROKEN.len(), false);
-    editor.type_input("x");
-    assert!(h.state().problem_messages_at(end_tag + 2).is_empty(), "the analysis is about older text");
+    editor.place_caret(0, false);
+    editor.paste("<!-- a note -->\n");
+    let moved = end_tag + "<!-- a note -->\n".len();
+    assert_eq!(h.state().problem_messages_at(moved + 2), messages);
+    assert!(h.state().problem_messages_at(end_tag + 2).is_empty(), "the note is there now");
 }
 
 #[test]

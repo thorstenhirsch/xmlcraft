@@ -8,7 +8,7 @@ use std::ops::Range;
 
 use xmlcraft_syntax::Highlighter;
 use xmlcraft_text::eol::{self, Eol};
-use xmlcraft_text::{Buffer, Edit, EditKind, History, Selection};
+use xmlcraft_text::{Buffer, Change, Edit, EditKind, History, Selection, Shift};
 
 use crate::caret::{Caret, normalize};
 use crate::folds::{Fold, FoldMap};
@@ -120,6 +120,55 @@ pub(crate) fn map_offset(edits: &[Edit], offset: usize, bias: Bias) -> usize {
 /// How many recent changes the editor remembers the first line of.
 const CHANGE_LOG: usize = 64;
 
+/// How many changes, in how many steps, are remembered for [`Editor::shift_since`]: more than anything typed while a large text is read.
+const EDIT_LOG_CHANGES: usize = 65_536;
+const EDIT_LOG_STEPS: usize = 4096;
+
+/// Where and how long the changes of recent versions were.
+#[derive(Clone, Debug, Default)]
+struct EditLog {
+    steps: std::collections::VecDeque<Step>,
+    changes: usize,
+    /// Versions before this one cannot be followed from, and the state of the text at it ([`History::state`]).
+    floor: u64,
+    floor_state: u64,
+}
+
+/// What made one version: the state of the text after it (undo brings an earlier state back) and its changes in the order they were
+/// made.
+#[derive(Clone, Debug)]
+struct Step {
+    version: u64,
+    state: u64,
+    changes: Vec<Change>,
+}
+
+impl EditLog {
+    /// Where and how long `edits` are.
+    fn changes_of(edits: &[Edit]) -> Vec<Change> {
+        edits.iter().map(|e| Change { start: e.range.start, old: e.range.end.saturating_sub(e.range.start), new: e.text.len() }).collect()
+    }
+
+    /// `changes` (in the order they were made, each in the places of the text just before it) made version `version`, of state `state`.
+    fn record(&mut self, version: u64, state: u64, changes: Vec<Change>) {
+        self.changes = self.changes.saturating_add(changes.len());
+        self.steps.push_back(Step { version, state, changes });
+        // The newest step is kept however large it is: without it nothing could be followed at all.
+        while self.steps.len() > 1 && (self.steps.len() > EDIT_LOG_STEPS || self.changes > EDIT_LOG_CHANGES) {
+            let Some(dropped) = self.steps.pop_front() else { break };
+            self.changes = self.changes.saturating_sub(dropped.changes.len());
+            (self.floor, self.floor_state) = (dropped.version, dropped.state);
+        }
+    }
+
+    /// The text was replaced: nothing before `version` (of state `state`) can be followed from.
+    fn forget(&mut self, version: u64, state: u64) {
+        self.steps.clear();
+        self.changes = 0;
+        (self.floor, self.floor_state) = (version, state);
+    }
+}
+
 pub struct Editor {
     pub(crate) buffer: Buffer,
     /// Where in the markup an offset is (inside a tag, a value, a comment…), for the typing aids. Knows the modes of the lines it has been
@@ -146,6 +195,8 @@ pub struct Editor {
     /// For recent versions, the first line whose text changed (lines before it are as they were).
     /// and how many lines at its end it left as they were.
     changes: std::collections::VecDeque<(u64, usize, usize)>,
+    /// The changes themselves, without their text: what [`Editor::shift_since`] moves places with.
+    edit_log: EditLog,
 }
 
 impl Default for Editor {
@@ -179,6 +230,7 @@ impl Editor {
             time: 0.0,
             reveal: false,
             changes: std::collections::VecDeque::new(),
+            edit_log: EditLog::default(),
         }
     }
 
@@ -307,6 +359,32 @@ impl Editor {
         Some((first, tail))
     }
 
+    /// How the places of the text of version `since` have moved to where they are now, or `None` when that is not known (the text was
+    /// replaced, or too long ago). What was changed and then undone has not moved: a text that was deleted and brought back has every
+    /// place where it was.
+    pub fn shift_since(&self, since: u64) -> Option<Shift> {
+        let log = &self.edit_log;
+        if since < log.floor || since > self.version {
+            return None;
+        }
+        let from = log.steps.partition_point(|step| step.version <= since);
+        let mut state = from.checked_sub(1).and_then(|i| log.steps.get(i)).map_or(log.floor_state, |step| step.state);
+        // The steps that are still in effect, each with the state of the text before it.
+        let mut live: Vec<(u64, &[Change])> = Vec::new();
+        for step in log.steps.range(from..) {
+            match live.iter().rposition(|(before, _)| *before == step.state) {
+                Some(back) => live.truncate(back),
+                None => live.push((state, &step.changes)),
+            }
+            state = step.state;
+        }
+        let mut shift = Shift::default();
+        for (_, changes) in live {
+            shift.then_in_order(changes);
+        }
+        Some(shift)
+    }
+
     /// The lines at the end of the text that the last change did not touch, when its edits left `tail_bytes` bytes at the end as they
     /// were.
     fn unchanged_tail_lines(&self, tail_bytes: usize) -> usize {
@@ -340,6 +418,7 @@ impl Editor {
     /// text had: results that are about versions (analyses) cannot then be taken for the new text's.
     pub fn raise_version_above(&mut self, floor: u64) {
         self.version = self.version.max(floor.saturating_add(1));
+        self.edit_log.forget(self.version, self.history.state());
     }
 
     /// Replace the whole text (loading a file): history is cleared and the caret goes to the start. New line breaks use the text's
@@ -355,6 +434,7 @@ impl Editor {
         self.carets = vec![Caret::at(0)];
         self.primary = 0;
         self.version += 1;
+        self.edit_log.forget(self.version, self.history.state());
         self.log_change(0);
         self.reveal = true;
     }
@@ -540,8 +620,11 @@ impl Editor {
         self.remap_folds(&ordered);
         self.set_carets_raw(carets, primary);
         let after = self.selections_for_history();
+        // (The log takes the lengths before the history takes the edits.)
+        let made = EditLog::changes_of(&ordered);
         self.history.record(ordered, inverse, before, after, kind, self.time);
         self.version += 1;
+        self.edit_log.record(self.version, self.history.state(), made);
         // The text before the first edit is unchanged, so that offset is on the same line as before.
         let tail_lines = self.unchanged_tail_lines(tail_bytes);
         self.log_change_with_tail(self.buffer.line_of(first_changed.min(self.buffer.len())), tail_lines);
@@ -900,6 +983,7 @@ impl Editor {
         match result {
             Ok(Some(applied)) => {
                 self.version += 1;
+                self.edit_log.record(self.version, self.history.state(), EditLog::changes_of(&applied.edits));
                 // The names of a pair of tags stay linked through an undo or a redo that changed them alike.
                 let linked = self.linked.take();
                 self.linked = linked.and_then(|names| self.linked_after_history(&names, &applied.edits));
@@ -1423,5 +1507,47 @@ mod tests {
         assert_eq!(map_offset(&edits, 11, Bias::After), 12, "inside a replacement: the end of the new text (10 - 1 + 3)");
         assert_eq!(map_offset(&edits, 12, Bias::After), 12, "after everything: shifted by +2 - 3 + 1");
         assert_eq!(map_offset(&edits, 20, Bias::After), 20);
+    }
+
+    #[test]
+    fn places_follow_typing_deleting_many_carets_undo_and_redo() {
+        let text = "one two three\n";
+        let mut e = Editor::new(text);
+        let v = e.version();
+        let now = |e: &Editor| e.shift_since(v).expect("known").map_span(&(4..7)).and_then(|r| e.buffer().slice(r).ok());
+        e.set_selection(0, 0);
+        e.type_text("zero ");
+        assert_eq!(now(&e).as_deref(), Some("two"));
+        e.set_selections(&[Selection::caret(0), Selection::caret(5)]);
+        e.type_text("<<");
+        assert_eq!(now(&e).as_deref(), Some("two"), "two carets");
+        e.undo();
+        assert_eq!(now(&e).as_deref(), Some("two"), "undone");
+        e.redo();
+        assert_eq!(now(&e).as_deref(), Some("two"), "redone");
+        let all = e.buffer().len();
+        e.set_selection(0, all);
+        e.delete_forward();
+        assert_eq!(now(&e), None, "the text is gone");
+        e.undo();
+        assert_eq!(now(&e).as_deref(), Some("two"), "and back");
+    }
+
+    #[test]
+    fn a_text_that_was_replaced_or_changed_too_long_ago_is_not_followed() {
+        let mut e = Editor::new("abc");
+        let v = e.version();
+        e.load("other");
+        assert_eq!(e.shift_since(v), None);
+        let v = e.version();
+        e.raise_version_above(v + 10);
+        assert_eq!(e.shift_since(v), None);
+        let v = e.version();
+        for _ in 0..=EDIT_LOG_STEPS {
+            e.type_text("x");
+        }
+        assert_eq!(e.shift_since(v), None, "more steps than are kept");
+        assert!(e.shift_since(v + 1).is_some());
+        assert_eq!(e.shift_since(e.version() + 1), None);
     }
 }

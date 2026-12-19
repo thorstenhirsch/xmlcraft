@@ -12,6 +12,7 @@ use xmlcraft_engine::analysis::{Analysis, Skipped, analyze, analyze_as, analyze_
 use xmlcraft_engine::folding::{FoldAction, FoldRange};
 use xmlcraft_engine::language::Language;
 use xmlcraft_engine::{Document, SaveError};
+use xmlcraft_format::sort::KeyOrder;
 use xmlcraft_format::{BlankLines, FormatError, Indent, IndentSequences};
 use xmlcraft_syntax::{Diagnostic, Severity};
 use xmlcraft_text::encoding::{Encoding, decode, sniff};
@@ -588,13 +589,14 @@ pub(crate) fn tools() -> Vec<ToolDef> {
         ToolDef {
             name: "json_sort_keys",
             title: "Sort the keys of a JSON object or YAML mapping",
-            description: "Sort the keys of the object (JSON, JSONC, JSON5, JSON Lines) or mapping (YAML) at `line` and `column` (from 1: the innermost object whose text, from its key on, holds that place), or with no place (or a place in no object) of every object at the top of the text, of each line of JSON Lines, of each YAML document; `recursive` sorts every object under it too. Keys are ordered by Unicode code point of the key as it reads (digits, then upper case, then lower case), stably: repeated keys keep their order. Members move as whole slices of the text with their comments (the comment lines directly above, the comments after them on their line), commas follow the positions, and no other byte changes. Refused: a text with a syntax error, BSON, and a YAML text that would mean something else sorted (an alias before its anchor or naming another anchor, a block scalar gaining or losing a final line break, explicit `?` or complex keys, comments inside a flow mapping). On an open document (`id`) it is one undoable edit; for a file or text the sorted text is returned and nothing is written.",
+            description: "Sort the keys of the object (JSON, JSONC, JSON5, JSON Lines) or mapping (YAML) at `line` and `column` (from 1: the innermost object whose text, from its key on, holds that place), or with no place (or a place in no object) of every object at the top of the text, of each line of JSON Lines, of each YAML document; `recursive` sorts every object under it too. Keys are compared as they read, in the `order` asked for: `code_point` (the default: by Unicode code point, so digits, then upper case, then lower case), `natural` (the same, with each run of digits compared as the number it is: item2 before item10) or `ignore_case` (by the lower case of the keys; keys that differ only in case keep their order). The sort is stable: repeated keys keep their order. Members move as whole slices of the text with their comments (the comment lines directly above, the comments after them on their line), commas follow the positions, and no other byte changes. Refused: a text with a syntax error, BSON, and a YAML text that would mean something else sorted (an alias before its anchor or naming another anchor, a block scalar gaining or losing a final line break, explicit `?` or complex keys, comments inside a flow mapping). On an open document (`id`) it is one undoable edit; for a file or text the sorted text is returned and nothing is written.",
             input_schema: {
                 let mut properties = language_source_properties();
                 if let Some(map) = properties.as_object_mut() {
                     map.insert("line".into(), json!({ "type": "integer", "minimum": 1 }));
                     map.insert("column".into(), json!({ "type": "integer", "minimum": 1 }));
                     map.insert("recursive".into(), json!({ "type": "boolean", "description": "Sort every object under the chosen one too" }));
+                    map.insert("order".into(), json!({ "type": "string", "enum": ["code_point", "natural", "ignore_case"], "description": "How the keys are compared (default code_point)" }));
                 }
                 object(properties, &[])
             },
@@ -1588,7 +1590,13 @@ fn json_sort_keys(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
         }
         _ => return Err(ToolError::InvalidArgs("line and column go together: give both, or neither for the objects at the top".into())),
     };
-    let edits = source.language.sort_keys(&source.text, caret, flag(args, "recursive")).map_err(|error| match error {
+    let order = match text_arg(args, "order") {
+        None | Some("code_point") => KeyOrder::CodePoint,
+        Some("natural") => KeyOrder::Natural,
+        Some("ignore_case") => KeyOrder::IgnoreCase,
+        Some(_) => return Err(ToolError::InvalidArgs("order is code_point, natural or ignore_case".into())),
+    };
+    let edits = source.language.sort_keys(&source.text, caret, flag(args, "recursive"), order).map_err(|error| match error {
         FormatError::NotWellFormed { message, offset } => {
             let (line, column) = position_json(&buffer, offset);
             ToolError::Failed(format!("the document has a syntax error, so its keys are not sorted (line {line}, column {column}: {message})"))

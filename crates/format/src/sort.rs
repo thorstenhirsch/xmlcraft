@@ -1,8 +1,8 @@
 //! Sorting the keys of a JSON object or a YAML mapping, by moving its members as whole slices of the text.
 //!
-//! - **Order:** by the key as it reads (escapes decoded, quotes removed), compared by Unicode code point: digits before upper case
-//!   before lower case (`B` before `a`), `<<` before letters. The sort is stable: repeated keys keep their order. A sorted object is
-//!   left as it is (no edit).
+//! - **Order:** by the key as it reads (escapes decoded, quotes removed), in a [`KeyOrder`]: by Unicode code point (digits before
+//!   upper case before lower case, `B` before `a`, `<<` before letters), naturally (numbers in keys by their value, `item2` before
+//!   `item10`) or ignoring case. The sort is stable: repeated keys keep their order. A sorted object is left as it is (no edit).
 //! - **Slices:** a member moves with its comments: the comment lines directly above it, and the comments after it on its line (in
 //!   JSON also those after its comma). Everything between members (line breaks, indentation, blank lines, a comment set apart by a blank
 //!   line) stays where it is. A comma moves with its member's position: the member that comes last loses its comma unless the object
@@ -14,6 +14,7 @@
 //!   another anchor of the same name, a block scalar that would gain or lose a line break at its end, explicit (`?`) and complex keys,
 //!   and flow mappings with comments between their entries; the message says which.
 
+use std::cmp::Ordering;
 use std::ops::Range;
 
 use xmlcraft_json_syntax::{Data, Dialect, Options as JsonOptions, TokenKind, Value, parse as parse_json, parse_lines, tokens};
@@ -34,6 +35,55 @@ pub enum SortSyntax {
     Yaml,
 }
 
+/// What order keys are sorted into.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum KeyOrder {
+    /// By Unicode code point.
+    #[default]
+    CodePoint,
+    /// By code point, with each run of the digits 0-9 compared as the number it is; keys that differ only in leading zeros are then
+    /// ordered by code point.
+    Natural,
+    /// By the code points of the lower case of the keys; keys that differ only in case keep their order.
+    IgnoreCase,
+}
+
+impl KeyOrder {
+    /// The order of two keys. A total order (two keys are equal under [`KeyOrder::IgnoreCase`] when only case tells them apart).
+    pub fn compare(self, a: &str, b: &str) -> Ordering {
+        match self {
+            KeyOrder::CodePoint => a.cmp(b),
+            KeyOrder::Natural => natural(a, b),
+            KeyOrder::IgnoreCase => a.chars().flat_map(char::to_lowercase).cmp(b.chars().flat_map(char::to_lowercase)),
+        }
+    }
+}
+
+fn natural(a: &str, b: &str) -> Ordering {
+    let digits = |s: &str| s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
+    let (mut x, mut y) = (a, b);
+    loop {
+        let (Some(c), Some(d)) = (x.chars().next(), y.chars().next()) else {
+            // The one that goes on comes after; two that are alike in every number and character are told apart as they are written.
+            return x.len().cmp(&y.len()).then_with(|| a.cmp(b));
+        };
+        if c.is_ascii_digit() && d.is_ascii_digit() {
+            let (m, x_rest) = x.split_at(digits(x));
+            let (n, y_rest) = y.split_at(digits(y));
+            // (Compared as text once the leading zeros are gone, so a number of any length compares.)
+            let (m, n) = (m.trim_start_matches('0'), n.trim_start_matches('0'));
+            match m.len().cmp(&n.len()).then_with(|| m.cmp(n)) {
+                Ordering::Equal => (x, y) = (x_rest, y_rest),
+                other => return other,
+            }
+        } else if c == d {
+            (x, y) = (x.get(c.len_utf8()..).unwrap_or_default(), y.get(d.len_utf8()..).unwrap_or_default());
+        } else {
+            return c.cmp(&d);
+        }
+    }
+}
+
 /// More tokens than this and the text is refused (a JSON text of hundreds of megabytes).
 const MAX_TOKENS: usize = 4 * 1024 * 1024;
 
@@ -41,7 +91,7 @@ const MAX_TOKENS: usize = 4 * 1024 * 1024;
 /// no object (or `None`), the objects at the top of the document, of every line of JSON Lines, of every YAML document. Empty when
 /// everything is sorted already. The edits are ascending and disjoint, one for each top that changed (from its first changed byte to
 /// its last), to be applied as one undoable step.
-pub fn sort_keys(text: &str, syntax: SortSyntax, caret: Option<usize>, recursive: bool) -> Result<Vec<Edit>, FormatError> {
+pub fn sort_keys(text: &str, syntax: SortSyntax, caret: Option<usize>, recursive: bool, order: KeyOrder) -> Result<Vec<Edit>, FormatError> {
     let roots = match syntax {
         SortSyntax::Json(dialect) => json_roots(text, dialect, false)?,
         SortSyntax::JsonLines(dialect) => json_roots(text, dialect, true)?,
@@ -62,7 +112,7 @@ pub fn sort_keys(text: &str, syntax: SortSyntax, caret: Option<usize>, recursive
     let mut edits = Vec::new();
     for target in targets {
         let mut out = String::with_capacity(target.range.len());
-        let writer = Writer { text, recursive };
+        let writer = Writer { text, recursive, order };
         writer.node(target, true, &mut out)?;
         let old = text.get(target.range.clone()).ok_or_else(internal)?;
         if let Some(edit) = changed(old, &out, target.range.start) {
@@ -148,6 +198,7 @@ fn innermost(node: &Node, from: usize, at: usize) -> Option<&Node> {
 struct Writer<'a> {
     text: &'a str,
     recursive: bool,
+    order: KeyOrder,
 }
 
 impl Writer<'_> {
@@ -172,10 +223,10 @@ impl Writer<'_> {
             }
             Kind::Map(Err(why)) => Err(FormatError::Refused { message: why.clone() }),
             Kind::Map(Ok(slots)) => {
-                let mut order: Vec<&Slot> = slots.iter().collect();
-                order.sort_by(|a, b| a.key.cmp(&b.key));
+                let mut sorted: Vec<&Slot> = slots.iter().collect();
+                sorted.sort_by(|a, b| self.order.compare(&a.key, &b.key));
                 let mut at = node.range.start;
-                for (place, slot) in slots.iter().zip(order) {
+                for (place, slot) in slots.iter().zip(sorted) {
                     self.copy(at..place.range.start, out)?;
                     self.slot(slot, place.comma.is_some(), out)?;
                     at = place.range.end;

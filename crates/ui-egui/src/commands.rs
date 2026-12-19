@@ -6,6 +6,7 @@
 use egui::{Key, Modifiers};
 use xmlcraft_engine::commands::{self, COMMANDS, CommandSpec, Kind, Shortcut};
 use xmlcraft_engine::folding::FoldAction;
+use xmlcraft_format::sort::KeyOrder;
 
 use crate::after_analysis::Then;
 use crate::i18n::tl;
@@ -194,8 +195,12 @@ impl XmlCraftApp {
             "xml.validate" => self.validate_now(),
             "xml.pretty_print" => self.reformat(false),
             "xml.minify" => self.reformat(true),
-            "file.sort_keys" => self.sort_keys(false),
-            "file.sort_keys_recursive" => self.sort_keys(true),
+            "file.sort_keys" => self.sort_keys(false, KeyOrder::CodePoint),
+            "file.sort_keys_recursive" => self.sort_keys(true, KeyOrder::CodePoint),
+            "file.sort_keys_natural" => self.sort_keys(false, KeyOrder::Natural),
+            "file.sort_keys_natural_recursive" => self.sort_keys(true, KeyOrder::Natural),
+            "file.sort_keys_ignoring_case" => self.sort_keys(false, KeyOrder::IgnoreCase),
+            "file.sort_keys_ignoring_case_recursive" => self.sort_keys(true, KeyOrder::IgnoreCase),
             "xml.xinclude" => self.expand_xincludes(),
             "xml.assign_schema" => self.open_assign_schema(),
             "xml.rename_element" => {
@@ -315,32 +320,49 @@ impl XmlCraftApp {
     }
 }
 
-/// The items of one menu, straight from the registry: actions, check boxes for toggles, radio buttons for choices.
+/// The items of one menu, straight from the registry: actions, check boxes for toggles, radio buttons for choices, and the submenus.
 pub(crate) fn registry_menu(app: &mut XmlCraftApp, ui: &mut egui::Ui, menu: &str) {
     let mut run: Option<&'static str> = None;
-    for spec in commands::in_menu(menu) {
+    let mut items = commands::in_menu(menu).peekable();
+    while let Some(spec) = items.next() {
         if spec.separator_before {
             ui.separator();
         }
-        let enabled = app.command_enabled(spec);
-        let label = XmlCraftApp::command_label(spec);
-        let clicked = ui
-            .add_enabled_ui(enabled, |ui| match (spec.kind, app.command_checked(spec.id)) {
-                (Kind::Toggle, Some(mut checked)) => ui.add(crate::widgets::checkbox(&mut checked, label)).clicked(),
-                (Kind::Choice, Some(selected)) => ui.add(crate::widgets::radio(selected, label)).clicked(),
-                _ => {
-                    let shortcut = spec.shortcut.map(|s| shortcut_label(ui.ctx(), s)).unwrap_or_default();
-                    ui.add(egui::Button::new(label).shortcut_text(shortcut)).clicked()
-                }
-            })
-            .inner;
-        if clicked {
-            run = Some(spec.id);
-        }
+        let Some(submenu) = spec.submenu else {
+            menu_item(app, ui, spec, &mut run);
+            continue;
+        };
+        // The commands of one submenu follow each other.
+        let mut group = vec![spec];
+        group.extend(std::iter::from_fn(|| items.next_if(|next| next.submenu == Some(submenu))));
+        ui.menu_button(crate::i18n::t(submenu), |ui| {
+            for spec in group {
+                menu_item(app, ui, spec, &mut run);
+            }
+        });
     }
     if let Some(id) = run {
         ui.close();
         app.execute(id);
+    }
+}
+
+/// One command in a menu; its id is left in `run` when it is clicked.
+fn menu_item(app: &XmlCraftApp, ui: &mut egui::Ui, spec: &CommandSpec, run: &mut Option<&'static str>) {
+    let enabled = app.command_enabled(spec);
+    let label = XmlCraftApp::command_label(spec);
+    let clicked = ui
+        .add_enabled_ui(enabled, |ui| match (spec.kind, app.command_checked(spec.id)) {
+            (Kind::Toggle, Some(mut checked)) => ui.add(crate::widgets::checkbox(&mut checked, label)).clicked(),
+            (Kind::Choice, Some(selected)) => ui.add(crate::widgets::radio(selected, label)).clicked(),
+            _ => {
+                let shortcut = spec.shortcut.map(|s| shortcut_label(ui.ctx(), s)).unwrap_or_default();
+                ui.add(egui::Button::new(label).shortcut_text(shortcut)).clicked()
+            }
+        })
+        .inner;
+    if clicked {
+        *run = Some(spec.id);
     }
 }
 

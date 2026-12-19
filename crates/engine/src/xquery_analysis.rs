@@ -25,6 +25,7 @@ pub(crate) fn analyze_xquery(text: &str, version: u64) -> Analysis {
         outline_truncated,
         folds: Vec::new(),
         folds_truncated: false,
+        fold_anchors: Vec::new(),
         doctype: None,
         doctype_ids: None,
         schema_hints: Vec::new(),

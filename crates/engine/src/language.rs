@@ -112,7 +112,13 @@ impl Language {
     /// The edits that sort the keys of the object or mapping at `caret` (every one under it too when `recursive`; with the caret in none,
     /// those at the top), as `xmlcraft_format::sort` does it: JSON, JSONC, JSON5, JSON Lines and YAML. A BSON file's keys keep their
     /// order (it can mean something there: `{"$numberLong": …}` and the first key of a command), and markup has no keys.
-    pub fn sort_keys(self, text: &str, caret: Option<usize>, recursive: bool) -> Result<Vec<Edit>, FormatError> {
+    pub fn sort_keys(
+        self,
+        text: &str,
+        caret: Option<usize>,
+        recursive: bool,
+        order: xmlcraft_format::sort::KeyOrder,
+    ) -> Result<Vec<Edit>, FormatError> {
         use xmlcraft_format::sort::{SortSyntax, sort_keys};
         let syntax = match self {
             Language::Json(JsonFlavor::Lines) => SortSyntax::JsonLines(JsonFlavor::Lines.dialect()),
@@ -125,7 +131,7 @@ impl Language {
                 return Err(FormatError::Refused { message: "keys are sorted in JSON and YAML documents".to_owned() });
             }
         };
-        sort_keys(text, syntax, caret, recursive)
+        sort_keys(text, syntax, caret, recursive, order)
     }
 
     /// Why a document of this language is never pretty-printed, or `None` when it can be (a BSON file or JSON Lines may still refuse
