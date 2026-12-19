@@ -1,0 +1,51 @@
+//! macOS Apple events: the files Finder hands over, and the quit that the Dock menu, log out and AppleScript send.
+//!
+//! A double click in Finder, "Open With", a drop on the Dock icon and `open -a XmlCraft file.xml` don't put paths on the command line:
+//! LaunchServices sends the running (or just launched) app an "open documents" event. winit handles no Apple events, so AppKit said
+//! the app cannot open the format; and it answered a "quit" event by ending the process, without asking about unsaved changes.
+//! Handling events needs Objective-C classes, which takes `unsafe`, so the small `fmv-macos-events` crate does it (PdfCraft uses it
+//! too): it registers the two handlers with `NSAppleEventManager`, queues what arrives, and leaves winit's application delegate alone.
+
+use fmv_macos_events::{Event, Inbox, Registration};
+use xmlcraft_ui_egui::{OsRequest, XmlCraftApp};
+
+/// The registered handlers. Hold it for as long as an event loop may run: dropping it unregisters them.
+pub struct AppleEvents {
+    _registration: Registration,
+    inbox: Inbox,
+}
+
+impl AppleEvents {
+    /// Register the handlers. Call once, on the main thread, before the event loop starts, so that the event that launched the app is
+    /// caught too. What arrives waits until an app is connected.
+    pub fn install() -> Self {
+        let (registration, inbox) = Registration::install();
+        Self { _registration: registration, inbox }
+    }
+
+    /// Hand what arrives to `app`, and wake `ctx` when something does.
+    pub fn connect(&self, app: &mut XmlCraftApp, ctx: &egui::Context) {
+        let wake = ctx.clone();
+        self.inbox.set_wake(move || wake.request_repaint());
+        let inbox = self.inbox.clone();
+        app.set_os_requests(move || inbox.drain().into_iter().map(request).collect());
+    }
+}
+
+fn request(event: Event) -> OsRequest {
+    match event {
+        Event::Open(paths) => OsRequest::Open(paths),
+        Event::Quit => OsRequest::Quit,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_event_becomes_its_request() {
+        assert_eq!(request(Event::Open(vec!["/x/a.xml".into()])), OsRequest::Open(vec!["/x/a.xml".into()]));
+        assert_eq!(request(Event::Quit), OsRequest::Quit);
+    }
+}

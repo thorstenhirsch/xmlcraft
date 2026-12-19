@@ -19,6 +19,9 @@ craft-ui = { git = "https://github.com/storytold/craft-libs", version = "0.1.0",
 craft-quit = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "787a7a0f972fd1d7a7618fdbeca3a5267a0407ff" }
 craft-menu = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "787a7a0f972fd1d7a7618fdbeca3a5267a0407ff" }
 craft-atomic = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "787a7a0f972fd1d7a7618fdbeca3a5267a0407ff" }
+# macOS only: the Apple events for opening files and quitting, behind a safe main-thread API (MIT OR Apache-2.0; the one PdfCraft
+# uses). Pinned exactly: a new version is new `unsafe` code to review.
+fmv-macos-events = "=0.1.0"
 
 # internal
 xmlcraft-text = { path = "crates/text", version = "0.5.0" }

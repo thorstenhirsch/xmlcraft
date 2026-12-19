@@ -5,6 +5,8 @@
 // A release build on Windows is a GUI program: no console window opens beside it. (`xmlcraft-cli` stays a console program.)
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+#[cfg(target_os = "macos")]
+mod apple_events;
 mod logging;
 
 use std::cell::Cell;
@@ -41,7 +43,8 @@ Environment:
   RUST_LOG=...                Log filter, e.g. `debug` or `warn,xmlcraft_syntax=trace`
   XMLCRAFT_LOG_FILE=FILE      Write the log to FILE instead of the app's log folder (`xmlcraft.log`, started again past 5 MiB)
 
-Files named on the command line are opened, each in its own tab. Put `--` before a file whose name starts with a hyphen.";
+Files named on the command line are opened, each in its own tab. Put `--` before a file whose name starts with a hyphen.
+(On macOS, files opened from Finder or with `open -a XmlCraft FILE` arrive in the running window.)";
 
 /// What the command line asks for.
 #[derive(Debug, PartialEq, Eq)]
@@ -107,7 +110,11 @@ fn main() -> eframe::Result {
     // Set once the app is created, which is after the renderer has started.
     let started = Rc::new(Cell::new(false));
     let first = if choice == RendererChoice::Gl { eframe::Renderer::Glow } else { eframe::Renderer::Wgpu };
-    let result = eframe::run_native(APP_NAME, native_options(first), app_creator(Rc::clone(&started), control.clone(), files.clone()));
+    // Listening from before the first event loop starts until `main` ends, so both renderer attempts below share it, and what arrived
+    // during a failed one waits for the next.
+    let os = listen_to_the_os();
+    let result =
+        eframe::run_native(APP_NAME, native_options(first), app_creator(Rc::clone(&started), control.clone(), files.clone(), Rc::clone(&os)));
     let result = match result {
         // Only a renderer that couldn't start: without a window or display at all, OpenGL can't help either, and winit's own
         // error says more.
@@ -115,7 +122,7 @@ fn main() -> eframe::Result {
             // Old or unusual GPUs and drivers can't give wgpu a device; OpenGL usually still works there, so that's better than
             // quitting.
             log::error!("the GPU renderer (wgpu) didn't start: {e}. Starting with OpenGL instead; set XMLCRAFT_RENDERER=gl to skip wgpu.");
-            eframe::run_native(APP_NAME, native_options(eframe::Renderer::Glow), app_creator(started, control.clone(), files))
+            eframe::run_native(APP_NAME, native_options(eframe::Renderer::Glow), app_creator(started, control.clone(), files, Rc::clone(&os)))
         }
         other => other,
     };
@@ -184,7 +191,23 @@ fn native_options(renderer: eframe::Renderer) -> eframe::NativeOptions {
     eframe::NativeOptions { viewport, renderer, ..Default::default() }
 }
 
-fn app_creator<'a>(started: Rc<Cell<bool>>, control: Option<PathBuf>, files: Vec<PathBuf>) -> eframe::AppCreator<'a> {
+/// Connects a new app to what the operating system asks of it from outside the window.
+type ConnectOs = Rc<dyn Fn(&mut XmlCraftApp, &egui::Context)>;
+
+/// Start listening. On macOS these are the Apple events for opening files and quitting; elsewhere files arrive on the command line.
+fn listen_to_the_os() -> ConnectOs {
+    #[cfg(target_os = "macos")]
+    {
+        let events = apple_events::AppleEvents::install();
+        Rc::new(move |app, ctx| events.connect(app, ctx))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Rc::new(|_, _| {})
+    }
+}
+
+fn app_creator<'a>(started: Rc<Cell<bool>>, control: Option<PathBuf>, files: Vec<PathBuf>, os: ConnectOs) -> eframe::AppCreator<'a> {
     Box::new(move |cc| {
         started.set(true);
         // winit's Quit (⌘Q) ends the process without asking about unsaved changes. This menu's Quit closes the window instead, so
@@ -196,6 +219,7 @@ fn app_creator<'a>(started: Rc<Cell<bool>>, control: Option<PathBuf>, files: Vec
         // The one place the app is given the web: schemas and DTDs that documents name are downloaded and kept.
         let mut app = XmlCraftApp::with_network(cc, Network::standard());
         app.open_paths(files.iter().map(PathBuf::as_path));
+        os(&mut app, &cc.egui_ctx);
         // Unsaved text is kept next to the app's other stored state, and what a session that crashed left there is offered.
         app.set_recovery_dir(eframe::storage_dir(APP_NAME).map(|d| d.join("recovery")));
         if let Some(file) = &control {
