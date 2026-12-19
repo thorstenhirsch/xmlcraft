@@ -46,6 +46,7 @@ pub(crate) fn analyze_dtd(text: &str, version: u64) -> Analysis {
         outline_truncated,
         folds,
         folds_truncated,
+        fold_anchors: Vec::new(),
         doctype: None,
         doctype_ids: None,
         schema_hints: Vec::new(),

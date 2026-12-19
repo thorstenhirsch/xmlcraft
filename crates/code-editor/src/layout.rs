@@ -34,6 +34,10 @@ pub trait LineStyler {
     /// The text changed. Lines before `first_line` (0-based) are as they were, so whatever was worked out for them is still good.
     fn text_changed(&mut self, first_line: usize);
 
+    /// The editor as it is, before every frame is drawn (and after the input of the frame): for a host that shows places of an older
+    /// text and moves them with [`xmlcraft_editor::Editor::shift_since`].
+    fn follow(&mut self, _editor: &xmlcraft_editor::Editor) {}
+
     /// The coloured parts of line `line` (its text without the line break), as byte ranges of that text. `buffer` is the whole text,
     /// for a styler that needs to look at the lines before.
     fn style_line(&mut self, buffer: &xmlcraft_text::Buffer, line: usize, text: &str) -> Vec<StyleSpan>;

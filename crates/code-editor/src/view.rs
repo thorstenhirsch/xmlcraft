@@ -405,6 +405,7 @@ impl<'a> CodeEditor<'a> {
                 styler.text_changed(first_line);
             }
             view.styled_version = editor.version();
+            styler.follow(editor);
         }
 
         // --- geometry ---

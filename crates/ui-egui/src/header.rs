@@ -146,7 +146,7 @@ fn grammar_chip(app: &XmlCraftApp) -> Option<GrammarChip> {
         return Some(GrammarChip { kind: Some(GrammarKind::Json), label, tone, tip, clickable: true });
     }
     if let Some(range) = &analysis.doctype {
-        let text = doc.editor().buffer().slice(range.clone()).unwrap_or_default();
+        let text = doc.editor().buffer().slice(app.active_shift().map_range(range)).unwrap_or_default();
         // (`<!DOCTYPE html>` is how a page says it is HTML: it names no DTD.)
         if doc.language().is_html() && is_bare_doctype(&text) {
             return None;
@@ -220,7 +220,7 @@ pub(crate) fn standing(analysis: Option<&Analysis>, validation: Option<(usize, b
     match analysis {
         None => plain(Tone::Neutral, "clock", tl!("Checking…")),
         Some(a) if a.skipped == Some(Skipped::Failed) => plain(Tone::Bad, "circle-x", tl!("The check failed")),
-        Some(a) if a.skipped.is_some() => plain(Tone::Neutral, "info", tl!("Not checked")),
+        Some(a) if a.skipped.is_some() => plain(Tone::Neutral, "info", tl!("Too large to check")),
         Some(a) if a.error_count() > 0 => {
             Standing { tone: Tone::Bad, icon: "circle-x", text: fmt(tl!("{count} errors"), &[("count", &a.error_count().to_string())]) }
         }
@@ -253,9 +253,14 @@ pub fn show(app: &mut XmlCraftApp, ui: &mut egui::Ui) {
     let business = app.business_chip(ui.ctx());
     let (path, grammar, standing_now) = {
         let caret = app.session.active_document().map_or(0, |d| d.editor().primary().head());
+        // The outline is in the places of the analysed text: the caret is looked up there, and a crumb goes to where its name is now.
+        let shift = app.active_shift();
         let path: Vec<(String, Option<String>, Range<usize>)> = app
             .active_analysis()
-            .map(|a| element_path(&a.outline, caret).into_iter().map(|i| (i.name.clone(), i.label.clone(), i.name_range.clone())).collect())
+            .map(|a| {
+                let around = element_path(&a.outline, shift.map_back(caret));
+                around.into_iter().map(|i| (i.name.clone(), i.label.clone(), shift.map_range(&i.name_range))).collect()
+            })
             .unwrap_or_default();
         let validation = app.active_validation().map(|v| (v.error_count(), v.is_valid()));
         (path, grammar_chip(app), standing(app.active_analysis(), validation))
@@ -524,7 +529,10 @@ mod tests {
         // A check that was not made, or that failed, is not a verdict.
         let mut skipped = analysis("<a/>");
         skipped.skipped = Some(Skipped::TooLarge);
-        assert_eq!((standing(Some(&skipped), Some((0, true))).tone, standing(Some(&skipped), None).text), (Tone::Neutral, "Not checked".to_owned()));
+        assert_eq!(
+            (standing(Some(&skipped), Some((0, true))).tone, standing(Some(&skipped), None).text),
+            (Tone::Neutral, "Too large to check".to_owned())
+        );
         skipped.skipped = Some(Skipped::Failed);
         assert_eq!((standing(Some(&skipped), None).tone, standing(Some(&skipped), None).text), (Tone::Bad, "The check failed".to_owned()));
     }

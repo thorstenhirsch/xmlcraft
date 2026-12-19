@@ -6,6 +6,7 @@ use std::ops::Range;
 use egui::{Align, Layout, Rect, Sense, vec2};
 use xmlcraft_engine::analysis::Skipped;
 use xmlcraft_syntax::Severity;
+use xmlcraft_text::Side;
 
 use crate::editor_view::SyntaxTokens;
 use crate::i18n::{fmt, tl};
@@ -95,8 +96,10 @@ fn jump_for(file: Option<&str>, span: &Range<usize>) -> Option<Range<usize>> {
 pub(crate) fn collect(app: &XmlCraftApp) -> Vec<Problem> {
     let (Some(doc), Some(analysis)) = (app.session.active_document(), app.active_analysis()) else { return Vec::new() };
     let buffer = doc.editor().buffer();
+    // The places are those of the analysed text: where they are now is what is said and gone to.
+    let shift = app.active_shift();
     let at = |offset: usize| {
-        let position = buffer.position(offset.min(buffer.len()));
+        let position = buffer.position(shift.map(offset, Side::After).min(buffer.len()));
         fmt(tl!("Ln {line}, Col {col}"), &[("line", &(position.line + 1).to_string()), ("col", &(position.col + 1).to_string())])
     };
     let mut rows: Vec<Problem> = analysis
@@ -107,7 +110,7 @@ pub(crate) fn collect(app: &XmlCraftApp) -> Vec<Problem> {
             group: Group::WellFormedness,
             message: d.message(),
             place: at(d.span.start),
-            jump: Some(d.span.clone()),
+            jump: Some(shift.map_range(&d.span)),
             code: d.code.key(),
         })
         .collect();
@@ -124,7 +127,7 @@ pub(crate) fn collect(app: &XmlCraftApp) -> Vec<Problem> {
             None => at(p.diagnostic.span.start),
             Some(file) => std::path::Path::new(file).file_name().map_or_else(|| file.clone(), |n| n.to_string_lossy().into_owned()),
         },
-        jump: jump_for(p.file.as_deref(), &p.diagnostic.span),
+        jump: jump_for(p.file.as_deref(), &p.diagnostic.span).map(|span| shift.map_range(&span)),
         code: p.diagnostic.code.key(),
     }));
     rows
@@ -134,13 +137,11 @@ pub(crate) fn collect(app: &XmlCraftApp) -> Vec<Problem> {
 const MAX_TIP: usize = 4;
 
 /// What is wrong at `offset` of the document being shown: the messages of the problems whose span holds it (a span with no width holds
-/// its own offset), the well-formedness ones first. Only for the text the analysis is about: spans of older text would point elsewhere.
+/// its own offset), the well-formedness ones first. The spans are moved to where their text is now, as the underlines are.
 pub(crate) fn messages_at(app: &XmlCraftApp, offset: usize) -> Vec<(Severity, String)> {
-    let (Some(doc), Some(analysis)) = (app.session.active_document(), app.active_analysis()) else { return Vec::new() };
-    if analysis.version != doc.editor().version() {
-        return Vec::new();
-    }
-    let holds = |span: &Range<usize>| span.start <= offset && offset < span.end.max(span.start.saturating_add(1));
+    let Some(analysis) = app.active_analysis() else { return Vec::new() };
+    let shift = app.active_shift();
+    let holds = |span: &Range<usize>| shift.map_span(span).is_some_and(|s| s.start <= offset && offset < s.end.max(s.start.saturating_add(1)));
     let own = analysis.diagnostics.iter().filter(|d| holds(&d.span)).map(|d| (d.severity(), d.message()));
     let validation = app
         .active_validation()

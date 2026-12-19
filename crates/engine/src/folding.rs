@@ -65,6 +65,28 @@ impl FoldRange {
     }
 }
 
+/// For each of `folds` of `text`, the offset of the last character of its first line that is not white space (the mark of the fold
+/// goes where that goes, so a line typed above takes it down) and of the first one of its last line (or where that line ends).
+pub fn fold_anchors(text: &str, folds: &[FoldRange]) -> Vec<(usize, usize)> {
+    if folds.is_empty() {
+        return Vec::new();
+    }
+    let lines = Lines::new(text);
+    let line = |number: usize| {
+        let range = lines.text_of(number).unwrap_or(text.len()..text.len());
+        (range.start, text.get(range).unwrap_or_default())
+    };
+    folds
+        .iter()
+        .map(|fold| {
+            let (start, content) = line(fold.first_line);
+            let first = start + content.trim_end().char_indices().next_back().map_or(0, |(at, _)| at);
+            let (start, content) = line(fold.last_line);
+            (first, start + (content.len() - content.trim_start().len()))
+        })
+        .collect()
+}
+
 /// The ranges of the text `root` is the tree of, in the order they start, and whether there were more than [`MAX_FOLD_RANGES`] (the
 /// rest are left out). Of ranges that start on the same line only the outer one is there: there is one mark to click on a line.
 pub fn fold_ranges(root: &SyntaxNode, text: &str) -> (Vec<FoldRange>, bool) {

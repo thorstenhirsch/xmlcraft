@@ -101,6 +101,7 @@ fn analyze_json_as(text: &str, version: u64, flavor: JsonFlavor, language: Langu
         outline_truncated: out.outline_truncated,
         folds: out.folds,
         folds_truncated: out.folds_truncated,
+        fold_anchors: Vec::new(),
         doctype: None,
         doctype_ids: None,
         schema_hints: Vec::new(),

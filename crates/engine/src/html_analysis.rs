@@ -23,6 +23,7 @@ pub(crate) fn analyze_html(text: &str, version: u64) -> Analysis {
         outline_truncated,
         folds,
         folds_truncated,
+        fold_anchors: Vec::new(),
         doctype_ids: None,
         schema_hints: Vec::new(),
         root_namespace: None,

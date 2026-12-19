@@ -8,7 +8,7 @@ use std::ops::Range;
 use xmlcraft_syntax::{Diagnostic, Limits, Severity, SyntaxKind, parse_with};
 use xmlcraft_validate::SchemaHint;
 
-use crate::folding::{FoldRange, fold_ranges};
+use crate::folding::{FoldRange, fold_anchors, fold_ranges};
 use crate::language::Language;
 use crate::worker::Worker;
 use xmlcraft_text::Buffer;
@@ -145,6 +145,9 @@ pub struct Analysis {
     /// What can be folded, in the order it starts, and whether there was more than [`crate::folding::MAX_FOLD_RANGES`] of it.
     pub folds: Vec<FoldRange>,
     pub folds_truncated: bool,
+    /// A place on the first and on the last line of each of `folds` ([`crate::folding::fold_anchors`]), by which they are found again
+    /// after the text has changed.
+    pub fold_anchors: Vec<(usize, usize)>,
     /// The DOCTYPE declaration, if the text has one: a byte range of the text.
     pub doctype: Option<Range<usize>>,
     /// The public and the system identifier of the DOCTYPE, as written (what names the DTD a document follows).
@@ -218,6 +221,7 @@ impl Analysis {
             outline_truncated: false,
             folds: Vec::new(),
             folds_truncated: false,
+            fold_anchors: Vec::new(),
             doctype: None,
             doctype_ids: None,
             schema_hints: Vec::new(),
@@ -272,6 +276,13 @@ pub fn analyze(text: &str, version: u64) -> Analysis {
 
 /// [`analyze`] for a text of this language.
 pub fn analyze_as(language: Language, text: &str, version: u64) -> Analysis {
+    let mut analysis = read_as(language, text, version);
+    analysis.fold_anchors = fold_anchors(text, &analysis.folds);
+    analysis
+}
+
+/// The reading of [`analyze_as`], without the places of the folds.
+fn read_as(language: Language, text: &str, version: u64) -> Analysis {
     if text.len() > MAX_ANALYSED_BYTES {
         return Analysis::skipped(version, language, Skipped::TooLarge);
     }
@@ -314,6 +325,7 @@ pub fn analyze_as(language: Language, text: &str, version: u64) -> Analysis {
         outline_truncated,
         folds,
         folds_truncated,
+        fold_anchors: Vec::new(),
         doctype,
         doctype_ids,
         schema_hints,
@@ -445,6 +457,10 @@ impl Default for Analyzer {
 }
 
 fn run((version, text, language): (u64, Buffer, Language)) -> Analysis {
+    // A text too large is not even copied out of the buffer: this is asked after every edit.
+    if text.len() > MAX_ANALYSED_BYTES {
+        return Analysis::skipped(version, language, Skipped::TooLarge);
+    }
     analyze_guarded_as(language, &text.text(), version)
 }
 
