@@ -1,6 +1,6 @@
 [package]
 name = "xmlcraft-pattern"
-description = "XML Schema regular expressions: parsed as the XSD syntax defines them and translated to the regex crate, for the pattern facet and for generating values"
+description = "XML Schema and XPath regular expressions: parsed as the specifications define them and translated to the regex crate, for the pattern facet, generating values and the XPath regex functions"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -16,3 +16,5 @@ regex-syntax = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
+# The backtracking engine of the XPath engine, as a black-box oracle for the XPath patterns (`tests/xpath_differential.rs`).
+regexml = "0.2.2"

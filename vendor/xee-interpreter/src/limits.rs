@@ -133,22 +133,6 @@ pub(crate) fn serialized(arg: &crate::sequence::Sequence, xot: &xot::Xot) -> err
     Ok(())
 }
 
-/// The longest input a regular expression with a nested unbounded repetition ([`nested_repetition`]) is run on while limits are
-/// installed. The regex engine backtracks, and on such a pattern its time can double with every character of an input that does not
-/// match (`^(\w+\s?)+$` takes seconds on 26 characters); past this length the run stops with XPDY0130 instead.
-pub const MAX_NESTED_REPETITION_INPUT: usize = 16;
-
-/// Check a regular expression about to be run on `input_chars` characters against the installed limits (nothing when none are).
-pub(crate) fn regex(pattern: &str, flags: &str, input_chars: usize) -> error::Result<()> {
-    if current().is_none() || flags.contains('q') || input_chars <= MAX_NESTED_REPETITION_INPUT {
-        return Ok(());
-    }
-    if nested_repetition(pattern) {
-        return Err(error::Error::XPDY0130);
-    }
-    Ok(())
-}
-
 /// Whether `pattern` (an XPath regular expression) repeats a group that itself holds an unbounded repetition (`*`, `+`, `{n,}`), as
 /// `(a+)+`, `(\w+\s?)*` or `(.*x){12}` do: the shape on which a backtracking engine can take exponential time. Escapes and character
 /// classes are skipped; a pattern this scanner misreads is taken as nested (the cost is a "not checked", never a wrong answer).

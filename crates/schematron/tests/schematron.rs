@@ -402,3 +402,25 @@ fn long_expressions_are_evaluated_or_refused_never_a_crash() {
     assert_eq!(r.problems.len(), 1, "{:?}", r.problems);
     assert!(r.problems.iter().all(|p| p.contains("XPST0003") && p.contains("30,000")), "{:?}", r.problems);
 }
+
+/// A rule's regular expression cannot run for ever (#216): `^(a+)+$` on 40 `a`s and a `!` took the backtracking engine longer than
+/// anyone waits (more than 15 s on 28 characters, doubling with each one more); it is now answered at once.
+#[test]
+fn a_regular_expression_that_used_to_backtrack_for_ever_is_answered_at_once() {
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let s = schema(
+            r#"<pattern><rule context="item">
+                 <assert test="matches(., '^(a+)+$')">not only a's</assert>
+                 <report test="matches(., '^(\w+\s?)+$')">words</report>
+               </rule></pattern>"#,
+        );
+        let doc = format!("<order><item>{}!</item><item>aaaa</item></order>", "a".repeat(40));
+        let _ = send.send(s.validate(&doc, None).map_err(|e| e.message));
+    });
+    let r = receive.recv_timeout(std::time::Duration::from_secs(10)).expect("finishes in time").expect("validates");
+    let mut messages: Vec<&str> = r.findings.iter().map(|f| f.message.as_str()).collect();
+    messages.sort_unstable();
+    assert_eq!(messages, ["not only a's", "words"], "{:?}", r.problems);
+    assert!(r.problems.is_empty(), "{:?}", r.problems);
+}
