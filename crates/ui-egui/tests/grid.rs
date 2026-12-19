@@ -66,6 +66,18 @@ fn a_document_is_shown_as_rows_that_open_and_close() {
 }
 
 #[test]
+fn the_first_view_opens_down_to_where_there_is_more_than_one_thing() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut h = shell();
+    open(&mut h, &file(dir.path(), "d.xml", "<!-- a shelf -->\n<shelf><case><first>1</first><second><third>3</third></second></case></shelf>\n"));
+    assert!(h.state_mut().execute("view.grid"));
+    h.run_steps(3);
+    assert!(h.query_by_label("first: 1 (element)").is_some(), "the root and its one element are open");
+    assert!(h.query_by_label("second (element)").is_some(), "what is in them is shown");
+    assert!(h.query_by_label("third: 3 (element)").is_none(), "what is beside other things stays closed");
+}
+
+#[test]
 fn a_value_is_edited_in_place_and_the_text_changes_by_that_value_only() {
     let dir = tempfile::tempdir().expect("dir");
     let mut h = shell();

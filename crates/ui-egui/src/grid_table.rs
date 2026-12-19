@@ -234,9 +234,8 @@ pub(crate) fn bar(ui: &mut egui::Ui, t: &Tokens, table: &Table, view: &mut Table
             }
             None => {
                 ui.add_space(8.0);
-                let filter = ui
-                    .add(egui::TextEdit::singleline(&mut view.filter).hint_text(tl!("Filter rows")).desired_width(150.0).font(theme::regular(12.0)));
-                crate::widgets::name_for_assistive_technology(ui, &filter, tl!("Filter the rows of the table"));
+                let id = ui.make_persistent_id("table-filter");
+                crate::outline::compact_filter(ui, &mut view.filter, id, tl!("Filter the rows of the table"), 180.0);
                 if view.sort.is_some() {
                     ui.label(egui::RichText::new(tl!("sorted view")).color(t.text_muted).font(theme::regular(12.0)));
                     if ui.small_button(tl!("Apply order to document")).clicked() {
