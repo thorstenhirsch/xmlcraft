@@ -38,7 +38,7 @@ pub fn show(ui: &mut egui::Ui, recent: &[PathBuf]) -> Option<Choice> {
                 let cards = [
                     ("file-plus", tl!("New document"), tl!("Start with an empty XML document."), "file.new"),
                     ("layout-grid", tl!("New from Template…"), tl!("XML, a schema, a DTD, XHTML, XSLT or a catalog."), "file.new_from_template"),
-                    ("folder-open", tl!("Open file…"), tl!("Open XML, a schema or a DTD. Or drop a file here."), "file.open"),
+                    ("folder-open", tl!("Open file…"), tl!("Open XML, a schema, a DTD, JSON or YAML. Or drop a file here."), "file.open"),
                 ];
                 let columns = if width >= 640.0 { 3 } else { 1 };
                 let gap = 14.0;
@@ -73,9 +73,11 @@ fn hero(ui: &mut egui::Ui, t: &Tokens) {
             ui.spacing_mut().item_spacing.y = 2.0;
             ui.label(egui::RichText::new(crate::APP_NAME).font(theme::semibold(28.0)).color(t.text));
             ui.label(
-                egui::RichText::new(tl!("Edit and validate XML against DTDs and XML Schemas, and generate schemas and samples."))
-                    .font(theme::regular(13.5))
-                    .color(t.text_muted),
+                egui::RichText::new(tl!(
+                    "Edit and validate XML against DTDs and XML Schemas, and JSON and YAML against JSON Schemas; generate schemas and samples."
+                ))
+                .font(theme::regular(13.5))
+                .color(t.text_muted),
             );
         });
     });

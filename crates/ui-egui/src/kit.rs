@@ -451,7 +451,14 @@ pub fn row<R>(ui: &mut egui::Ui, label: &str, help: &str, control: impl FnOnce(&
 /// A line of help under a control, or an explanation under a section title.
 pub fn help(ui: &mut egui::Ui, text: &str) {
     let t = Tokens::get(ui.ctx());
+    let text = platform_keys(text, crate::commands::mac_shortcuts(ui.ctx()));
     ui.add(egui::Label::new(egui::RichText::new(text).font(theme::regular(11.5)).color(t.text_faint)).wrap());
+}
+
+/// `text` with each key written for both platforms (`Ctrl/⌘+Enter`) written for this one, as the shortcuts are elsewhere: `⌘Enter`
+/// on macOS, `Ctrl+Enter` on the others.
+pub(crate) fn platform_keys(text: &str, mac: bool) -> String {
+    text.replace("Ctrl/⌘+", if mac { "⌘" } else { "Ctrl+" })
 }
 
 /// A problem found in the dialog's input: an outlined strip with an icon, under the form, above the footer.
@@ -586,4 +593,17 @@ pub fn mark_toggle(ui: &mut egui::Ui, on: &mut bool, mark: &str, name: &str) -> 
         *on = !*on;
     }
     resp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_key_for_both_platforms_is_written_for_the_one_it_is_shown_on() {
+        let hint = "Ctrl/⌘+B (or F9) sets a breakpoint. Ctrl/⌘+Enter starts debugging.";
+        assert_eq!(platform_keys(hint, true), "⌘B (or F9) sets a breakpoint. ⌘Enter starts debugging.");
+        assert_eq!(platform_keys(hint, false), "Ctrl+B (or F9) sets a breakpoint. Ctrl+Enter starts debugging.");
+        assert_eq!(platform_keys("No keys here.", true), "No keys here.");
+    }
 }
