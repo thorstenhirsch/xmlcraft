@@ -409,6 +409,8 @@ struct Group {
 }
 
 /// What the grammar offers at the caret, as sections of rows.
+/// In a start tag only the attributes are offered: no element can be written there, and a section that says "Nothing here" about
+/// elements of an element the caret is not inside (its name not known as a parent) reads as if the grammar offered nothing at all.
 fn groups_of(choices: &Choices) -> Vec<Group> {
     let mut groups = Vec::new();
     // Inside a start tag no element can go: the section is left out rather than headed by an element that is not there.
@@ -636,6 +638,31 @@ mod tests {
         }
         // The cut is made before the check: a symbol past the 24th character is not looked at.
         assert_eq!(shown_value(&format!("{}\u{2118}", "x".repeat(24))).map(|s| s.len()), Some(24));
+    }
+
+    #[test]
+    fn in_a_start_tag_only_the_attributes_are_a_section() {
+        let attribute = AttributeChoice {
+            name: "currencyCodeListVersionID".into(),
+            mandatory: false,
+            used: false,
+            values: Vec::new(),
+            list: false,
+            declare: None,
+        };
+        let mut choices = Choices {
+            parent: None,
+            element: Some("cbc:PayableAmount".into()),
+            attributes: vec![attribute],
+            in_start_tag: true,
+            ..Choices::default()
+        };
+        let titles = |c: &Choices| groups_of(c).iter().map(|g| (g.title.clone(), g.empty)).collect::<Vec<_>>();
+        assert_eq!(titles(&choices), [("Attributes of cbc:PayableAmount".to_owned(), false)]);
+        // In the content, what may come there is a section too.
+        choices.in_start_tag = false;
+        choices.parent = Some("cbc:PayableAmount".into());
+        assert_eq!(titles(&choices).first(), Some(&("Elements in cbc:PayableAmount".to_owned(), true)));
     }
 
     #[test]

@@ -223,6 +223,8 @@ fn colouring(language: Language) -> Colouring {
         Colouring::Json
     } else if language.is_yaml() {
         Colouring::Yaml
+    } else if language.is_dtd() {
+        Colouring::Dtd
     } else {
         Colouring::Xml
     }

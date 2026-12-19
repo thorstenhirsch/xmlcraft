@@ -38,8 +38,11 @@ pub(crate) enum Group {
 }
 
 impl Group {
-    fn title(self) -> &'static str {
+    /// The heading of the group; `xml` says whether the document is XML, whose syntax is a matter of well-formedness (the other
+    /// languages have syntax errors).
+    fn title(self, xml: bool) -> &'static str {
         match self {
+            Self::WellFormedness if !xml => tl!("Syntax"),
             Self::WellFormedness => tl!("Well-formedness"),
             Self::Validity => tl!("Validity"),
             Self::InvoiceRules => tl!("Invoice rules"),
@@ -248,7 +251,7 @@ fn lines(problems: &[Problem], filter: Filter) -> Vec<Line> {
 pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
     let t = Tokens::get(ui.ctx());
     if app.session.active_document().is_none() {
-        widgets::empty_state(ui, 6.0, tl!("No problems"), tl!("Well-formedness and validation results appear here."));
+        widgets::empty_state(ui, 6.0, tl!("No problems"), tl!("Syntax and validation results appear here."));
         return;
     }
     let Some(analysis) = app.active_analysis() else {
@@ -267,7 +270,12 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
             ui,
             6.0,
             tl!("No problems"),
-            if valid { tl!("The document is well-formed and valid.") } else { tl!("The document is well-formed.") },
+            match (analysis.language.says_well_formed(), valid) {
+                (true, true) => tl!("The document is well-formed and valid."),
+                (true, false) => tl!("The document is well-formed."),
+                (false, true) => tl!("The document has no syntax errors and is valid."),
+                (false, false) => tl!("The document has no syntax errors."),
+            },
         );
         return;
     }
@@ -305,6 +313,7 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
     let mut clicked = None;
     let mut fix_clicked: Option<xmlcraft_engine::quickfix::QuickFix> = None;
     let selected = app.selected_problem();
+    let xml = app.session.active_document().is_none_or(|d| d.language().says_well_formed());
     egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, ROW, lines.len(), |ui, range| {
         for line in lines.get(range).unwrap_or_default() {
             let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
@@ -313,7 +322,7 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
                     ui.painter().text(
                         rect.left_center() + vec2(14.0, 3.0),
                         egui::Align2::LEFT_CENTER,
-                        group.title().to_uppercase(),
+                        group.title(xml).to_uppercase(),
                         theme::semibold(10.5),
                         t.text_faint,
                     );

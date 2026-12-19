@@ -189,3 +189,25 @@ fn a_catalog_written_on_disk_is_read_again() {
     h.state_mut().check_disk_changes();
     wait(&mut h, "b to be offered", |h| offers(h, "b_element", "a_el"));
 }
+
+#[test]
+fn a_module_written_on_disk_is_read_again_when_the_dtd_file_itself_is_the_document() {
+    let dir = tempfile::tempdir().expect("dir");
+    file(dir.path(), "part.mod", "<!ENTITY % inline \"(#PCDATA)\">");
+    let driver = "<!ENTITY % part SYSTEM \"part.mod\">\n%part;\n<!ELEMENT p %inline;>\n";
+    let mut h = shell();
+    assert!(h.state_mut().open_path(&file(dir.path(), "driver.dtd", driver)));
+    wait(&mut h, "the first analysis", |h| h.state().problems().is_some());
+    assert!(h.state_mut().execute("xml.validate"));
+    wait(&mut h, "a valid DTD", |h| invalid(h, 0));
+    let asked = h.state().validations_requested();
+    settle(&mut h);
+    h.state_mut().check_disk_changes();
+    settle(&mut h);
+    assert_eq!(h.state().validations_requested(), asked, "nothing changed");
+
+    // The module now declares the element too, which makes it declared twice.
+    file(dir.path(), "part.mod", "<!ENTITY % inline \"(#PCDATA)\">\n<!ELEMENT p EMPTY>");
+    h.state_mut().check_disk_changes();
+    wait(&mut h, "the DTD to be checked again", |h| h.state().validity().is_some_and(|(errors, _)| errors > 0));
+}
