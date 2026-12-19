@@ -144,10 +144,13 @@ struct Step {
 }
 
 impl EditLog {
-    /// `edits` (in the order they were made, each in the places of the text just before it) made version `version`, of state `state`.
-    fn record(&mut self, version: u64, state: u64, edits: &[Edit]) {
-        let changes: Vec<Change> =
-            edits.iter().map(|e| Change { start: e.range.start, old: e.range.end.saturating_sub(e.range.start), new: e.text.len() }).collect();
+    /// Where and how long `edits` are.
+    fn changes_of(edits: &[Edit]) -> Vec<Change> {
+        edits.iter().map(|e| Change { start: e.range.start, old: e.range.end.saturating_sub(e.range.start), new: e.text.len() }).collect()
+    }
+
+    /// `changes` (in the order they were made, each in the places of the text just before it) made version `version`, of state `state`.
+    fn record(&mut self, version: u64, state: u64, changes: Vec<Change>) {
         self.changes = self.changes.saturating_add(changes.len());
         self.steps.push_back(Step { version, state, changes });
         // The newest step is kept however large it is: without it nothing could be followed at all.
@@ -618,10 +621,10 @@ impl Editor {
         self.set_carets_raw(carets, primary);
         let after = self.selections_for_history();
         // (The log takes the lengths before the history takes the edits.)
-        let made = ordered.clone();
+        let made = EditLog::changes_of(&ordered);
         self.history.record(ordered, inverse, before, after, kind, self.time);
         self.version += 1;
-        self.edit_log.record(self.version, self.history.state(), &made);
+        self.edit_log.record(self.version, self.history.state(), made);
         // The text before the first edit is unchanged, so that offset is on the same line as before.
         let tail_lines = self.unchanged_tail_lines(tail_bytes);
         self.log_change_with_tail(self.buffer.line_of(first_changed.min(self.buffer.len())), tail_lines);
@@ -980,7 +983,7 @@ impl Editor {
         match result {
             Ok(Some(applied)) => {
                 self.version += 1;
-                self.edit_log.record(self.version, self.history.state(), &applied.edits);
+                self.edit_log.record(self.version, self.history.state(), EditLog::changes_of(&applied.edits));
                 // The names of a pair of tags stay linked through an undo or a redo that changed them alike.
                 let linked = self.linked.take();
                 self.linked = linked.and_then(|names| self.linked_after_history(&names, &applied.edits));
