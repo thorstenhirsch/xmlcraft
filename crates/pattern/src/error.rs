@@ -45,6 +45,8 @@ pub enum ErrorKind {
     SubtractionNotLast,
     /// The pattern is valid but needs more memory than a pattern may have.
     TooComplex,
+    /// A back-reference (`\1`, XPath only): valid, but the automata have none, so the pattern needs an engine that has them.
+    BackReference,
 }
 
 /// A pattern that is not an XML Schema regular expression, and where: `position` is the number of the character (from 0).
@@ -82,6 +84,7 @@ impl PatternError {
             ErrorKind::BadRange => "this is not a character range".to_owned(),
             ErrorKind::SubtractionNotLast => "a subtraction must be the last thing in its class".to_owned(),
             ErrorKind::TooComplex => "the pattern needs more memory than a pattern may use".to_owned(),
+            ErrorKind::BackReference => "a back-reference needs the backtracking engine".to_owned(),
         }
     }
 }

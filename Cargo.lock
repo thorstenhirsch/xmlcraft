@@ -6937,6 +6937,7 @@ dependencies = [
  "xee-xpath-ast",
  "xee-xpath-macros",
  "xee-xpath-type",
+ "xmlcraft-pattern",
  "xot",
 ]
 
@@ -7466,6 +7467,7 @@ dependencies = [
  "proptest",
  "regex-automata 0.4.19",
  "regex-syntax 0.8.12",
+ "regexml",
 ]
 
 [[package]]

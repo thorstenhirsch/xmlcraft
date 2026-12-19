@@ -16,3 +16,5 @@ regex-syntax = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
+# The backtracking engine of the XPath engine, as a black-box oracle for the XPath patterns (`tests/xpath_differential.rs`).
+regexml = "0.2.2"
