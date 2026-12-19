@@ -95,6 +95,18 @@ pub(crate) struct Frame<'s> {
     pub(crate) attribute_types: Vec<Typed>,
     /// XSD 1.1: the inheritable attributes in scope at the element (its own and its ancestors', the nearest of each name).
     pub(crate) inheritable: Rc<Vec<TreeAttribute>>,
+    /// The number of the element in document order (from 1): the element an ID of its attributes, or of its children's content, is
+    /// bound to in XSD 1.1.
+    ordinal: usize,
+}
+
+/// XSD 1.1: an ID of the ID/IDREF table (Structures §3.17.5.2) and the element it is bound to.
+struct Binding {
+    /// The element that has the ID as an attribute or as the content of a child; none when only the content of the root element
+    /// has it (its parent is outside the validation, so it binds to nothing).
+    element: Option<usize>,
+    /// Where the ID was first written.
+    range: Range<usize>,
 }
 
 /// What a child element is matched to.
@@ -112,8 +124,16 @@ pub struct XsdValidator<'s> {
     pub(crate) stack: Vec<Frame<'s>>,
     /// The rows of identity constraints whose node is still open, innermost last.
     pub(crate) open_rows: Vec<RowRef>,
+    /// XSD 1.0: the IDs, each where it was first written.
     ids: HashMap<String, Range<usize>>,
+    /// XSD 1.1: the IDs, each with the element it is bound to.
+    bindings: HashMap<String, Binding>,
     idrefs: Vec<(String, Range<usize>)>,
+    /// How many elements have started (the ordinal of the last one).
+    started: usize,
+    /// XSD 1.1: the unparsed entities the document's DTD declares, which an `ENTITY` value must name; none when that is not known (no
+    /// DTD is not "not known": it declares none).
+    unparsed_entities: Option<HashSet<String>>,
     diagnostics: Vec<Diagnostic>,
     limit_reported: bool,
     /// That the schema uses XSD 1.1 that is not checked has been said.
@@ -137,7 +157,10 @@ impl<'s> XsdValidator<'s> {
             stack: Vec::new(),
             open_rows: Vec::new(),
             ids: HashMap::new(),
+            bindings: HashMap::new(),
             idrefs: Vec::new(),
+            started: 0,
+            unparsed_entities: None,
             diagnostics: Vec::new(),
             limit_reported: false,
             unsupported_reported: false,
@@ -147,6 +170,12 @@ impl<'s> XsdValidator<'s> {
             not_checked_reported: false,
             pending_attribute_types: Vec::new(),
         }
+    }
+
+    /// The unparsed entities the document declares (XSD 1.1: an `ENTITY` value must name one); `None`, the default, when they are not
+    /// known, and `ENTITY` values are then not checked.
+    pub fn set_unparsed_entities(&mut self, names: Option<HashSet<String>>) {
+        self.unparsed_entities = names;
     }
 
     /// A schema that uses what XSD 1.1 adds and is not supported yet cannot say a document is valid: that is said once, at the root
@@ -195,6 +224,7 @@ impl<'s> XsdValidator<'s> {
             node: None,
             attribute_types: Vec::new(),
             inheritable: self.stack.last().map(|f| f.inheritable.clone()).unwrap_or_default(),
+            ordinal: self.started,
         });
     }
 
@@ -203,6 +233,7 @@ impl<'s> XsdValidator<'s> {
         if self.stack.is_empty() {
             self.unchecked(&range);
         }
+        self.started = self.started.saturating_add(1);
         self.open(name, shown, &range, attributes, ns);
         self.after_open(name, shown, attributes, ns);
         self.identity_start(&range, attributes, ns);
@@ -559,7 +590,13 @@ impl<'s> XsdValidator<'s> {
                 && let Some(decl) = schema.attribute(u.attribute)
                 && let Some(c) = u.value_constraint.as_ref().or(decl.value_constraint.as_ref())
             {
-                self.track_ids(&decl.type_, &c.lexical, name_range);
+                if schema.version == XsdVersion::V1_1 {
+                    let atoms = decl.type_.atomize(&c.value, &c.lexical, ns);
+                    let what = format!("the attribute '{}' of '{shown}'", decl.name);
+                    self.bind_ids(&atoms, Some(self.started), name_range, &what);
+                } else {
+                    self.track_ids(&decl.type_, &c.lexical, name_range);
+                }
             }
         }
         types
@@ -585,8 +622,14 @@ impl<'s> XsdValidator<'s> {
                 {
                     self.report(Code::CvcFixedValue, attribute.range.clone(), &[&what, &fixed.lexical]);
                 }
-                self.track_ids(&decl.type_, attribute.value, &attribute.range);
-                Some(decl.type_.atomize(&value, attribute.value, ns))
+                let atoms = decl.type_.atomize(&value, attribute.value, ns);
+                if self.schema.version == XsdVersion::V1_1 {
+                    // The attribute is of the element being opened.
+                    self.bind_ids(&atoms, Some(self.started), &attribute.range, &what);
+                } else {
+                    self.track_ids(&decl.type_, attribute.value, &attribute.range);
+                }
+                Some(atoms)
             }
         }
     }
@@ -601,7 +644,48 @@ impl<'s> XsdValidator<'s> {
         }
     }
 
-    /// Remember the IDs and the references to them.
+    /// The IDs and the references to them in the content of the element that has just ended (its frame is popped): in XSD 1.1 an ID
+    /// there identifies the element's parent.
+    fn content_ids(&mut self, ty: &SimpleType, lexical: &str, atoms: &[TypedAtomic], at: &Range<usize>, what: &str) {
+        if self.schema.version == XsdVersion::V1_1 {
+            let parent = self.stack.last().map(|f| f.ordinal);
+            self.bind_ids(atoms, parent, at, what);
+        } else {
+            self.track_ids(ty, lexical, at);
+        }
+    }
+
+    /// XSD 1.1 (Structures §3.17.5.2): the IDs and IDREFs among the atomic values of an attribute or of an element's content, which may
+    /// be a list or a union of them. Each ID is bound to `element`; an ID that two different elements have is a duplicate, while one
+    /// element may have the same ID more than once (two ID attributes, a list, an attribute and a child). An `ENTITY` among them must
+    /// name an unparsed entity (Datatypes 1.1 §3.4.11), when those are known; `what` is the value's owner, for that message.
+    fn bind_ids(&mut self, atoms: &[TypedAtomic], element: Option<usize>, range: &Range<usize>, what: &str) {
+        for atom in atoms {
+            match atom.type_name {
+                "ID" => match self.bindings.entry(atom.lexical.clone()) {
+                    Entry::Vacant(free) => {
+                        free.insert(Binding { element, range: range.clone() });
+                    }
+                    Entry::Occupied(mut taken) => match (taken.get().element, element) {
+                        (Some(first), Some(this)) if first != this => {
+                            let id = taken.key().clone();
+                            self.report(Code::CvcDuplicateId, range.clone(), &[&id]);
+                        }
+                        (None, Some(_)) => taken.get_mut().element = element,
+                        _ => {}
+                    },
+                },
+                "IDREF" => self.idrefs.push((atom.lexical.clone(), range.clone())),
+                "ENTITY" if self.unparsed_entities.as_ref().is_some_and(|known| !known.contains(&atom.lexical)) => {
+                    let why = format!("'{}' is not the name of an unparsed entity the DTD declares", atom.lexical);
+                    self.report(Code::CvcInvalidValue, range.clone(), &[what, &why]);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// XSD 1.0: remember the IDs and the references to them.
     fn track_ids(&mut self, ty: &SimpleType, lexical: &str, range: &Range<usize>) {
         if ty.is_derived_from_builtin("ID") {
             let id = collapse(lexical);
@@ -732,8 +816,9 @@ impl<'s> XsdValidator<'s> {
         if text.is_empty()
             && let Some(c) = constraint
         {
-            self.track_ids(ty, &c.lexical, at);
-            return Some(ty.atomize(&c.value, &c.lexical, ns));
+            let atoms = ty.atomize(&c.value, &c.lexical, ns);
+            self.content_ids(ty, &c.lexical, &atoms, at, &what);
+            return Some(atoms);
         }
         match ty.validate_with(text, ns, self.xpath.map(|x| x as &dyn xmlcraft_datatypes::AssertionHost)) {
             Err(violation) => {
@@ -746,14 +831,30 @@ impl<'s> XsdValidator<'s> {
                 {
                     self.report(Code::CvcFixedValue, at.clone(), &[&what, &fixed.lexical]);
                 }
-                self.track_ids(ty, text, at);
-                Some(ty.atomize(&value, text, ns))
+                let atoms = ty.atomize(&value, text, ns);
+                self.content_ids(ty, text, &atoms, at, &what);
+                Some(atoms)
             }
         }
     }
 
     /// The end of the document: the references to IDs that nobody has.
     pub fn finish(mut self) -> Vec<Diagnostic> {
+        if self.schema.version == XsdVersion::V1_1 {
+            // Validation Root Valid (ID/IDREF), §3.3.4.5: no ID or IDREF value is bound to no element.
+            let bound = |id: &str| self.bindings.get(id).is_some_and(|b| b.element.is_some());
+            let mut missing: Vec<(String, Range<usize>)> = self.idrefs.iter().filter(|(id, _)| !bound(id)).cloned().collect();
+            let mut rootless: Vec<_> =
+                self.bindings.iter().filter(|(_, b)| b.element.is_none()).map(|(id, b)| (id.clone(), b.range.clone())).collect();
+            // The map's order changes from run to run; the IDs of one list share their range.
+            rootless.sort_by(|a, b| a.0.cmp(&b.0));
+            missing.extend(rootless);
+            missing.sort_by_key(|(_, range)| (range.start, range.end));
+            for (id, range) in missing {
+                self.report(Code::CvcIdrefNotFound, range, &[&id]);
+            }
+            return self.diagnostics;
+        }
         let missing: Vec<(String, Range<usize>)> = self.idrefs.iter().filter(|(id, _)| !self.ids.contains_key(id)).cloned().collect();
         for (id, range) in missing {
             self.report(Code::CvcIdrefNotFound, range, &[&id]);

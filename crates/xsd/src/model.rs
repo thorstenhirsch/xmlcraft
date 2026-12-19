@@ -460,13 +460,28 @@ pub enum IdentityKind {
 pub struct IdentityConstraintDef {
     pub kind: IdentityKind,
     pub name: Option<String>,
+    /// XSD 1.1: `ref`, the named identity constraint this one is (it then has no name, selector or fields of its own).
+    pub reference: Option<QRef>,
     pub refer: Option<QRef>,
-    pub selector: Option<(String, Span)>,
-    pub fields: Vec<(String, Span)>,
+    pub selector: Option<ConstraintPathDef>,
+    pub fields: Vec<ConstraintPathDef>,
     /// The namespace declarations at the constraint (the XPath expressions are read with them).
     pub namespaces: Namespaces,
     pub span: Span,
     pub name_span: Span,
+}
+
+/// The `xpath` of an `xs:selector` or an `xs:field`, with the namespace its unprefixed element names are in.
+#[derive(Clone, Debug)]
+pub struct ConstraintPathDef {
+    pub xpath: String,
+    /// Where the value of `xpath` is written.
+    pub span: Span,
+    /// XSD 1.1 `xpathDefaultNamespace` (the element's own, or the schema's), resolved: the namespace of unprefixed element names;
+    /// none for no namespace (always so in XSD 1.0).
+    pub default_namespace: Option<String>,
+    /// The default is `##targetNamespace` of a document without a target namespace: a chameleon include gives it the including one.
+    pub default_is_target_namespace: bool,
 }
 
 #[derive(Clone, Debug)]

@@ -469,7 +469,10 @@ impl XmlCraftApp {
         let written =
             doc.to_bytes().map_err(|e| e.to_string()).and_then(|bytes| xmlcraft_platform::files::write_file(path, &bytes).map_err(|e| e.to_string()));
         self.status = match written {
-            Ok(_) => fmt(tl!("Saved the XML as {path}"), &[("path", &path.display().to_string())]),
+            Ok(written) => match written.not_flushed {
+                None => fmt(tl!("Saved the XML as {path}"), &[("path", &path.display().to_string())]),
+                Some(warning) => warning,
+            },
             Err(why) => fmt(tl!("The XML was not saved: {why}"), &[("why", &why)]),
         };
     }
@@ -504,7 +507,10 @@ fn render(text: &str, bytes: &[u8], template: Template, template_file: Option<&P
     let rendered = xmlcraft_engine::einvoice::einvoice_render_pdf(text, bytes, &options)
         .map_err(|why| fmt(tl!("Making the PDF failed: {why}"), &[("why", &why)]))?
         .map_err(|e| e.to_string())?;
-    xmlcraft_platform::files::write_file(out, &rendered.bytes).map_err(|e| format!("{}: {e}", out.display()))?;
+    let written = xmlcraft_platform::files::write_file(out, &rendered.bytes).map_err(|e| format!("{}: {e}", out.display()))?;
+    let mut warnings = rendered.warnings;
+    // Written, but its folder could not be flushed: one more warning, not a failure.
+    warnings.extend(written.not_flushed);
     let f = rendered.facturx;
     Ok(Made {
         path: out.to_path_buf(),
@@ -517,7 +523,7 @@ fn render(text: &str, bytes: &[u8], template: Template, template_file: Option<&P
         reason: f.reason,
         pdfa: rendered.pdfa,
         pdfa_reason: rendered.pdfa_reason,
-        warnings: rendered.warnings,
+        warnings,
     })
 }
 

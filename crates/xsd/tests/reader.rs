@@ -331,7 +331,7 @@ fn elements() {
     assert_eq!(b.fixed.as_ref().map(|d| d.value.as_str()), Some("f"));
     let kinds: Vec<_> = b.identity_constraints.iter().map(|c| (c.kind, c.name.as_deref(), c.fields.len())).collect();
     assert_eq!(kinds, [(IdentityKind::Unique, Some("u"), 2), (IdentityKind::Key, Some("k"), 1), (IdentityKind::Keyref, Some("r"), 1)]);
-    assert_eq!(b.identity_constraints[0].selector.as_ref().map(|s| s.0.as_str()), Some(".//p"));
+    assert_eq!(b.identity_constraints[0].selector.as_ref().map(|s| s.xpath.as_str()), Some(".//p"));
     assert_eq!(b.identity_constraints[2].refer.as_ref().map(|r| &r.name), Some(&QName::new(Some("urn:t"), "k")));
     let Item::ComplexType(t) = &items[2] else { panic!("a complex type") };
     let ComplexContentDef::Implicit { particle: Some(Particle { term: Term::Sequence(parts), .. }), .. } = &t.content else { panic!("content") };

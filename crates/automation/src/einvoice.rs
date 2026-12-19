@@ -410,13 +410,16 @@ fn einvoice_render_pdf(a: &mut Automation, args: &Value) -> Result<Vec<Content>>
             xmlcraft_invoice_pdf::RenderError::NotAnInvoice(why) => ToolError::InvalidArgs(why),
             other => ToolError::Failed(other.to_string()),
         })?;
-    xmlcraft_platform::files::write_file(&target, &rendered.bytes).map_err(|e| ToolError::Failed(format!("{}: {e}", target.display())))?;
+    let written =
+        xmlcraft_platform::files::write_file(&target, &rendered.bytes).map_err(|e| ToolError::Failed(format!("{}: {e}", target.display())))?;
     let f = &rendered.facturx;
+    // A file written whose folder could not be flushed is written, with one more warning.
+    let warnings: Vec<&str> = rendered.warnings.iter().map(String::as_str).chain(written.not_flushed.as_deref()).collect();
     json_result(json!({
         "written": target.display().to_string(),
         "pages": rendered.pages,
         "bytes": rendered.bytes.len(),
-        "warnings": rendered.warnings,
+        "warnings": warnings,
         "facturx": { "hybrid": f.hybrid, "profile": f.profile, "file_name": f.file_name, "relationship": f.relationship, "reason": f.reason },
         "pdfa": rendered.pdfa,
         "pdfa_reason": rendered.pdfa_reason,

@@ -90,6 +90,9 @@ pub struct FileReplaced {
     pub open: Option<OpenEdits>,
     /// The file on disk was written.
     pub written: bool,
+    /// The file was written, but its folder could not be flushed afterwards, so the change may not survive a power cut: what the system
+    /// said.
+    pub not_flushed: Option<String>,
 }
 
 impl FileReplaced {
@@ -295,7 +298,7 @@ fn one_file(
             Change { line, column, before: text.get(edit.range.clone()).map(cut).unwrap_or_default(), after: cut(&edit.text) }
         })
         .collect();
-    let mut file = FileReplaced { path: path.to_path_buf(), count: edits.len(), changes, open: None, written: false };
+    let mut file = FileReplaced { path: path.to_path_buf(), count: edits.len(), changes, open: None, written: false, not_flushed: None };
     match &source {
         Source::Open(open) => file.open = Some(OpenEdits { version: open.version, edits: if request.apply { edits } else { Vec::new() } }),
         Source::Disk(disk) => {
@@ -307,11 +310,12 @@ fn one_file(
                 if inside(path, folder)? != real {
                     return Err(Why::OutsideFolder);
                 }
-                crate::files::write_file_unless_changed(&real, &bytes, &disk.loaded).map(|_| ()).map_err(|e| match e {
+                let written = crate::files::write_file_unless_changed(&real, &bytes, &disk.loaded).map_err(|e| match e {
                     crate::files::UnlessChanged::Changed => Why::ChangedOnDisk,
                     crate::files::UnlessChanged::Io(e) => Why::WriteFailed(e.to_string()),
                 })?;
                 file.written = true;
+                file.not_flushed = written.not_flushed;
             }
         }
     }

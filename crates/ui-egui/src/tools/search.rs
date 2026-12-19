@@ -517,8 +517,14 @@ impl XmlCraftApp {
                 report.push_str(&format!("\n{path}: {why}"));
             }
         }
+        // Files that were written but whose folder could not be flushed: replaced, and the person is told the change may not survive a
+        // power cut.
+        let unflushed: Vec<&str> = done.files.iter().filter_map(|f| f.not_flushed.as_deref()).collect();
+        for warning in unflushed.iter().take(SKIPS_LISTED) {
+            report.push_str(&format!("\n{warning}"));
+        }
         self.status = status;
-        self.search.report = Some((!skipped.is_empty(), report));
+        self.search.report = Some((!skipped.is_empty() || !unflushed.is_empty(), report));
         if self.search.can_run() {
             self.run_search(false);
         }
