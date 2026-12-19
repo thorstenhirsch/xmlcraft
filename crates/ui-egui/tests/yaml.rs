@@ -103,3 +103,40 @@ fn format_re_indents_yaml_as_one_undoable_step_and_keeps_the_comments() {
     h.run_steps(2);
     assert_eq!(text(&h), before);
 }
+
+#[test]
+fn sort_keys_sorts_the_mapping_at_the_caret_or_all_as_one_undoable_step_and_refuses_what_would_change_the_meaning() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut h = shell();
+    let before = "# top\n\nzeta: 1\n# about b\nb:\n  y: 1\n  x: 2\nalpha: [1]\n";
+    open(&mut h, &file(dir.path(), "s.yaml", before));
+    let text = |h: &Harness<'static, XmlCraftApp>| h.state().session.active_document().map(|d| d.editor().text()).unwrap_or_default();
+    // The caret in b's mapping: only that one.
+    if let Some(doc) = h.state_mut().session.active_document_mut() {
+        let at = before.find("y: 1").unwrap_or(0);
+        doc.editor_mut().set_selection(at, at);
+    }
+    assert!(h.state_mut().execute("file.sort_keys"));
+    h.run_steps(2);
+    assert_eq!(text(&h), "# top\n\nzeta: 1\n# about b\nb:\n  x: 2\n  y: 1\nalpha: [1]\n");
+    assert!(h.state().status.starts_with("Sorted the keys"), "{}", h.state().status);
+    assert!(h.state_mut().execute("edit.undo"));
+    h.run_steps(2);
+    assert_eq!(text(&h), before);
+    // At the top, recursively: everything, the comment with its key.
+    if let Some(doc) = h.state_mut().session.active_document_mut() {
+        doc.editor_mut().set_selection(0, 0);
+    }
+    assert!(h.state_mut().execute("file.sort_keys_recursive"));
+    h.run_steps(2);
+    assert_eq!(text(&h), "# top\n\nalpha: [1]\n# about b\nb:\n  x: 2\n  y: 1\nzeta: 1\n");
+    assert!(h.state_mut().execute("file.sort_keys_recursive"));
+    h.run_steps(2);
+    assert_eq!(h.state().status, "The keys are sorted already");
+    // An alias that would come before its anchor: nothing changes.
+    let alias = "z: &x 1\na: *x\n";
+    open(&mut h, &file(dir.path(), "alias.yaml", alias));
+    assert!(h.state_mut().execute("file.sort_keys"));
+    h.run_steps(2);
+    assert_eq!(text(&h), alias);
+}

@@ -14,9 +14,11 @@
 mod highlight;
 mod layout;
 mod parser;
+mod tree;
 
 pub use highlight::{Mode, Span, highlight_line};
 pub use layout::{Layout, LayoutError, layout};
 pub use parser::{Options, Parse, parse, plain as plain_data};
+pub use tree::{Chomping, Entry, Node, NodeKind, tree};
 pub use xmlcraft_json_syntax::{Data, JsonClass, Member, Segment, Value};
 pub use xmlcraft_syntax::{Code, Diagnostic, Severity};

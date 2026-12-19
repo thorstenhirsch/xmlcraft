@@ -585,6 +585,23 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             destructive: false,
             handler: xml_format,
         },
+        ToolDef {
+            name: "json_sort_keys",
+            title: "Sort the keys of a JSON object or YAML mapping",
+            description: "Sort the keys of the object (JSON, JSONC, JSON5, JSON Lines) or mapping (YAML) at `line` and `column` (from 1: the innermost object whose text, from its key on, holds that place), or with no place (or a place in no object) of every object at the top of the text, of each line of JSON Lines, of each YAML document; `recursive` sorts every object under it too. Keys are ordered by Unicode code point of the key as it reads (digits, then upper case, then lower case), stably: repeated keys keep their order. Members move as whole slices of the text with their comments (the comment lines directly above, the comments after them on their line), commas follow the positions, and no other byte changes. Refused: a text with a syntax error, BSON, and a YAML text that would mean something else sorted (an alias before its anchor or naming another anchor, a block scalar gaining or losing a final line break, explicit `?` or complex keys, comments inside a flow mapping). On an open document (`id`) it is one undoable edit; for a file or text the sorted text is returned and nothing is written.",
+            input_schema: {
+                let mut properties = language_source_properties();
+                if let Some(map) = properties.as_object_mut() {
+                    map.insert("line".into(), json!({ "type": "integer", "minimum": 1 }));
+                    map.insert("column".into(), json!({ "type": "integer", "minimum": 1 }));
+                    map.insert("recursive".into(), json!({ "type": "boolean", "description": "Sort every object under the chosen one too" }));
+                }
+                object(properties, &[])
+            },
+            read_only: false,
+            destructive: false,
+            handler: json_sort_keys,
+        },
     ]
 }
 
@@ -1550,6 +1567,43 @@ fn xml_outline(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
         "truncated": analysis.outline.len() > MAX_OUTLINE || analysis.outline_truncated,
         "well_formed": analysis.is_well_formed(),
     }))
+}
+
+fn json_sort_keys(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
+    let source = source(a, args)?;
+    let buffer = Buffer::from_text(&source.text);
+    let caret = match (args.get("line"), args.get("column")) {
+        (None, None) => None,
+        (Some(_), Some(_)) => {
+            Some(offset_from(&buffer, args.get("line").and_then(Value::as_u64), args.get("column").and_then(Value::as_u64), "position")?)
+        }
+        _ => return Err(ToolError::InvalidArgs("line and column go together: give both, or neither for the objects at the top".into())),
+    };
+    let edits = source.language.sort_keys(&source.text, caret, flag(args, "recursive")).map_err(|error| match error {
+        FormatError::NotWellFormed { message, offset } => {
+            let (line, column) = position_json(&buffer, offset);
+            ToolError::Failed(format!("the document has a syntax error, so its keys are not sorted (line {line}, column {column}: {message})"))
+        }
+        FormatError::Refused { message } => ToolError::Failed(format!("{message}: nothing was changed")),
+    })?;
+    match source.id {
+        Some(id) => {
+            let index = index_of(a, id)?;
+            let Some(doc) = a.session.document_mut(index) else { return fail("the document disappeared") };
+            let changed = !edits.is_empty() && doc.editor_mut().apply_edits(&edits);
+            json_result(json!({ "changed": changed, "document": describe(doc) }))
+        }
+        None => {
+            let sorted = xmlcraft_format::apply(&source.text, &edits);
+            if sorted.len() > MAX_TEXT_BYTES {
+                return fail(format!(
+                    "the result is {} bytes; at most {MAX_TEXT_BYTES} are returned at once (open the file and save it instead)",
+                    sorted.len()
+                ));
+            }
+            json_result(json!({ "changed": !edits.is_empty(), "text": sorted, "lossy": source.lossy }))
+        }
+    }
 }
 
 fn xml_format(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {

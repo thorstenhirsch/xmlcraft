@@ -259,6 +259,8 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("xml.unwrap_element", "Unwrap Element", DOCUMENT, None, Needs::Document, "scissors"),
     c("xml.select_element", "Select Element", DOCUMENT, Some(Shortcut::cmd_alt("E")), Needs::Document, "text-cursor-input"),
     c("xml.copy_xpath", "Copy XPath", DOCUMENT, None, Needs::Document, "copy"),
+    c("file.sort_keys", "Sort Keys", DOCUMENT, None, Needs::Document, "list").sep(),
+    c("file.sort_keys_recursive", "Sort Keys Recursively", DOCUMENT, None, Needs::Document, "list"),
     c("file.convert", "Convert…", DOCUMENT, None, Needs::Document, "wand-sparkles").sep(),
     c("xml.check", "Check Well-formedness", SCHEMA, Some(Shortcut::key("F7")), Needs::Document, "file-check"),
     c("xml.validate", "Validate", SCHEMA, Some(Shortcut::key("F8")), Needs::Document, "shield-check"),
@@ -475,6 +477,8 @@ mod tests {
                 "xml.unwrap_element",
                 "xml.select_element",
                 "xml.copy_xpath",
+                "file.sort_keys",
+                "file.sort_keys_recursive",
                 "file.convert"
             ]
         );
@@ -517,7 +521,7 @@ mod tests {
         );
         // The separators group each menu by topic.
         let separated = |menu: &str| in_menu(menu).filter(|c| c.separator_before).map(|c| c.id).collect::<Vec<_>>();
-        assert_eq!(separated("Document"), ["xml.rename_element", "file.convert"]);
+        assert_eq!(separated("Document"), ["xml.rename_element", "file.sort_keys", "file.convert"]);
         assert_eq!(separated("Schema"), ["xml.next_problem", "xml.assign_schema", "xml.generate_schema"]);
         assert_eq!(separated("Tools"), ["file.compare", "xml.openapi", "xml.einvoice", "edit.find_in_files"]);
         assert_eq!(in_menu("XML").count(), 0, "there is no XML menu any more");

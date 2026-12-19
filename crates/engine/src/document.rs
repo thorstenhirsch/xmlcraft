@@ -519,6 +519,16 @@ impl Document {
         Ok(self.editor.apply_edits(&edits) && !edits.is_empty())
     }
 
+    /// Sort the keys of the object or mapping at the primary caret (Document ▸ Sort Keys; every one under it too when `recursive`, and
+    /// with the caret in none, those at the top), moving whole members and changing no other byte, as one undoable edit. Returns whether
+    /// anything changed: a sorted object is left as it is. A text with a syntax error, and a YAML text that would mean something else
+    /// sorted, are refused (see `xmlcraft_format::sort`).
+    pub fn sort_keys(&mut self, recursive: bool) -> Result<bool, FormatError> {
+        let caret = self.editor.primary().head();
+        let edits = self.language().sort_keys(&self.editor.text(), Some(caret), recursive)?;
+        Ok(!edits.is_empty() && self.editor.apply_edits(&edits))
+    }
+
     /// The characters the file's encoding cannot hold (the first ones, if there are very many), with where they are in the text.
     pub fn unmappable_characters(&self) -> Vec<EncodeError> {
         unmappable_characters(self.editor.buffer().chunks(), self.encoding.encoding, MAX_UNMAPPABLE)
