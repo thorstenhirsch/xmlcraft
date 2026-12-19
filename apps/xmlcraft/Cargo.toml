@@ -27,6 +27,9 @@ chrono = { workspace = true }
 # ⌘Q asks about unsaved changes like the close button: an app menu whose Quit asks the window to close instead of winit's, which
 # ends the process without asking.
 craft-menu = { workspace = true }
+# Files opened from Finder, Open With or the Dock icon, and the quit the Dock menu and log out send, arrive as Apple events
+# (src/apple_events.rs). Handling them takes `unsafe`, which this crate keeps out of the workspace.
+fmv-macos-events = { workspace = true }
 
 [build-dependencies]
 # Icon, manifest and VERSIONINFO for xmlcraft.exe; build.rs only uses it when targeting Windows.

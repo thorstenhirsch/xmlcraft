@@ -5,9 +5,12 @@
 // A release build on Windows is a GUI program: no console window opens beside it. (`xmlcraft-cli` stays a console program.)
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+#[cfg(target_os = "macos")]
+mod apple_events;
 mod logging;
 
 use std::cell::Cell;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -40,7 +43,8 @@ Environment:
   RUST_LOG=...                Log filter, e.g. `debug` or `warn,xmlcraft_syntax=trace`
   XMLCRAFT_LOG_FILE=FILE      Write the log to FILE instead of the app's log folder (`xmlcraft.log`, started again past 5 MiB)
 
-Files named on the command line are opened, each in its own tab. Put `--` before a file whose name starts with a hyphen.";
+Files named on the command line are opened, each in its own tab. Put `--` before a file whose name starts with a hyphen.
+(On macOS, files opened from Finder or with `open -a XmlCraft FILE` arrive in the running window.)";
 
 /// What the command line asks for.
 #[derive(Debug, PartialEq, Eq)]
@@ -48,28 +52,29 @@ enum Cli {
     Version,
     Help,
     Fail(String),
-    Run { files: Vec<String>, control: Option<PathBuf> },
+    Run { files: Vec<PathBuf>, control: Option<PathBuf> },
 }
 
 /// Read the command line (without the program name). Everything after `--` is a file, so a name that starts with a hyphen can be opened.
-fn parse_args(args: impl IntoIterator<Item = String>) -> Cli {
+/// File names are kept as the system gave them: a name that is not UTF-8 is a file name like any other.
+fn parse_args(args: impl IntoIterator<Item = OsString>) -> Cli {
     let mut files = Vec::new();
     let mut control = None;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--version" => return Cli::Version,
-            "-h" | "--help" => return Cli::Help,
-            "--control" => match args.next() {
+        match arg.to_str() {
+            Some("--version") => return Cli::Version,
+            Some("-h" | "--help") => return Cli::Help,
+            Some("--control") => match args.next() {
                 Some(file) => control = Some(PathBuf::from(file)),
                 None => return Cli::Fail("--control needs a file name".to_owned()),
             },
-            "--" => {
-                files.extend(args.by_ref());
+            Some("--") => {
+                files.extend(args.by_ref().map(PathBuf::from));
                 break;
             }
-            flag if flag.starts_with('-') => log::warn!("ignoring the unknown option {flag}"),
-            _ => files.push(arg),
+            _ if arg.as_encoded_bytes().starts_with(b"-") => log::warn!("ignoring the unknown option {}", arg.to_string_lossy()),
+            _ => files.push(PathBuf::from(arg)),
         }
     }
     Cli::Run { files, control }
@@ -94,7 +99,8 @@ fn main() -> eframe::Result {
             let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("xmlcraft: {report}\n"));
         }
     }));
-    let (files, control) = match parse_args(std::env::args().skip(1)) {
+    // `args_os`: `args` panics on an argument that is not UTF-8, which a file name on Linux can be.
+    let (files, control) = match parse_args(std::env::args_os().skip(1)) {
         Cli::Version => return print_and_exit(&format!("xmlcraft {VERSION}")),
         Cli::Help => return print_and_exit(USAGE),
         Cli::Fail(message) => return print_and_fail(&message),
@@ -104,7 +110,11 @@ fn main() -> eframe::Result {
     // Set once the app is created, which is after the renderer has started.
     let started = Rc::new(Cell::new(false));
     let first = if choice == RendererChoice::Gl { eframe::Renderer::Glow } else { eframe::Renderer::Wgpu };
-    let result = eframe::run_native(APP_NAME, native_options(first), app_creator(Rc::clone(&started), control.clone(), files.clone()));
+    // Listening from before the first event loop starts until `main` ends, so both renderer attempts below share it, and what arrived
+    // during a failed one waits for the next.
+    let os = listen_to_the_os();
+    let result =
+        eframe::run_native(APP_NAME, native_options(first), app_creator(Rc::clone(&started), control.clone(), files.clone(), Rc::clone(&os)));
     let result = match result {
         // Only a renderer that couldn't start: without a window or display at all, OpenGL can't help either, and winit's own
         // error says more.
@@ -112,7 +122,7 @@ fn main() -> eframe::Result {
             // Old or unusual GPUs and drivers can't give wgpu a device; OpenGL usually still works there, so that's better than
             // quitting.
             log::error!("the GPU renderer (wgpu) didn't start: {e}. Starting with OpenGL instead; set XMLCRAFT_RENDERER=gl to skip wgpu.");
-            eframe::run_native(APP_NAME, native_options(eframe::Renderer::Glow), app_creator(started, control.clone(), files))
+            eframe::run_native(APP_NAME, native_options(eframe::Renderer::Glow), app_creator(started, control.clone(), files, Rc::clone(&os)))
         }
         other => other,
     };
@@ -181,7 +191,23 @@ fn native_options(renderer: eframe::Renderer) -> eframe::NativeOptions {
     eframe::NativeOptions { viewport, renderer, ..Default::default() }
 }
 
-fn app_creator<'a>(started: Rc<Cell<bool>>, control: Option<PathBuf>, files: Vec<String>) -> eframe::AppCreator<'a> {
+/// Connects a new app to what the operating system asks of it from outside the window.
+type ConnectOs = Rc<dyn Fn(&mut XmlCraftApp, &egui::Context)>;
+
+/// Start listening. On macOS these are the Apple events for opening files and quitting; elsewhere files arrive on the command line.
+fn listen_to_the_os() -> ConnectOs {
+    #[cfg(target_os = "macos")]
+    {
+        let events = apple_events::AppleEvents::install();
+        Rc::new(move |app, ctx| events.connect(app, ctx))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Rc::new(|_, _| {})
+    }
+}
+
+fn app_creator<'a>(started: Rc<Cell<bool>>, control: Option<PathBuf>, files: Vec<PathBuf>, os: ConnectOs) -> eframe::AppCreator<'a> {
     Box::new(move |cc| {
         started.set(true);
         // winit's Quit (⌘Q) ends the process without asking about unsaved changes. This menu's Quit closes the window instead, so
@@ -192,7 +218,8 @@ fn app_creator<'a>(started: Rc<Cell<bool>>, control: Option<PathBuf>, files: Vec
         }
         // The one place the app is given the web: schemas and DTDs that documents name are downloaded and kept.
         let mut app = XmlCraftApp::with_network(cc, Network::standard());
-        app.open_paths(files.iter().map(Path::new));
+        app.open_paths(files.iter().map(PathBuf::as_path));
+        os(&mut app, &cc.egui_ctx);
         // Unsaved text is kept next to the app's other stored state, and what a session that crashed left there is offered.
         app.set_recovery_dir(eframe::storage_dir(APP_NAME).map(|d| d.join("recovery")));
         if let Some(file) = &control {
@@ -218,13 +245,13 @@ mod tests {
     use super::*;
 
     fn args(list: &[&str]) -> Cli {
-        parse_args(list.iter().map(|a| (*a).to_owned()))
+        parse_args(list.iter().map(OsString::from))
     }
 
     #[test]
     fn the_command_line() {
         let run = |files: &[&str], control: Option<&str>| Cli::Run {
-            files: files.iter().map(|f| (*f).to_owned()).collect(),
+            files: files.iter().map(PathBuf::from).collect(),
             control: control.map(PathBuf::from),
         };
         assert_eq!(args(&[]), run(&[], None));
@@ -237,6 +264,21 @@ mod tests {
         assert_eq!(args(&["--bogus", "a.xml"]), run(&["a.xml"], None));
         assert_eq!(args(&["--", "-odd.xml", "--version", "--"]), run(&["-odd.xml", "--version", "--"], None));
         assert_eq!(args(&["a.xml", "--", "b.xml"]), run(&["a.xml", "b.xml"], None));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_name_that_is_not_utf_8_is_a_file_name() {
+        use std::os::unix::ffi::OsStringExt as _;
+        let odd = OsString::from_vec(b"bad-\xff.xml".to_vec());
+        let files = vec![PathBuf::from(&odd), PathBuf::from(&odd)];
+        assert_eq!(
+            parse_args([odd.clone(), "--control".into(), odd.clone(), "--".into(), odd.clone()]),
+            Cli::Run { files, control: Some(PathBuf::from(&odd)) }
+        );
+        // As an option it is unknown, and ignored like any other.
+        let option = OsString::from_vec(b"--\xff".to_vec());
+        assert_eq!(parse_args([option]), Cli::Run { files: Vec::new(), control: None });
     }
 
     #[test]

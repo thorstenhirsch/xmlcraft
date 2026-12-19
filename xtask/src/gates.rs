@@ -137,11 +137,23 @@ pub fn deny(_: &[String]) -> anyhow::Result<()> {
     run_args(&["deny", "--log-level", "error", "check"])
 }
 
+/// The steps whose result is the same on every operating system (they read the sources, the lock file, or compile for one fixed
+/// target). `ci --platform` leaves them out, for the CI legs that only look for what differs by platform; the Linux leg runs them.
+const SAME_EVERYWHERE: [&str; 5] = ["fmt", "layers", "wasm", "parity", "deny"];
+
+/// Whether `ci` with these arguments runs the step called `name`.
+fn runs(args: &[String], name: &str) -> bool {
+    !(args.iter().any(|a| a == "--platform") && SAME_EVERYWHERE.contains(&name))
+}
+
 /// The full gate, in order, stopping at the first failure. Steps are added here as the commands behind them land (the CLI
 /// without default features and i18n-report).
-pub fn ci(_: &[String]) -> anyhow::Result<()> {
+pub fn ci(args: &[String]) -> anyhow::Result<()> {
+    if let Some(unknown) = args.iter().find(|a| *a != "--platform") {
+        bail!("ci: unknown argument `{unknown}` (only --platform)");
+    }
     type Step = (&'static str, Box<dyn Fn() -> anyhow::Result<()>>);
-    let steps: Vec<Step> = vec![
+    let mut steps: Vec<Step> = vec![
         ("fmt", Box::new(|| run_args(&["fmt", "--all", "--", "--check"]))),
         ("clippy", Box::new(|| run_args(&["clippy", "--workspace", "--all-targets", "--", "-D", "warnings"]))),
         ("test", Box::new(|| test(&[]))),
@@ -154,6 +166,7 @@ pub fn ci(_: &[String]) -> anyhow::Result<()> {
         ("conformance", Box::new(|| crate::conformance::run(&["xmlconf".to_owned()]))),
         ("deny", Box::new(|| deny(&[]))),
     ];
+    steps.retain(|(name, _)| runs(args, name));
     for (i, (name, f)) in steps.iter().enumerate() {
         eprintln!("\n=== ci: {name} ===");
         if let Err(e) = f() {
@@ -167,8 +180,20 @@ pub fn ci(_: &[String]) -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::has_library_target;
+    use super::{SAME_EVERYWHERE, has_library_target, runs};
     use serde_json::json;
+
+    #[test]
+    fn the_platform_gate_keeps_what_differs_by_platform() {
+        let platform = ["--platform".to_owned()];
+        for name in ["clippy", "test", "assets", "schemas", "conformance"] {
+            assert!(runs(&platform, name), "{name}");
+        }
+        for name in SAME_EVERYWHERE {
+            assert!(!runs(&platform, name), "{name}");
+            assert!(runs(&[], name), "{name}");
+        }
+    }
 
     #[test]
     fn doctests_need_a_library_target() {

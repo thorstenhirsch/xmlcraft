@@ -10,7 +10,7 @@ use xmlcraft_engine::analysis::{Analysis, Skipped};
 use xmlcraft_engine::doc_kind::{DocKind, doc_kind};
 use xmlcraft_engine::validation::{Validation, Verdict};
 use xmlcraft_engine::xsd_definition::{Answer, Definition, Subject};
-use xmlcraft_engine::{Document, SaveError};
+use xmlcraft_engine::{Document, FileStamp, SaveError};
 use xmlcraft_platform::files::{self, DiskChange};
 use xmlcraft_text::encoding::Encoding;
 
@@ -1011,7 +1011,7 @@ impl XmlCraftApp {
         if same_file
             && !force
             && let Some(stamp) = doc.stamp()
-            && files::changed_on_disk(&path, stamp) != DiskChange::Unchanged
+            && matches!(files::changed_on_disk(&path, stamp), DiskChange::Modified | DiskChange::Missing)
             && path.exists()
         {
             self.dialog = Some(Dialog::OverwriteChanged { id, path, then });
@@ -1152,14 +1152,24 @@ impl XmlCraftApp {
     /// Called when the window gets the focus back.
     pub fn check_disk_changes(&mut self) {
         let mut changed: Vec<(u64, bool)> = Vec::new();
+        let mut touched: Vec<(u64, FileStamp)> = Vec::new();
         for doc in self.session.documents() {
             let (Some(path), Some(stamp)) = (doc.path(), doc.stamp()) else { continue };
             match files::changed_on_disk(path, stamp) {
                 DiskChange::Unchanged => {}
+                // Remembered, so that the file is not read again every time.
+                DiskChange::Touched(now) => touched.push((doc.id(), now)),
                 DiskChange::Modified => changed.push((doc.id(), doc.is_dirty())),
                 DiskChange::Missing => {
                     self.status = fmt(tl!("{name} can't be found or read on disk any more. Saving will write it again."), &[("name", doc.name())]);
                 }
+            }
+        }
+        for (id, now) in touched {
+            if let Some(index) = self.session.position_of(id)
+                && let Some(doc) = self.session.document_mut(index)
+            {
+                doc.set_stamp(Some(now));
             }
         }
         for (id, dirty) in changed {
@@ -1178,7 +1188,8 @@ impl XmlCraftApp {
     pub(crate) fn keep_version(&mut self, id: u64) {
         let Some(index) = self.session.position_of(id) else { return };
         let Some(path) = self.session.document(index).and_then(|d| d.path().map(Path::to_path_buf)) else { return };
-        if let Ok(stamp) = files::stamp_of(&path)
+        // Read for its digest, so that a later change of attributes alone is known for what it is; a file that cannot be read is only looked at.
+        if let Ok(stamp) = files::read_file(&path).map(|read| read.stamp).or_else(|_| files::stamp_of(&path))
             && let Some(doc) = self.session.document_mut(index)
         {
             doc.set_stamp(Some(stamp));

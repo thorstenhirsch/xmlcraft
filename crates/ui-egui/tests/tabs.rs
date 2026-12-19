@@ -114,3 +114,62 @@ fn the_keyboard_moves_the_shown_tab_along_the_strip() {
     h.run_steps(2);
     assert_eq!(order(&h), ["a.xml", "c.xml", "b.xml"]);
 }
+
+/// Press at `from`, move to `to` in steps and let go; whether a frame on the way asked the system to move the window.
+#[cfg(target_os = "macos")]
+fn drag_asks_to_move_the_window(h: &mut Harness<'static, XmlCraftApp>, from: egui::Pos2, to: egui::Pos2) -> bool {
+    let mut asked = false;
+    let mut step = |h: &mut Harness<'static, XmlCraftApp>| {
+        h.step();
+        let root = h.output().viewport_output.get(&egui::ViewportId::ROOT);
+        asked |= root.is_some_and(|v| v.commands.contains(&egui::ViewportCommand::StartDrag));
+    };
+    h.hover_at(from);
+    step(h);
+    h.drag_at(from);
+    step(h);
+    for i in 1..=6 {
+        h.hover_at(from + (to - from) * (i as f32 / 6.0));
+        step(h);
+    }
+    h.drop_at(to);
+    step(h);
+    h.run_steps(3);
+    asked
+}
+
+/// The tab strip is the title bar on macOS: what nothing else uses of it moves the window.
+#[cfg(target_os = "macos")]
+#[test]
+fn unused_tab_strip_space_moves_the_window() {
+    let many: Vec<String> = (0..40).map(|i| format!("document-number-{i}.xml")).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    for names in [&[][..], &["a.xml", "b.xml", "c.xml"][..], &many[..]] {
+        let mut h = shell();
+        open(&mut h, names);
+        let after_buttons = h.get_by_label("Open").rect().right();
+        let theme = h.get_by_label_contains("Display theme").rect().left();
+        assert!(theme - after_buttons > 40.0, "there is room to take hold of: {after_buttons} to {theme}");
+        // In the middle of the room after the buttons, near its top and bottom edge, at the window's edges, and between the
+        // traffic lights (which AppKit draws left of the strip's content) and the first button.
+        let x = (after_buttons + theme) / 2.0;
+        let before_home = h.get_by_label("Home").rect().left() - 4.0;
+        for (x, y) in [(x, 2.0), (x, 14.0), (x, 26.0), (3.0, 14.0), (before_home, 14.0), (1277.0, 14.0)] {
+            let from = egui::pos2(x, y);
+            assert!(drag_asks_to_move_the_window(&mut h, from, from + egui::vec2(30.0, 1.0)), "{} documents, at {x},{y}", names.len());
+        }
+        assert_eq!(order(&h), names, "moving the window moves no tab");
+    }
+}
+
+/// A drag that begins on a tab is the tab's: it is moved along the strip, and the window stays where it is.
+#[cfg(target_os = "macos")]
+#[test]
+fn dragging_a_tab_does_not_move_the_window() {
+    let mut h = shell();
+    open(&mut h, &["a.xml", "b.xml", "c.xml"]);
+    let a = h.get_by_label_contains("a.xml").rect().center();
+    let c = h.get_by_label_contains("c.xml").rect().center();
+    assert!(!drag_asks_to_move_the_window(&mut h, a, c + egui::vec2(4.0, 0.0)));
+    assert_eq!(order(&h), ["b.xml", "c.xml", "a.xml"]);
+}
