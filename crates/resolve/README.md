@@ -22,6 +22,8 @@ A `Request` can be `lookup_only`: the open documents and the catalogs are asked,
 
 `Resolved::trail` / `Failure::trail` list every place that was looked in and what it said (found, nothing, not asked and why, failed and why).
 
+`Resolver::consulted` lists the files a resolver read or looked for, each with the fingerprint `FileAccess::fingerprint` gave before the read: who keeps what was made of them knows when to make it again.
+
 The world is traits the caller implements: `Buffers`, `FileAccess` (the implementation confines and caps), `Fetcher` (http), `ResourceCache`, `Clock` (the crate reads no clock). `MemoryCache` and `FixedClock` are there for tests and for the web. The HTTP client (`HttpFetcher`), the disk cache (`DiskCache`) and the `Network` that bundles them are `xmlcraft-platform`'s (M2.4).
 
 Tests: `tests/resolution.rs` (the chain, with a world made of maps), `tests/location.rs` (schemes, joining, `file:` URIs; with property tests), `tests/budget.rs`.

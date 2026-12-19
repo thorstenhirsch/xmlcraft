@@ -7563,6 +7563,7 @@ dependencies = [
 name = "xmlcraft-sample"
 version = "0.5.0"
 dependencies = [
+ "chrono",
  "proptest",
  "regex-syntax 0.8.12",
  "xmlcraft-datatypes",

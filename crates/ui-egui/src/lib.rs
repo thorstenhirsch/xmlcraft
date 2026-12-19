@@ -19,6 +19,7 @@ pub mod editor_view;
 mod entry_helpers;
 mod find_bar;
 mod generate;
+mod grammar_sources;
 mod grid_table;
 mod grid_view;
 mod header;
@@ -236,6 +237,10 @@ pub struct XmlCraftApp {
     recovery: recovery::Recovery,
     /// Loads the XML Schema a document names, for Entry Helpers.
     xsd_schemas: xmlcraft_engine::xsd_schemas::XsdSchemas,
+    /// Grammars made from a document that are not saved yet.
+    assign_offers: Vec<generate::AssignOffer>,
+    /// Looks whether the files the grammars were read from changed.
+    file_watch: xmlcraft_engine::file_watch::FileWatch,
     /// Loads the JSON Schema a JSON or YAML document names, for completion and hover.
     json_schemas: xmlcraft_engine::json_schemas::JsonSchemas,
     /// Entry Helpers write the content an element requires with it.
@@ -388,6 +393,10 @@ impl XmlCraftApp {
             let repaint = repaint.clone();
             move || repaint.request_repaint()
         });
+        app.file_watch.on_done({
+            let repaint = repaint.clone();
+            move || repaint.request_repaint()
+        });
         app.json_schemas.on_done(move || repaint.request_repaint());
         app
     }
@@ -466,6 +475,8 @@ impl XmlCraftApp {
             recovery: recovery::Recovery::default(),
             tab_strip: chrome::TabStripState::default(),
             xsd_schemas: xmlcraft_engine::xsd_schemas::XsdSchemas::new(resolvers()),
+            assign_offers: Vec::new(),
+            file_watch: xmlcraft_engine::file_watch::FileWatch::new(std::sync::Arc::new(xmlcraft_platform::schema_files::LocalFiles)),
             json_schemas: xmlcraft_engine::json_schemas::JsonSchemas::new(resolvers()),
             entry_mandatory: prefs.entry_mandatory,
             entry_filter: String::new(),

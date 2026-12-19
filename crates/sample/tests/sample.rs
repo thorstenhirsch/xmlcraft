@@ -518,3 +518,116 @@ fn a_1_1_wildcard_is_filled_with_what_it_lets_in() {
     let text = valid_sample(&sibling, Some("r"), &Options::default());
     assert!(text.contains("<other>"), "{text}");
 }
+
+/// A shop: products with a code, lines that name one by it.
+fn shop() -> Schema {
+    assembled(&schema_of(
+        "<xs:element name=\"shop\"><xs:complexType><xs:sequence><xs:element name=\"product\" maxOccurs=\"unbounded\"><xs:complexType><xs:attribute name=\"code\" type=\"xs:string\" use=\"required\"/></xs:complexType></xs:element><xs:element name=\"line\" maxOccurs=\"unbounded\"><xs:complexType><xs:attribute name=\"product\" type=\"xs:string\" use=\"required\"/></xs:complexType></xs:element></xs:sequence></xs:complexType><xs:key name=\"productKey\"><xs:selector xpath=\"product\"/><xs:field xpath=\"@code\"/></xs:key><xs:keyref name=\"lineProduct\" refer=\"productKey\"><xs:selector xpath=\"line\"/><xs:field xpath=\"@product\"/></xs:keyref></xs:element>",
+    ))
+}
+
+/// The values of the attribute `name`, in order.
+fn attribute_values<'t>(text: &'t str, name: &str) -> Vec<&'t str> {
+    text.split(&format!(" {name}=\"")).skip(1).filter_map(|rest| rest.split('"').next()).collect()
+}
+
+fn distinct_values(values: &[&str]) -> usize {
+    values.iter().collect::<std::collections::HashSet<_>>().len()
+}
+
+#[test]
+fn keys_are_distinct_and_references_name_keys_that_exist() {
+    let text = valid_sample(&shop(), None, &Options { repeat: 3, ..Options::default() });
+    let (codes, lines) = (attribute_values(&text, "code"), attribute_values(&text, "product"));
+    assert_eq!((codes.len(), distinct_values(&codes), lines.len()), (3, 3, 3), "{text}");
+    assert!(lines.iter().all(|l| codes.contains(l)), "{text}");
+    // The lines name different products, not all the first one.
+    assert_eq!(distinct_values(&lines), 3, "{text}");
+}
+
+#[test]
+fn unique_values_differ_whatever_their_type_is() {
+    let unique = |name: &str| format!("<xs:unique name=\"{name}s\"><xs:selector xpath=\"{name}\"/><xs:field xpath=\".\"/></xs:unique>");
+    let element = |name: &str, ty: &str| format!("<xs:element name=\"{name}\" type=\"{ty}\" maxOccurs=\"unbounded\"/>");
+    let restricted = |name: &str, base: &str, facets: &str| {
+        format!(
+            "<xs:element name=\"{name}\" maxOccurs=\"unbounded\"><xs:simpleType><xs:restriction base=\"{base}\">{facets}</xs:restriction></xs:simpleType></xs:element>"
+        )
+    };
+    let children = [
+        element("n", "xs:int"),
+        element("d", "xs:date"),
+        element("t", "xs:dateTime"),
+        element("y", "xs:gYear"),
+        element("h", "xs:hexBinary"),
+        restricted("code", "xs:string", "<xs:pattern value=\"[A-Z]{3}\"/>"),
+        restricted("short", "xs:string", "<xs:length value=\"2\"/>"),
+        restricted("small", "xs:decimal", "<xs:minInclusive value=\"0\"/><xs:maxInclusive value=\"1\"/>"),
+        restricted("size", "xs:token", "<xs:enumeration value=\"S\"/><xs:enumeration value=\"M\"/><xs:enumeration value=\"L\"/>"),
+    ]
+    .concat();
+    let names = ["n", "d", "t", "y", "h", "code", "short", "small", "size"];
+    let constraints: String = names.iter().map(|n| unique(n)).collect();
+    let schema = assembled(&schema_of(&format!(
+        "<xs:element name=\"r\"><xs:complexType><xs:sequence>{children}</xs:sequence></xs:complexType>{constraints}</xs:element>"
+    )));
+    let text = valid_sample(&schema, None, &Options { repeat: 3, ..Options::default() });
+    for name in names {
+        assert_eq!(text.matches(&format!("<{name}>")).count(), 3, "{name}: {text}");
+    }
+}
+
+#[test]
+fn what_cannot_differ_is_left_out_when_it_may_be_and_said_when_it_must_stay() {
+    let flags = |min: u32| {
+        assembled(&schema_of(&format!(
+            "<xs:element name=\"r\"><xs:complexType><xs:sequence><xs:element name=\"b\" type=\"xs:boolean\" minOccurs=\"{min}\" maxOccurs=\"unbounded\"/></xs:sequence></xs:complexType><xs:unique name=\"flags\"><xs:selector xpath=\"b\"/><xs:field xpath=\".\"/></xs:unique></xs:element>"
+        )))
+    };
+    let text = valid_sample(&flags(1), None, &Options { repeat: 4, ..Options::default() });
+    assert_eq!(text.matches("<b>").count(), 2, "two values, two elements: {text}");
+    let made = sample_from_schema(&flags(3), None, &Options { repeat: 3, ..Options::default() }).expect("a sample");
+    assert_eq!(made.text.matches("<b>").count(), 3);
+    assert!(made.warnings.iter().any(|w| w.contains("'flags' could not all be made different")), "{:?}", made.warnings);
+}
+
+#[test]
+fn a_key_gets_the_optional_attribute_it_needs_and_a_reference_with_nothing_to_name_is_left_out() {
+    let schema = assembled(&schema_of(
+        "<xs:element name=\"r\"><xs:complexType><xs:sequence><xs:element name=\"item\" maxOccurs=\"unbounded\"><xs:complexType><xs:attribute name=\"id\" type=\"xs:int\"/><xs:attribute name=\"next\" type=\"xs:int\"/></xs:complexType></xs:element><xs:element name=\"other\" minOccurs=\"0\" maxOccurs=\"unbounded\"><xs:complexType><xs:attribute name=\"id\" type=\"xs:int\" use=\"required\"/></xs:complexType></xs:element><xs:element name=\"use\"><xs:complexType><xs:attribute name=\"of\" type=\"xs:int\"/></xs:complexType></xs:element></xs:sequence></xs:complexType><xs:key name=\"items\"><xs:selector xpath=\"item\"/><xs:field xpath=\"@id\"/></xs:key><xs:key name=\"others\"><xs:selector xpath=\"other\"/><xs:field xpath=\"@id\"/></xs:key><xs:keyref name=\"uses\" refer=\"others\"><xs:selector xpath=\"use\"/><xs:field xpath=\"@of\"/></xs:keyref></xs:element>",
+    ));
+    let text = valid_sample(&schema, None, &Options { repeat: 2, optional: false, ..Options::default() });
+    assert_eq!(distinct_values(&attribute_values(&text, "id")), 2, "{text}");
+    assert!(!text.contains(" of="), "{text}");
+    let full = valid_sample(&schema, None, &Options { repeat: 2, ..Options::default() });
+    assert_eq!(attribute_values(&full, "of").len(), 1, "{full}");
+}
+
+#[test]
+fn a_key_of_two_fields_differs_in_one_and_is_named_by_both() {
+    let schema = assembled(&schema_of(
+        "<xs:element name=\"r\"><xs:complexType><xs:sequence><xs:element name=\"seat\" maxOccurs=\"unbounded\"><xs:complexType><xs:sequence><xs:element name=\"row\" type=\"xs:string\" fixed=\"A\"/><xs:element name=\"no\" type=\"xs:positiveInteger\"/></xs:sequence></xs:complexType></xs:element><xs:element name=\"ticket\" maxOccurs=\"unbounded\"><xs:complexType><xs:attribute name=\"row\" type=\"xs:string\" use=\"required\"/><xs:attribute name=\"no\" type=\"xs:positiveInteger\" use=\"required\"/></xs:complexType></xs:element></xs:sequence></xs:complexType><xs:key name=\"seats\"><xs:selector xpath=\".//seat\"/><xs:field xpath=\"row\"/><xs:field xpath=\"no\"/></xs:key><xs:keyref name=\"tickets\" refer=\"seats\"><xs:selector xpath=\"ticket\"/><xs:field xpath=\"@row\"/><xs:field xpath=\"@no\"/></xs:keyref></xs:element>",
+    ));
+    let text = valid_sample(&schema, None, &Options { repeat: 3, ..Options::default() });
+    assert_eq!(attribute_values(&text, "row"), ["A", "A", "A"], "{text}");
+    assert_eq!(distinct_values(&attribute_values(&text, "no")), 3, "{text}");
+}
+
+#[test]
+fn hundreds_of_keys_of_one_pattern_are_all_different() {
+    let schema = assembled(&schema_of(
+        "<xs:element name=\"r\"><xs:complexType><xs:sequence><xs:element name=\"code\" maxOccurs=\"unbounded\"><xs:simpleType><xs:restriction base=\"xs:string\"><xs:pattern value=\"[A-Z]{3}\"/></xs:restriction></xs:simpleType></xs:element></xs:sequence></xs:complexType><xs:unique name=\"codes\"><xs:selector xpath=\"code\"/><xs:field xpath=\".\"/></xs:unique></xs:element>",
+    ));
+    let text = valid_sample(&schema, None, &Options { repeat: 400, ..Options::default() });
+    let codes: Vec<&str> = text.split("<code>").skip(1).filter_map(|rest| rest.split('<').next()).collect();
+    assert_eq!((codes.len(), distinct_values(&codes)), (400, 400));
+}
+
+#[test]
+fn a_value_is_used_again_where_another_context_has_it() {
+    let schema = assembled(&schema_of(
+        "<xs:element name=\"r\"><xs:complexType><xs:sequence><xs:element name=\"g\" minOccurs=\"2\" maxOccurs=\"2\"><xs:complexType><xs:sequence><xs:element name=\"b\" type=\"xs:boolean\" minOccurs=\"2\" maxOccurs=\"2\"/></xs:sequence></xs:complexType><xs:unique name=\"flags\"><xs:selector xpath=\"b\"/><xs:field xpath=\".\"/></xs:unique></xs:element></xs:sequence></xs:complexType></xs:element>",
+    ));
+    let text = valid_sample(&schema, None, &Options::default());
+    assert_eq!(text.matches("<b>").count(), 4, "{text}");
+}

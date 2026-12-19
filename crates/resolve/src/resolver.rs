@@ -10,14 +10,15 @@
 //! A location a catalog maps to is read the same way as one a document names. Downloading happens only when the policy allows it, and an
 //! `http` URL is tried as `https` first. Every place that was looked in is recorded in the [`Trail`].
 
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use xmlcraft_catalog::{Catalog, Catalogs, Loader};
 
 use crate::budget::{Budget, MAX_DOWNLOAD_BYTES};
 use crate::cache::{CacheEntry, ResourceCache};
 use crate::env::{Buffers, Clock, Conditions, FetchLimits, FetchOutcome, Fetcher, FileAccess};
-use crate::location::{file_path, https_of, join, scheme_of};
+use crate::location::{file_path, https_of, join, normalized, scheme_of};
 use crate::trail::{Outcome, Stage, Trail};
 
 /// What kind of name a reference is.
@@ -142,9 +143,40 @@ pub struct Environment {
     pub clock: Arc<dyn Clock>,
 }
 
+/// The most files [`Resolver::consulted`] lists (one load is bounded to far fewer resources; catalogs may name many more).
+pub const MAX_CONSULTED: usize = 4096;
+
+/// A file that was read, or looked for, in resolving.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Consulted {
+    /// Its path, spelled as [`normalized`] spells it.
+    pub path: String,
+    /// What it looked like just before it was read ([`FileAccess::fingerprint`]): `None` when there was no such file, or it cannot be
+    /// told.
+    pub fingerprint: Option<u64>,
+    /// An open document at this path is read instead of the file, saved or not. (False for a catalog, which is always read from the file.)
+    pub open_documents: bool,
+}
+
+/// The files consulted, by path.
+type Seen = Mutex<BTreeMap<String, (Option<u64>, bool)>>;
+
+/// Remember that the file at `path` is about to be read (or looked for). The first look is the one that counts: it is the oldest.
+fn note(seen: &Seen, files: &dyn FileAccess, path: &str, open_documents: bool) {
+    let path = normalized(path);
+    let mut seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(entry) = seen.get_mut(&path) {
+        entry.1 |= open_documents;
+    } else if seen.len() < MAX_CONSULTED {
+        let fingerprint = files.fingerprint(&path);
+        seen.insert(path, (fingerprint, open_documents));
+    }
+}
+
 /// Catalogs named but not given are read from the bundle or from files.
 struct CatalogLoader<'a> {
     files: &'a dyn FileAccess,
+    seen: &'a Seen,
 }
 
 impl Loader for CatalogLoader<'_> {
@@ -152,7 +184,9 @@ impl Loader for CatalogLoader<'_> {
         if let Some(path) = xmlcraft_schemas::path_of(location) {
             return xmlcraft_schemas::get_text(path);
         }
-        String::from_utf8(self.files.read(&file_path(location)?).ok()?).ok()
+        let path = file_path(location)?;
+        note(self.seen, self.files, &path, false);
+        String::from_utf8(self.files.read(&path).ok()?).ok()
     }
 }
 
@@ -169,6 +203,7 @@ pub struct Resolver {
     user: Catalogs,
     bundled: Catalogs,
     warnings: Vec<String>,
+    seen: Seen,
 }
 
 impl Resolver {
@@ -177,10 +212,14 @@ impl Resolver {
     pub fn new(env: Environment, policy: Policy, user_catalogs: &[String]) -> Self {
         let mut warnings = Vec::new();
         let mut user = Catalogs::new();
+        let seen = Seen::default();
         for location in user_catalogs {
             let read = file_path(location)
                 .ok_or_else(|| "it is not a file".to_owned())
-                .and_then(|path| env.files.read(&path))
+                .and_then(|path| {
+                    note(&seen, &*env.files, &path, false);
+                    env.files.read(&path)
+                })
                 .and_then(|bytes| String::from_utf8(bytes).map_err(|_| "it is not UTF-8".to_owned()))
                 .and_then(|text| Catalog::parse(&text, location).map_err(|e| e.to_string()));
             match read {
@@ -198,7 +237,7 @@ impl Resolver {
             Some(Err(why)) => warnings.push(format!("{root}: the bundled catalog is not used: {why}")),
             None => warnings.push(format!("{root}: there is no bundled catalog")),
         }
-        Self { env, policy, user, bundled, warnings }
+        Self { env, policy, user, bundled, warnings, seen }
     }
 
     /// What was wrong with the catalogs given to [`Resolver::new`].
@@ -208,6 +247,14 @@ impl Resolver {
 
     pub fn policy(&self) -> &Policy {
         &self.policy
+    }
+
+    /// The files this resolver read, or looked for and did not find, since it was made (its catalogs among them), in order of path. What
+    /// was made of them is out of date when one of their fingerprints changed, or, where [`Consulted::open_documents`] is set, when an
+    /// open document at that path did. Copies in the download cache are not files of the person's and are not listed.
+    pub fn consulted(&self) -> Vec<Consulted> {
+        let seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        seen.iter().map(|(path, &(fingerprint, open_documents))| Consulted { path: path.clone(), fingerprint, open_documents }).collect()
     }
 
     /// Resolve `request`, spending `budget`.
@@ -222,6 +269,7 @@ impl Resolver {
             && let Some(text) = self.env.buffers.text(location)
         {
             trail.push(Stage::Buffer, location.clone(), Outcome::Found);
+            self.note_open(location);
             return self.finish(Found { location: location.clone(), bytes: text.as_bytes().to_vec(), origin: Origin::Buffer }, budget, trail);
         }
         // 2 and 3. The catalogs. A catalog that finds something we cannot read does not stop the search: the next one may do better.
@@ -260,6 +308,13 @@ impl Resolver {
         }
     }
 
+    /// Note a file that is read, or taken from the open document at its place.
+    fn note_open(&self, location: &str) {
+        if let Some(path) = file_path(location) {
+            note(&self.seen, &*self.env.files, &path, true);
+        }
+    }
+
     fn is_remote(&self, location: &str) -> bool {
         matches!(scheme_of(location).as_deref(), Some("http" | "https"))
     }
@@ -269,7 +324,7 @@ impl Resolver {
         if catalogs.is_empty() {
             return None;
         }
-        let mut loader = CatalogLoader { files: &*self.env.files };
+        let mut loader = CatalogLoader { files: &*self.env.files, seen: &self.seen };
         let written = request.system.filter(|s| !s.is_empty());
         let mut ask = |system: Option<&str>| match request.kind {
             Kind::Identifier => catalogs.resolve(request.public, system, &mut loader),
@@ -312,6 +367,8 @@ impl Resolver {
                 }
             }
             None | Some("file") => {
+                // Noted before it is read: a write made while it is read is then seen as a change.
+                self.note_open(target);
                 if let Some(text) = self.env.buffers.text(target) {
                     trail.push(Stage::Buffer, target, Outcome::Found);
                     return Ok(Found { location: target.to_owned(), bytes: text.as_bytes().to_vec(), origin: Origin::Buffer });

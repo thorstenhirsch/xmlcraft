@@ -1,6 +1,8 @@
 //! The files the resolver reads schema documents from: any file the person can read, up to the size limit of an opened file. The
 //! schema documents a schema includes and imports are asked for by the resolver, which finds them among the open documents first.
 
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -24,6 +26,14 @@ impl FileAccess for LocalFiles {
             Ok(real) => normalized(&real.to_string_lossy()),
             Err(_) => normalized(path),
         }
+    }
+
+    /// Its size, times and which file it is, from the file system alone: the file is not opened.
+    fn fingerprint(&self, path: &str) -> Option<u64> {
+        let stamp = files::stamp_of(Path::new(path)).ok()?;
+        let mut hasher = DefaultHasher::new();
+        (stamp.len, stamp.modified, stamp.changed, stamp.file_id).hash(&mut hasher);
+        Some(hasher.finish())
     }
 }
 
@@ -51,6 +61,20 @@ mod tests {
         assert!(why.contains("gone.xsd"), "{why}");
         // A folder is not a file.
         assert!(LocalFiles.read(dir.path().to_str().expect("utf-8")).is_err());
+    }
+
+    #[test]
+    fn the_fingerprint_of_a_file_changes_when_it_is_written_and_is_none_when_it_is_gone() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("s.xsd");
+        let at = path.to_str().expect("utf-8");
+        assert_eq!(LocalFiles.fingerprint(at), None);
+        std::fs::write(&path, b"<x/>").expect("writes");
+        let first = LocalFiles.fingerprint(at);
+        assert!(first.is_some());
+        assert_eq!(LocalFiles.fingerprint(at), first, "looking changes nothing");
+        std::fs::write(&path, b"<xy/>").expect("writes");
+        assert_ne!(LocalFiles.fingerprint(at), first);
     }
 
     #[test]

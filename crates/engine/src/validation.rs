@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use xmlcraft_dtd::{ResolvingSubsetLoader, SubsetLoader};
-use xmlcraft_resolve::{Buffers, Resolver, normalized};
+use xmlcraft_resolve::{Buffers, Consulted, Resolver, normalized};
 use xmlcraft_syntax::{Code, Diagnostic, Severity, SyntaxKind, SyntaxNode, parse};
 use xmlcraft_text::Buffer;
 use xmlcraft_validate::{SchemaOutcome, check_against_schema_with, schema_hints};
@@ -59,6 +59,8 @@ pub struct Validation {
     /// For an electronic invoice validated with its rules ([`with_invoice_rules`]: F8 on an invoice), the whole report of the e-invoice
     /// pipeline: the stages, the findings, the checks that were not evaluated. The app hands it to the E-Rechnung tool.
     pub invoice: Option<Box<xmlcraft_einvoice::validate::Report>>,
+    /// The files that were read, or looked for, to validate ([`Validator`] fills it in; empty from the functions, whose caller reads).
+    pub consulted: Vec<Consulted>,
 }
 
 impl Validation {
@@ -80,7 +82,7 @@ impl Validation {
     }
 
     fn skipped(version: u64, why: Skipped) -> Self {
-        Self { version, verdict: Verdict::Skipped(why), problems: Vec::new(), truncated: false, invoice: None }
+        Self { version, verdict: Verdict::Skipped(why), problems: Vec::new(), truncated: false, invoice: None, consulted: Vec::new() }
     }
 }
 
@@ -144,7 +146,7 @@ pub fn validate_with(
     let found = xmlcraft_validate::check(&root, text, parsed.diagnostics(), location, loader);
     let well_formed = found.well_formedness.iter().all(|p| p.diagnostic.severity() != Severity::Error);
     if !well_formed {
-        return Validation { version, verdict: Verdict::NotWellFormed, problems: Vec::new(), truncated: false, invoice: None };
+        return Validation { version, verdict: Verdict::NotWellFormed, problems: Vec::new(), truncated: false, invoice: None, consulted: Vec::new() };
     }
     let problems: Vec<ValidityProblem> = found
         .validity
@@ -172,7 +174,7 @@ pub fn check_dtd_file(text: &str, version: u64, location: &str, loader: &mut dyn
         p.source == FILE && !p.diagnostic.code.is_validity() && !crate::dtd_analysis::is_about_what_was_not_read(p.diagnostic.code)
     };
     if parsed.diagnostics.iter().any(|p| in_the_file(p) && p.diagnostic.severity() == Severity::Error) {
-        return Validation { version, verdict: Verdict::NotWellFormed, problems: Vec::new(), truncated: false, invoice: None };
+        return Validation { version, verdict: Verdict::NotWellFormed, problems: Vec::new(), truncated: false, invoice: None, consulted: Vec::new() };
     }
     let problems = parsed
         .diagnostics
@@ -217,6 +219,7 @@ pub fn check_schema_with(text: &str, version: u64, location: &str, schemas: &mut
             problems: problems.into_iter().take(MAX_PROBLEMS).collect(),
             truncated,
             invoice: None,
+            consulted: Vec::new(),
         };
     }
     let documents = load_with(text, location, schemas, options.xsd_version);
@@ -267,7 +270,7 @@ fn validate_with_schema(
     let found = check_against_schema_with(root, syntax, location, explicit, schemas, options.xsd_version);
     match &found.outcome {
         SchemaOutcome::NotWellFormed => {
-            Validation { version, verdict: Verdict::NotWellFormed, problems: Vec::new(), truncated: false, invoice: None }
+            Validation { version, verdict: Verdict::NotWellFormed, problems: Vec::new(), truncated: false, invoice: None, consulted: Vec::new() }
         }
         SchemaOutcome::NoSchema(why) => {
             // Where the schema is named: the root element's name.
@@ -310,7 +313,14 @@ pub(crate) fn finish(version: u64, mut problems: Vec<ValidityProblem>) -> Valida
     let truncated = problems.len() > MAX_PROBLEMS;
     problems.truncate(MAX_PROBLEMS);
     let invalid = problems.iter().any(|p| p.diagnostic.severity() == Severity::Error);
-    Validation { version, verdict: if invalid { Verdict::Invalid } else { Verdict::Valid }, problems, truncated, invoice: None }
+    Validation {
+        version,
+        verdict: if invalid { Verdict::Invalid } else { Verdict::Valid },
+        problems,
+        truncated,
+        invoice: None,
+        consulted: Vec::new(),
+    }
 }
 
 /// The validation of an electronic invoice with the rules of its standard, added to what the grammar found: the whole report of the
@@ -486,11 +496,18 @@ impl Validator {
     }
 }
 
-fn run(resolvers: &ResolverFactory, request: Request) -> Validation {
-    let resolver = resolvers(Arc::new(OpenDocuments(request.open)));
+fn run(resolvers: &ResolverFactory, mut request: Request) -> Validation {
+    let resolver = resolvers(Arc::new(OpenDocuments(std::mem::take(&mut request.open))));
+    let mut validation = run_with(&resolver, request);
+    // (Whatever was checked: a DTD file's modules are listed like a document's grammar.)
+    validation.consulted = resolver.consulted();
+    validation
+}
+
+fn run_with(resolver: &Resolver, request: Request) -> Validation {
     if request.language == Language::Dtd {
         let (text, version, location) = (request.text.text(), request.version, request.location);
-        let mut subsets = ResolvingSubsetLoader::new(&resolver);
+        let mut subsets = ResolvingSubsetLoader::new(resolver);
         return crate::guard(|| check_dtd_file(&text, version, &location, &mut subsets)).unwrap_or_else(|message| {
             log::error!("checking the DTD failed: {message}");
             Validation::skipped(version, Skipped::Failed)
@@ -498,13 +515,13 @@ fn run(resolvers: &ResolverFactory, request: Request) -> Validation {
     }
     if request.language != Language::Xml {
         let (text, version, location, language) = (request.text.text(), request.version, request.location, request.language);
-        return crate::guard(|| crate::json_validation::validate_data(&text, language, version, &location, &resolver)).unwrap_or_else(|message| {
+        return crate::guard(|| crate::json_validation::validate_data(&text, language, version, &location, resolver)).unwrap_or_else(|message| {
             log::error!("validation failed: {message}");
             Validation::skipped(version, Skipped::Failed)
         });
     }
-    let mut subsets = ResolvingSubsetLoader::new(&resolver);
-    let mut schemas = ResolvingLoader::new(&resolver);
+    let mut subsets = ResolvingSubsetLoader::new(resolver);
+    let mut schemas = ResolvingLoader::new(resolver);
     let text = request.text.text();
     if request.self_check {
         let mut checked = check_schema_guarded(&text, request.version, &request.location, &mut schemas);
@@ -518,7 +535,7 @@ fn run(resolvers: &ResolverFactory, request: Request) -> Validation {
     let mut validation = validate_guarded(&text, request.version, &request.location, &mut subsets, &mut schemas);
     // Schematron rules the document names add to what the grammar found (a document that is not well-formed or was not read is left).
     if matches!(validation.verdict, Verdict::Valid | Verdict::Invalid) && text.contains("xml-model") {
-        let extra = crate::guard(|| crate::schematron::problems(&text, &request.location, &resolver)).unwrap_or_else(|message| {
+        let extra = crate::guard(|| crate::schematron::problems(&text, &request.location, resolver)).unwrap_or_else(|message| {
             log::error!("the Schematron check failed: {message}");
             Vec::new()
         });
@@ -533,7 +550,7 @@ fn run(resolvers: &ResolverFactory, request: Request) -> Validation {
     // An XBRL instance or Inline XBRL document is checked for what the specification says of the instance itself (its taxonomy is its
     // grammar, and is not read here, so "it names no DOCTYPE" is not a finding for it).
     if matches!(validation.verdict, Verdict::Valid | Verdict::Invalid) && crate::xbrl::recognised(&text) {
-        let extra = crate::guard(|| crate::xbrl::problems(&text, &request.location, &resolver)).unwrap_or_else(|message| {
+        let extra = crate::guard(|| crate::xbrl::problems(&text, &request.location, resolver)).unwrap_or_else(|message| {
             log::error!("the XBRL check failed: {message}");
             Vec::new()
         });
@@ -1166,5 +1183,23 @@ mod tests {
         }
         let v = validate_guarded("<!DOCTYPE r SYSTEM 'r.dtd'><r/>", 5, "", &mut Panics, &mut NoSchemas);
         assert_eq!((v.version, v.verdict), (5, Verdict::Skipped(Skipped::Failed)));
+    }
+
+    #[test]
+    fn the_modules_of_a_dtd_file_are_listed_as_what_was_read_for_it() {
+        let open = vec![("/w/part.mod".to_owned(), Buffer::from_text("<!ELEMENT q EMPTY>"))];
+        let text = "<!ENTITY % part SYSTEM \"part.mod\">\n%part;\n<!ELEMENT p EMPTY>";
+        let request = Request {
+            text: Buffer::from_text(text),
+            version: 1,
+            location: "/w/driver.dtd".to_owned(),
+            open,
+            self_check: false,
+            invoice_rules: false,
+            language: Language::Dtd,
+        };
+        let validation = run(&no_resolvers(), request);
+        assert_eq!(validation.verdict, Verdict::Valid, "{:?}", validation.problems);
+        assert!(validation.consulted.iter().any(|c| c.path.ends_with("part.mod") && c.open_documents), "{:?}", validation.consulted);
     }
 }

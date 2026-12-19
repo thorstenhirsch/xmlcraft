@@ -197,10 +197,10 @@ fn generate_sample_from_a_dtd_and_from_something_that_is_no_grammar() {
     h.get_by_label("Generate").click();
     wait(&mut h, "the sample", |h| names(h).contains(&"sample.xml".to_owned()));
     assert!(text_of(&h, "sample.xml").contains("<lib>") && text_of(&h, "sample.xml").contains("<book>"), "{}", text_of(&h, "sample.xml"));
-    // A document that is neither is said so, and the button stays off.
+    // A document that is no grammar and names none is told so, and the button stays off.
     open(&mut h, &file(dir.path(), "plain.xml", "<a><b/></a>"));
     assert!(h.state_mut().execute("xml.generate_sample"));
-    wait(&mut h, "the answer", |h| h.query_by_label_contains("error").is_some());
+    wait(&mut h, "the answer", |h| h.query_by_label_contains("names no DTD and no XML Schema").is_some());
     assert!(h.query_by_label("Generate Sample XML").is_some(), "the form stays");
     h.get_by_label("Cancel").click();
     h.run_steps(2);
@@ -273,4 +273,119 @@ fn generate_json_sample_makes_a_value_from_the_schema_being_shown_on_a_worker() 
     assert!(h.state_mut().execute("file.generate_sample"));
     wait(&mut h, "the answer", |h| h.state().status.contains("not valid JSON"));
     assert_eq!(names(&h).len(), before, "nothing was made");
+}
+
+/// Save the document being shown as `target`, answering the save panel with it.
+fn save_as(h: &mut Harness<'static, XmlCraftApp>, target: &Path) {
+    h.state_mut().pick_override = Some(vec![target.to_path_buf()]);
+    h.key_press_modifiers(Modifiers::COMMAND, egui::Key::S);
+    h.run_steps(4);
+}
+
+/// Generate a schema (a DTD when `dtd`) from `order.xml` in `dir`, which leaves the new document shown.
+fn generate_from_order(h: &mut Harness<'static, XmlCraftApp>, dir: &Path, dtd: bool) {
+    open(h, &file(dir, "order.xml", ORDER));
+    assert!(h.state_mut().execute("xml.generate_schema"));
+    h.run_steps(3);
+    if dtd {
+        h.get_by_label("DTD").click();
+        h.run_steps(3);
+    }
+    h.get_by_label("Generate").click();
+    let name = if dtd { "schema.dtd" } else { "schema.xsd" };
+    wait(h, "the grammar", |h| names(h).contains(&name.to_owned()));
+}
+
+#[test]
+fn a_saved_generated_schema_is_offered_to_the_document_it_came_from_and_one_click_assigns_it() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut h = shell();
+    generate_from_order(&mut h, dir.path(), false);
+    assert!(h.query_by_label("Assign order.xsd to order.xml?").is_none(), "not before it is a file");
+    save_as(&mut h, &dir.path().join("order.xsd"));
+    assert!(h.query_by_label("Assign order.xsd to order.xml?").is_some(), "{:?}", h.state().status);
+    h.get_by_label("Assign").click();
+    h.run_steps(4);
+    let shown = h.state().session.active_document().expect("shown");
+    assert_eq!(shown.name(), "order.xml", "the change is seen");
+    let expected = ORDER.replacen(
+        "<order id=\"7\"",
+        "<order id=\"7\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:noNamespaceSchemaLocation=\"order.xsd\"",
+        1,
+    );
+    assert_eq!(shown.editor().text(), expected, "a minimal edit");
+    wait(&mut h, "a valid document", |h| h.state().validity() == Some((0, 0)));
+    // One undo takes it away, and saving again does not ask again.
+    h.state_mut().session.active_document_mut().expect("shown").editor_mut().undo();
+    assert_eq!(text_of(&h, "order.xml"), ORDER);
+    assert!(h.state_mut().open_path(&dir.path().join("order.xsd")));
+    save_as(&mut h, &dir.path().join("again.xsd"));
+    assert!(h.query_by_label("Not Now").is_none(), "offered once");
+}
+
+#[test]
+fn a_saved_generated_dtd_is_offered_too_and_not_now_leaves_the_document_alone() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut h = shell();
+    generate_from_order(&mut h, dir.path(), true);
+    save_as(&mut h, &dir.path().join("order.dtd"));
+    assert!(h.query_by_label("Assign order.dtd to order.xml?").is_some(), "{:?}", h.state().status);
+    h.get_by_label("Not Now").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Assign order.dtd to order.xml?").is_none());
+    assert_eq!(text_of(&h, "order.xml"), ORDER);
+}
+
+#[test]
+fn a_schema_that_cannot_be_named_says_why_instead_of_offering() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut h = shell();
+    generate_from_order(&mut h, dir.path(), false);
+    // A schema location holds no spaces.
+    save_as(&mut h, &dir.path().join("my order.xsd"));
+    assert!(h.query_by_label("Not Now").is_none());
+    assert!(h.state().status.contains("cannot be assigned to order.xml"), "{}", h.state().status);
+}
+
+#[test]
+fn generate_sample_makes_one_from_the_schema_the_document_names_starting_as_it_does() {
+    let dir = tempfile::tempdir().expect("dir");
+    file(dir.path(), "order.xsd", SCHEMA);
+    let mut h = shell();
+    let note = "<note xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:noNamespaceSchemaLocation=\"order.xsd\">hello</note>";
+    open(&mut h, &file(dir.path(), "note.xml", note));
+    assert!(h.state_mut().execute("xml.generate_sample"));
+    wait_until_read(&mut h, "the schema");
+    h.get_by_label("Say where the schema is (xsi:schemaLocation)").click();
+    h.run_steps(3);
+    h.get_by_label("Generate").click();
+    wait(&mut h, "the sample", |h| names(h).contains(&"sample.xml".to_owned()));
+    let sample = text_of(&h, "sample.xml");
+    // The schema declares `order` first; the document is a `note`, so the sample is one too.
+    assert!(sample.contains("<note ") && sample.contains("xsi:noNamespaceSchemaLocation=\"order.xsd\""), "{sample}");
+    assert_eq!(text_of(&h, "note.xml"), note, "the document it was made for is not touched");
+}
+
+#[test]
+fn with_a_schema_for_each_namespace_the_one_of_the_root_element_is_offered() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut h = shell();
+    // The root's namespace sorts after the other one, so it is not simply the first file.
+    open(&mut h, &file(dir.path(), "order.xml", "<z:r xmlns:z=\"urn:z\" xmlns:b=\"urn:b\"><b:c/></z:r>"));
+    assert!(h.state_mut().execute("xml.generate_schema"));
+    h.run_steps(3);
+    h.get_by_label("Generate").click();
+    wait(&mut h, "both schemas", |h| names(h).contains(&"z.xsd".to_owned()) && names(h).contains(&"b.xsd".to_owned()));
+    assert!(h.state_mut().open_path(&dir.path().join("order.xml")));
+    let show = |h: &mut Harness<'static, XmlCraftApp>, name: &str| {
+        let index = names(h).iter().position(|n| n == name).expect("open");
+        h.state_mut().session.set_active(Some(index));
+        h.run_steps(3);
+    };
+    show(&mut h, "b.xsd");
+    save_as(&mut h, &dir.path().join("b.xsd"));
+    assert!(h.query_by_label("Not Now").is_none(), "not the schema of the root element");
+    show(&mut h, "z.xsd");
+    save_as(&mut h, &dir.path().join("z.xsd"));
+    assert!(h.query_by_label("Assign z.xsd to order.xml?").is_some(), "{}", h.state().status);
 }

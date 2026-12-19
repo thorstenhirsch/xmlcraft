@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use xmlcraft_xsd::model::QName;
+use xmlcraft_xsd::schema::{ElementId, TypeId};
 
 pub const XSI_NAMESPACE: &str = "http://www.w3.org/2001/XMLSchema-instance";
 const XML_NAMESPACE: &str = "http://www.w3.org/XML/1998/namespace";
@@ -21,11 +22,15 @@ pub struct Node {
     pub attributes: Vec<(QName, AttrValue)>,
     pub text: Option<String>,
     pub children: Vec<Node>,
+    /// The declaration and the type it was made with (none for what no schema declares).
+    pub declared: Option<(ElementId, TypeId)>,
+    /// It can be left out and the content model it is in still holds.
+    pub removable: bool,
 }
 
 impl Node {
     pub fn new(name: QName) -> Self {
-        Self { name, attributes: Vec::new(), text: None, children: Vec::new() }
+        Self { name, attributes: Vec::new(), text: None, children: Vec::new(), declared: None, removable: false }
     }
 }
 

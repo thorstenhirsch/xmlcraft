@@ -10,7 +10,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 pub use xmlcraft_json::SchemaSet;
-use xmlcraft_resolve::normalized;
+use xmlcraft_resolve::{Consulted, normalized};
 use xmlcraft_text::Buffer;
 
 use crate::json_validation::load_schema_set;
@@ -24,6 +24,8 @@ pub struct JsonAnswer {
     pub key: u64,
     /// The schema and what it refers to, or why there is none.
     pub schema: Result<Arc<SchemaSet>, String>,
+    /// The files that were read, or looked for, to read it.
+    pub consulted: Vec<Consulted>,
 }
 
 /// A number for a request: two requests with the same key have the same answer (as long as the files they read are the same). `open`
@@ -86,13 +88,14 @@ fn run(resolvers: &ResolverFactory, request: Request) -> JsonAnswer {
     let key = request.key;
     let loaded = crate::guard(|| {
         let resolver = resolvers(Arc::new(OpenDocuments::new(request.open)));
-        load_schema_set(&request.reference, &request.location, &resolver).map(Arc::new)
+        let schema = load_schema_set(&request.reference, &request.location, &resolver).map(Arc::new);
+        (schema, resolver.consulted())
     });
-    let schema = loaded.unwrap_or_else(|message| {
+    let (schema, consulted) = loaded.unwrap_or_else(|message| {
         log::error!("loading a JSON Schema failed: {message}");
-        Err("loading the schema failed; this is a bug".to_owned())
+        (Err("loading the schema failed; this is a bug".to_owned()), Vec::new())
     });
-    JsonAnswer { key, schema }
+    JsonAnswer { key, schema, consulted }
 }
 
 #[cfg(test)]

@@ -45,7 +45,8 @@ pub fn sample(schema: &Schema, root: Option<&QName>, options: &Options) -> Resul
         }
     };
     let id = generator.effective(id).ok_or_else(|| SampleError::Unsatisfiable(schema.element(id).map(|e| e.name.to_string()).unwrap_or_default()))?;
-    let node = generator.element(id, 0)?;
+    let mut node = generator.element(id, 0)?;
+    crate::identity::apply(schema, &mut node, &mut generator.values, &mut generator.warnings);
     if generator.values.dangling_references() {
         generator.warnings.push("The document has a reference to an ID, and no ID.".to_owned());
     }
@@ -222,6 +223,7 @@ impl<'a> Generator<'a> {
         {
             node.attributes.push((QName::new(Some(XSI_NAMESPACE), "type"), AttrValue::Name(name)));
         }
+        node.declared = Some((id, type_id));
         let Some(entry) = schema.type_entry(type_id) else { return Err(SampleError::NoRoot) };
         match &entry.kind {
             TypeKind::Simple(simple) => {
@@ -294,8 +296,16 @@ impl<'a> Generator<'a> {
         if count > MAX_OCCURRENCES {
             return Err(SampleError::TooLarge);
         }
-        for _ in 0..count {
+        for i in 0..count {
+            let before = out.len();
             self.term(&p.term, depth, at_cap, p.min > 0, out)?;
+            // A repetition above the least, of one element, can be left out again.
+            if i >= p.min
+                && out.len() == before + 1
+                && let Some(made) = out.last_mut()
+            {
+                made.removable = true;
+            }
         }
         Ok(())
     }

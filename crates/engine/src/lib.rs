@@ -14,6 +14,7 @@ mod document;
 mod dtd_analysis;
 pub mod einvoice;
 pub mod elements;
+pub mod file_watch;
 pub mod folding;
 pub mod generate;
 pub mod grid;

@@ -1,6 +1,7 @@
 //! Completion and hover for JSON, JSONC, JSON5, JSON Lines and YAML documents, from the JSON Schema they name: the schema is loaded in
 //! the background when what the document names changes (as the XML Schema is for Entry Helpers), and the popup and the tip use it.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use xmlcraft_engine::json_assist::{CompletionKind, complete_with, hover_with};
@@ -9,6 +10,7 @@ use xmlcraft_engine::json_validation::schema_reference;
 
 use crate::XmlCraftApp;
 use crate::completion::{Completion, Item};
+use crate::grammar_sources::Source;
 use crate::i18n::tl;
 
 /// A text longer than this is not read for the schema it names, nor completed.
@@ -96,6 +98,7 @@ impl XmlCraftApp {
         }
         let Some(reference) = view.data_schema.reference.clone() else {
             view.data_schema.forget();
+            view.sources.forget(Source::Json);
             return;
         };
         let versions: Vec<(String, u64)> = self
@@ -116,14 +119,19 @@ impl XmlCraftApp {
             .iter()
             .filter_map(|d| d.path().map(|p| (p.to_string_lossy().into_owned(), d.editor().buffer().clone())))
             .collect();
-        self.json_schemas.submit(id, key, reference, doc.path(), open);
+        let path = doc.path().map(Path::to_path_buf);
+        self.note_grammar_request(id, Source::Json);
+        self.json_schemas.submit(id, key, reference, path.as_deref(), open);
     }
 
     /// Collect the schemas that finished loading.
     pub(crate) fn pump_json_schemas(&mut self) {
-        for (id, answer) in self.json_schemas.poll() {
+        for (id, mut answer) in self.json_schemas.poll() {
             if let Some(view) = self.views.get_mut(&id) {
-                view.data_schema.accept(answer);
+                let consulted = std::mem::take(&mut answer.consulted);
+                if view.data_schema.accept(answer) {
+                    view.sources.answered(Source::Json, consulted);
+                }
             }
         }
     }

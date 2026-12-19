@@ -1,6 +1,7 @@
 //! `xml_sample`: an XML document generated from an XML Schema or a DTD.
 //!
-//! The grammar is an open document, a file (read through the root confinement) or text. The schema documents it includes and imports are
+//! The grammar is an open document, a file (read through the root confinement) or text; or the source is a document that names its
+//! grammar (a DOCTYPE, `xsi:schemaLocation`), and the sample is made from that. The schema documents it includes and imports are
 //! found among the open documents, the schemas that ship with the app and files; nothing is downloaded. Nothing is written: the document
 //! is returned.
 
@@ -16,7 +17,7 @@ use crate::{Automation, Content, Result, ToolError};
 pub(crate) fn tools() -> Vec<ToolDef> {
     let mut properties = source_properties();
     if let Some(map) = properties.as_object_mut() {
-        map.insert("kind".into(), json!({ "type": "string", "enum": ["xsd", "dtd"], "description": "What the document is (default: an XML Schema when its root element is `schema`, else a DTD)" }));
+        map.insert("kind".into(), json!({ "type": "string", "enum": ["xsd", "dtd"], "description": "What the source is (default: an XML Schema when its root element is `schema`; a document that names its grammar, when it has another root element or a DOCTYPE; else a DTD)" }));
         map.insert(
             "root".into(),
             json!({ "type": "string", "description": "The element to start with: its name, or `{namespace}name` (default: the first that can be made)" }),
@@ -30,11 +31,14 @@ pub(crate) fn tools() -> Vec<ToolDef> {
     }
     vec![ToolDef {
         name: "xml_sample",
-        title: "Generate a sample XML document from an XSD or a DTD",
-        description: "Make an XML document that is valid against an XML Schema or a DTD, given as an open document `id`, a file `path` or `text`. The content \
-                      models are followed (a choice takes a branch, an element repeats `repeat` times within its bounds); values come from fixed values, defaults, \
-                      enumerations, patterns and the kind of each type, each checked by the type itself; recursion stops at `max_depth` with only what is required. \
-                      Returns `text`, the `warnings` (a value or an element that could not be made as asked), the `root` used and the `roots` that could be. \
+        title: "Generate a sample XML document from an XSD or a DTD, or from the one a document names",
+        description: "Make an XML document that is valid against an XML Schema or a DTD, given as an open document `id`, a file `path` or `text`. The source \
+                      may be the grammar, or an XML document that names it (DOCTYPE, xsi:schemaLocation, or a namespace the catalogs know): then the sample \
+                      starts with that document's root element unless `root` says otherwise. The content models are followed (a choice takes a branch, an element repeats `repeat` times within its bounds); values come from fixed values, defaults, \
+                      enumerations, patterns and the kind of each type, each checked by the type itself; the fields of unique and key are given distinct values and those of \
+                      keyref values of the key; recursion stops at `max_depth` with only what is required. \
+                      Returns `text`, the `warnings` (a value or an element that could not be made as asked), the `root` used, the `roots` that could be and, when \
+                      the source named its grammar, `grammar`. \
                       Nothing is written to disk.",
         input_schema: json!({ "type": "object", "properties": properties, "additionalProperties": false }),
         read_only: true,
@@ -90,11 +94,15 @@ fn xml_sample(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
     let mut subsets = xmlcraft_dtd::ResolvingSubsetLoader::new(&resolver);
     let made = sample_document(&grammar.text, &location, kind, args.get("root").and_then(Value::as_str), &options, &resolver, &mut subsets)
         .map_err(ToolError::Failed)?;
-    json_result(json!({
+    let mut result = json!({
         "kind": made.kind.name(),
         "text": made.text,
         "warnings": made.warnings,
         "root": made.root,
         "roots": made.roots,
-    }))
+    });
+    if let (Some(named), Some(map)) = (made.grammar, result.as_object_mut()) {
+        map.insert("grammar".into(), json!(named));
+    }
+    json_result(result)
 }

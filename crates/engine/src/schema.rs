@@ -10,7 +10,9 @@ use std::sync::Arc;
 
 use xmlcraft_dtd::{ResolvingSubsetLoader, SubsetLoader, compile, read_doctype};
 use xmlcraft_grammar::Grammar;
+use xmlcraft_resolve::Consulted;
 use xmlcraft_syntax::parse;
+use xmlcraft_text::Buffer;
 
 use crate::validation::{OpenDocuments, ResolverFactory};
 use crate::worker::Worker;
@@ -25,9 +27,12 @@ pub struct Schema {
     pub key: u64,
     /// The grammar, or none when the DOCTYPE declares nothing that could be read.
     pub grammar: Option<Arc<Grammar>>,
+    /// The files that were read, or looked for, to read it.
+    pub consulted: Vec<Consulted>,
 }
 
-/// A number for a DOCTYPE at a place: two requests with the same key have the same answer (as long as the files it names are the same).
+/// A number for a DOCTYPE at a place: two requests with the same key have the same answer (as long as the files it names, and the open
+/// documents at their places, are the same: [`Schema::consulted`] says which).
 pub fn key_of(doctype: &str, path: Option<&Path>) -> u64 {
     let mut hasher = DefaultHasher::new();
     doctype.hash(&mut hasher);
@@ -53,6 +58,7 @@ struct Request {
     doctype: String,
     start: usize,
     location: String,
+    open: Vec<(String, Buffer)>,
 }
 
 /// Reads DOCTYPEs on a worker thread. `submit` returns at once; `poll` collects what has finished.
@@ -78,10 +84,11 @@ impl Schemas {
     }
 
     /// Ask for the DOCTYPE declaration `doctype` (at byte `start` of the document with this id, saved at `path` if it is) to be read as
-    /// the request `key`. A request that has not started is replaced by a newer one for the same document.
-    pub fn submit(&self, document: u64, key: u64, doctype: String, start: usize, path: Option<&Path>) {
+    /// the request `key`. `open` are the documents that are open, by their paths: an external part that is one of them is read as it
+    /// is there, saved or not. A request that has not started is replaced by a newer one for the same document.
+    pub fn submit(&self, document: u64, key: u64, doctype: String, start: usize, path: Option<&Path>, open: Vec<(String, Buffer)>) {
         let location = path.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-        self.worker.submit(document, Request { key, doctype, start, location });
+        self.worker.submit(document, Request { key, doctype, start, location, open });
     }
 
     /// The results that finished since the last call, oldest first.
@@ -91,14 +98,13 @@ impl Schemas {
 }
 
 fn run(resolvers: &ResolverFactory, request: Request) -> Schema {
-    // The documents that are open are not what a DTD is read from here: the key of a request is its DOCTYPE and its place.
-    let resolver = resolvers(Arc::new(OpenDocuments::new(Vec::new())));
+    let resolver = resolvers(Arc::new(OpenDocuments::new(request.open)));
     let mut loader = ResolvingSubsetLoader::new(&resolver);
     let grammar = crate::guard(|| read(&request.doctype, request.start, &request.location, &mut loader)).unwrap_or_else(|message| {
         log::error!("reading a DOCTYPE failed: {message}");
         None
     });
-    Schema { key: request.key, grammar: grammar.map(Arc::new) }
+    Schema { key: request.key, grammar: grammar.map(Arc::new), consulted: resolver.consulted() }
 }
 
 #[cfg(test)]
@@ -159,12 +165,12 @@ mod tests {
     fn a_dtd_that_ships_with_the_app_is_read_by_its_public_identifier() {
         let schemas = Schemas::inline(no_resolvers());
         let doctype = "<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Strict//EN\" \"http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd\">";
-        schemas.submit(1, 9, doctype.to_owned(), 0, None);
+        schemas.submit(1, 9, doctype.to_owned(), 0, None, Vec::new());
         let results = schemas.poll();
         let grammar = results.first().and_then(|(_, s)| s.grammar.clone()).expect("a grammar");
         assert!(grammar.element(&Name::local("html")).is_some() && grammar.element(&Name::local("blockquote")).is_some());
         // One that nothing knows reads as a DOCTYPE with nothing declared in it (the note is the validator's to make).
-        schemas.submit(1, 10, "<!DOCTYPE r PUBLIC \"-//Nobody//DTD None//EN\" \"none.dtd\">".to_owned(), 0, None);
+        schemas.submit(1, 10, "<!DOCTYPE r PUBLIC \"-//Nobody//DTD None//EN\" \"none.dtd\">".to_owned(), 0, None, Vec::new());
         let unknown = schemas.poll().into_iter().next().and_then(|(_, s)| s.grammar).expect("a grammar, of what is declared inline");
         assert!(unknown.elements().is_empty());
     }
@@ -172,7 +178,7 @@ mod tests {
     #[test]
     fn the_reader_answers_the_request_in_the_background() {
         let schemas = Schemas::inline(no_resolvers());
-        schemas.submit(3, 77, "<!DOCTYPE r [<!ELEMENT r ANY>]>".to_owned(), 0, None);
+        schemas.submit(3, 77, "<!DOCTYPE r [<!ELEMENT r ANY>]>".to_owned(), 0, None, Vec::new());
         let results = schemas.poll();
         assert_eq!(results.len(), 1);
         let (document, schema) = &results[0];
