@@ -250,22 +250,12 @@ fn a_model_with_a_bad_count_is_refused() {
 #[test]
 fn a_model_that_is_too_big_or_too_deep_is_refused_quickly() {
     let started = std::time::Instant::now();
-    assert_eq!(Automaton::compile(&el("a", 0).occurring(Occurs::new(1, Some(MAX_POSITIONS as u32 + 1)))).err(), Some(CompileError::TooLarge));
-    assert_eq!(Automaton::compile(&el("a", 0).occurring(Occurs::new(u32::MAX, None))).err(), Some(CompileError::TooLarge));
-    assert_eq!(Automaton::compile(&el("a", 0).occurring(Occurs::new(0, Some(u32::MAX)))).err(), Some(CompileError::TooLarge));
-    // Counts inside counts multiply.
-    let nested = el("a", 0).occurring(Occurs::new(1, Some(1000)));
-    let nested = Particle::sequence(vec![nested]).occurring(Occurs::new(1, Some(1000)));
-    let nested = Particle::sequence(vec![nested]).occurring(Occurs::new(1, Some(1000)));
-    assert_eq!(Automaton::compile(&nested).err(), Some(CompileError::TooLarge));
-    // As many as allowed is fine, and is a flat chain, not a deep recursion.
-    let big = Automaton::compile(&el("a", 0).occurring(Occurs::new(0, Some(MAX_POSITIONS as u32)))).expect("fits");
-    assert_eq!(big.position_count(), MAX_POSITIONS);
-    assert!(accepts(&big, &vec!["a"; 5000]));
-    assert!(!accepts(&big, &vec!["a"; MAX_POSITIONS + 1]));
-    // So many nullable copies that the follow lists would be enormous: refused, not slow.
-    let nullable = Particle::sequence(vec![el("a", 0).occurring(Occurs::OPTIONAL)]).occurring(Occurs::new(0, Some(50_000)));
-    assert_eq!(Automaton::compile(&nullable).err(), Some(CompileError::TooLarge));
+    // Counts inside counts multiply while they are unrolled: a thousand copies of a thousand copies of a group of 101 positions.
+    let group = || Particle::sequence((0..101).map(|i| el("a", i)).collect());
+    let nested = Particle::sequence(vec![group().occurring(Occurs::new(1, Some(1000)))]).occurring(Occurs::new(1, Some(9)));
+    assert!(Automaton::compile(&nested).is_ok(), "the inner count is counted, the outer one unrolled");
+    let wide = Particle::sequence((0..MAX_POSITIONS + 1).map(|i| el("a", i)).collect());
+    assert_eq!(Automaton::compile(&wide).err(), Some(CompileError::TooLarge));
     // Nesting.
     let mut deep = el("a", 0);
     for _ in 0..MAX_DEPTH + 10 {
@@ -355,4 +345,94 @@ fn a_wildcard_is_shown_with_the_names_it_leaves_out() {
     assert_eq!(show(Wildcard::new(NamespaceConstraint::Any).except([Name::local("a")])), "##any except a");
     let many = Wildcard::new(NamespaceConstraint::Set(vec![None])).except(["a", "b", "c", "d", "e"].map(Name::local));
     assert_eq!(show(many), "{##local}:* except a b c and 2 more");
+}
+
+/// Large counts are counted, not unrolled: they are read exactly, in time and memory that do not grow with the count.
+#[test]
+fn large_counts_are_counted_exactly_and_quickly() {
+    let started = std::time::Instant::now();
+    let count = |min: u32, max: Option<u32>| compile(&el("a", 0).occurring(Occurs::new(min, max)));
+    // a{1, MAX_POSITIONS + 1}, a{u32::MAX,} and a{0, u32::MAX}, which unrolling refused.
+    let m = count(1, Some(MAX_POSITIONS as u32 + 1));
+    assert!(m.has_counters() && m.position_count() == 1);
+    assert!(!accepts(&m, &[]) && accepts(&m, &["a"]) && accepts(&m, &vec!["a"; MAX_POSITIONS + 1]));
+    assert!(!accepts(&m, &vec!["a"; MAX_POSITIONS + 2]));
+    let m = count(u32::MAX, None);
+    assert!(!accepts(&m, &vec!["a"; 10_000]));
+    assert_eq!(m.shortest_completion(&m.start()), None, "a completion of four billion is not searched for");
+    let m = count(0, Some(u32::MAX));
+    assert!(accepts(&m, &[]) && accepts(&m, &vec!["a"; 20_000]));
+    // The counts of xsdtests particlesA012: a{2,1000000} with a minimum that is mandatory and a completion that is found.
+    let m = count(2, Some(1_000_000));
+    assert!(!accepts(&m, &["a"]) && accepts(&m, &["a", "a"]));
+    let one = m.step(&m.start(), &Name::local("a")).expect("a").state;
+    assert_eq!(m.shortest_completion(&one).map(|c| c.len()), Some(1));
+    assert!(m.expected(&one).iter().all(|e| e.mandatory));
+    // Exactly n, then something else: (a{5000}, b).
+    let m = compile(&Particle::sequence(vec![el("a", 0).occurring(Occurs::new(5000, Some(5000))), el("b", 1)]));
+    assert!(m.check_deterministic().is_ok(), "leaving a count of exactly 5000 and going on with it never compete");
+    let mut word = vec!["a"; 5000];
+    word.push("b");
+    assert!(accepts(&m, &word));
+    assert_eq!(read(&m, &["a", "b"]).err(), Some(1));
+    assert_eq!(read(&m, &vec!["a"; 5001]).err(), Some(5000));
+    // A count of nullable copies (`(a?){0,50000}`) whose follow lists unrolling made enormous.
+    let m = compile(&Particle::sequence(vec![el("a", 0).occurring(Occurs::OPTIONAL)]).occurring(Occurs::new(0, Some(50_000))));
+    assert!(accepts(&m, &vec!["a"; 50_000]) && !accepts(&m, &vec!["a"; 50_001]));
+    // Counts inside counts, each larger than would be unrolled (the hostile nest of xsdtests mgG014): one counter, as
+    // `(x{0,n}){0,m}` is `x{0,n*m}`.
+    let mut nest = Particle::sequence(vec![el("a", 0), el("b", 1)]);
+    for _ in 0..40 {
+        nest = Particle::sequence(vec![nest]).occurring(Occurs::new(0, Some(999_999_999)));
+    }
+    let m = compile(&nest);
+    assert!(accepts(&m, &["a", "b", "a", "b"]) && !accepts(&m, &["a", "a"]));
+    assert!(m.check_deterministic().is_ok());
+    let mut state = m.start();
+    for name in ["a", "b"].repeat(500) {
+        state = m.step(&state, &Name::local(name)).expect("steps").state;
+    }
+    assert_eq!(state.alternatives(), 1);
+    // Counts inside counts that cannot be merged ((a, b){2,5000}){2,5000} are read at a few configurations, not refused.
+    let pair = Particle::sequence(vec![el("a", 0), el("b", 1)]);
+    let m = compile(&Particle::sequence(vec![pair.occurring(Occurs::new(2, Some(5000)))]).occurring(Occurs::new(2, Some(5000))));
+    assert!(!accepts(&m, &["a", "b", "a", "b"]) && accepts(&m, &["a", "b"].repeat(4)) && accepts(&m, &["a", "b"].repeat(3000)));
+    // Hostile: counts that cannot be merged, nested twenty deep around an optional element, so that every `a` may be counted at any
+    // level. The configurations are capped, so reading stays bounded.
+    let mut hostile = el("a", 0).occurring(Occurs::OPTIONAL);
+    for _ in 0..20 {
+        hostile = Particle::sequence(vec![hostile]).occurring(Occurs::new(2, Some(5000)));
+    }
+    let m = compile(&hostile);
+    let mut state = m.start();
+    for _ in 0..300 {
+        state = m.step(&state, &Name::local("a")).expect("steps").state;
+    }
+    assert!(m.is_accepting(&state));
+    let _ = m.shortest_completion(&state);
+    assert!(started.elapsed() < std::time::Duration::from_secs(20), "took {:?}", started.elapsed());
+}
+
+/// The same model reads the same whether a count is unrolled or counted.
+#[test]
+fn a_counted_model_reads_like_the_unrolled_one() {
+    let model = Particle::sequence(vec![
+        Particle::sequence(vec![el("a", 0).occurring(Occurs::new(1, Some(2))), el("b", 1).occurring(Occurs::OPTIONAL)])
+            .occurring(Occurs::new(2, Some(3))),
+        el("c", 2).occurring(Occurs::new(0, Some(2))),
+    ]);
+    let unrolled = compile(&model);
+    let counted = Automaton::compile_unrolling(&model, Competition::Forbidden, 0).expect("compiles");
+    assert!(!unrolled.has_counters() && counted.has_counters());
+    let letters = ["a", "b", "c"];
+    let mut words: Vec<Vec<&str>> = vec![Vec::new()];
+    let mut layer: Vec<Vec<&str>> = vec![Vec::new()];
+    for _ in 0..8 {
+        layer = layer.iter().flat_map(|w| letters.iter().map(move |l| [w.clone(), vec![*l]].concat())).collect();
+        words.extend(layer.iter().cloned());
+    }
+    for word in &words {
+        assert_eq!(accepts(&unrolled, word), accepts(&counted, word), "{word:?}");
+    }
+    assert_eq!(unrolled.check_deterministic().is_ok(), counted.check_deterministic().is_ok());
 }

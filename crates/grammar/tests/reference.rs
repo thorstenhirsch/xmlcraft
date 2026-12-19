@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use proptest::prelude::*;
-use xmlcraft_grammar::{Automaton, Name, Occurs, Particle, ParticleKind, Term};
+use xmlcraft_grammar::{Automaton, Competition, Name, Occurs, Particle, ParticleKind, Term};
 
 const ALPHABET: [&str; 3] = ["a", "b", "c"];
 
@@ -105,6 +105,11 @@ fn words(len: usize) -> Vec<Vec<&'static str>> {
     all
 }
 
+/// The model compiled both ways: with its counts unrolled, and with every count other than `?`, `*` and `+` counted.
+fn compiled(p: &Particle) -> Vec<Automaton> {
+    [Automaton::compile(p), Automaton::compile_unrolling(p, Competition::Forbidden, 0)].into_iter().filter_map(Result::ok).collect()
+}
+
 fn names(word: &[&str]) -> Vec<Name> {
     word.iter().map(|w| Name::local(w)).collect()
 }
@@ -118,7 +123,7 @@ proptest! {
         p in particle(),
         word in prop::collection::vec(prop::sample::select(ALPHABET.to_vec()), 0..7),
     ) {
-        let Ok(automaton) = Automaton::compile(&p) else { return Ok(()) };
+        for automaton in compiled(&p) {
         let mut state = automaton.start();
         let mut refused_at = None;
         for (i, name) in names(&word).iter().enumerate() {
@@ -143,6 +148,7 @@ proptest! {
                 }
             }
         }
+        }
     }
 
     /// What is read without being refused can be finished, the shortest way is valid and no way is shorter, and what is expected is
@@ -152,18 +158,25 @@ proptest! {
         p in particle(),
         word in prop::collection::vec(prop::sample::select(ALPHABET.to_vec()), 0..5),
     ) {
-        let Ok(automaton) = Automaton::compile(&p) else { return Ok(()) };
+        for automaton in compiled(&p) {
         // A model that allows nothing has no way to finish; the reference agrees that it has no word.
         if automaton.matches_nothing() {
             prop_assert!(words(5).iter().all(|w| !reference_accepts(&p, w)));
-            return Ok(());
+            continue;
         }
         let mut state = automaton.start();
+        let mut refused = false;
         for name in names(&word) {
             match automaton.step(&state, &name) {
                 Some(step) => state = step.state,
-                None => return Ok(()),
+                None => {
+                    refused = true;
+                    break;
+                }
             }
+        }
+        if refused {
+            continue;
         }
         // Expected is what can be stepped over.
         let expected = automaton.expected(&state);
@@ -177,7 +190,7 @@ proptest! {
             Some(symbols) => symbols.iter().map(|s| match s.term { Term::Element(n) => n.local.as_str(), Term::Wildcard(_) => "?" }).collect(),
             None => {
                 prop_assert!(false, "{:?} read to {:?} cannot be finished", p, word);
-                return Ok(());
+                continue;
             }
         };
         let finished = |tail: &[&str]| -> bool {
@@ -201,6 +214,7 @@ proptest! {
                 }
             }
         }
+        }
     }
 
     /// A deterministic model is read at one position all the way.
@@ -209,9 +223,9 @@ proptest! {
         p in particle(),
         word in prop::collection::vec(prop::sample::select(ALPHABET.to_vec()), 0..7),
     ) {
-        let Ok(automaton) = Automaton::compile(&p) else { return Ok(()) };
+        for automaton in compiled(&p) {
         if automaton.check_deterministic().is_err() {
-            return Ok(());
+            continue;
         }
         let mut state = automaton.start();
         for name in names(&word) {
@@ -220,6 +234,7 @@ proptest! {
                 None => break,
             }
             prop_assert_eq!(state.alternatives(), 1, "{:?} on {:?}", p, word);
+        }
         }
     }
 
@@ -230,6 +245,6 @@ proptest! {
         for _ in 0..nested {
             p = Particle::sequence(vec![p, Particle::element(Name::local("b"), 1)]).occurring(Occurs::new(0, Some(3)));
         }
-        let _ = Automaton::compile(&p);
+        let _ = compiled(&p);
     }
 }
