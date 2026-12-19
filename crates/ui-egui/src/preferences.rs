@@ -77,6 +77,15 @@ impl XmlCraftApp {
     }
 
     fn preferences_ui(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) -> bool {
+        // The settings scroll in a low window; Done stays in sight below them.
+        let room = kit::dialog_room(ui) - kit::FOOTER_HEIGHT;
+        kit::show_overflow(ui);
+        let scroll = egui::ScrollArea::vertical().id_salt("preferences").max_height(room).min_scrolled_height(room).auto_shrink([false, true]);
+        scroll.show(ui, |ui| self.settings_ui(ctx, ui));
+        kit::close_footer(ui, tl!("Done"))
+    }
+
+    fn settings_ui(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         kit::section(ui, tl!("Appearance"), |ui| {
             kit::row(ui, tl!("Theme"), "", |ui| {
                 kit::segmented(
@@ -170,7 +179,6 @@ impl XmlCraftApp {
                 }
             });
         });
-        kit::close_footer(ui, tl!("Done"))
     }
 }
 

@@ -650,6 +650,34 @@ impl XmlCraftApp {
         }
     }
 
+    /// Sort the keys of the object or mapping at the caret of the shown document (Document ▸ Sort Keys; `recursive`: every one under it
+    /// too). One undoable edit; a refusal (a syntax error, or a YAML text that would mean something else sorted) says why and changes
+    /// nothing.
+    pub(crate) fn sort_keys(&mut self, recursive: bool) {
+        let Some(doc) = self.session.active_document_mut() else { return };
+        let name = doc.name().to_owned();
+        match doc.sort_keys(recursive) {
+            Ok(true) => {
+                self.status = fmt(
+                    if recursive { tl!("Sorted the keys in {name}, all the way down") } else { tl!("Sorted the keys in {name}") },
+                    &[("name", &name)],
+                )
+            }
+            Ok(false) => self.status = tl!("The keys are sorted already").to_owned(),
+            Err(xmlcraft_format::FormatError::Refused { message }) => self.message(tl!("The keys were not sorted"), message),
+            Err(xmlcraft_format::FormatError::NotWellFormed { message, offset }) => {
+                let line = doc.editor().buffer().line_of(offset.min(doc.editor().buffer().len())) + 1;
+                self.message(
+                    tl!("The keys were not sorted"),
+                    fmt(
+                        tl!("{name} has a syntax error on line {line}: {message}. Sorting does not guess what broken text was meant to be."),
+                        &[("name", &name), ("line", &line.to_string()), ("message", &message)],
+                    ),
+                );
+            }
+        }
+    }
+
     /// Check the document being shown now and show the result in Messages (F7). The check is the background analysis of the text as it
     /// is now (asked for at once if it has not been yet), reported when it arrives: the window never waits for a parse.
     pub(crate) fn check_now(&mut self) {

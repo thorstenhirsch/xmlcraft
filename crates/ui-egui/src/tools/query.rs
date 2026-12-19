@@ -1069,7 +1069,7 @@ fn evaluated(ui: &mut egui::Ui, tool: &mut QueryTool, doc: u64, version: u64) ->
     // no longer fit (the items stay, the clicks do not).
     let Some(answer) = tool.answer.as_ref().filter(|a| a.doc == doc) else {
         if tool.waiting.is_none() {
-            kit::help(ui, tl!("Type an expression and press Cmd/Ctrl+Enter. The items are listed here; a click on a node selects it in the text."));
+            kit::help(ui, tl!("Type an expression and press Ctrl/⌘+Enter. The items are listed here; a click on a node selects it in the text."));
         }
         return None;
     };

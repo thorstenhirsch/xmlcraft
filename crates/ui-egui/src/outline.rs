@@ -638,6 +638,12 @@ fn menu(ui: &mut egui::Ui, item: &OutlineItem, language: Language) -> Option<Men
         entry(ui, tl!("Copy XPath"), MenuAction::Command("xml.copy_xpath"));
     } else if language.is_data() {
         entry(ui, tl!("Copy JSON Pointer"), MenuAction::Command("xml.copy_xpath"));
+        // (The caret goes to the entry's name: the keys of the object it is are sorted.)
+        if item.kind == xmlcraft_engine::analysis::OutlineKind::Object && !language.is_bson() {
+            ui.separator();
+            entry(ui, tl!("Sort Keys"), MenuAction::Command("file.sort_keys"));
+            entry(ui, tl!("Sort Keys Recursively"), MenuAction::Command("file.sort_keys_recursive"));
+        }
     }
     if language == Language::Xml {
         ui.separator();

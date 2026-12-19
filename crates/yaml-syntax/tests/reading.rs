@@ -235,3 +235,22 @@ fn the_layout_places_block_scalars_at_their_content() {
     assert_eq!(found.blocks.len(), 1);
     assert!(text[found.blocks[0].clone()].starts_with("x\n"), "{:?}", &text[found.blocks[0].clone()]);
 }
+
+#[test]
+fn the_tree_keeps_keys_aliases_merges_and_chomping_as_written() {
+    use xmlcraft_yaml_syntax::{Chomping, NodeKind, tree};
+    let text = "base: &b {x: 1}\nc:\n  <<: *b\n  k: |+\n    kept\n\nd: >-\n  f\n";
+    let roots = tree(text).unwrap_or_default();
+    let [root] = roots.as_slice() else { panic!("one document: {roots:?}") };
+    let NodeKind::Mapping { flow: false, entries } = &root.kind else { panic!("a block mapping") };
+    let keys: Vec<&str> = entries.iter().filter_map(|e| text.get(e.key.span.clone())).collect();
+    assert_eq!(keys, ["base", "c", "d"]);
+    let NodeKind::Mapping { entries: inner, .. } = &entries[1].value.kind else { panic!("c is a mapping") };
+    assert_eq!(text.get(inner[0].key.span.clone()), Some("<<"));
+    assert_eq!(inner[0].value.kind, NodeKind::Alias);
+    assert!(matches!(&inner[1].value.kind, NodeKind::Scalar { block: Some(Chomping::Keep), value } if value == "kept\n\n"));
+    assert!(matches!(&entries[2].value.kind, NodeKind::Scalar { block: Some(Chomping::Strip), .. }));
+    assert!(matches!(entries[0].value.kind, NodeKind::Mapping { flow: true, .. }));
+    assert!(tree("a: b: c\n").is_err());
+    assert!(tree(&"- ".repeat(3000)).is_err(), "nesting that would overflow the reader is refused");
+}

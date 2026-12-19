@@ -230,4 +230,35 @@ mod tests {
         assert_eq!(bar_kind(DocKind::Html, Traits { xbrl: true, ..none }), BarKind::Xbrl, "Inline XBRL");
         assert_eq!(bar_kind(DocKind::Json, Traits { xbrl: true, ..none }), BarKind::Data);
     }
+
+    #[test]
+    fn the_icons_of_a_narrow_command_bar_tell_its_buttons_apart() {
+        // (In a narrow window the bar is icons alone: Validate, Format, then the actions of the kind.)
+        let icon = |id: &str| xmlcraft_engine::commands::command(id).expect("a command").icon;
+        for kind in [
+            BarKind::Xml,
+            BarKind::Rendered,
+            BarKind::Grammar,
+            BarKind::Stylesheet,
+            BarKind::Wsdl,
+            BarKind::Data,
+            BarKind::OpenApi,
+            BarKind::Html,
+            BarKind::XQuery,
+            BarKind::Invoice,
+            BarKind::Xbrl,
+        ] {
+            let mut icons = vec![icon("xml.validate"), icon("xml.pretty_print")];
+            for action in kind_actions(kind) {
+                icons.push(match action {
+                    KindAction::Command { id, .. } => icon(id),
+                    KindAction::SchemaMenu(_) => "file-code",
+                });
+            }
+            let mut unique = icons.clone();
+            unique.sort_unstable();
+            unique.dedup();
+            assert_eq!(unique.len(), icons.len(), "{kind:?}: {icons:?}");
+        }
+    }
 }
