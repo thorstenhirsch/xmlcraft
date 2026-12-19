@@ -8,6 +8,7 @@
 mod logging;
 
 use std::cell::Cell;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -48,28 +49,29 @@ enum Cli {
     Version,
     Help,
     Fail(String),
-    Run { files: Vec<String>, control: Option<PathBuf> },
+    Run { files: Vec<PathBuf>, control: Option<PathBuf> },
 }
 
 /// Read the command line (without the program name). Everything after `--` is a file, so a name that starts with a hyphen can be opened.
-fn parse_args(args: impl IntoIterator<Item = String>) -> Cli {
+/// File names are kept as the system gave them: a name that is not UTF-8 is a file name like any other.
+fn parse_args(args: impl IntoIterator<Item = OsString>) -> Cli {
     let mut files = Vec::new();
     let mut control = None;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--version" => return Cli::Version,
-            "-h" | "--help" => return Cli::Help,
-            "--control" => match args.next() {
+        match arg.to_str() {
+            Some("--version") => return Cli::Version,
+            Some("-h" | "--help") => return Cli::Help,
+            Some("--control") => match args.next() {
                 Some(file) => control = Some(PathBuf::from(file)),
                 None => return Cli::Fail("--control needs a file name".to_owned()),
             },
-            "--" => {
-                files.extend(args.by_ref());
+            Some("--") => {
+                files.extend(args.by_ref().map(PathBuf::from));
                 break;
             }
-            flag if flag.starts_with('-') => log::warn!("ignoring the unknown option {flag}"),
-            _ => files.push(arg),
+            _ if arg.as_encoded_bytes().starts_with(b"-") => log::warn!("ignoring the unknown option {}", arg.to_string_lossy()),
+            _ => files.push(PathBuf::from(arg)),
         }
     }
     Cli::Run { files, control }
@@ -94,7 +96,8 @@ fn main() -> eframe::Result {
             let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("xmlcraft: {report}\n"));
         }
     }));
-    let (files, control) = match parse_args(std::env::args().skip(1)) {
+    // `args_os`: `args` panics on an argument that is not UTF-8, which a file name on Linux can be.
+    let (files, control) = match parse_args(std::env::args_os().skip(1)) {
         Cli::Version => return print_and_exit(&format!("xmlcraft {VERSION}")),
         Cli::Help => return print_and_exit(USAGE),
         Cli::Fail(message) => return print_and_fail(&message),
@@ -181,7 +184,7 @@ fn native_options(renderer: eframe::Renderer) -> eframe::NativeOptions {
     eframe::NativeOptions { viewport, renderer, ..Default::default() }
 }
 
-fn app_creator<'a>(started: Rc<Cell<bool>>, control: Option<PathBuf>, files: Vec<String>) -> eframe::AppCreator<'a> {
+fn app_creator<'a>(started: Rc<Cell<bool>>, control: Option<PathBuf>, files: Vec<PathBuf>) -> eframe::AppCreator<'a> {
     Box::new(move |cc| {
         started.set(true);
         // winit's Quit (⌘Q) ends the process without asking about unsaved changes. This menu's Quit closes the window instead, so
@@ -192,7 +195,7 @@ fn app_creator<'a>(started: Rc<Cell<bool>>, control: Option<PathBuf>, files: Vec
         }
         // The one place the app is given the web: schemas and DTDs that documents name are downloaded and kept.
         let mut app = XmlCraftApp::with_network(cc, Network::standard());
-        app.open_paths(files.iter().map(Path::new));
+        app.open_paths(files.iter().map(PathBuf::as_path));
         // Unsaved text is kept next to the app's other stored state, and what a session that crashed left there is offered.
         app.set_recovery_dir(eframe::storage_dir(APP_NAME).map(|d| d.join("recovery")));
         if let Some(file) = &control {
@@ -218,13 +221,13 @@ mod tests {
     use super::*;
 
     fn args(list: &[&str]) -> Cli {
-        parse_args(list.iter().map(|a| (*a).to_owned()))
+        parse_args(list.iter().map(OsString::from))
     }
 
     #[test]
     fn the_command_line() {
         let run = |files: &[&str], control: Option<&str>| Cli::Run {
-            files: files.iter().map(|f| (*f).to_owned()).collect(),
+            files: files.iter().map(PathBuf::from).collect(),
             control: control.map(PathBuf::from),
         };
         assert_eq!(args(&[]), run(&[], None));
@@ -237,6 +240,21 @@ mod tests {
         assert_eq!(args(&["--bogus", "a.xml"]), run(&["a.xml"], None));
         assert_eq!(args(&["--", "-odd.xml", "--version", "--"]), run(&["-odd.xml", "--version", "--"], None));
         assert_eq!(args(&["a.xml", "--", "b.xml"]), run(&["a.xml", "b.xml"], None));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_name_that_is_not_utf_8_is_a_file_name() {
+        use std::os::unix::ffi::OsStringExt as _;
+        let odd = OsString::from_vec(b"bad-\xff.xml".to_vec());
+        let files = vec![PathBuf::from(&odd), PathBuf::from(&odd)];
+        assert_eq!(
+            parse_args([odd.clone(), "--control".into(), odd.clone(), "--".into(), odd.clone()]),
+            Cli::Run { files, control: Some(PathBuf::from(&odd)) }
+        );
+        // As an option it is unknown, and ignored like any other.
+        let option = OsString::from_vec(b"--\xff".to_vec());
+        assert_eq!(parse_args([option]), Cli::Run { files: Vec::new(), control: None });
     }
 
     #[test]

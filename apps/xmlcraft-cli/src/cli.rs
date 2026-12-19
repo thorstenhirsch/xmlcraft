@@ -27,6 +27,7 @@
 //! Results are JSON on standard output; messages for a person go to standard error. The exit code is 0 for success, 1 when a tool or
 //! request failed (`check`: a problem was found; `format --check`: the file would change), and 2 for a command line that could not be understood.
 
+use std::ffi::{OsStr, OsString};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -62,21 +63,21 @@ pub enum Command {
     Version,
     Help,
     Check {
-        files: Vec<String>,
+        files: Vec<PathBuf>,
         root: Option<PathBuf>,
         json: bool,
     },
     Validate {
-        files: Vec<String>,
+        files: Vec<PathBuf>,
         /// An XML Schema to validate against, instead of the DTD or the schema the documents name.
-        schema: Option<String>,
+        schema: Option<PathBuf>,
         /// The version of XML Schema the schema is read by (`auto`, `1.0`, `1.1`); `None` is `auto`.
         xsd_version: Option<String>,
         root: Option<PathBuf>,
         json: bool,
     },
     Infer {
-        files: Vec<String>,
+        files: Vec<PathBuf>,
         /// Arguments of the `xml_infer` tool beyond the documents.
         options: Value,
         out: Option<PathBuf>,
@@ -84,7 +85,7 @@ pub enum Command {
         root: Option<PathBuf>,
     },
     Sample {
-        file: String,
+        file: PathBuf,
         /// Arguments of the `xml_sample` tool beyond the file.
         options: Value,
         out: Option<PathBuf>,
@@ -92,7 +93,7 @@ pub enum Command {
         root: Option<PathBuf>,
     },
     Format {
-        file: String,
+        file: PathBuf,
         /// Arguments of the `xml_format` tool beyond the file.
         options: Value,
         root: Option<PathBuf>,
@@ -156,37 +157,78 @@ fn object(pairs: Vec<(String, Value)>) -> Value {
 }
 
 /// The value of an option such as `--root DIR`, taken out of `rest`.
-fn take_option(rest: &mut Vec<String>, name: &str) -> Result<Option<String>, String> {
-    let Some(i) = rest.iter().position(|a| a == name) else { return Ok(None) };
+fn take_option(rest: &mut Vec<OsString>, name: &str) -> Result<Option<OsString>, String> {
+    let Some(i) = rest.iter().position(|a| a.as_os_str() == OsStr::new(name)) else { return Ok(None) };
     if i + 1 >= rest.len() {
         return Err(format!("{name} needs a value"));
     }
     let value = rest.remove(i + 1);
     rest.remove(i);
-    if rest.iter().any(|a| a == name) {
+    if rest.iter().any(|a| a.as_os_str() == OsStr::new(name)) {
         return Err(format!("{name} given twice"));
     }
     Ok(Some(value))
 }
 
-fn take_flag(rest: &mut Vec<String>, name: &str) -> bool {
+/// An option whose value is a file or a folder: any name the system can hold.
+fn take_path(rest: &mut Vec<OsString>, name: &str) -> Result<Option<PathBuf>, String> {
+    Ok(take_option(rest, name)?.map(PathBuf::from))
+}
+
+/// An option whose value is text: a word, a number, the name of an element.
+fn take_text(rest: &mut Vec<OsString>, name: &str) -> Result<Option<String>, String> {
+    take_option(rest, name)?.map(|value| text(value, name)).transpose()
+}
+
+/// An argument that has to be text. (A command line may hold bytes that are not UTF-8: a file name on Linux can.)
+fn text(arg: OsString, what: &str) -> Result<String, String> {
+    arg.into_string().map_err(|arg| format!("{what} is not valid UTF-8: {arg:?}"))
+}
+
+fn take_flag(rest: &mut Vec<OsString>, name: &str) -> bool {
     let before = rest.len();
-    rest.retain(|a| a != name);
+    rest.retain(|a| a.as_os_str() != OsStr::new(name));
     rest.len() != before
 }
 
-fn no_extra(rest: &[String]) -> Result<(), String> {
+fn is_option(arg: &OsStr) -> bool {
+    arg.as_encoded_bytes().starts_with(b"--")
+}
+
+fn no_unknown_option(rest: &[OsString]) -> Result<(), String> {
+    match rest.iter().find(|a| is_option(a)) {
+        Some(flag) => Err(format!("unknown option {}", flag.to_string_lossy())),
+        None => Ok(()),
+    }
+}
+
+fn no_extra(rest: &[OsString]) -> Result<(), String> {
+    no_unknown_option(rest.get(..1).unwrap_or_default())?;
     match rest.first() {
         None => Ok(()),
-        Some(a) if a.starts_with("--") => Err(format!("unknown option {a}")),
         Some(a) => Err(format!("unexpected argument {a:?}")),
     }
 }
 
-pub fn parse(args: &[String]) -> Result<Command, String> {
+/// The one file a command takes, once its options are out of `rest`.
+fn one_file(rest: Vec<OsString>, command: &str, what: &str) -> Result<PathBuf, String> {
+    let [file] = <[OsString; 1]>::try_from(rest).map_err(|rest| format!("{command} takes one {what}, not {}", rest.len()))?;
+    Ok(PathBuf::from(file))
+}
+
+fn paths(rest: Vec<OsString>) -> Vec<PathBuf> {
+    rest.into_iter().map(PathBuf::from).collect()
+}
+
+/// The `key=value` arguments of a tool or a request.
+fn pairs(rest: impl Iterator<Item = OsString>) -> Result<Vec<(String, Value)>, String> {
+    rest.map(|a| key_value(&text(a, "an argument")?)).collect()
+}
+
+pub fn parse(args: &[OsString]) -> Result<Command, String> {
     let Some((first, rest)) = args.split_first() else { return Err("no command given".into()) };
-    let mut rest: Vec<String> = rest.to_vec();
-    match first.as_str() {
+    let mut rest: Vec<OsString> = rest.to_vec();
+    match first.to_str().ok_or_else(|| format!("unknown command {first:?}"))? {
         "--version" | "-V" | "version" => Ok(Command::Version),
         "--help" | "-h" | "help" => Ok(Command::Help),
         "tools" => {
@@ -196,39 +238,31 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         }
         "check-one" => {
             let edit = take_flag(&mut rest, "--edit");
-            if let Some(flag) = rest.iter().find(|a| a.starts_with("--")) {
-                return Err(format!("unknown option {flag}"));
-            }
-            let [file] = <[String; 1]>::try_from(rest).map_err(|rest| format!("check-one takes one file, not {}", rest.len()))?;
-            Ok(Command::CheckOne { file: PathBuf::from(file), edit })
+            no_unknown_option(&rest)?;
+            Ok(Command::CheckOne { file: one_file(rest, "check-one", "file")?, edit })
         }
         command @ ("check" | "validate") => {
-            let root = take_option(&mut rest, "--root")?.map(PathBuf::from);
+            let root = take_path(&mut rest, "--root")?;
             // Only `validate` has a schema to give; for `check` the option stays in `rest` and is refused below.
-            let schema = if command == "validate" { take_option(&mut rest, "--schema")? } else { None };
-            let xsd_version = if command == "validate" { take_option(&mut rest, "--xsd-version")? } else { None };
+            let schema = if command == "validate" { take_path(&mut rest, "--schema")? } else { None };
+            let xsd_version = if command == "validate" { take_text(&mut rest, "--xsd-version")? } else { None };
             if let Some(version) = &xsd_version
                 && !matches!(version.as_str(), "auto" | "1.0" | "1.1")
             {
                 return Err(format!("--xsd-version is auto, 1.0 or 1.1, not {version:?}"));
             }
             let json = take_flag(&mut rest, "--json");
-            if let Some(flag) = rest.iter().find(|a| a.starts_with("--")) {
-                return Err(format!("unknown option {flag}"));
-            }
+            no_unknown_option(&rest)?;
             if rest.is_empty() {
                 return Err(format!("{command} needs at least one file"));
             }
-            Ok(if command == "check" {
-                Command::Check { files: rest, root, json }
-            } else {
-                Command::Validate { files: rest, schema, xsd_version, root, json }
-            })
+            let files = paths(rest);
+            Ok(if command == "check" { Command::Check { files, root, json } } else { Command::Validate { files, schema, xsd_version, root, json } })
         }
         "infer" => {
-            let root = take_option(&mut rest, "--root")?.map(PathBuf::from);
-            let out = take_option(&mut rest, "--out")?.map(PathBuf::from);
-            let layout = take_option(&mut rest, "--layout")?;
+            let root = take_path(&mut rest, "--root")?;
+            let out = take_path(&mut rest, "--out")?;
+            let layout = take_text(&mut rest, "--layout")?;
             let mut options = Map::new();
             let dtd = take_flag(&mut rest, "--dtd");
             if dtd {
@@ -256,29 +290,27 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             if force && out.is_none() {
                 return Err("--force is for --out".into());
             }
-            if let Some(flag) = rest.iter().find(|a| a.starts_with("--")) {
-                return Err(format!("unknown option {flag}"));
-            }
+            no_unknown_option(&rest)?;
             if rest.is_empty() {
                 return Err("infer needs at least one file".into());
             }
-            Ok(Command::Infer { files: rest, options: Value::Object(options), out, force, root })
+            Ok(Command::Infer { files: paths(rest), options: Value::Object(options), out, force, root })
         }
         "sample" => {
-            let root = take_option(&mut rest, "--root")?.map(PathBuf::from);
-            let out = take_option(&mut rest, "--out")?.map(PathBuf::from);
+            let root = take_path(&mut rest, "--root")?;
+            let out = take_path(&mut rest, "--out")?;
             let mut options = Map::new();
-            if let Some(element) = take_option(&mut rest, "--element")? {
+            if let Some(element) = take_text(&mut rest, "--element")? {
                 options.insert("root".into(), json!(element));
             }
-            if let Some(kind) = take_option(&mut rest, "--kind")? {
+            if let Some(kind) = take_text(&mut rest, "--kind")? {
                 if kind != "xsd" && kind != "dtd" {
                     return Err(format!("--kind is xsd or dtd, not {kind:?}"));
                 }
                 options.insert("kind".into(), json!(kind));
             }
             for (name, key) in [("--repeat", "repeat"), ("--max-depth", "max_depth")] {
-                if let Some(n) = take_option(&mut rest, name)? {
+                if let Some(n) = take_text(&mut rest, name)? {
                     let n: u64 = n.parse().map_err(|_| format!("{name} needs a whole number, not {n:?}"))?;
                     options.insert(key.into(), json!(n));
                 }
@@ -297,17 +329,17 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             if force && out.is_none() {
                 return Err("--force is for --out".into());
             }
-            if let Some(flag) = rest.iter().find(|a| a.starts_with("--")) {
-                return Err(format!("unknown option {flag}"));
-            }
-            let [file] = <[String; 1]>::try_from(rest).map_err(|rest| format!("sample takes one schema, not {}", rest.len()))?;
+            no_unknown_option(&rest)?;
+            let file = one_file(rest, "sample", "schema")?;
             if location {
-                options.insert("schema_location".into(), json!(file));
+                // The name is written into the document, so it has to be text.
+                let name = text(file.clone().into_os_string(), "the schema's name")?;
+                options.insert("schema_location".into(), json!(name));
             }
             Ok(Command::Sample { file, options: Value::Object(options), out, force, root })
         }
         "format" => {
-            let root = take_option(&mut rest, "--root")?.map(PathBuf::from);
+            let root = take_path(&mut rest, "--root")?;
             let mut options = Map::new();
             if take_flag(&mut rest, "--minify") {
                 options.insert("minify".into(), json!(true));
@@ -315,14 +347,14 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             if take_flag(&mut rest, "--tabs") {
                 options.insert("tabs".into(), json!(true));
             }
-            if let Some(n) = take_option(&mut rest, "--indent")? {
+            if let Some(n) = take_text(&mut rest, "--indent")? {
                 let n: u64 = n.parse().map_err(|_| format!("--indent needs a number of spaces, not {n:?}"))?;
                 if options.contains_key("tabs") {
                     return Err("--tabs and --indent cannot be combined".into());
                 }
                 options.insert("indent".into(), json!(n));
             }
-            if let Some(b) = take_option(&mut rest, "--blank-lines")? {
+            if let Some(b) = take_text(&mut rest, "--blank-lines")? {
                 if b != "keep" && b != "remove" {
                     return Err(format!("--blank-lines is keep or remove, not {b:?}"));
                 }
@@ -332,10 +364,8 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             if check && in_place {
                 return Err("--check and --in-place cannot be combined".into());
             }
-            if let Some(flag) = rest.iter().find(|a| a.starts_with("--")) {
-                return Err(format!("unknown option {flag}"));
-            }
-            let [file] = <[String; 1]>::try_from(rest).map_err(|rest| format!("format takes one file, not {}", rest.len()))?;
+            no_unknown_option(&rest)?;
+            let file = one_file(rest, "format", "file")?;
             let mode = if check {
                 FormatMode::Check
             } else if in_place {
@@ -346,35 +376,34 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             Ok(Command::Format { file, options: Value::Object(options), root, mode })
         }
         "run" => {
-            let root = take_option(&mut rest, "--root")?.map(PathBuf::from);
-            if let Some(file) = take_option(&mut rest, "--script")? {
+            let root = take_path(&mut rest, "--root")?;
+            if let Some(file) = take_path(&mut rest, "--script")? {
                 let keep_going = take_flag(&mut rest, "--keep-going");
                 no_extra(&rest)?;
-                return Ok(Command::Script { file: PathBuf::from(file), root, keep_going });
+                return Ok(Command::Script { file, root, keep_going });
             }
             if take_flag(&mut rest, "--keep-going") {
                 return Err("--keep-going only applies to --script".into());
             }
             let mut rest = rest.into_iter();
-            let tool =
-                rest.next().filter(|t| !t.starts_with("--")).ok_or("run needs a tool name (xmlcraft-cli tools lists them) or --script FILE")?;
-            let pairs = rest.map(|a| key_value(&a)).collect::<Result<Vec<_>, _>>()?;
-            Ok(Command::Run { tool, args: object(pairs), root })
+            let tool = rest.next().filter(|t| !is_option(t)).ok_or("run needs a tool name (xmlcraft-cli tools lists them) or --script FILE")?;
+            let tool = text(tool, "the tool name")?;
+            Ok(Command::Run { tool, args: object(pairs(rest)?), root })
         }
         #[cfg(feature = "mcp")]
         "mcp" => {
-            let root = take_option(&mut rest, "--root")?.map(PathBuf::from);
+            let root = take_path(&mut rest, "--root")?;
             no_extra(&rest)?;
             Ok(Command::Mcp { root })
         }
         "ui" => {
-            let control = take_option(&mut rest, "--control")?.ok_or("ui needs --control FILE (the file the app was started with)")?;
-            let out = take_option(&mut rest, "--out")?.map(PathBuf::from);
+            let control = take_path(&mut rest, "--control")?.ok_or("ui needs --control FILE (the file the app was started with)")?;
+            let out = take_path(&mut rest, "--out")?;
             let mut rest = rest.into_iter();
-            let method = rest.next().filter(|m| !m.starts_with("--")).ok_or("ui needs a method such as state, inspect, click or screenshot")?;
+            let method = rest.next().filter(|m| !is_option(m)).ok_or("ui needs a method such as state, inspect, click or screenshot")?;
+            let method = text(method, "the method")?;
             let method = if method.starts_with("ui.") { method } else { format!("ui.{method}") };
-            let pairs = rest.map(|a| key_value(&a)).collect::<Result<Vec<_>, _>>()?;
-            Ok(Command::Ui { control: PathBuf::from(control), method, params: object(pairs), out })
+            Ok(Command::Ui { control, method, params: object(pairs(rest)?), out })
         }
         other => Err(format!("unknown command {other:?}")),
     }
@@ -527,16 +556,20 @@ fn value_of(content: Vec<Content>) -> Value {
     }
 }
 
+/// A file named on the command line, as the tools want it: their arguments are JSON, which holds text only.
+fn tool_name_of(file: &Path) -> Result<&str, String> {
+    file.to_str().ok_or_else(|| format!("{}: the file name is not valid UTF-8, which the tools need; rename the file", file.display()))
+}
+
 /// A schema given on the command line, as the tool wants it: the tool takes a relative schema from the folder of the document, but a
 /// path typed after `--schema` is read like the files are, from the root when there is one and otherwise from the current folder.
-fn schema_path(schema: &str, root: Option<&PathBuf>) -> Result<String, String> {
-    let given = std::path::Path::new(schema);
+fn schema_path(schema: &Path, root: Option<&PathBuf>) -> Result<String, String> {
     let joined = match root {
-        Some(root) if given.is_relative() => root.join(given),
-        _ => given.to_path_buf(),
+        Some(root) if schema.is_relative() => root.join(schema),
+        _ => schema.to_path_buf(),
     };
-    let absolute = std::path::absolute(&joined).map_err(|e| format!("--schema {schema}: {e}"))?;
-    absolute.to_str().map(str::to_owned).ok_or_else(|| format!("--schema {schema}: the path is not valid UTF-8"))
+    let absolute = std::path::absolute(&joined).map_err(|e| format!("--schema {}: {e}", schema.display()))?;
+    absolute.to_str().map(str::to_owned).ok_or_else(|| format!("--schema {}: the path is not valid UTF-8", schema.display()))
 }
 
 /// The most files one folder on the command line contributes.
@@ -553,34 +586,34 @@ fn is_xml_file(name: &str) -> bool {
 /// The files to check: the arguments as given, with every folder replaced by the XML files under it (at most [`MAX_FOLDER_FILES`]), in the
 /// folder's tree order. Each argument is resolved through the root confinement before anything is walked, so a folder outside the root
 /// is never listed: it is passed on as it was typed, and the tool refuses it. Files under the root are named relative to it.
-fn expand_folders(files: &[String], root: Option<&Path>, err: &mut impl Write) -> Result<Vec<String>, String> {
+fn expand_folders(files: &[PathBuf], root: Option<&Path>, err: &mut impl Write) -> Result<Vec<PathBuf>, String> {
     let confinement = match root {
         Some(root) => Confinement::new(root).map_err(|e| e.to_string())?,
         None => Confinement::none(),
     };
     let mut out = Vec::new();
     for file in files {
-        let folder = confinement.resolve_read(file).ok().filter(|path| path.is_dir());
+        let folder = file.to_str().and_then(|name| confinement.resolve_read(name).ok()).filter(|path| path.is_dir());
         let Some(folder) = folder else {
             out.push(file.clone());
             continue;
         };
         let walked = xmlcraft_platform::walk::files(&folder, &|name| is_xml_file(name), MAX_FOLDER_FILES);
         if walked.truncated {
-            let _ = writeln!(err, "xmlcraft-cli: {file}: more than {MAX_FOLDER_FILES} files; the rest are not checked");
+            let _ = writeln!(err, "xmlcraft-cli: {}: more than {MAX_FOLDER_FILES} files; the rest are not checked", file.display());
         }
         if walked.unreadable > 0 {
-            let _ = writeln!(err, "xmlcraft-cli: {file}: {} folder(s) could not be read", walked.unreadable);
+            let _ = writeln!(err, "xmlcraft-cli: {}: {} folder(s) could not be read", file.display(), walked.unreadable);
         }
         for path in walked.files {
             match confinement.root() {
                 // (The walker follows no links, so a file under a folder inside the root is inside it; a file that is not is left out.)
                 Some(root) => {
                     if let Ok(relative) = path.strip_prefix(root) {
-                        out.push(relative.display().to_string());
+                        out.push(relative.to_path_buf());
                     }
                 }
-                None => out.push(path.display().to_string()),
+                None => out.push(path),
             }
         }
     }
@@ -595,8 +628,8 @@ fn expand_folders(files: &[String], root: Option<&Path>, err: &mut impl Write) -
 #[allow(clippy::too_many_arguments)]
 fn check(
     tool: &str,
-    files: &[String],
-    schema: Option<&str>,
+    files: &[PathBuf],
+    schema: Option<&Path>,
     xsd_version: Option<&str>,
     root: Option<PathBuf>,
     as_json: bool,
@@ -616,7 +649,20 @@ fn check(
         Err(e) => return fail(err, &e),
     };
     let (mut code, mut results) = (0u8, Vec::new());
-    for file in &files {
+    for path in &files {
+        let file = match tool_name_of(path) {
+            Ok(file) => file,
+            // The other files are still checked.
+            Err(why) => {
+                code = 1;
+                if as_json {
+                    results.push(json!({ "file": path.to_string_lossy(), "error": why }));
+                } else {
+                    let _ = writeln!(err, "xmlcraft-cli: {why}");
+                }
+                continue;
+            }
+        };
         let mut arguments = json!({ "path": file });
         if let (Some(schema), Some(map)) = (&schema, arguments.as_object_mut()) {
             map.insert("schema".into(), json!(schema));
@@ -682,7 +728,15 @@ fn check(
 
 /// `infer`: the documents through `xml_infer`; the schema is printed (one file) or written into `dir` (without replacing a file that is
 /// there, unless `force`). With a root, the files are written only inside it.
-fn infer(files: &[String], options: Value, dir: Option<&Path>, force: bool, root: Option<PathBuf>, out: &mut impl Write, err: &mut impl Write) -> u8 {
+fn infer(
+    files: &[PathBuf],
+    options: Value,
+    dir: Option<&Path>,
+    force: bool,
+    root: Option<PathBuf>,
+    out: &mut impl Write,
+    err: &mut impl Write,
+) -> u8 {
     let confinement = match &root {
         Some(root) => match xmlcraft_automation::file_access::Confinement::new(root) {
             Ok(c) => c,
@@ -694,9 +748,13 @@ fn infer(files: &[String], options: Value, dir: Option<&Path>, force: bool, root
         Ok(a) => a,
         Err(e) => return fail(err, &e),
     };
+    let sources = match files.iter().map(|f| tool_name_of(f).map(|name| json!({ "path": name }))).collect::<Result<Vec<_>, _>>() {
+        Ok(sources) => sources,
+        Err(e) => return fail(err, &e),
+    };
     let mut args = options;
     if let Value::Object(map) = &mut args {
-        map.insert("sources".into(), Value::Array(files.iter().map(|f| json!({ "path": f })).collect()));
+        map.insert("sources".into(), Value::Array(sources));
     }
     let result = match automation.call("xml_infer", &args) {
         Ok(content) => value_of(content),
@@ -758,7 +816,11 @@ fn write_file(confinement: &xmlcraft_automation::file_access::Confinement, wante
 
 /// `sample`: the schema through `xml_sample`; the document is printed, or written to `target` (without replacing a file that is there,
 /// unless `force`). What could not be made as asked is said on standard error.
-fn sample(file: &str, options: Value, target: Option<&Path>, force: bool, root: Option<PathBuf>, out: &mut impl Write, err: &mut impl Write) -> u8 {
+fn sample(file: &Path, options: Value, target: Option<&Path>, force: bool, root: Option<PathBuf>, out: &mut impl Write, err: &mut impl Write) -> u8 {
+    let file = match tool_name_of(file) {
+        Ok(file) => file,
+        Err(e) => return fail(err, &e),
+    };
     let confinement = match &root {
         Some(root) => match xmlcraft_automation::file_access::Confinement::new(root) {
             Ok(c) => c,
@@ -799,7 +861,11 @@ fn sample(file: &str, options: Value, target: Option<&Path>, force: bool, root: 
 
 /// `format`: the file through `xml_format`; the result is printed, checked against the file, or written back (atomically, through the
 /// document tools, so a file that changed meanwhile is not replaced).
-fn format_file(file: &str, options: Value, root: Option<PathBuf>, mode: FormatMode, out: &mut impl Write, err: &mut impl Write) -> u8 {
+fn format_file(file: &Path, options: Value, root: Option<PathBuf>, mode: FormatMode, out: &mut impl Write, err: &mut impl Write) -> u8 {
+    let file = match tool_name_of(file) {
+        Ok(file) => file,
+        Err(e) => return fail(err, &e),
+    };
     let mut automation = match automation(root) {
         Ok(a) => a,
         Err(e) => return fail(err, &e),
@@ -877,8 +943,8 @@ fn fail(err: &mut impl Write, message: &str) -> u8 {
 mod tests {
     use super::*;
 
-    fn args(s: &str) -> Vec<String> {
-        s.split_whitespace().map(str::to_owned).collect()
+    fn args(s: &str) -> Vec<OsString> {
+        s.split_whitespace().map(OsString::from).collect()
     }
 
     fn run(command: Command) -> (u8, String, String) {
@@ -975,6 +1041,67 @@ mod tests {
         ] {
             let err = parse(&args(line)).expect_err(line);
             assert!(err.contains(needle), "{line:?}: {err}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn arguments_that_are_not_utf_8_are_paths_or_are_explained() {
+        use std::os::unix::ffi::OsStringExt as _;
+        let odd = OsString::from_vec(b"bad-\xff".to_vec());
+        let line = |words: &[&str]| words.iter().map(|w| if *w == "?" { odd.clone() } else { OsString::from(w) }).collect::<Vec<_>>();
+        // A file stays a file, whatever its name.
+        assert_eq!(parse(&line(&["check-one", "?"])), Ok(Command::CheckOne { file: (&odd).into(), edit: false }));
+        assert_eq!(
+            parse(&line(&["check", "?", "--root", "?"])),
+            Ok(Command::Check { files: vec![(&odd).into()], root: Some((&odd).into()), json: false })
+        );
+        assert_eq!(parse(&line(&["run", "--script", "?"])), Ok(Command::Script { file: (&odd).into(), root: None, keep_going: false }));
+        // What has to be text says so.
+        for words in [
+            &["?"][..],
+            &["validate", "a.xml", "--xsd-version", "?"],
+            &["infer", "a.xml", "--layout", "?"],
+            &["sample", "s.xsd", "--element", "?"],
+            &["sample", "s.xsd", "--kind", "?"],
+            &["sample", "s.xsd", "--repeat", "?"],
+            &["sample", "?", "--location"],
+            &["format", "a.xml", "--indent", "?"],
+            &["format", "a.xml", "--blank-lines", "?"],
+            &["run", "?"],
+            &["run", "app_info", "?"],
+            &["ui", "--control", "c.json", "?"],
+            &["ui", "--control", "c.json", "click", "?"],
+        ] {
+            let why = parse(&line(words)).expect_err("refused");
+            assert!(why.contains("UTF-8") || why.contains("unknown command"), "{words:?}: {why}");
+        }
+        // A stray one is an unexpected argument like any other.
+        assert!(parse(&line(&["tools", "?"])).expect_err("stray").contains("unexpected argument"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_name_the_tools_cannot_take_is_reported_and_the_others_are_still_checked() {
+        use std::os::unix::ffi::OsStringExt as _;
+        let dir = tempfile::tempdir().expect("temp dir");
+        let good = dir.path().join("good.xml");
+        std::fs::write(&good, "<a/>").expect("writes");
+        // (The file is not there: not every file system can hold such a name, and it is refused before it is looked for.)
+        let odd = dir.path().join(OsString::from_vec(b"bad-\xff.xml".to_vec()));
+        let (code, out, err) = run(Command::Check { files: vec![odd.clone(), good], root: None, json: false });
+        assert_eq!(code, 1);
+        assert!(out.contains("good.xml: well-formed"), "{out}");
+        assert!(err.contains("not valid UTF-8"), "{err}");
+        for command in [
+            Command::Format { file: odd.clone(), options: json!({}), root: None, mode: FormatMode::Print },
+            Command::Sample { file: odd.clone(), options: json!({}), out: None, force: false, root: None },
+            Command::Infer { files: vec![odd.clone()], options: json!({}), out: None, force: false, root: None },
+            Command::Validate { files: vec![odd.clone()], schema: Some(odd.clone()), xsd_version: None, root: None, json: false },
+        ] {
+            let (code, _, err) = run(command);
+            assert_eq!(code, 1);
+            assert!(err.contains("UTF-8"), "{err}");
         }
     }
 
@@ -1118,15 +1245,15 @@ mod tests {
         std::fs::write(&good, "<a/>").expect("writes");
         std::fs::write(&bad, "<a>\n  <b></c>\n</a>").expect("writes");
         let (good, bad) = (good.to_str().expect("utf-8").to_owned(), bad.to_str().expect("utf-8").to_owned());
-        let (code, out, _) = run(Command::Check { files: vec![good.clone()], root: None, json: false });
+        let (code, out, _) = run(Command::Check { files: vec![(&good).into()], root: None, json: false });
         assert_eq!((code, out.trim()), (0, format!("{good}: well-formed").as_str()));
-        let (code, out, _) = run(Command::Check { files: vec![good.clone(), bad.clone()], root: None, json: false });
+        let (code, out, _) = run(Command::Check { files: vec![(&good).into(), (&bad).into()], root: None, json: false });
         assert_eq!(code, 1);
         assert!(out.contains(&format!("{bad}:2:6: error: The end tag </c> does not match the start tag <b>.")), "{out}");
-        let (code, out, _) = run(Command::Check { files: vec![bad.clone()], root: None, json: true });
+        let (code, out, _) = run(Command::Check { files: vec![(&bad).into()], root: None, json: true });
         assert_eq!(code, 1);
         assert_eq!(serde_json::from_str::<Value>(&out).expect("JSON")[0]["result"]["errors"], 1);
-        let (code, _, err) = run(Command::Check { files: vec![format!("{good}.missing")], root: None, json: false });
+        let (code, _, err) = run(Command::Check { files: vec![format!("{good}.missing").into()], root: None, json: false });
         assert_eq!(code, 1);
         assert!(err.contains("missing"), "{err}");
     }
@@ -1143,18 +1270,18 @@ mod tests {
         let good = path("good.xml", "<!DOCTYPE r [<!ELEMENT r EMPTY>]><r/>");
         let bad = path("bad.xml", "<!DOCTYPE r [<!ELEMENT r EMPTY>]>\n<r>text</r>");
         let external = path("external.xml", "<!DOCTYPE r SYSTEM \"r.dtd\">\n<r><a/></r>");
-        let (code, out, _) = run(Command::Validate { files: vec![good.clone()], schema: None, xsd_version: None, root: None, json: false });
+        let (code, out, _) = run(Command::Validate { files: vec![(&good).into()], schema: None, xsd_version: None, root: None, json: false });
         assert_eq!((code, out.trim()), (0, format!("{good}: valid").as_str()));
-        let (code, out, _) = run(Command::Validate { files: vec![bad.clone()], schema: None, xsd_version: None, root: None, json: false });
+        let (code, out, _) = run(Command::Validate { files: vec![(&bad).into()], schema: None, xsd_version: None, root: None, json: false });
         assert_eq!(code, 1);
         assert!(out.contains(&format!("{bad}:2:4: error: The element 'r' is declared EMPTY, but it has content.")), "{out}");
         // A well-formedness check does not look at validity.
-        assert_eq!(run(Command::Check { files: vec![bad.clone()], root: None, json: false }).0, 0);
+        assert_eq!(run(Command::Check { files: vec![(&bad).into()], root: None, json: false }).0, 0);
         // A problem in the DTD's own file is named by that file and its line.
-        let (code, out, _) = run(Command::Validate { files: vec![external], schema: None, xsd_version: None, root: None, json: false });
+        let (code, out, _) = run(Command::Validate { files: vec![external.into()], schema: None, xsd_version: None, root: None, json: false });
         assert_eq!(code, 1);
         assert!(out.contains("r.dtd:3:") && out.contains("must be #IMPLIED or #REQUIRED"), "{out}");
-        let (code, out, _) = run(Command::Validate { files: vec![bad], schema: None, xsd_version: None, root: None, json: true });
+        let (code, out, _) = run(Command::Validate { files: vec![bad.into()], schema: None, xsd_version: None, root: None, json: true });
         assert_eq!((code, serde_json::from_str::<Value>(&out).expect("JSON")[0]["result"]["valid"].clone()), (1, json!(false)));
         assert_eq!(
             parse(&args("validate a.xml --json")),
@@ -1180,7 +1307,8 @@ mod tests {
         let named =
             path("named.xml", r#"<r xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="r.xsd"><a>x</a></r>"#);
         let validate = |files: Vec<String>, schema: Option<String>, root: Option<PathBuf>, json| {
-            run(Command::Validate { files, schema, xsd_version: None, root, json })
+            let files = files.into_iter().map(PathBuf::from).collect();
+            run(Command::Validate { files, schema: schema.map(PathBuf::from), xsd_version: None, root, json })
         };
         let (code, out, _) = validate(vec![good.clone()], Some(xsd.clone()), None, false);
         assert_eq!((code, out.trim()), (0, format!("{good}: valid").as_str()));
@@ -1257,8 +1385,8 @@ mod tests {
         let doc = write("a.xml", "<a/>");
         let run_with = |version: Option<&str>| {
             run(Command::Validate {
-                files: vec![doc.clone()],
-                schema: Some(xsd.clone()),
+                files: vec![(&doc).into()],
+                schema: Some((&xsd).into()),
                 xsd_version: version.map(str::to_owned),
                 root: None,
                 json: false,
@@ -1283,6 +1411,7 @@ mod tests {
         let one = path("one.xml", "<order id=\"7\"><item>Tea</item></order>");
         let two = path("two.xml", "<p:r xmlns:p=\"urn:p\" xmlns:q=\"urn:q\"><q:a/></p:r>");
         let infer = |files: Vec<String>, options: Value, out: Option<PathBuf>, force: bool, root: Option<PathBuf>| {
+            let files = files.into_iter().map(PathBuf::from).collect();
             run(Command::Infer { files, options, out, force, root })
         };
         // One file goes to standard output.
@@ -1351,7 +1480,7 @@ mod tests {
             r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="order"><xs:complexType><xs:sequence><xs:element name="id" type="xs:int"/><xs:element name="item" type="xs:string" maxOccurs="unbounded"/></xs:sequence></xs:complexType></xs:element><xs:element name="other" type="xs:string"/></xs:schema>"#,
         );
         let sample = |file: &str, options: Value, out: Option<PathBuf>, force: bool| {
-            run(Command::Sample { file: file.to_owned(), options, out, force, root: None })
+            run(Command::Sample { file: file.into(), options, out, force, root: None })
         };
         let (code, out, err) = sample(&xsd, json!({}), None, false);
         assert_eq!((code, err.as_str()), (0, ""));
@@ -1456,7 +1585,7 @@ mod tests {
         let path = dir.path().join("a.xml");
         let file = path.to_str().expect("utf-8").to_owned();
         std::fs::write(&path, "\u{FEFF}<a><b/></a>\r\n").expect("writes");
-        let format = |options: Value, mode| Command::Format { file: file.clone(), options, root: None, mode };
+        let format = |options: Value, mode| Command::Format { file: (&file).into(), options, root: None, mode };
         // Printing writes nothing; the text is exact.
         let (code, out, _) = run(format(json!({}), FormatMode::Print));
         assert_eq!((code, out.as_str()), (0, "<a>\r\n  <b/>\r\n</a>\r\n"));
@@ -1490,14 +1619,14 @@ mod tests {
         let original: &[u8] = b"<a>\n  <b/>\n</a><!-- \xFF -->";
         std::fs::write(&path, original).expect("writes");
         let file = path.to_str().expect("utf-8").to_owned();
-        let (code, _, err) = run(Command::Check { files: vec![file.clone()], root: None, json: false });
+        let (code, _, err) = run(Command::Check { files: vec![(&file).into()], root: None, json: false });
         assert_eq!(code, 1, "the text is well-formed but it is not the file");
         assert!(err.contains("not valid in its encoding"), "{err}");
-        let (code, out, err) = run(Command::Format { file: file.clone(), options: json!({"minify": true}), root: None, mode: FormatMode::Print });
+        let (code, out, err) = run(Command::Format { file: (&file).into(), options: json!({"minify": true}), root: None, mode: FormatMode::Print });
         assert_eq!((code, out.as_str()), (1, ""));
         assert!(err.contains("nothing was printed"), "{err}");
         // In place, it would have to write the replacement character over the bad byte: refused.
-        let (code, _, err) = run(Command::Format { file, options: json!({"minify": true}), root: None, mode: FormatMode::InPlace });
+        let (code, _, err) = run(Command::Format { file: file.into(), options: json!({"minify": true}), root: None, mode: FormatMode::InPlace });
         assert_eq!(code, 1);
         assert!(err.contains("not valid"), "{err}");
         assert_eq!(std::fs::read(&path).expect("reads"), original);
@@ -1531,7 +1660,7 @@ mod folder_tests {
         write(&dir.path().join("note.txt"), "not XML");
         write(&dir.path().join("sub/notes.md"), "not XML either");
         let folder = dir.path().to_str().expect("utf-8").to_owned();
-        let (code, out, err) = run(Command::Check { files: vec![folder], root: None, json: true });
+        let (code, out, err) = run(Command::Check { files: vec![folder.into()], root: None, json: true });
         assert_eq!(code, 0, "{err}");
         let results: Value = serde_json::from_str(&out).expect("JSON");
         let mut files: Vec<String> =
@@ -1546,7 +1675,7 @@ mod folder_tests {
         let dir = tempfile::tempdir().expect("temp dir");
         write(&dir.path().join("note.txt"), "not XML");
         let folder = dir.path().to_str().expect("utf-8").to_owned();
-        let (code, _, err) = run(Command::Check { files: vec![folder], root: None, json: false });
+        let (code, _, err) = run(Command::Check { files: vec![folder.into()], root: None, json: false });
         assert_eq!(code, 1);
         assert!(err.contains("hold no XML files"), "{err}");
     }
@@ -1568,7 +1697,7 @@ mod folder_tests {
         write(&parent.path().join("x/secret-name.xml"), "<s/>");
         let outside = parent.path().join("x");
         for typed in ["../x".to_owned(), outside.to_str().expect("utf-8").to_owned()] {
-            let (code, out, err) = run(Command::Check { files: vec![typed.clone()], root: Some(root.clone()), json: false });
+            let (code, out, err) = run(Command::Check { files: vec![(&typed).into()], root: Some(root.clone()), json: false });
             assert_eq!(code, 1, "{typed}: refused: {out}{err}");
             assert!(!out.contains("secret-name") && !err.contains("secret-name"), "{typed}: nothing under it is named: {out}{err}");
         }
