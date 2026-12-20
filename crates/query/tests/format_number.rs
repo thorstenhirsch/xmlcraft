@@ -182,3 +182,20 @@ fn format_date_time_reads_its_picture() {
     }
     assert_eq!(ok("format-date(xs:date('2002-12-31'), '[Y,1000]')").len(), 1000);
 }
+
+#[test]
+fn nilled_default_language_and_collation_keys() {
+    let doc = |e: &str| format!("parse-xml('<a xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"><b xsi:nil=\"true\"/>t</a>')/{e}");
+    assert_eq!(ok(&format!("string({})", doc("nilled(a/b)"))), "false", "untyped: never nilled");
+    assert_eq!(ok(&format!("count({})", doc("nilled(a/text())"))), "0");
+    assert_eq!(ok(&format!("{} instance of xs:boolean", doc("a/b/nilled()"))), "true");
+    assert_eq!(ok("default-language()"), "en");
+    assert_eq!(ok("default-language() instance of xs:language"), "true");
+    assert_eq!(ok("collation-key('abc') eq collation-key('abc')"), "true");
+    assert_eq!(ok("collation-key('abc') eq collation-key('abd')"), "false");
+    assert_eq!(ok("collation-key('abc') lt collation-key('abd')"), "true");
+    let ascii = "'http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive'";
+    assert_eq!(ok(&format!("collation-key('ABC', {ascii}) eq collation-key('abc', {ascii})")), "true");
+    assert_eq!(run("collation-key('a', 'http://www.w3.org/2013/collation/UCA')"), Err("FOCH0004".into()));
+    assert_eq!(run("collation-key('a', 'urn:no-such-collation')"), Err("FOCH0002".into()));
+}
