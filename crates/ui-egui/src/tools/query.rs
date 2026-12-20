@@ -23,6 +23,7 @@ use xmlcraft_query::{Evaluated, Options, Phase, QueryError, ResultItem};
 use crate::bar_actions::BarKind;
 use crate::i18n::{fmt, tl};
 use crate::kit::{self, Tone};
+use crate::tools::query_assist::{FieldKind, QueryField};
 use crate::tools::xpath_lab::{self, DebugTool, Marks, Mode, ProfileAnswer, ProfileView, Running};
 use crate::tools::{self, Bound};
 use crate::{Panel, XmlCraftApp, widgets};
@@ -165,7 +166,7 @@ struct Xslt {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct QueryTool {
     pub(crate) tab: Tab,
-    expression: String,
+    pub(crate) expression: String,
     /// The request being waited for, and the document and version it was asked on.
     waiting: Option<(u64, u64, u64)>,
     answer: Option<Answer>,
@@ -338,6 +339,7 @@ impl XmlCraftApp {
     /// Follow the debugging session, whatever else is open: its state, and its end when the panel, the tab or the mode is left.
     /// Called every frame.
     pub(crate) fn pump_xpath_debug(&mut self, ctx: &egui::Context) {
+        self.query_assist.retire(ctx);
         let visible = self.workbench.is_visible(Panel::Query);
         let xpath_shown = visible && self.query.tab == Tab::XPath && self.query.mode == Mode::Debug;
         pump_session(&mut self.query.debug, xpath_shown, ctx);
@@ -772,7 +774,9 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
                 if app.query.mode == Mode::Debug && tools::had_keyboard(ui, Panel::Query) {
                     asked.debug = debug_keys(ui);
                 }
-                let (submit, (jump, debug)) = tools::columns(ui, &mut app.query, xpath_form, |ui, tool| xpath_results(ui, tool, bound.id, version));
+                let field = &mut app.query_assist.xpath;
+                let (submit, (jump, debug)) =
+                    tools::columns(ui, &mut app.query, |ui, tool| xpath_form(ui, tool, field), |ui, tool| xpath_results(ui, tool, bound.id, version));
                 asked.run |= submit && can;
                 asked.jump = jump;
                 if let Some(debug) = debug {
@@ -819,6 +823,12 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
             Tab::XQuery => {}
         }
     });
+    // The completion list of the field that was drawn (after the form, over the panel).
+    match app.query.tab {
+        Tab::XPath => app.query_field_popup(ui.ctx(), FieldKind::XPath),
+        Tab::XQuery => app.query_field_popup(ui.ctx(), FieldKind::XQuery),
+        Tab::Xslt => {}
+    }
     if asked.run && can {
         // Each tab has its own mode: the XSLT tab's is `xslt.mode`.
         let mode = if app.query.tab == Tab::Xslt { app.query.xslt.mode } else { app.query.mode };
@@ -902,7 +912,7 @@ pub(crate) fn primary_caret(editor: &xmlcraft_editor::Editor) -> Option<usize> {
 }
 
 /// The expression and its options. True when Cmd/Ctrl+Enter was pressed in the expression.
-fn xpath_form(ui: &mut egui::Ui, tool: &mut QueryTool) -> bool {
+fn xpath_form(ui: &mut egui::Ui, tool: &mut QueryTool, field: &mut QueryField) -> bool {
     let mut submit = false;
     kit::segmented(ui, &mut tool.mode, &[(Mode::Evaluate, tl!("Result")), (Mode::Profile, tl!("Profile")), (Mode::Debug, tl!("Debug"))]);
     ui.add_space(kit::GAP);
@@ -911,7 +921,10 @@ fn xpath_form(ui: &mut egui::Ui, tool: &mut QueryTool) -> bool {
         let job = xpath_lab::marked(ui, text.as_str(), &marks, wrap);
         ui.fonts_mut(|f| f.layout_job(job))
     };
+    let id = FieldKind::XPath.id();
+    field.keys(ui, id, &mut tool.expression);
     let output = egui::TextEdit::multiline(&mut tool.expression)
+        .id(id)
         .desired_rows(3)
         .desired_width(f32::INFINITY)
         .code_editor()
@@ -920,6 +933,7 @@ fn xpath_form(ui: &mut egui::Ui, tool: &mut QueryTool) -> bool {
         .show(ui);
     let response = output.response.clone();
     widgets::name_for_assistive_technology(ui, &response, tl!("The XPath expression"));
+    field.follow(ui, &response, &output, &tool.expression);
     if let Some(range) = output.cursor_range {
         let index = range.primary.index.0;
         tool.caret = Some(tool.expression.char_indices().nth(index).map_or(tool.expression.len(), |(b, _)| b));

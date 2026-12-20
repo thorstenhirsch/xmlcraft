@@ -17,7 +17,7 @@ const INFO_HEIGHT: f32 = 64.0;
 const MAX_ROWS: usize = 8;
 
 /// One row of the popup.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Item {
     pub label: String,
     pub detail: String,
@@ -284,6 +284,10 @@ impl XmlCraftApp {
     /// Edit ▸ Complete: open the popup at the caret whether or not anything has been typed (between names, after a colon). Without
     /// anything to offer there it says so.
     pub(crate) fn complete_at_caret(&mut self) {
+        // (With the keyboard in a query field of the Query tool, it is that field's.)
+        if self.complete_query_field() {
+            return;
+        }
         self.completion_explicit = true;
         self.update_completion();
         self.completion_explicit = false;
@@ -344,27 +348,10 @@ impl XmlCraftApp {
             self.completion = None;
         }
         let Some(c) = &mut self.completion else { return };
-        use egui::{Key, Modifiers};
-        let (down, up, accept, tab, escape) = ui.input_mut(|i| {
-            (
-                i.consume_key(Modifiers::NONE, Key::ArrowDown),
-                i.consume_key(Modifiers::NONE, Key::ArrowUp),
-                i.consume_key(Modifiers::NONE, Key::Enter),
-                i.consume_key(Modifiers::NONE, Key::Tab),
-                i.consume_key(Modifiers::NONE, Key::Escape),
-            )
-        });
-        let n = c.items.len().max(1);
-        if down {
-            c.selected = (c.selected + 1) % n;
-        }
-        if up {
-            c.selected = (c.selected + n - 1) % n;
-        }
-        if escape {
-            self.completion = None;
-        } else if accept || tab {
-            self.accept_completion();
+        match popup_keys(ui, &mut c.selected, c.items.len()) {
+            Some(PopupKey::Close) => self.completion = None,
+            Some(PopupKey::Accept) => self.accept_completion(),
+            None => {}
         }
     }
 
@@ -408,78 +395,7 @@ impl XmlCraftApp {
                 geometry.point(editor.row_of_line(buffer.line_of(c.caret)) + 1, column)
             }
         };
-        let t = Tokens::get(ctx);
-        let shown = c.items.len().min(MAX_ROWS);
-        let first = c.selected.saturating_sub(MAX_ROWS - 1).min(c.items.len().saturating_sub(shown));
-        let mut picked: Option<usize> = None;
-        egui::Area::new(egui::Id::unique("xmlcraft-completion")).order(egui::Order::Foreground).fixed_pos(at + egui::vec2(0.0, 2.0)).show(
-            ctx,
-            |ui| {
-                egui::Frame::NONE
-                    .fill(t.card)
-                    .stroke(egui::Stroke::new(1.0, t.border))
-                    .corner_radius(egui::CornerRadius::same(8))
-                    .shadow(ctx.global_style().visuals.popup_shadow)
-                    .inner_margin(egui::Margin::symmetric(4, 4))
-                    .show(ui, |ui| {
-                        // (Wider when the items say more of themselves: a function's signature and what it does.)
-                        let wide = c.items.iter().any(|i| !i.info.is_empty());
-                        ui.set_width(if wide { 360.0 } else { 280.0 });
-                        for (i, item) in c.items.iter().enumerate().skip(first).take(shown) {
-                            let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.0), egui::Sense::click());
-                            let chosen = i == c.selected;
-                            if response.clicked() {
-                                picked = Some(i);
-                            }
-                            response.widget_info(|| {
-                                egui::WidgetInfo::selected(egui::Role::ListBoxOption, true, chosen, format!("Complete {}", item.label))
-                            });
-                            if chosen {
-                                ui.painter().rect_filled(rect, 5.0, t.accent_soft);
-                            }
-                            ui.painter().text(
-                                rect.left_center() + egui::vec2(8.0, 0.0),
-                                egui::Align2::LEFT_CENTER,
-                                &item.label,
-                                theme::mono(12.5),
-                                if chosen { t.accent_text } else { t.text },
-                            );
-                            if !item.detail.is_empty() {
-                                ui.painter().text(
-                                    rect.right_center() - egui::vec2(8.0, 0.0),
-                                    egui::Align2::RIGHT_CENTER,
-                                    &item.detail,
-                                    theme::regular(11.0),
-                                    t.text_faint,
-                                );
-                            }
-                        }
-                        // (The area is there, at one height, whenever any item has something to say: the popup's edge does not jump
-                        // while the selection moves; a longer text scrolls.)
-                        if c.items.iter().any(|i| !i.info.is_empty()) {
-                            ui.separator();
-                            let info = c.items.get(c.selected).map_or("", |i| i.info.as_str());
-                            egui::ScrollArea::vertical().id_salt("xmlcraft-completion-info").max_height(INFO_HEIGHT).auto_shrink([false, true]).show(
-                                ui,
-                                |ui| {
-                                    ui.set_min_height(INFO_HEIGHT);
-                                    let mut lines = info.lines();
-                                    if let Some(first) = lines.next() {
-                                        ui.add(egui::Label::new(egui::RichText::new(first).font(theme::mono(12.0)).color(t.text)).wrap());
-                                    }
-                                    let rest: Vec<&str> = lines.collect();
-                                    if !rest.is_empty() {
-                                        ui.add(
-                                            egui::Label::new(egui::RichText::new(rest.join("\n")).font(theme::regular(11.5)).color(t.text_faint))
-                                                .wrap(),
-                                        );
-                                    }
-                                },
-                            );
-                        }
-                    });
-            },
-        );
+        let (picked, _) = popup(ctx, egui::Id::unique("xmlcraft-completion"), at + egui::vec2(0.0, 2.0), &c.items, c.selected);
         // A click on a row writes it.
         if let Some(i) = picked {
             if let Some(c) = &mut self.completion {
@@ -488,6 +404,105 @@ impl XmlCraftApp {
             self.accept_completion();
         }
     }
+}
+
+/// What a key asks of an open popup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PopupKey {
+    Accept,
+    Close,
+}
+
+/// The keys of an open popup, taken from the frame's input so that what has the keyboard does not also act on them: the arrows
+/// choose, Enter and Tab write the choice, Escape closes. (With ⌘/Ctrl they are not the popup's: ⌘+Enter runs a query.)
+pub(crate) fn popup_keys(ui: &mut egui::Ui, selected: &mut usize, len: usize) -> Option<PopupKey> {
+    use egui::{Key, Modifiers};
+    let (down, up, accept, tab, escape) = ui.input_mut(|i| {
+        (
+            i.consume_key(Modifiers::NONE, Key::ArrowDown),
+            i.consume_key(Modifiers::NONE, Key::ArrowUp),
+            i.consume_key(Modifiers::NONE, Key::Enter),
+            i.consume_key(Modifiers::NONE, Key::Tab),
+            i.consume_key(Modifiers::NONE, Key::Escape),
+        )
+    });
+    let n = len.max(1);
+    if down {
+        *selected = (*selected + 1) % n;
+    }
+    if up {
+        *selected = (*selected + n - 1) % n;
+    }
+    if escape { Some(PopupKey::Close) } else { (accept || tab).then_some(PopupKey::Accept) }
+}
+
+/// Draw the list of a completion popup at `at`. Returns the row clicked, if one was, and where the popup is.
+pub(crate) fn popup(ctx: &egui::Context, id: egui::Id, at: egui::Pos2, items: &[Item], selected: usize) -> (Option<usize>, egui::Rect) {
+    let t = Tokens::get(ctx);
+    let shown = items.len().min(MAX_ROWS);
+    let first = selected.saturating_sub(MAX_ROWS - 1).min(items.len().saturating_sub(shown));
+    let mut picked: Option<usize> = None;
+    let area = egui::Area::new(id).order(egui::Order::Foreground).fixed_pos(at).show(ctx, |ui| {
+        egui::Frame::NONE
+            .fill(t.card)
+            .stroke(egui::Stroke::new(1.0, t.border))
+            .corner_radius(egui::CornerRadius::same(8))
+            .shadow(ctx.global_style().visuals.popup_shadow)
+            .inner_margin(egui::Margin::symmetric(4, 4))
+            .show(ui, |ui| {
+                // (Wider when the items say more of themselves: a function's signature and what it does.)
+                let wide = items.iter().any(|i| !i.info.is_empty());
+                ui.set_width(if wide { 360.0 } else { 280.0 });
+                for (i, item) in items.iter().enumerate().skip(first).take(shown) {
+                    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.0), egui::Sense::click());
+                    let chosen = i == selected;
+                    if response.clicked() {
+                        picked = Some(i);
+                    }
+                    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListBoxOption, true, chosen, format!("Complete {}", item.label)));
+                    if chosen {
+                        ui.painter().rect_filled(rect, 5.0, t.accent_soft);
+                    }
+                    ui.painter().text(
+                        rect.left_center() + egui::vec2(8.0, 0.0),
+                        egui::Align2::LEFT_CENTER,
+                        &item.label,
+                        theme::mono(12.5),
+                        if chosen { t.accent_text } else { t.text },
+                    );
+                    if !item.detail.is_empty() {
+                        ui.painter().text(
+                            rect.right_center() - egui::vec2(8.0, 0.0),
+                            egui::Align2::RIGHT_CENTER,
+                            &item.detail,
+                            theme::regular(11.0),
+                            t.text_faint,
+                        );
+                    }
+                }
+                // (The area is there, at one height, whenever a row in view has something to say: the popup's edge does not jump
+                // while the selection moves among them, and a list of names has no empty box under it; a longer text scrolls.)
+                if items.iter().skip(first).take(shown).any(|i| !i.info.is_empty()) {
+                    ui.separator();
+                    let info = items.get(selected).map_or("", |i| i.info.as_str());
+                    egui::ScrollArea::vertical().id_salt("xmlcraft-completion-info").max_height(INFO_HEIGHT).auto_shrink([false, true]).show(
+                        ui,
+                        |ui| {
+                            ui.set_min_height(INFO_HEIGHT);
+                            let mut lines = info.lines();
+                            if let Some(first) = lines.next() {
+                                ui.add(egui::Label::new(egui::RichText::new(first).font(theme::mono(12.0)).color(t.text)).wrap());
+                            }
+                            let rest: Vec<&str> = lines.collect();
+                            if !rest.is_empty() {
+                                ui.add(egui::Label::new(egui::RichText::new(rest.join("\n")).font(theme::regular(11.5)).color(t.text_faint)).wrap());
+                            }
+                        },
+                    );
+                }
+            });
+    });
+    (picked, area.response.rect)
 }
 
 #[cfg(test)]

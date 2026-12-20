@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use xmlcraft_engine::validation::OpenDocuments;
 use xmlcraft_engine::xquery::ResolverModules;
-use xmlcraft_engine::xquery_assist::{DocumentNames, Imported, MAX_TEXT, complete, document_names, hover, imports_key, read_imports};
+use xmlcraft_engine::xquery_assist::{Imported, MAX_TEXT, PathIndex, XQueryItem, complete, hover, imports_key, read_imports};
 
 use crate::XmlCraftApp;
 use crate::completion::{Completion, Item};
@@ -21,9 +21,9 @@ const MAX_QUERY: usize = 2 * 1024 * 1024;
 pub(crate) struct Cache {
     /// What the modules were read for, and the modules.
     modules: Option<(ModulesOf, Arc<Vec<Imported>>)>,
-    /// Which context document (an open one and its version, or a file and its stamp) and its names (none for a document too
-    /// large to read: it is not read again while it is the same).
-    names: Option<(NamesOf, Option<Arc<DocumentNames>>)>,
+    /// Which context document (an open one and its version, or a file and its stamp) and its element tree (none for a document
+    /// too large to read: it is not read again while it is the same).
+    names: Option<(NamesOf, Option<Arc<PathIndex>>)>,
     /// The last hover: the document, its version, the offset, and what was said.
     hover: Option<(u64, u64, usize, Option<String>)>,
 }
@@ -42,6 +42,17 @@ struct ModulesOf {
 enum NamesOf {
     Open(u64, u64),
     File(FileStamp),
+}
+
+/// One row of the popup for an item: its kind at the right, its signature and what it does under the list.
+pub(crate) fn popup_item(i: XQueryItem) -> Item {
+    let info = match (i.detail.is_empty(), i.info.is_empty()) {
+        (true, true) => String::new(),
+        (false, true) => i.detail,
+        (true, false) => i.info,
+        (false, false) => format!("{}\n{}", i.detail, i.info),
+    };
+    Item { label: i.label, detail: i.kind.as_str().to_owned(), text: i.insert, caret: i.cursor, info }
 }
 
 impl XmlCraftApp {
@@ -68,8 +79,8 @@ impl XmlCraftApp {
         modules
     }
 
-    /// The names of the document the shown XQuery document runs on (its Context), when one is chosen.
-    fn xquery_context_names(&mut self) -> Option<Arc<DocumentNames>> {
+    /// The document the shown XQuery document runs on (its Context), as completion reads it, when one is chosen.
+    fn xquery_context_index(&mut self) -> Option<Arc<PathIndex>> {
         let doc = self.session.active_document().filter(|d| d.language().is_xquery())?;
         let of = match self.query.xquery.context_of(doc.id()) {
             ContextChoice::None => return None,
@@ -90,7 +101,7 @@ impl XmlCraftApp {
             NamesOf::File((path, _)) if std::fs::metadata(path).is_ok_and(|m| m.len() > MAX_TEXT as u64) => String::new(),
             NamesOf::File((path, _)) => crate::tools::query::read_decoded(path).map(|(_, t)| t).unwrap_or_default(),
         };
-        let names = (!text.is_empty() && text.len() <= MAX_TEXT).then(|| Arc::new(document_names(&text)));
+        let names = (!text.is_empty() && text.len() <= MAX_TEXT).then(|| Arc::new(PathIndex::new(&text)));
         self.xquery_assist.names = Some((of, names.clone()));
         names
     }
@@ -111,24 +122,12 @@ impl XmlCraftApp {
         let (id, version, head) = (doc.id(), editor.version(), caret.head());
         let text = editor.text();
         let modules = self.xquery_modules();
-        let names = self.xquery_context_names();
-        let Some(found) = complete(&text, head, self.completion_explicit, &modules, names.as_deref()) else {
+        let names = self.xquery_context_index().map(|i| i.names_at(&text, head));
+        let Some(found) = complete(&text, head, self.completion_explicit, &modules, names.as_ref()) else {
             self.completion = None;
             return true;
         };
-        let items: Vec<Item> = found
-            .items
-            .into_iter()
-            .map(|i| {
-                let info = match (i.detail.is_empty(), i.info.is_empty()) {
-                    (true, true) => String::new(),
-                    (false, true) => i.detail,
-                    (true, false) => i.info,
-                    (false, false) => format!("{}\n{}", i.detail, i.info),
-                };
-                Item { label: i.label, detail: i.kind.as_str().to_owned(), text: i.insert, caret: i.cursor, info }
-            })
-            .collect();
+        let items: Vec<Item> = found.items.into_iter().map(popup_item).collect();
         self.completion =
             Some(Completion { doc: id, version, start: found.replace.start, caret: head, end: found.replace.end.max(head), items, selected: 0 });
         true
@@ -197,13 +196,13 @@ mod tests {
         app.session.set_active(Some(main));
         let id = app.session.active_document().expect("main").id();
         app.query.xquery.set_context(id, ContextChoice::File(data.clone()));
-        let names = app.xquery_context_names().expect("names");
-        assert!(format!("{names:?}").contains("first"));
+        let names = app.xquery_context_index().expect("names").names_at("/", 1);
+        assert_eq!(names.elements, ["first"]);
         std::fs::write(&data, "<second/>").expect("writes");
         // (A later stamp, whatever the clock's grain.)
         let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
         std::fs::File::options().write(true).open(&data).and_then(|f| f.set_modified(later)).expect("stamps");
-        let names = app.xquery_context_names().expect("names");
-        assert!(format!("{names:?}").contains("second"), "{names:?}");
+        let names = app.xquery_context_index().expect("names").names_at("/", 1);
+        assert_eq!(names.elements, ["second"]);
     }
 }

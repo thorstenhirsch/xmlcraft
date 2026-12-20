@@ -197,6 +197,8 @@ pub struct XmlCraftApp {
     xquery: xmlcraft_engine::xquery::XQueryRunner,
     /// The Query tool window (XPath and XSLT): its forms and their last results.
     query: tools::query::QueryTool,
+    /// Completion and history of the Query tool's fields.
+    query_assist: tools::query_assist::Assist,
     /// The Compare tool window (compare and merge): its forms and the last comparison.
     compare: tools::compare::CompareTool,
     /// The Transform tool window (convert between formats): its form and the preview.
@@ -443,6 +445,7 @@ impl XmlCraftApp {
             xslt: xmlcraft_engine::xslt::XsltRunner::new(),
             xquery: xmlcraft_engine::xquery::XQueryRunner::new(resolvers()),
             query: tools::query::QueryTool::default(),
+            query_assist: tools::query_assist::Assist::default(),
             compare: tools::compare::CompareTool::new(prefs.compare_side_by_side),
             rail_labels: prefs.rail_labels,
             system_fonts: prefs.system_fonts,

@@ -34,6 +34,7 @@ use xmlcraft_xquery::{
 use crate::i18n::{fmt, tl};
 use crate::kit::{self, Tone};
 use crate::tools::query::line;
+use crate::tools::query_assist::FieldKind;
 use crate::tools::xpath_lab::{self, CostRow, CostTable, DebugAsk, DebugTool, Marks, Mode, ProfileAnswer, ProfileView, Running};
 use crate::{Panel, XmlCraftApp, widgets};
 
@@ -818,7 +819,11 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut XmlCraftApp) -> Asked {
             let job = xpath_lab::marked(ui, text.as_str(), &marks, wrap);
             ui.fonts_mut(|f| f.layout_job(job))
         };
+        let id = FieldKind::XQuery.id();
+        let field = &mut app.query_assist.xquery;
+        field.keys(ui, id, &mut tab.query);
         let output = egui::TextEdit::multiline(&mut tab.query)
+            .id(id)
             .desired_rows(8)
             .desired_width(f32::INFINITY)
             .code_editor()
@@ -827,6 +832,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut XmlCraftApp) -> Asked {
             .show(ui);
         let response = output.response.clone();
         widgets::name_for_assistive_technology(ui, &response, tl!("The XQuery query"));
+        field.follow(ui, &response, &output, &tab.query);
         if let Some(range) = output.cursor_range {
             let index = range.primary.index.0;
             tab.caret = Some(tab.query.char_indices().nth(index).map_or(tab.query.len(), |(b, _)| b));

@@ -872,7 +872,8 @@ impl DockContent<Panel> for Content<'_> {
     fn body(&mut self, ui: &mut egui::Ui, panel: &Panel) {
         // Escape in a field of a tool window gives the keyboard back to the editor (the window stays).
         let tool = panel.spec().zone == Zone::Workspace;
-        let escape = tool && crate::tools::escape_pending(ui, *panel);
+        // (With a completion list open in a field, Escape closes the list and nothing else.)
+        let escape = tool && crate::tools::escape_pending(ui, *panel) && !self.app.query_assist.is_open();
         self.panel_body(ui, panel);
         if tool {
             crate::tools::note_focus(ui, *panel);
