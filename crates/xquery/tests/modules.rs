@@ -14,7 +14,7 @@ fn source(location: &str, text: &str) -> ModuleSource {
 
 /// Options that find `modules` by location (the query is at `/q/main.xq`).
 fn options(modules: &[(&str, &str)]) -> Options {
-    let memory = MemoryModules { modules: modules.iter().map(|(l, t)| source(l, t)).collect(), by_namespace: Vec::new() };
+    let memory = MemoryModules { modules: modules.iter().map(|(l, t)| source(l, t)).collect(), by_namespace: Vec::new(), resources: Vec::new() };
     Options { modules: Some(Modules(Arc::new(memory))), location: "/q/main.xq".to_owned(), serialize: Some(Serialization::Xml), ..Options::default() }
 }
 
@@ -311,8 +311,11 @@ fn an_updating_query_may_import_modules_and_a_module_may_not_update() {
 
 #[test]
 fn by_namespace_a_module_is_found_without_a_hint() {
-    let memory =
-        MemoryModules { modules: vec![source("/lib/math.xqm", MATH)], by_namespace: vec![("urn:math".to_owned(), "/lib/math.xqm".to_owned())] };
+    let memory = MemoryModules {
+        modules: vec![source("/lib/math.xqm", MATH)],
+        by_namespace: vec![("urn:math".to_owned(), "/lib/math.xqm".to_owned())],
+        resources: Vec::new(),
+    };
     let o = Options { modules: Some(Modules(Arc::new(memory))), ..Options::default() };
     assert_eq!(evaluate("import module namespace m = 'urn:math'; m:add(1, 1)", None, &o).expect("found").result.count, 1);
 }

@@ -19,13 +19,17 @@ use crate::worker::Worker;
 
 /// Finds the library modules a query imports through a [`Resolver`]: each location hint relative to the importing module, and a
 /// namespace with no hint that finds nothing in the catalogs.
+///
+/// `fn:unparsed-text` and `fn:json-doc` read through it too: a reference relative to the query, as a location hint is, with one
+/// [`Budget`] for all the text resources of a run (a [`ResolverModules`] is made for each job).
 pub struct ResolverModules {
     resolver: Resolver,
+    text_budget: std::sync::Mutex<Budget>,
 }
 
 impl ResolverModules {
     pub fn new(resolver: Resolver) -> Self {
-        Self { resolver }
+        Self { resolver, text_budget: std::sync::Mutex::new(Budget::default()) }
     }
 
     /// [`Options::modules`] for a query read through `resolver`.
@@ -43,6 +47,12 @@ fn module_text(bytes: Vec<u8>) -> Result<String, String> {
 impl ModuleResolver for ResolverModules {
     fn resolve(&self, namespace: &str, at: &[String], base: &str) -> Result<Vec<ModuleSource>, String> {
         resolve_modules(&self.resolver, namespace, at, base)
+    }
+
+    fn text(&self, href: &str, base: &str) -> Result<Vec<u8>, String> {
+        // (A poisoned lock still holds a budget: what was spent stays spent.)
+        let mut budget = self.text_budget.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.resolver.resolve(&Request::uri(href, base), &mut budget).map(|r| r.bytes).map_err(|f| f.message)
     }
 }
 
@@ -238,6 +248,33 @@ mod tests {
         assert_eq!(text(1), Ok("edited".to_owned()), "an open document is read as it is being edited");
         assert_eq!(text(2), Err("XQST0059".to_owned()));
         assert_eq!(text(3), Ok("bom".to_owned()), "a byte order mark is not part of the module");
+    }
+
+    #[test]
+    fn text_resources_are_read_as_modules_are_and_share_one_budget() {
+        let runner = XQueryRunner::inline(resolvers(&[("/q/data/a.txt", "one\ntwo\n"), ("/q/a.json", "{\"n\": 2}")]));
+        let job = |serial, query: &str| XQueryJob {
+            serial,
+            query: query.into(),
+            context: None,
+            options: Options { location: "/q/main.xq".into(), serialize: Some(xmlcraft_xquery::Serialization::Text), ..Options::default() },
+            mode: XQueryMode::Run,
+            open: Vec::new(),
+        };
+        runner.submit(job(1, "string-join(unparsed-text-lines('data/a.txt'), '|')"));
+        runner.submit(job(2, "json-doc('a.json')?n"));
+        runner.submit(job(3, "unparsed-text-available('nowhere.txt'), unparsed-text-available('data/a.txt#x')"));
+        runner.submit(job(4, "unparsed-text('/etc/passwd')"));
+        // More reads than one run's budget allows: the rest cannot be retrieved, nothing panics.
+        runner.submit(job(5, "count((1 to 300) ! unparsed-text-available('data/a.txt')[.])"));
+        let outcomes = runner.poll();
+        let text = |i: usize| outcomes[i].result.as_ref().map(|o| o.serialized.clone().unwrap_or_default()).map_err(|e| e.code.clone());
+        assert_eq!(text(0), Ok("one|two".to_owned()));
+        assert_eq!(text(1), Ok("2".to_owned()));
+        assert_eq!(text(2), Ok("false false".to_owned()));
+        assert_eq!(text(3), Err("FOUT1170".to_owned()), "only what the resolver reads");
+        let read: usize = text(4).ok().and_then(|t| t.parse().ok()).unwrap_or(0);
+        assert!(read > 0 && read <= xmlcraft_resolve::MAX_RESOURCES, "{read}");
     }
 
     #[test]

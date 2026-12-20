@@ -5,8 +5,10 @@
 //! fenced in:
 //! - **Nothing outside the tree.** The dynamic context has no documents, collections or environment variables and no base URI, so
 //!   `fn:doc`, `fn:doc-available`, `fn:collection` and `fn:uri-collection` find nothing (FODC0002, a dynamic error: the assertion is
-//!   false), `fn:environment-variable` gives the empty sequence and `fn:available-environment-variables` none. The engine has no
-//!   `fn:unparsed-text`, `fn:transform` or `fn:load-xquery-module`, and XPath imports no modules: a call is a static error (XPST0017).
+//!   false), `fn:environment-variable` gives the empty sequence and `fn:available-environment-variables` none. The dynamic context
+//!   has no text resources either, so `fn:unparsed-text`, `fn:unparsed-text-lines` and `fn:json-doc` read nothing (FOUT1170) and
+//!   `fn:unparsed-text-available` is false. The engine has no `fn:transform` or `fn:load-xquery-module`, and XPath imports no
+//!   modules: a call is a static error (XPST0017).
 //!   The tree is built from the element alone and has no parent.
 //! - **Bounded.** Every instruction counts against a step budget ([`SchemaXPathLimits::max_steps`]), natively also against a clock;
 //!   the frames of recursive inline functions are bounded by the engine (patch 6 of the vendored interpreter); a string, a sequence or

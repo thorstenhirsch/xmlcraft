@@ -151,19 +151,17 @@ fn files_the_network_and_the_environment_are_out_of_reach() {
         "exists(environment-variable('HOME'))",
         "exists(environment-variable('PATH'))",
         "exists(available-environment-variables())",
+        // The text functions exist, but a schema's assertions are given nothing to read them with (FOUT1170).
+        "exists(unparsed-text('file:///etc/passwd'))",
+        "exists(unparsed-text-lines('file:///etc/passwd'))",
+        "unparsed-text-available('file:///etc/passwd')",
+        "exists(json-doc('file:///etc/passwd'))",
     ] {
         assert_eq!(assert_on(test), Truth::False, "{test}");
     }
-    // The functions that would read text or run other code do not exist: a static error.
+    // The functions that would run other code do not exist: a static error.
     let host = SchemaXPath::default();
-    for test in [
-        "unparsed-text('file:///etc/passwd')",
-        "unparsed-text-lines('file:///etc/passwd')",
-        "unparsed-text-available('file:///etc/passwd')",
-        "transform(map{})",
-        "load-xquery-module('urn:x')",
-        "json-doc('file:///etc/passwd')",
-    ] {
+    for test in ["transform(map{})", "load-xquery-module('urn:x')"] {
         assert!(host.compile(&expr(XPathKind::Assert, test)).is_err(), "{test}");
     }
 }
