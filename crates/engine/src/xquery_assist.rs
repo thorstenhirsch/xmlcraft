@@ -1010,25 +1010,8 @@ fn builtin_item(b: &Builtin, prefix: &str, paren_follows: bool) -> XQueryItem {
 
 /// The built-in functions of the list the engines do not have yet: hover still says what they are, completion does not offer them.
 /// (A test keeps the rest honest.)
-const NOT_IN_ENGINE: &[&str] = &[
-    "collation-key",
-    "default-language",
-    "format-date",
-    "format-dateTime",
-    "format-integer",
-    "format-number",
-    "format-time",
-    "idref",
-    "json-doc",
-    "json-to-xml",
-    "load-xquery-module",
-    "nilled",
-    "transform",
-    "unparsed-text",
-    "unparsed-text-available",
-    "unparsed-text-lines",
-    "xml-to-json",
-];
+/// (`idref` needs IDREF types, which the engine's untyped trees do not carry; `transform` and `load-xquery-module` run other code.)
+const NOT_IN_ENGINE: &[&str] = &["idref", "load-xquery-module", "transform"];
 
 /// The functions a query may call: its own, the public ones of what it imports, and the built-ins.
 fn functions(p: &Prolog, modules: &[Seen<'_>], fn_prefix: bool, paren_follows: bool) -> Vec<XQueryItem> {
@@ -1772,7 +1755,11 @@ mod tests {
                     declare function local:f($a) { $a };\n\
                     declare function local:f($a, $b) { $b };\n\
                     let $x := 1 return (local:f($x, 2), g:greet('y'), g:hidden(), local:f#1, $g:limit)";
-        let modules = MemoryModules { modules: vec![ModuleSource { location: "/q/lib.xqm".into(), text: LIB.into() }], by_namespace: Vec::new() };
+        let modules = MemoryModules {
+            modules: vec![ModuleSource { location: "/q/lib.xqm".into(), text: LIB.into() }],
+            by_namespace: Vec::new(),
+            resources: Vec::new(),
+        };
         let find = |needle: &str| {
             let offset = main.rfind(needle).expect("there") + 1;
             definition_with(main, "/q/main.xq", offset, &modules).expect("no error")
@@ -1792,7 +1779,11 @@ mod tests {
 
     #[test]
     fn read_imports_reads_the_modules_with_a_prefix() {
-        let modules = MemoryModules { modules: vec![ModuleSource { location: "/q/lib.xqm".into(), text: LIB.into() }], by_namespace: Vec::new() };
+        let modules = MemoryModules {
+            modules: vec![ModuleSource { location: "/q/lib.xqm".into(), text: LIB.into() }],
+            by_namespace: Vec::new(),
+            resources: Vec::new(),
+        };
         let text = "import module namespace g = 'urn:m' at 'lib.xqm'; import module namespace n = 'urn:none' at 'none.xqm'; 1";
         let read = read_imports(text, "/q/main.xq", &modules);
         assert_eq!(read.iter().map(|m| (m.prefix.as_str(), m.location.as_str())).collect::<Vec<_>>(), [("g", "/q/lib.xqm")]);
@@ -1813,7 +1804,7 @@ mod tests {
         let last = text.rfind("$x").expect("there") + 1;
         assert_eq!(hover(text, in_body, &[]).map(|h| h.text), Some("A parameter of local:f.".to_owned()));
         assert_eq!(hover(text, last, &[]).map(|h| h.text), Some("Bound at line 3.".to_owned()));
-        let memory = MemoryModules { modules: Vec::new(), by_namespace: Vec::new() };
+        let memory = MemoryModules { modules: Vec::new(), by_namespace: Vec::new(), resources: Vec::new() };
         let param = definition_with(text, "", in_body, &memory).expect("ok").expect("found");
         assert_eq!((param.line, param.start), (1, text.find("($x)").expect("there") + 1), "the parameter, not the global");
         let bound = definition_with(text, "", last, &memory).expect("ok").expect("found");
@@ -1832,7 +1823,7 @@ mod tests {
     #[test]
     fn go_to_definition_reads_no_more_imports_than_completion_does() {
         let lib = ModuleSource { location: "/q/far.xqm".into(), text: "module namespace m = 'urn:m'; declare function m:f() { 1 };".into() };
-        let modules = MemoryModules { modules: vec![lib], by_namespace: Vec::new() };
+        let modules = MemoryModules { modules: vec![lib], by_namespace: Vec::new(), resources: Vec::new() };
         let mut text = String::new();
         for n in 0..MAX_IMPORTED {
             text.push_str(&format!("import module namespace g = 'urn:none{n}' at 'none{n}.xqm';\n"));
@@ -1861,7 +1852,7 @@ mod tests {
         ];
         let modules = lib();
         let names = document_names("<a b='1'/>");
-        let memory = MemoryModules { modules: Vec::new(), by_namespace: Vec::new() };
+        let memory = MemoryModules { modules: Vec::new(), by_namespace: Vec::new(), resources: Vec::new() };
         for text in texts {
             for offset in 0..=text.len() + 1 {
                 for explicit in [false, true] {

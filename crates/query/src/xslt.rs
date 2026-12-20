@@ -5,11 +5,12 @@
 //! half-run. The result is the sequence of items the transformation makes, written as text: nodes as XML, text and values as their
 //! string.
 
-use xee_interpreter::context::StaticContext;
+use xee_interpreter::context::{DecimalFormat, DecimalFormatError, StaticContext};
 use xee_interpreter::sequence::Item;
 use xee_name::{FN_NAMESPACE, Namespaces};
 use xee_xpath_ast::MAX_EXPRESSION_TOKENS;
 use xot::Xot;
+use xot::xmlname::OwnedName;
 
 pub(crate) const XSLT_NAMESPACE: &str = "http://www.w3.org/1999/XSL/Transform";
 
@@ -369,9 +370,116 @@ pub(crate) fn compile(xslt: &str) -> Result<xee_interpreter::interpreter::Progra
     let namespaces = Namespaces::new(Namespaces::default_namespaces(), String::new(), FN_NAMESPACE.to_string());
     // On a stack sized for the largest declaration (`stack`, #220): the engine compiles each template, function and the global
     // variables together into one chain of code as long as their instructions and expressions, and recurses through it.
-    crate::stack::with_stack_for(units, || xee_xslt_compiler::parse(StaticContext::from_namespaces(namespaces), xslt)).map_err(|e| TransformError {
+    let (formats, xslt) = decimal_formats(xslt)?;
+    let xslt = xslt.as_str();
+    let static_context = || {
+        let mut sc = StaticContext::from_namespaces(namespaces);
+        for (name, format) in formats {
+            sc.add_decimal_format(name, format);
+        }
+        sc
+    };
+    crate::stack::with_stack_for(units, || xee_xslt_compiler::parse(static_context(), xslt)).map_err(|e| TransformError {
         message: format!("the stylesheet cannot be used: {} (the engine does not implement all of XSLT)", describe(&e)),
     })
+}
+
+/// The `xsl:decimal-format` declarations of a stylesheet (XSLT 3.0 §21.2.2) for `format-number`: declarations of one name are merged,
+/// and a property given two values is an error (XTSE1290), as is a value that is not allowed (XTSE0020) or two properties with one
+/// character (XTSE1300). (A stylesheet that is not well-formed has none; the engine says what is wrong with it.)
+///
+/// Also the stylesheet as the engine is given it: the engine does not know the declaration, so each is blanked out with spaces (its
+/// line breaks kept), which keeps every other offset and line where it was.
+#[allow(clippy::type_complexity)]
+fn decimal_formats(xslt: &str) -> Result<(Vec<(Option<OwnedName>, DecimalFormat)>, String), TransformError> {
+    const PROPERTIES: &[&str] = &[
+        "decimal-separator",
+        "grouping-separator",
+        "exponent-separator",
+        "infinity",
+        "minus-sign",
+        "NaN",
+        "percent",
+        "per-mille",
+        "zero-digit",
+        "digit",
+        "pattern-separator",
+    ];
+    let mut xot = Xot::new();
+    let Ok((doc, spans)) = xot.parse_with_span_info(xslt) else { return Ok((Vec::new(), xslt.to_owned())) };
+    let Ok(top) = xot.document_element(doc) else { return Ok((Vec::new(), xslt.to_owned())) };
+    let mut engine_text = xslt.to_owned();
+    let mut declared: Vec<(Option<OwnedName>, Vec<(String, String)>)> = Vec::new();
+    for node in xot.children(top).filter(|n| is_xslt(&xot, *n, "decimal-format")).collect::<Vec<_>>() {
+        let name = match attribute(&xot, node, "name") {
+            None => None,
+            Some(n) => {
+                let n = n.trim();
+                let (prefix, local) = n.split_once(':').unwrap_or(("", n));
+                let namespace = if prefix.is_empty() {
+                    Some(String::new())
+                } else {
+                    xot.prefix(prefix).and_then(|p| xot.namespace_for_prefix(node, p)).map(|ns| xot.namespace_str(ns).to_owned())
+                };
+                let Some(namespace) = namespace else {
+                    return Err(TransformError { message: format!("the decimal format name '{n}' has an undeclared prefix (XTSE0280)") });
+                };
+                Some(OwnedName::new(local.to_owned(), namespace, prefix.to_owned()))
+            }
+        };
+        let start = spans.get(xot::SpanInfoKey::ElementStart(node)).map(|s| s.start.saturating_sub(1));
+        let end = spans.get(xot::SpanInfoKey::ElementEnd(node)).map(|s| s.end);
+        if let (Some(start), Some(end)) = (start, end) {
+            blank(&mut engine_text, start, end);
+        }
+        let properties: Vec<(String, String)> = PROPERTIES.iter().filter_map(|p| attribute(&xot, node, p).map(|v| ((*p).to_owned(), v))).collect();
+        match declared.iter_mut().find(|(n, _)| *n == name) {
+            Some((_, existing)) => {
+                for (p, v) in properties {
+                    match existing.iter().find(|(q, _)| *q == p) {
+                        Some((_, w)) if *w != v => {
+                            return Err(TransformError {
+                                message: format!("two xsl:decimal-format declarations give '{p}' different values (XTSE1290)"),
+                            });
+                        }
+                        Some(_) => {}
+                        None => existing.push((p, v)),
+                    }
+                }
+            }
+            None => declared.push((name, properties)),
+        }
+    }
+    let formats = declared
+        .into_iter()
+        .map(|(name, properties)| {
+            DecimalFormat::from_properties(&properties).map(|f| (name, f)).map_err(|e| TransformError {
+                message: match e {
+                    DecimalFormatError::Unknown(p) | DecimalFormatError::Invalid(p) => {
+                        format!("the xsl:decimal-format property '{p}' has a value that is not allowed (XTSE0020)")
+                    }
+                    DecimalFormatError::Conflict(p) => {
+                        format!("the xsl:decimal-format property '{p}' has the same character as another one (XTSE1300)")
+                    }
+                },
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((formats, engine_text))
+}
+
+/// Replace the element at `start..end` of `text` with spaces (line breaks kept), when that range is one element.
+fn blank(text: &mut String, start: usize, end: usize) {
+    let Some(element) = text.get(start..end) else { return };
+    if !element.starts_with('<') || !element.ends_with('>') {
+        return;
+    }
+    // (As many bytes as before: a character of several bytes becomes as many spaces.)
+    let spaces: String = element
+        .chars()
+        .flat_map(|c| if c == '\n' || c == '\r' { std::iter::repeat_n(c, 1) } else { std::iter::repeat_n(' ', c.len_utf8()) })
+        .collect();
+    text.replace_range(start..end, &spaces);
 }
 
 /// Measure a stylesheet before the engine reads it, without recursion: refuse one whose elements nest deeper than

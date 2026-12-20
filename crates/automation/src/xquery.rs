@@ -266,8 +266,9 @@ pub(crate) fn context_text(a: &mut Automation, args: &Value, tool: &str) -> Resu
 /// The options of a query's arguments: namespaces, variables and documents; the modules it imports are read through the
 /// session's resolver (confined to the root), relative to [`query_location`].
 pub(crate) fn query_options(a: &Automation, args: &Value, query: &str) -> Result<Options> {
-    // (The resolver copies the open documents: made only for a query that may import a module.)
-    let modules = query.contains("import").then(|| xmlcraft_engine::xquery::ResolverModules::modules(crate::validate::schema_resolver(a)));
+    // (The resolver copies the open documents: made only for a query that may read something, an imported module or a text file.)
+    let reads = ["import", "unparsed-text", "json-doc"].iter().any(|word| query.contains(word));
+    let modules = reads.then(|| xmlcraft_engine::xquery::ResolverModules::modules(crate::validate::schema_resolver(a)));
     let mut options = Options {
         namespaces: strings(args, "namespaces")?,
         documents: strings(args, "documents")?,

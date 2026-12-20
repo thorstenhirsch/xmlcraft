@@ -145,6 +145,31 @@ fn a_relative_system_identifier_is_a_file_next_to_the_document() {
 }
 
 #[test]
+fn a_reference_a_program_makes_up_is_never_asked_of_another_computer() {
+    let mut w = World::new();
+    w.files = Files::with(&[("/q/data.txt", "here"), ("//evil/share/x", "there"), ("\\\\evil\\share\\x", "there")]);
+    w.net.serve("https://example.org/?secret", "got it");
+    let r = w.resolver();
+    let read = |at: &str| r.resolve(&Request::uri(at, "/q/main.xq").local_only(), &mut Budget::new());
+    assert_eq!(text(&read("data.txt").expect("a file beside the query").bytes), "here");
+    for elsewhere in [
+        "https://example.org/?secret",
+        "//evil/share/x",
+        "\\\\evil\\share\\x",
+        "file:////evil/share/x",
+        "file://evil/share/x",
+        "\\??\\UNC\\evil\\share\\x",
+    ] {
+        assert!(read(elsewhere).is_err(), "{elsewhere}");
+    }
+    assert!(w.net.urls().is_empty(), "no server was asked: {:?}", w.net.urls());
+    // What is beside a query that is itself on a share is read from that share, and from no other.
+    let shared = |at: &str| r.resolve(&Request::uri(at, "//evil/share/main.xq").local_only(), &mut Budget::new());
+    assert_eq!(text(&shared("//evil/share/x").expect("the same share").bytes), "there");
+    assert!(shared("//other/share/x").is_err());
+}
+
+#[test]
 fn a_file_uri_and_an_absolute_path_are_files_too() {
     let mut w = World::new();
     w.files = Files::with(&[("/x/b c.dtd", "<!ELEMENT b ANY>"), ("/y/d.dtd", "<!ELEMENT d ANY>")]);

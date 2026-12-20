@@ -3,7 +3,7 @@ use std::{cell::RefCell, ops::Deref, rc::Rc};
 use ahash::{HashMap, HashMapExt};
 use iri_string::types::{IriStr, IriString};
 
-use crate::{interpreter, sequence, xml};
+use crate::{context, interpreter, sequence, xml};
 
 use super::{DynamicContext, Variables};
 
@@ -26,6 +26,8 @@ pub struct DynamicContextBuilder<'a> {
     default_uri_collection: Option<sequence::Sequence>,
     uri_collections: HashMap<IriString, sequence::Sequence>,
     environment_variables: HashMap<String, String>,
+    // XmlCraft patch: where unparsed-text and json-doc read from.
+    text_resources: Option<context::TextResourcesRef>,
 }
 
 #[derive(Debug, Clone)]
@@ -71,6 +73,7 @@ impl<'a> DynamicContextBuilder<'a> {
             default_uri_collection: None,
             uri_collections: HashMap::new(),
             environment_variables: HashMap::new(),
+            text_resources: None,
         }
     }
 
@@ -149,6 +152,12 @@ impl<'a> DynamicContextBuilder<'a> {
         self
     }
 
+    /// XmlCraft patch: where `fn:unparsed-text` and `fn:json-doc` read from (without it, nothing is read: FOUT1170).
+    pub fn text_resources(&mut self, resources: Rc<dyn context::TextResources>) -> &mut Self {
+        self.text_resources = Some(context::TextResourcesRef(resources));
+        self
+    }
+
     /// Initialize the environment variables from the current system environment.
     pub fn initialize_env(&mut self) -> &mut Self {
         self.environment_variables = std::env::vars().collect();
@@ -169,7 +178,7 @@ impl<'a> DynamicContextBuilder<'a> {
 
     /// Build the `DynamicContext`.
     pub fn build(&self) -> DynamicContext {
-        DynamicContext::new(
+        let mut context = DynamicContext::new(
             self.program,
             self.context_item.clone(),
             self.documents.clone(),
@@ -180,6 +189,8 @@ impl<'a> DynamicContextBuilder<'a> {
             self.default_uri_collection.clone(),
             self.uri_collections.clone(),
             self.environment_variables.clone(),
-        )
+        );
+        context.text_resources = self.text_resources.clone();
+        context
     }
 }

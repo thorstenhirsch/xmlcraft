@@ -241,6 +241,29 @@ struct Compiled {
     module: Module,
     /// Its body is an updating expression: the program returns a pair `[value, pending update list]`.
     updating: bool,
+    /// Where `fn:unparsed-text` and `fn:json-doc` read (the module resolver, and the query's location).
+    text: Option<(Modules, String)>,
+}
+
+/// Text resources read through the query's [`Modules`] (the same resolver, root confinement and budget as module imports).
+struct QueryText {
+    modules: Modules,
+    base: String,
+}
+
+impl xee_interpreter::context::TextResources for QueryText {
+    fn read(&self, href: &str) -> Result<Vec<u8>, String> {
+        self.modules.0.text(href, &self.base)
+    }
+}
+
+impl Compiled {
+    /// Give a run's dynamic context the query's text resources.
+    fn text_resources(&self, builder: &mut xee_interpreter::context::DynamicContextBuilder<'_>) {
+        if let Some((modules, base)) = &self.text {
+            builder.text_resources(std::rc::Rc::new(QueryText { modules: modules.clone(), base: base.clone() }));
+        }
+    }
 }
 
 impl Compiled {
@@ -332,7 +355,8 @@ fn compile_module(query: &str, has_context: bool, options: &Options, library_ok:
         }
     }
     builder.variable_names(names.clone());
-    let sc = builder.build();
+    let mut sc = builder.build();
+    decimal_formats(&module, &mut sc)?;
     // The engine passes the variables in the order of its set of names: the compiler takes them in that order too.
     let ordered: Vec<ast::Name> = sc.variable_names().iter().cloned().collect();
     let setup = compile::Setup { supplied: &ordered, has_context, namespaces: &namespaces, libraries: &loaded.libraries };
@@ -347,7 +371,33 @@ fn compile_module(query: &str, has_context: bool, options: &Options, library_ok:
         q.phase = Phase::Compile;
         q
     })?;
-    Ok(Compiled { program, supplied, module, updating: analysis.updating })
+    Ok(Compiled { program, supplied, module, updating: analysis.updating, text: options.modules.clone().map(|m| (m, options.location.clone())) })
+}
+
+/// The decimal formats the prolog declares (XQuery 3.1 §4.10), checked, into the static context for `fn:format-number`.
+fn decimal_formats(module: &Module, sc: &mut xee_interpreter::context::StaticContext) -> Result<(), QueryError> {
+    use xee_interpreter::context::{DecimalFormat, DecimalFormatError};
+    use xot::xmlname::NameStrInfo;
+    let mut seen: Vec<Option<ast::Name>> = Vec::new();
+    for decl in &module.prolog {
+        let ast::Decl::DecimalFormat { name, properties } = &decl.value else { continue };
+        let span = Some(decl.span.clone());
+        if seen.contains(name) {
+            let what = name.as_ref().map_or_else(|| "the default decimal format".to_owned(), |n| format!("the decimal format {}", n.local_name()));
+            return Err(compile_error("XQST0111", format!("{what} is declared twice"), span));
+        }
+        seen.push(name.clone());
+        let format = DecimalFormat::from_properties(properties).map_err(|e| match e {
+            DecimalFormatError::Unknown(p) | DecimalFormatError::Invalid(p) => {
+                compile_error("XQST0097", format!("the value of the decimal format property '{p}' is not allowed"), span.clone())
+            }
+            DecimalFormatError::Conflict(p) => {
+                compile_error("XQST0098", format!("the decimal format property '{p}' has the same character as another one"), span.clone())
+            }
+        })?;
+        sc.add_decimal_format(name.clone(), format);
+    }
+    Ok(())
 }
 
 /// Compile `query` without running it: whether it reads and compiles (its syntax, its prolog, its functions and variables).
@@ -443,6 +493,7 @@ fn dynamic_context<'p>(
     root: Option<xot::Node>,
 ) -> xee_interpreter::context::DynamicContextBuilder<'p> {
     let mut builder = compiled.program.dynamic_context_builder();
+    compiled.text_resources(&mut builder);
     builder.documents(documents.documents().clone());
     if let Some(root) = root {
         builder.context_node(root);
@@ -604,6 +655,7 @@ fn run_compiled(
     max_steps: u64,
 ) -> Result<xee_interpreter::sequence::Sequence, QueryError> {
     let mut builder = compiled.program.dynamic_context_builder();
+    compiled.text_resources(&mut builder);
     builder.documents(documents.documents().clone());
     if let Some(root) = root {
         builder.context_node(root);

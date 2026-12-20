@@ -77,6 +77,22 @@ pub fn join(base: &str, reference: &str) -> String {
     if base.starts_with('/') { path.to_owned() } else { path.strip_prefix('/').unwrap_or(path).to_owned() }
 }
 
+/// The server and share of a path to another computer (`\\server\share\…`, `//server/share/…`, and Windows' device paths, which
+/// are not files), in lower case; `None` for a path on this one.
+pub fn network_share(path: &str) -> Option<String> {
+    let slashed = path.replace('\\', "/");
+    // (`/??/` is Windows' own spelling of `//?/`.)
+    let rest = slashed.strip_prefix("//").or_else(|| slashed.strip_prefix("/??/").map(|_| slashed.get(2..).unwrap_or_default()))?;
+    // (`\\?\C:\dir` is the drive path `C:\dir`, and `\\?\UNC\server\share` the share.)
+    if rest.strip_prefix("?/").is_some_and(|r| r.as_bytes().get(1) == Some(&b':')) {
+        return None;
+    }
+    let rest = rest.strip_prefix("?/UNC/").unwrap_or(rest);
+    let mut parts = rest.split('/');
+    let (server, share) = (parts.next().unwrap_or_default(), parts.next().unwrap_or_default());
+    Some(format!("{server}/{share}").to_lowercase())
+}
+
 /// The file `location` names: a path as it is, a `file:` URI as the path it encodes (percent-escapes decoded; on Windows `file:///C:/x`
 /// is `C:/x`). `None` for any other scheme, a host other than `localhost`, or an escape that is not UTF-8.
 pub fn file_path(location: &str) -> Option<String> {

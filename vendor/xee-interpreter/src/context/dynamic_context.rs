@@ -41,6 +41,8 @@ pub struct DynamicContext<'a> {
     uri_collections: HashMap<IriString, sequence::Sequence>,
     // environment variables
     environment_variables: HashMap<String, String>,
+    // XmlCraft patch: where unparsed-text and json-doc read from.
+    pub(crate) text_resources: Option<super::TextResourcesRef>,
 }
 
 impl<'a> DynamicContext<'a> {
@@ -68,7 +70,13 @@ impl<'a> DynamicContext<'a> {
             default_uri_collection,
             uri_collections,
             environment_variables,
+            text_resources: None,
         }
+    }
+
+    /// XmlCraft patch: read a text resource through the embedder (`None`: there is nothing to read with).
+    pub fn text_resource(&self, href: &str) -> Option<Result<Vec<u8>, String>> {
+        self.text_resources.as_ref().map(|r| r.0.read(href))
     }
 
     /// The static context of the program.

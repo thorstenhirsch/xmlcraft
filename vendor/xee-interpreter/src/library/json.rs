@@ -7,7 +7,7 @@ use crate::{atomic, context, error, function, interpreter::Interpreter, sequence
 use super::StaticFunctionDescription;
 
 #[xpath_fn("fn:parse-json($json_text as xs:string?) as item()?")]
-fn parse_json1(json_text: Option<&str>) -> error::Result<Option<sequence::Item>> {
+pub(crate) fn parse_json1(json_text: Option<&str>) -> error::Result<Option<sequence::Item>> {
     if let Some(json_text) = json_text {
         let value = json::parse(json_text).map_err(|_| error::Error::FOJS0001)?;
         // the spec seems to imply escape should be true by default, but then
@@ -20,7 +20,7 @@ fn parse_json1(json_text: Option<&str>) -> error::Result<Option<sequence::Item>>
 }
 
 #[xpath_fn("fn:parse-json($json_text as xs:string?, $options as map(*)) as item()?")]
-fn parse_json2(
+pub(crate) fn parse_json2(
     context: &context::DynamicContext,
     interpreter: &mut Interpreter,
     json_text: Option<&str>,

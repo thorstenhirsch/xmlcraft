@@ -7,7 +7,8 @@
 //! engine leaves out: schema awareness, static typing, Full-Text, Update, serialization tests, XML 1.1, the namespace
 //! axis, collections, and the other optional features (a dependency marked `satisfied="false"` is for engines without the feature, so
 //! that test runs). Its environment may give a context document and documents for `fn:doc`, and prefixes; one with a schema, a
-//! collection, parameters, a context item expression, collations or decimal formats is skipped. The assertions are those of the
+//! collection, parameters, a context item expression, collations or decimal formats is skipped. Its resources (`<resource>`) are what
+//! `fn:unparsed-text` and `fn:json-doc` read. The assertions are those of the
 //! suite: `error` (the same code), `assert-eq`, `assert-deep-eq`, `assert`, `assert-true`, `assert-false`, `assert-empty`,
 //! `assert-count`, `assert-type`, `assert-string-value`, `assert-xml`, `assert-permutation`, `any-of`, `all-of`, `not`; the
 //! serialization assertions fail.
@@ -112,6 +113,8 @@ fn inside(suite: &Path, dir: &Path, relative: &str) -> Option<PathBuf> {
 struct Environment {
     context: Option<PathBuf>,
     documents: Vec<(String, PathBuf)>,
+    /// Text resources by URI (`<resource uri="…" file="…"/>`).
+    resources: Vec<(String, PathBuf)>,
     namespaces: Vec<(String, String)>,
     /// The library modules a test case names (`<module uri="…" location="…" file="…"/>`): namespace, location (what hints name it
     /// by; the file's path when it has none) and file.
@@ -150,7 +153,10 @@ fn environment(xot: &Xot, node: Node, suite: &Path, dir: &Path) -> Environment {
             "context-item" => env.unsupported = Some("a context item expression"),
             "collation" => env.unsupported = Some("a collation"),
             "decimal-format" => env.unsupported = Some("a decimal format"),
-            "resource" => env.unsupported = Some("resources"),
+            "resource" => match (attr(xot, c, "uri"), attr(xot, c, "file").and_then(|f| inside(suite, dir, &f))) {
+                (Some(uri), Some(file)) => env.resources.push((uri, file)),
+                _ => env.unsupported = Some("a resource with no file"),
+            },
             _ => {}
         }
     }
@@ -312,6 +318,12 @@ fn run_case(query: &str, env: &Environment, expect: &Expect) -> Result<(), Strin
             memory.modules.push(ModuleSource { location: location.clone(), text });
         }
         memory.by_namespace.push((uri.clone(), location));
+    }
+    for (uri, p) in &env.resources {
+        // (A resource the suite does not have is one that cannot be retrieved, as some cases expect.)
+        if let Some(bytes) = fs::metadata(p).ok().filter(|m| m.len() <= MAX_FILE).and_then(|_| fs::read(p).ok()) {
+            memory.resources.push((uri.clone(), bytes));
+        }
     }
     let options = Options {
         namespaces: env.namespaces.clone(),

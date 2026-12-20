@@ -40,6 +40,13 @@ pub trait ModuleResolver: Send + Sync {
     /// The library modules for the target namespace `namespace`, with the location hints `at` as written in the module at `base`
     /// (a path or a URI; empty when it has none). An empty list or an error: no module was found (the error says why).
     fn resolve(&self, namespace: &str, at: &[String], base: &str) -> Result<Vec<ModuleSource>, String>;
+
+    /// The bytes of the text resource `href` (as `fn:unparsed-text` or `fn:json-doc` wrote it) relative to `base` (the query's
+    /// location), read as library modules are; by default nothing is read.
+    fn text(&self, href: &str, base: &str) -> Result<Vec<u8>, String> {
+        let _ = base;
+        Err(format!("'{href}' cannot be read here"))
+    }
 }
 
 /// A [`ModuleResolver`] for [`crate::Options`] (cloned with them).
@@ -60,6 +67,8 @@ pub struct MemoryModules {
     pub modules: Vec<ModuleSource>,
     /// `(namespace, location)`: the modules (of [`MemoryModules::modules`]) that a namespace names.
     pub by_namespace: Vec<(String, String)>,
+    /// Text resources (`fn:unparsed-text`, `fn:json-doc`): `(location, bytes)`, matched as module locations are.
+    pub resources: Vec<(String, Vec<u8>)>,
 }
 
 impl ModuleResolver for MemoryModules {
@@ -83,6 +92,15 @@ impl ModuleResolver for MemoryModules {
             }
         }
         if found.is_empty() { Err(format!("no module is known for '{namespace}'")) } else { Ok(found) }
+    }
+
+    fn text(&self, href: &str, base: &str) -> Result<Vec<u8>, String> {
+        let location = join(base, href);
+        self.resources
+            .iter()
+            .find(|(l, _)| *l == location || l == href)
+            .map(|(_, bytes)| bytes.clone())
+            .ok_or_else(|| format!("no resource is known for '{href}'"))
     }
 }
 

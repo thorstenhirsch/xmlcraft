@@ -119,3 +119,18 @@ fn a_profile_on_a_document_stops_at_its_limits_and_says_why_it_failed() {
     assert!(e.to_string().contains("XPST0003"), "{e}");
     assert!(matches!(call(json!({ "query": "1", "max_ms": 0 })), Err(ToolError::InvalidArgs(_))));
 }
+
+#[test]
+fn a_query_reads_text_files_within_the_root_and_nothing_outside_it() {
+    let inside = tempfile::tempdir().expect("a folder");
+    let outside = tempfile::tempdir().expect("another folder");
+    std::fs::write(inside.path().join("a.txt"), "within").expect("writes");
+    let secret = outside.path().join("secret.txt");
+    std::fs::write(&secret, "s3cret").expect("writes");
+    let mut a = Automation::with_root(inside.path()).expect("root");
+    let found = run(&mut a, json!({ "query": "unparsed-text('a.txt')", "serialize": "text" })).expect("runs");
+    assert_eq!(found["serialized"].as_str(), Some("within"), "{found}");
+    let secret = secret.to_string_lossy().replace('\\', "/");
+    let refused = run(&mut a, json!({ "query": format!("unparsed-text-available('{secret}')"), "serialize": "text" })).expect("runs");
+    assert_eq!(refused["serialized"].as_str(), Some("false"), "{refused}");
+}
