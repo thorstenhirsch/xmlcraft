@@ -7366,6 +7366,7 @@ dependencies = [
  "serde_json",
  "xmlcraft-bson",
  "xmlcraft-catalog",
+ "xmlcraft-complete",
  "xmlcraft-convert",
  "xmlcraft-diff",
  "xmlcraft-dtd",

@@ -11,6 +11,8 @@ use xmlcraft_editor::find::{MAX_MATCHES, Matcher, Query};
 use xmlcraft_engine::analysis::{Analysis, Skipped, analyze, analyze_as, analyze_guarded_as};
 use xmlcraft_engine::folding::{FoldAction, FoldRange};
 use xmlcraft_engine::language::Language;
+use xmlcraft_engine::quickfix::QuickFix;
+use xmlcraft_engine::validity_fix::ValidityFixer;
 use xmlcraft_engine::{Document, SaveError};
 use xmlcraft_format::sort::KeyOrder;
 use xmlcraft_format::{BlankLines, FormatError, Indent, IndentSequences};
@@ -372,11 +374,13 @@ pub(crate) fn tools() -> Vec<ToolDef> {
         ToolDef {
             name: "doc_quick_fix",
             title: "List or apply the quick fixes of an open document",
-            description: "The fixes for the well-formedness problems of an open document: renaming a mismatched end tag, closing unclosed elements, quoting an \
-                          attribute value, giving a value-less attribute `=\"\"`, escaping & and < and writing `]]&gt;`, removing a duplicate attribute or a stray end tag. Without `apply` it lists them (their `title`, `problem`, \
+            description: "The fixes for the problems of an open document. Of the syntax: renaming a mismatched end tag, closing unclosed elements, quoting an \
+                          attribute value, giving a value-less attribute `=\"\"`, escaping & and < and writing `]]&gt;`, removing a duplicate attribute or a stray end tag. \
+                          Of a well-formed XML document that its DTD or XML Schema finds fault with (read as `xml_validate` reads it): renaming an element or an attribute \
+                          to a close name that is allowed there, removing an attribute, changing a value to one of the enumeration or to the fixed one, and putting in \
+                          a required element that is missing. Without `apply` it lists them (their `title`, `problem`, \
                           `line` and `column`) and changes nothing. With `apply` (a whole number, from 0, the position in that list) it puts that fix in the text as one \
-                          undoable edit and returns where the caret is. `line` and `column` (from 1) keep only the fixes of the problems at that place. Fixes for \
-                          validity problems (a missing required attribute) are the app's, after a validation.",
+                          undoable edit and returns where the caret is. `line` and `column` (from 1) keep only the fixes of the problems at that place.",
             input_schema: object(
                 json!({
                     "id": id.clone(),
@@ -1176,11 +1180,17 @@ fn doc_set_line_endings(a: &mut Automation, args: &Value) -> Result<Vec<Content>
     json_result(json!({ "changed": changed, "document": describe(doc) }))
 }
 
+/// The most validity problems whose fixes `doc_quick_fix` works out, and the most of those fixes it lists.
+const MAX_FIXED_PROBLEMS: usize = 500;
+const MAX_VALIDITY_FIXES: usize = 200;
+
 fn doc_quick_fix(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
     let index = index_of(a, id_arg(args)?)?;
-    let Some(doc) = a.session.document_mut(index) else { return fail("the document disappeared") };
+    let Some(doc) = a.session.document(index) else { return fail("the document disappeared") };
     let text = doc.editor().text();
     let language = doc.language();
+    let location = doc.path().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    let settings = doc.editor().settings().clone();
     let analysis = xmlcraft_engine::analysis::analyze_as(language, &text, 0);
     if analysis.skipped.is_some() {
         return fail("the text is too large to analyse, or the analysis failed: nothing was changed");
@@ -1195,15 +1205,36 @@ fn doc_quick_fix(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
         )?),
         _ => return Err(ToolError::InvalidArgs("line and column go together: give both, or neither for every problem".into())),
     };
+    let there = |d: &Diagnostic| at.is_none_or(|offset| d.span.start <= offset && offset < d.span.end.max(d.span.start.saturating_add(1)));
     let mut found = Vec::new();
-    for d in &analysis.diagnostics {
-        if at.is_some_and(|offset| !(d.span.start <= offset && offset < d.span.end.max(d.span.start.saturating_add(1)))) {
-            continue;
-        }
+    for d in analysis.diagnostics.iter().filter(|d| there(d)) {
         for fix in xmlcraft_engine::quickfix::quick_fixes_for(language, &text, d, &analysis.diagnostics) {
-            found.push((d, fix));
+            found.push((d.clone(), fix));
         }
     }
+    // What the DTD or the schema finds wrong, which is looked for in a text that is well-formed.
+    if language == Language::Xml && analysis.error_count() == 0 {
+        let resolver = crate::validate::schema_resolver(a);
+        let mut loader = xmlcraft_dtd::ResolvingSubsetLoader::new(&resolver);
+        let mut schemas = xmlcraft_xsd::ResolvingLoader::new(&resolver);
+        let validation = xmlcraft_engine::validation::validate(&text, 0, &location, &mut loader, &mut schemas);
+        let problems: Vec<&Diagnostic> = validation.in_document().filter(|d| there(d)).take(MAX_FIXED_PROBLEMS).collect();
+        let rules = (!problems.is_empty()).then(|| xmlcraft_engine::validity_fix::rules_of(&text, &location, &mut loader, &mut schemas)).flatten();
+        let indent = if settings.use_tabs { "\t".to_owned() } else { " ".repeat(settings.indent_size.clamp(1, 16)) };
+        let fixer = rules.and_then(|rules| Some((ValidityFixer::new(text.clone(), &indent, settings.eol.as_str())?, rules)));
+        if let Some((fixer, rules)) = fixer {
+            let mut listed: Vec<(Diagnostic, QuickFix)> = Vec::new();
+            for d in problems {
+                for fix in fixer.fixes(rules.rules(), d) {
+                    if listed.len() < MAX_VALIDITY_FIXES && !listed.iter().any(|(_, f)| *f == fix) {
+                        listed.push((d.clone(), fix));
+                    }
+                }
+            }
+            found.extend(listed);
+        }
+    }
+    let Some(doc) = a.session.document_mut(index) else { return fail("the document disappeared") };
     if let Some(n) = args.get("apply") {
         let n = n.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| ToolError::InvalidArgs("apply is a whole number from 0".into()))?;
         let Some((_, fix)) = found.get(n) else { return fail(format!("there is no fix number {n}: there are {}", found.len())) };

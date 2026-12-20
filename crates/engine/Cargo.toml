@@ -19,6 +19,7 @@ xmlcraft-infer = { workspace = true }
 xmlcraft-sample = { workspace = true }
 xmlcraft-resolve = { workspace = true }
 xmlcraft-grammar = { workspace = true }
+xmlcraft-complete = { workspace = true }
 xmlcraft-validate = { workspace = true }
 xmlcraft-syntax = { workspace = true }
 xmlcraft-json = { workspace = true }

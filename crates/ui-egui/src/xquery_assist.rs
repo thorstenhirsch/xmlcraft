@@ -129,8 +129,16 @@ impl XmlCraftApp {
                 Item { label: i.label, detail: i.kind.as_str().to_owned(), text: i.insert, caret: i.cursor, info }
             })
             .collect();
-        self.completion =
-            Some(Completion { doc: id, version, start: found.replace.start, caret: head, end: found.replace.end.max(head), items, selected: 0 });
+        self.completion = Some(Completion {
+            doc: id,
+            version,
+            start: found.replace.start,
+            caret: head,
+            end: found.replace.end.max(head),
+            items,
+            selected: 0,
+            fixes: Vec::new(),
+        });
         true
     }
 
