@@ -106,7 +106,8 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             name: "doc_new",
             title: "New document",
             description: "Create an untitled document, optionally with text or from a template, and return its id. A template gives the document its text \
-                          and the name it is saved under by default; `xml`, `xml-dtd`, `xsd`, `dtd`, `xhtml`, `xslt` and `catalog` are the ones there are.",
+                          and the name it is saved under by default; `xml`, `xml-dtd`, `xsd`, `dtd`, `xslt`, `xquery`, `json`, `json-schema`, `yaml`, `html`, `xhtml` \
+                          and `catalog` are the ones there are.",
             input_schema: object(
                 json!({
                     "text": { "type": "string", "description": "The first text" },
