@@ -912,6 +912,8 @@ impl XmlCraftApp {
         let focus = self.focus_editor && !ui.input(|i| i.pointer.any_click());
         if focus {
             self.focus_editor = false;
+            // The editor is given the keyboard in this frame: a list at the caret that was just opened from a menu is its.
+            self.editor_has_focus = true;
         } else if self.focus_editor {
             ui.ctx().request_repaint();
         }

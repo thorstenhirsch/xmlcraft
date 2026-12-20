@@ -2,6 +2,7 @@
 
 use serde_json::{Value, json};
 use xmlcraft_automation::{Automation, Content, ToolError};
+use xmlcraft_engine::language::Language;
 use xmlcraft_engine::templates::{TEMPLATES, template};
 
 fn validate(a: &mut Automation, args: Value) -> Result<Value, ToolError> {
@@ -52,7 +53,7 @@ fn the_schema_is_a_valid_xml_schema_and_a_document_of_it_is_valid() {
 #[test]
 fn every_template_that_is_xml_is_well_formed_for_the_tools_too() {
     let mut a = Automation::new();
-    for t in TEMPLATES.iter().filter(|t| !t.name.ends_with(".dtd")) {
+    for t in TEMPLATES.iter().filter(|t| Language::of_name(t.name) == Language::Xml) {
         let result = a.call("xml_wellformed", &json!({ "text": t.text })).expect("runs");
         let Some(Content::Json(v)) = result.into_iter().next() else { panic!("no answer for {}", t.id) };
         assert_eq!(v["well_formed"], true, "{}: {v}", t.id);
@@ -96,4 +97,32 @@ fn the_xhtml_page_is_valid_against_the_dtd_that_ships_with_the_app_and_a_wrong_o
     let bad = text_of("xhtml").replace("<p>Text.</p>", "Text.");
     let found = validate(&mut a, json!({ "text": bad })).expect("runs");
     assert_eq!(found["valid"], false, "{found}");
+}
+
+fn answer(a: &mut Automation, tool: &str, args: Value) -> Value {
+    match a.call(tool, &args).unwrap_or_else(|e| panic!("{tool}: {e}")).into_iter().next() {
+        Some(Content::Json(v)) => v,
+        None => Value::Null,
+    }
+}
+
+#[test]
+fn the_query_runs_and_returns_the_items_in_order() {
+    let mut a = Automation::new();
+    let out = answer(&mut a, "xquery_eval", json!({ "query": text_of("xquery"), "serialize": "text" }));
+    let out = out.to_string();
+    let (first, second) = (out.find("First"), out.find("Second"));
+    assert!(first.is_some() && first < second, "{out}");
+}
+
+#[test]
+fn the_json_schema_accepts_what_it_describes_and_refuses_the_rest() {
+    let mut a = Automation::new();
+    let against = |a: &mut Automation, text: &str| {
+        answer(a, "json_validate", json!({ "text": text, "language": "json", "schema_text": text_of("json-schema") }))
+    };
+    let ok = against(&mut a, r#"{ "id": 1, "title": "First" }"#);
+    assert_eq!(ok["valid"], true, "{ok}");
+    let wrong = against(&mut a, r#"{ "title": "First" }"#);
+    assert_eq!(wrong["valid"], false, "the id is required: {wrong}");
 }

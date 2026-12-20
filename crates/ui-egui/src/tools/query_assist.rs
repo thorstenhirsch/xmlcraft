@@ -411,7 +411,7 @@ impl XmlCraftApp {
         // Escape is the popup's while it is open: it does not take the keyboard from the field.
         let filter = egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true };
         ctx.memory_mut(|m| m.set_focus_lock_filter(id, filter));
-        let (picked, rect) = popup(ctx, id.with("completion"), at, &p.items, p.selected);
+        let (picked, rect) = popup(ctx, id.with("completion"), at, &p.items, p.selected, false);
         p.rect = rect;
         if let Some(i) = picked {
             p.selected = i;

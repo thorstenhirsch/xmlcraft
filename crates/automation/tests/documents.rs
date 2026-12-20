@@ -976,3 +976,66 @@ fn doc_wrap_answers_at_most_fifty_thousand_rows() {
     let wrapped = ok(&mut a, "doc_wrap", json!({ "id": id, "width": 400 }));
     assert!(wrapped["lines"][0]["rows"].as_array().expect("rows").len() < 50_000);
 }
+
+#[test]
+fn quick_fixes_are_offered_for_what_a_dtd_or_a_schema_finds() {
+    let dir = tempfile::tempdir().expect("dir");
+    let schema = br#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="order">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="customer" type="xs:string"/>
+        <xs:element name="total" type="xs:decimal"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>"#;
+    file(dir.path(), "o.xsd", schema);
+    let body = "<order xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:noNamespaceSchemaLocation=\"o.xsd\">\r\n\
+                \x20 <custmer>Ann</custmer>\r\n</order>\r\n";
+    let path = file(dir.path(), "o.xml", body.as_bytes());
+    let mut a = Automation::new();
+    let id = ok(&mut a, "doc_open", json!({ "path": path }))["id"].as_u64().expect("an id");
+    let text = |a: &mut Automation| ok(a, "doc_text", json!({ "id": id }))["text"].as_str().expect("text").to_owned();
+    let found = ok(&mut a, "doc_quick_fix", json!({ "id": id }));
+    assert_eq!(found["fixes"][0]["title"], "Rename <custmer> to <customer>", "{found}");
+    assert_eq!((found["fixes"][0]["line"].as_u64(), found["count"].as_u64()), (Some(2), Some(1)));
+    ok(&mut a, "doc_quick_fix", json!({ "id": id, "apply": 0 }));
+    assert_eq!(text(&mut a), body.replace("custmer", "customer"), "only the two names changed");
+    // The next problem is the element that is missing: its line ends as the document's do.
+    let found = ok(&mut a, "doc_quick_fix", json!({ "id": id }));
+    assert_eq!(found["fixes"][0]["title"], "Insert <total>", "{found}");
+    ok(&mut a, "doc_quick_fix", json!({ "id": id, "apply": 0 }));
+    assert_eq!(text(&mut a), body.replace("custmer", "customer").replace("</order>", "  <total></total>\r\n</order>"));
+    ok(&mut a, "doc_undo", json!({ "id": id }));
+    ok(&mut a, "doc_undo", json!({ "id": id }));
+    assert_eq!(text(&mut a), body, "one step each");
+
+    // A DTD in the document: nothing to read, and only at the place asked about.
+    let dtd = "<!DOCTYPE r [<!ELEMENT r (a)><!ELEMENT a EMPTY><!ATTLIST a kind (red | green) #IMPLIED>]>\n<r>\n<a kind=\"gren\"/>\n</r>\n";
+    let id = ok(&mut a, "doc_new", json!({ "text": dtd }))["id"].as_u64().expect("id");
+    assert_eq!(ok(&mut a, "doc_quick_fix", json!({ "id": id, "line": 2, "column": 2 }))["count"], 0);
+    let found = ok(&mut a, "doc_quick_fix", json!({ "id": id, "line": 3, "column": 5 }));
+    let titles: Vec<&str> = found["fixes"].as_array().expect("fixes").iter().filter_map(|f| f["title"].as_str()).collect();
+    assert_eq!(titles, ["Change the value to \"green\"", "Change the value to \"red\""]);
+}
+
+#[test]
+fn quick_fixes_read_no_schema_outside_the_root() {
+    let outside = tempfile::tempdir().expect("outside");
+    let schema = file(
+        outside.path(),
+        "s.xsd",
+        br#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="r"><xs:complexType><xs:sequence><xs:element name="item"/></xs:sequence></xs:complexType></xs:element></xs:schema>"#,
+    );
+    let root = tempfile::tempdir().expect("root");
+    let schema = schema.replace('\\', "/");
+    let body = format!("<r xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:noNamespaceSchemaLocation=\"{schema}\"><itme/></r>");
+    let path = file(root.path(), "r.xml", body.as_bytes());
+    let count = |a: &mut Automation| {
+        let id = ok(a, "doc_open", json!({ "path": path }))["id"].as_u64().expect("an id");
+        ok(a, "doc_quick_fix", json!({ "id": id }))["count"].as_u64()
+    };
+    assert_eq!(count(&mut Automation::new()), Some(1));
+    assert_eq!(count(&mut Automation::with_root(root.path()).expect("root")), Some(0));
+}

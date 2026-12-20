@@ -120,3 +120,32 @@ fn the_open_button_of_the_home_view_asks_for_a_file() {
     h.run_steps(8);
     assert_eq!(documents(&h), [("a.xml".to_owned(), "<a/>".to_owned())]);
 }
+
+#[test]
+fn a_card_at_the_end_of_the_list_opens_a_document_of_its_own_language() {
+    let mut h = shell();
+    for (card, name) in [("JSON Schema", "item.schema.json"), ("XQuery", "query.xq"), ("HTML page", "page.html")] {
+        open_dialog(&mut h);
+        h.get_by_label(card).scroll_to_me();
+        h.run_steps(4);
+        h.get_by_label(card).click();
+        h.run_steps(2);
+        h.get_by_label("Create").click();
+        h.run_steps(4);
+        assert_eq!(documents(&h).last().map(|(n, _)| n.as_str()), Some(name), "{card}");
+        let language = h.state().session.active_document().expect("shown").language();
+        assert_eq!(language, xmlcraft_engine::language::Language::of_name(name), "{card}");
+    }
+}
+
+#[test]
+fn the_buttons_of_the_dialog_stay_in_the_window_when_the_cards_do_not_all_fit() {
+    let mut h = Harness::builder().with_size(egui::vec2(1280.0, 700.0)).with_step_dt(0.02).build_eframe(|cc| XmlCraftApp::new(cc));
+    h.run_steps(4);
+    open_dialog(&mut h);
+    h.run_steps(30);
+    for button in ["Create", "Cancel"] {
+        let rect = h.get_by_label(button).rect();
+        assert!(rect.max.y <= 700.0 && rect.min.y >= 0.0, "{button} is at {rect:?}");
+    }
+}

@@ -71,6 +71,10 @@ fn icon_of(id: &str) -> &'static str {
         "xslt" => "wand-sparkles",
         "catalog" => "files",
         "xml-dtd" => "shield-check",
+        "xquery" => "search",
+        "json" | "yaml" => "braces",
+        "json-schema" => "book-open",
+        "html" => "globe",
         _ => "code-xml",
     }
 }
@@ -79,27 +83,30 @@ fn form_ui(ui: &mut egui::Ui, form: &mut TemplateForm) -> Option<Action> {
     let mut action = None;
     ui.add_space(2.0);
     let gap = 10.0;
-    let width = (ui.available_width() - gap) / 2.0;
-    for pair in TEMPLATES.chunks(2).enumerate() {
-        let (row, templates) = pair;
-        // The two cards of a row are as tall as the taller.
-        let height = templates.iter().map(|template| card_height(ui, width, template.description)).fold(0.0, f32::max);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = gap;
-            for (column, template) in templates.iter().enumerate() {
-                let index = row * 2 + column;
-                let response = card(ui, width, height, icon_of(template.id), template.title, template.description, form.selected == index);
-                if response.clicked() {
-                    form.selected = index;
+    // The cards scroll in a low window; Cancel and Create stay in sight under them.
+    let room = (kit::dialog_room(ui) - kit::FOOTER_HEIGHT).max(160.0);
+    egui::ScrollArea::vertical().id_salt("templates").max_height(room).min_scrolled_height(room).auto_shrink([false, true]).show(ui, |ui| {
+        let width = (ui.available_width() - gap) / 2.0;
+        for (row, templates) in TEMPLATES.chunks(2).enumerate() {
+            // The two cards of a row are as tall as the taller.
+            let height = templates.iter().map(|template| card_height(ui, width, template.description)).fold(0.0, f32::max);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for (column, template) in templates.iter().enumerate() {
+                    let index = row * 2 + column;
+                    let response = card(ui, width, height, icon_of(template.id), template.title, template.description, form.selected == index);
+                    if response.clicked() {
+                        form.selected = index;
+                    }
+                    // A double click is a click first: the card is the one chosen by now.
+                    if response.double_clicked() {
+                        action = Some(Action::Create);
+                    }
                 }
-                // A double click is a click first: the card is the one chosen by now.
-                if response.double_clicked() {
-                    action = Some(Action::Create);
-                }
-            }
-        });
-        ui.add_space(gap);
-    }
+            });
+            ui.add_space(gap);
+        }
+    });
     if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
         action = Some(Action::Create);
     }
