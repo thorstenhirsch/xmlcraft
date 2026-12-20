@@ -1016,7 +1016,6 @@ const NOT_IN_ENGINE: &[&str] = &[
     "format-date",
     "format-dateTime",
     "format-integer",
-    "format-number",
     "format-time",
     "idref",
     "json-doc",

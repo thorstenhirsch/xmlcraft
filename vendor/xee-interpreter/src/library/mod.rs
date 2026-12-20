@@ -8,6 +8,8 @@ mod datetime;
 mod duration;
 mod external;
 mod fn_;
+// XmlCraft patch: fn:format-number.
+mod format_number;
 // XmlCraft patch: public, for `set_xquery_host`.
 pub mod hidden_xquery;
 mod hidden_xslt;
@@ -52,5 +54,6 @@ pub(crate) fn static_function_descriptions() -> Vec<StaticFunctionDescription> {
     descriptions.extend(parse::static_function_descriptions());
     descriptions.extend(json::static_function_descriptions());
     descriptions.extend(id::static_function_descriptions());
+    descriptions.extend(format_number::static_function_descriptions());
     descriptions
 }

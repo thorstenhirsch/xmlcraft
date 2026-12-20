@@ -332,7 +332,8 @@ fn compile_module(query: &str, has_context: bool, options: &Options, library_ok:
         }
     }
     builder.variable_names(names.clone());
-    let sc = builder.build();
+    let mut sc = builder.build();
+    decimal_formats(&module, &mut sc)?;
     // The engine passes the variables in the order of its set of names: the compiler takes them in that order too.
     let ordered: Vec<ast::Name> = sc.variable_names().iter().cloned().collect();
     let setup = compile::Setup { supplied: &ordered, has_context, namespaces: &namespaces, libraries: &loaded.libraries };
@@ -348,6 +349,32 @@ fn compile_module(query: &str, has_context: bool, options: &Options, library_ok:
         q
     })?;
     Ok(Compiled { program, supplied, module, updating: analysis.updating })
+}
+
+/// The decimal formats the prolog declares (XQuery 3.1 §4.10), checked, into the static context for `fn:format-number`.
+fn decimal_formats(module: &Module, sc: &mut xee_interpreter::context::StaticContext) -> Result<(), QueryError> {
+    use xee_interpreter::context::{DecimalFormat, DecimalFormatError};
+    use xot::xmlname::NameStrInfo;
+    let mut seen: Vec<Option<ast::Name>> = Vec::new();
+    for decl in &module.prolog {
+        let ast::Decl::DecimalFormat { name, properties } = &decl.value else { continue };
+        let span = Some(decl.span.clone());
+        if seen.contains(name) {
+            let what = name.as_ref().map_or_else(|| "the default decimal format".to_owned(), |n| format!("the decimal format {}", n.local_name()));
+            return Err(compile_error("XQST0111", format!("{what} is declared twice"), span));
+        }
+        seen.push(name.clone());
+        let format = DecimalFormat::from_properties(properties).map_err(|e| match e {
+            DecimalFormatError::Unknown(p) | DecimalFormatError::Invalid(p) => {
+                compile_error("XQST0097", format!("the value of the decimal format property '{p}' is not allowed"), span.clone())
+            }
+            DecimalFormatError::Conflict(p) => {
+                compile_error("XQST0098", format!("the decimal format property '{p}' has the same character as another one"), span.clone())
+            }
+        })?;
+        sc.add_decimal_format(name.clone(), format);
+    }
+    Ok(())
 }
 
 /// Compile `query` without running it: whether it reads and compiles (its syntax, its prolog, its functions and variables).

@@ -10,9 +10,11 @@ use xee_name::{Namespaces, VariableNames};
 use xee_xpath_ast::ast;
 use xee_xpath_ast::XPathParserContext;
 
+use crate::context::DecimalFormat;
 use crate::error;
 use crate::function;
 use crate::string::{Collation, Collations};
+use xot::xmlname::OwnedName;
 
 static STATIC_FUNCTIONS: LazyLock<function::StaticFunctions> =
     LazyLock::new(function::StaticFunctions::new);
@@ -31,6 +33,8 @@ pub struct StaticContext {
     // TODO: try to make collations static
     collations: RefCell<Collations>,
     static_base_uri: Option<IriAbsoluteString>,
+    // XmlCraft patch: the decimal formats (`None`: the unnamed one; without it, the default).
+    decimal_formats: Vec<(Option<OwnedName>, DecimalFormat)>,
 }
 
 impl Default for StaticContext {
@@ -46,6 +50,7 @@ impl From<XPathParserContext> for StaticContext {
             functions: &STATIC_FUNCTIONS,
             collations: RefCell::new(Collations::new()),
             static_base_uri: None,
+            decimal_formats: Vec::new(),
         }
     }
 }
@@ -61,6 +66,7 @@ impl StaticContext {
             functions: &STATIC_FUNCTIONS,
             collations: RefCell::new(Collations::new()),
             static_base_uri,
+            decimal_formats: Vec::new(),
         }
     }
 
@@ -94,6 +100,30 @@ impl StaticContext {
             None
         };
         self.collation(collation.unwrap_or(self.default_collation_uri()))
+    }
+
+    /// XmlCraft patch: add (or replace) a decimal format; `None` names the unnamed one.
+    pub fn add_decimal_format(&mut self, name: Option<OwnedName>, format: DecimalFormat) {
+        self.decimal_formats.retain(|(n, _)| *n != name);
+        self.decimal_formats.push((name, format));
+    }
+
+    /// XmlCraft patch: the decimal format of this name (`None`: the unnamed one, the default unless one was declared).
+    pub fn decimal_format(&self, name: Option<&OwnedName>) -> Option<DecimalFormat> {
+        match self
+            .decimal_formats
+            .iter()
+            .find(|(n, _)| n.as_ref() == name)
+        {
+            Some((_, f)) => Some(f.clone()),
+            None if name.is_none() => Some(DecimalFormat::default()),
+            None => None,
+        }
+    }
+
+    /// XmlCraft patch: the declared decimal formats.
+    pub fn decimal_formats(&self) -> &[(Option<OwnedName>, DecimalFormat)] {
+        &self.decimal_formats
     }
 
     pub fn static_base_uri(&self) -> Option<&IriAbsoluteStr> {
