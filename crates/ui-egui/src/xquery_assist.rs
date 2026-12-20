@@ -128,8 +128,16 @@ impl XmlCraftApp {
             return true;
         };
         let items: Vec<Item> = found.items.into_iter().map(popup_item).collect();
-        self.completion =
-            Some(Completion { doc: id, version, start: found.replace.start, caret: head, end: found.replace.end.max(head), items, selected: 0, fixes: Vec::new() });
+        self.completion = Some(Completion {
+            doc: id,
+            version,
+            start: found.replace.start,
+            caret: head,
+            end: found.replace.end.max(head),
+            items,
+            selected: 0,
+            fixes: Vec::new(),
+        });
         true
     }
 
