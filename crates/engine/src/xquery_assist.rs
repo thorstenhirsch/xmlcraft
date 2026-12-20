@@ -1013,10 +1013,6 @@ fn builtin_item(b: &Builtin, prefix: &str, paren_follows: bool) -> XQueryItem {
 const NOT_IN_ENGINE: &[&str] = &[
     "collation-key",
     "default-language",
-    "format-date",
-    "format-dateTime",
-    "format-integer",
-    "format-time",
     "idref",
     "json-doc",
     "json-to-xml",

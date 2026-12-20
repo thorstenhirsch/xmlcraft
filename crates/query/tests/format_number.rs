@@ -107,3 +107,78 @@ fn xslt_reads_its_decimal_formats() {
     let conflict = sheet.replace(r#"percent="p""#, r#"percent=",""#);
     assert!(xmlcraft_query::transform("<a/>", &conflict).is_err_and(|e| e.message.contains("XTSE1300")));
 }
+
+#[test]
+fn format_integer_writes_digits_words_letters_and_roman_numerals() {
+    for (expression, expected) in [
+        ("format-integer(123, '0000')", "0123"),
+        ("format-integer(1234567, '#,##0')", "1,234,567"),
+        ("format-integer(1234567, '#,###,##0')", "1,234,567"),
+        ("format-integer(-5, '00')", "-05"),
+        ("format-integer(21, 'w')", "twenty-one"),
+        ("format-integer(1234, 'W')", "ONE THOUSAND TWO HUNDRED AND THIRTY-FOUR"),
+        ("format-integer(21, 'Ww;o')", "Twenty-First"),
+        ("format-integer(12, '1;o')", "12th"),
+        ("format-integer(22, '1;o')", "22nd"),
+        ("format-integer(1999, 'I')", "MCMXCIX"),
+        ("format-integer(28, 'a')", "ab"),
+        ("format-integer(0, 'a')", "0"),
+        ("format-integer(7, '\u{661}')", "\u{667}"),
+        ("format-integer(7, 'x')", "7"),
+        ("format-integer((), '1')", ""),
+    ] {
+        assert_eq!(ok(expression), expected, "{expression}");
+    }
+    for p in ["", "#0#", "1,,0", ",1", "1;x", "0\u{661}", "1a1"] {
+        assert_eq!(run(&format!("format-integer(1, '{p}')")), Err("FODF1310".into()), "{p}");
+    }
+    assert_eq!(ok(&format!("format-integer(1, '{}')", "0".repeat(5000))).len(), 5000);
+    let _ = run("format-integer(-99999999999999999999999999999999999999999999, 'w;o')");
+}
+
+#[test]
+fn format_date_time_reads_its_picture() {
+    for (expression, expected) in [
+        ("format-date(xs:date('2002-12-31'), '[Y0001]-[M01]-[D01]')", "2002-12-31"),
+        ("format-date(xs:date('2002-12-31'), '[M]-[D]-[Y]')", "12-31-2002"),
+        ("format-date(xs:date('2002-12-31'), '[D1o] [MNn], [Y]')", "31st December, 2002"),
+        ("format-date(xs:date('2002-12-31'), '[FNn], [D] [MNn,*-3] [Y01]')", "Tuesday, 31 Dec 02"),
+        ("format-date(xs:date('2002-12-31'), '[Dwo] [MN]')", "thirty-first DECEMBER"),
+        ("format-date(xs:date('2002-12-31'), '[YI]')", "MMII"),
+        ("format-date(xs:date('2002-12-31'), '[[[Y]]]')", "[2002]"),
+        ("format-date(xs:date('2002-12-31'), '[W]')", "1"),
+        ("format-date(xs:date('2002-12-31'), '[d]')", "365"),
+        ("format-time(xs:time('15:58:45.762'), '[h]:[m01] [PN]')", "3:58 PM"),
+        ("format-time(xs:time('15:58:45.762'), '[H01]:[m01]:[s01].[f001]')", "15:58:45.762"),
+        ("format-time(xs:time('09:00:00+05:30'), '[H01]:[m01] [Z]')", "09:00 +05:30"),
+        ("format-time(xs:time('09:00:00Z'), '[Z0:00t]')", "Z"),
+        ("format-time(xs:time('09:00:00-05:00'), '[z]')", "GMT-05:00"),
+        ("format-dateTime(xs:dateTime('2002-12-31T15:58:45'), '[Y]-[M01]-[D01]T[H01]')", "2002-12-31T15"),
+        ("format-date(xs:date('2002-12-31'), '[Y]', 'de', (), ())", "[Language: en]2002"),
+        ("format-date(xs:date('2002-12-31'), '[Y]', (), 'AH', ())", "[Calendar: AD]2002"),
+        ("format-date(xs:date('2002-12-31'), '[E]')", "AD"),
+        ("format-time(xs:time('12:01:01.135'), \"[f00'0]\")", "13'5"),
+        ("format-time(xs:time('12:01:01.189'), '[f\u{660}#,3-3]')", "\u{661}\u{668}\u{669}"),
+        ("string-join(('-10:00', '-05:00', 'Z', '+05:30', '+13:00') ! format-time(xs:time('12:00:00' || .), '[ZZ]'), ' ')", "W R Z +05:30 +13:00"),
+        ("string-join(('-05:00', 'Z', '+05:30') ! format-time(xs:time('12:00:00' || .), '[Z0]'), ' ')", "-5 +0 +5:30"),
+        ("format-integer(123456789, '000,00,00')", "12345,67,89"),
+    ] {
+        assert_eq!(ok(expression), expected, "{expression}");
+    }
+    for (expression, code) in [
+        ("format-date(xs:date('2002-12-31'), '[H]')", "FOFD1350"),
+        ("format-time(xs:time('10:00:00'), '[Y]')", "FOFD1350"),
+        ("format-date(xs:date('2002-12-31'), '[Q]')", "FOFD1340"),
+        ("format-date(xs:date('2002-12-31'), '[Y')", "FOFD1340"),
+        ("format-date(xs:date('2002-12-31'), ']')", "FOFD1340"),
+        ("format-date(xs:date('2002-12-31'), '[Y,0]')", "FOFD1340"),
+        ("format-date(xs:date('2002-12-31'), '[Y,3-2]')", "FOFD1340"),
+        ("format-date(xs:date('2002-12-31'), '[Y]', (), 'XX', ())", "FOFD1340"),
+        ("format-date(xs:date('2002-12-31'), '[Y,1000000000]')", "XPDY0130"),
+        ("format-time(xs:time('12:01:01.123'), '[f#99]')", "FOFD1340"),
+        ("format-date(xs:date('2002-12-31'), '[Y,99999999999999999999999]')", "XPDY0130"),
+    ] {
+        assert_eq!(run(expression), Err(code.into()), "{expression}");
+    }
+    assert_eq!(ok("format-date(xs:date('2002-12-31'), '[Y,1000]')").len(), 1000);
+}
