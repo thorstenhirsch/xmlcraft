@@ -93,3 +93,24 @@ fn a_module_outside_the_root_is_not_read_for_completion_or_definition() {
         Err(e) => assert!(!e.to_string().contains("hi "), "{e}"),
     }
 }
+
+#[test]
+fn xpath_complete_gives_the_names_at_that_step_of_the_path_and_reads_only_inside_the_root() {
+    let root = tempfile::tempdir().expect("root");
+    let outside = tempfile::tempdir().expect("outside");
+    let doc = root.path().join("d.xml");
+    std::fs::write(&doc, "<list><item id='1'><name/></item><other/></list>").expect("writes");
+    std::fs::write(outside.path().join("o.xml"), "<secret/>").expect("writes");
+    let mut a = Automation::with_root(root.path()).expect("root");
+    let labels = |v: &Value| v["items"].as_array().into_iter().flatten().filter_map(|i| i["label"].as_str().map(str::to_owned)).collect::<Vec<_>>();
+    let at = call(&mut a, "xpath_complete", json!({ "path": doc, "expression": "/list/" })).expect("completes");
+    assert_eq!(labels(&at).get(..2), Some(&["item".to_owned(), "other".to_owned()][..]), "{at}");
+    let attributes = call(&mut a, "xpath_complete", json!({ "path": doc, "expression": "//item[@", "offset": 8 })).expect("completes");
+    assert_eq!(labels(&attributes), ["id"]);
+    let f = call(&mut a, "xpath_complete", json!({ "text": "<a/>", "expression": "string-le" })).expect("completes");
+    assert!(f["items"][0]["detail"].as_str().is_some_and(|d| d.starts_with("string-length(")), "{f}");
+    let e = call(&mut a, "xpath_complete", json!({ "text": "<a/>", "expression": "é", "offset": 1 })).expect_err("mid-character").to_string();
+    assert!(e.contains("offset"), "{e}");
+    let e = call(&mut a, "xpath_complete", json!({ "path": outside.path().join("o.xml"), "expression": "/" })).expect_err("outside").to_string();
+    assert!(!e.contains("secret"), "{e}");
+}

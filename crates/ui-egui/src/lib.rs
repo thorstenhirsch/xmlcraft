@@ -121,6 +121,9 @@ struct Prefs {
     /// Long lines wrap in the editor (View ▸ Soft Wrap). Off unless the person turns it on: XML, JSON and YAML are read by their lines
     /// and their indentation, a file opens as it always has, and a file saved before the switch says nothing about it.
     soft_wrap: bool,
+    /// The XPath expressions and XQuery queries run from the Query tool's fields, newest first (never anything of a document).
+    xpath_history: Vec<String>,
+    xquery_history: Vec<String>,
 }
 
 impl Default for Prefs {
@@ -137,6 +140,8 @@ impl Default for Prefs {
             rail_labels: true,
             system_fonts: true,
             soft_wrap: false,
+            xpath_history: Vec::new(),
+            xquery_history: Vec::new(),
         }
     }
 }
@@ -197,6 +202,8 @@ pub struct XmlCraftApp {
     xquery: xmlcraft_engine::xquery::XQueryRunner,
     /// The Query tool window (XPath and XSLT): its forms and their last results.
     query: tools::query::QueryTool,
+    /// Completion and history of the Query tool's fields.
+    query_assist: tools::query_assist::Assist,
     /// The Compare tool window (compare and merge): its forms and the last comparison.
     compare: tools::compare::CompareTool,
     /// The Transform tool window (convert between formats): its form and the preview.
@@ -443,6 +450,7 @@ impl XmlCraftApp {
             xslt: xmlcraft_engine::xslt::XsltRunner::new(),
             xquery: xmlcraft_engine::xquery::XQueryRunner::new(resolvers()),
             query: tools::query::QueryTool::default(),
+            query_assist: tools::query_assist::Assist::new(&prefs.xpath_history, &prefs.xquery_history),
             compare: tools::compare::CompareTool::new(prefs.compare_side_by_side),
             rail_labels: prefs.rail_labels,
             system_fonts: prefs.system_fonts,
@@ -520,6 +528,8 @@ impl XmlCraftApp {
             rail_labels: self.rail_labels,
             system_fonts: self.system_fonts,
             soft_wrap: self.soft_wrap,
+            xpath_history: self.query_assist.xpath.history.entries().to_vec(),
+            xquery_history: self.query_assist.xquery.history.entries().to_vec(),
         }
     }
 
@@ -921,6 +931,16 @@ mod tests {
         assert_eq!(app.command_checked("view.rail_labels"), Some(false));
         assert!(!app.prefs().rail_labels, "it is what the app saves, too");
         assert!(chrome::rail_width(true) > chrome::rail_width(false) + 100.0, "the labelled rail has room for the names");
+    }
+
+    #[test]
+    fn the_query_fields_history_is_saved_with_the_preferences() {
+        let saved = Prefs { xpath_history: vec!["//a".into()], xquery_history: vec!["1 + 1".into()], ..Prefs::default() };
+        let loaded = Prefs::load(Some(&serde_json::to_string(&saved).expect("writes")));
+        let app = XmlCraftApp::with_prefs(loaded);
+        let again = app.prefs();
+        assert_eq!((again.xpath_history, again.xquery_history), (vec!["//a".to_owned()], vec!["1 + 1".to_owned()]));
+        assert!(Prefs::load(Some(r#"{"rail_labels": false}"#)).xpath_history.is_empty(), "a file from before has none");
     }
 
     #[test]

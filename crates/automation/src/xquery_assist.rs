@@ -7,7 +7,7 @@
 
 use serde_json::{Value, json};
 use xmlcraft_engine::xquery::ResolverModules;
-use xmlcraft_engine::xquery_assist::{DocumentNames, MAX_TEXT, complete, definition, document_names, hover, read_imports};
+use xmlcraft_engine::xquery_assist::{MAX_TEXT, PathIndex, XQueryCompletion, complete, definition, hover, read_imports};
 use xmlcraft_text::Buffer;
 
 use crate::documents::{Source, fail, index_of, json_result, position_arg, position_json, source, source_and_position_properties};
@@ -45,10 +45,10 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             description: concat!(
                 "What may be written at a place of an XQuery query. After `$`: the variables in scope (the function's parameters, the \
                  variables bound before the place, the globals, the public globals of imported modules with the query's prefix). After \
-                 `@` and `/`: the attribute and element names of the context document. After an operand: the operators and the clauses \
+                 `@` and `/`: the attribute and element names the context document has at that step of the path. After an operand: the operators and the clauses \
                  still open (`return`, `where`, `then`, `else` …). After `declare`, `import`, `%`: what may follow. Elsewhere: functions \
                  (the query's own, the public ones of imported modules, the built-ins of Functions and Operators 3.1 with their \
-                 signatures and what they do), keywords, the prefixes in scope and the context document's element names. Nothing is \
+                 signatures and what they do), keywords, the prefixes in scope and the context document's element names at that step. Nothing is \
                  offered inside a string, a comment or the text of a constructor. Each item has `label`, `kind`, `insert`, `cursor` (in \
                  the insert), `detail` (the signature or the declaration) and `info`; `start` and `end` are what it replaces.",
                 source_words!()
@@ -106,8 +106,8 @@ fn query_at(a: &Automation, args: &Value, tool: &str) -> Result<(Source, Buffer,
     Ok((source, buffer, offset, location))
 }
 
-/// The names of the context document, when one is given.
-fn context_names(a: &Automation, args: &Value) -> Result<Option<DocumentNames>> {
+/// The context document, when one is given: its names are those of the step the query is at.
+fn context_index(a: &Automation, args: &Value) -> Result<Option<PathIndex>> {
     let text = match (args.get("context_id").and_then(Value::as_u64), args.get("context_path").and_then(Value::as_str)) {
         (Some(id), None) => {
             let doc = a.session.document(index_of(a, id)?).ok_or_else(|| ToolError::Failed(format!("no document has the id {id}")))?;
@@ -124,17 +124,28 @@ fn context_names(a: &Automation, args: &Value) -> Result<Option<DocumentNames>> 
     if text.len() > MAX_TEXT {
         return fail("the context document is too large to read");
     }
-    Ok(Some(document_names(&text)))
+    Ok(Some(PathIndex::new(&text)))
 }
 
 fn xquery_complete(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
     let (source, buffer, offset, location) = query_at(a, args, "xquery_complete")?;
     let explicit = args.get("explicit").and_then(Value::as_bool).unwrap_or(false);
-    let names = context_names(a, args)?;
+    let names = context_index(a, args)?.map(|i| i.names_at(&source.text, offset));
     let modules = read_imports(&source.text, &location, &ResolverModules::new(local_schema_resolver(a)));
     let found = complete(&source.text, offset, explicit, &modules, names.as_ref());
     let (line, column) = position_json(&buffer, offset);
-    let (start, end, items) = match &found {
+    let mut answer = completion_json(found.as_ref(), offset);
+    answer["line"] = json!(line);
+    answer["column"] = json!(column);
+    answer["offset"] = json!(offset);
+    answer["modules"] = json!(modules.iter().map(|m| m.location.as_str()).collect::<Vec<_>>());
+    answer["lossy"] = json!(source.lossy);
+    json_result(answer)
+}
+
+/// The `start`, `end`, `count` and `items` of a completion (an empty list at `offset` when there is none).
+pub(crate) fn completion_json(found: Option<&XQueryCompletion>, offset: usize) -> Value {
+    let (start, end, items) = match found {
         Some(c) => (
             c.replace.start,
             c.replace.end,
@@ -145,10 +156,7 @@ fn xquery_complete(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
         ),
         None => (offset, offset, Vec::new()),
     };
-    json_result(json!({
-        "line": line, "column": column, "offset": offset, "start": start, "end": end, "count": items.len(), "items": items,
-        "modules": modules.iter().map(|m| m.location.as_str()).collect::<Vec<_>>(), "lossy": source.lossy,
-    }))
+    json!({ "start": start, "end": end, "count": items.len(), "items": items })
 }
 
 fn xquery_hover(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {

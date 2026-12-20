@@ -19,6 +19,9 @@ use xmlcraft_xquery::ModuleResolver;
 use crate::xquery_functions::{BUILTINS, Builtin, builtin};
 use crate::xsd_definition::{Definition, DefinitionKind};
 
+mod path;
+pub use path::{PathIndex, complete_xpath, complete_xquery_field};
+
 /// The most items offered.
 pub const MAX_ITEMS: usize = 300;
 /// Longer texts are not read (nothing is offered).
@@ -885,6 +888,10 @@ fn typed_at(text: &str, offset: usize) -> Option<(usize, usize, bool)> {
         return None;
     }
     let tail = text.get(offset..)?.char_indices().find(|(_, c)| !(is_name_char(*c) || *c == ':')).map_or(text.len() - offset, |(n, _)| n);
+    // (`*:name`, an element of any namespace, is one name.)
+    if before.get(start..).is_some_and(|t| t.starts_with(':')) && before.get(..start).is_some_and(|b| b.ends_with('*')) {
+        start -= 1;
+    }
     let dollar = before.get(..start).is_some_and(|b| b.ends_with('$'));
     Some((start, offset + tail, dollar))
 }
@@ -1001,6 +1008,28 @@ fn builtin_item(b: &Builtin, prefix: &str, paren_follows: bool) -> XQueryItem {
     function_item(label, b.arity().1, b.signature(), b.about.to_owned(), paren_follows)
 }
 
+/// The built-in functions of the list the engines do not have yet: hover still says what they are, completion does not offer them.
+/// (A test keeps the rest honest.)
+const NOT_IN_ENGINE: &[&str] = &[
+    "collation-key",
+    "default-language",
+    "format-date",
+    "format-dateTime",
+    "format-integer",
+    "format-number",
+    "format-time",
+    "idref",
+    "json-doc",
+    "json-to-xml",
+    "load-xquery-module",
+    "nilled",
+    "transform",
+    "unparsed-text",
+    "unparsed-text-available",
+    "unparsed-text-lines",
+    "xml-to-json",
+];
+
 /// The functions a query may call: its own, the public ones of what it imports, and the built-ins.
 fn functions(p: &Prolog, modules: &[Seen<'_>], fn_prefix: bool, paren_follows: bool) -> Vec<XQueryItem> {
     let mut items = Vec::new();
@@ -1014,7 +1043,7 @@ fn functions(p: &Prolog, modules: &[Seen<'_>], fn_prefix: bool, paren_follows: b
             items.push(function_item(label, f.params.len(), signature, format!("from the module {}", m.module.location), paren_follows));
         }
     }
-    for b in BUILTINS {
+    for b in BUILTINS.iter().filter(|b| !NOT_IN_ENGINE.contains(&b.name)) {
         items.push(builtin_item(b, "", paren_follows));
         if fn_prefix && !b.name.contains(':') {
             items.push(builtin_item(b, "fn:", paren_follows));
@@ -1187,15 +1216,10 @@ pub fn complete(text: &str, offset: usize, explicit: bool, modules: &[Imported],
             items.extend(PROLOG_KEYWORDS.iter().map(|(l, i)| keyword(l, i)));
         }
         if let Some(n) = names {
-            for e in &n.elements {
-                items.push(XQueryItem {
-                    label: e.clone(),
-                    kind: XQueryKind::Element,
-                    insert: e.clone(),
-                    cursor: e.len(),
-                    detail: String::new(),
-                    info: String::new(),
-                });
+            let attributes = axis && before.checked_sub(3).and_then(|n| toks.get(n)).is_some_and(|t| word(text, t) == "attribute");
+            let (list, kind) = if attributes { (&n.attributes, XQueryKind::Attribute) } else { (&n.elements, XQueryKind::Element) };
+            for e in list {
+                items.push(XQueryItem { label: e.clone(), kind, insert: e.clone(), cursor: e.len(), detail: String::new(), info: String::new() });
             }
         }
         if slash || axis {
@@ -1241,9 +1265,11 @@ pub fn complete(text: &str, offset: usize, explicit: bool, modules: &[Imported],
         if item.kind == XQueryKind::Prefix && item.label == typed_label {
             continue;
         }
-        if item.label.starts_with(&typed_label) {
+        // (A name written `*:local` is found by its local part too.)
+        let local = if matches!(item.kind, XQueryKind::Element | XQueryKind::Attribute) { item.label.strip_prefix("*:") } else { None };
+        if item.label.starts_with(&typed_label) || local.is_some_and(|l| l.starts_with(&typed_label)) {
             first.push(item);
-        } else if item.label.to_lowercase().starts_with(&lower) {
+        } else if item.label.to_lowercase().starts_with(&lower) || local.is_some_and(|l| l.to_lowercase().starts_with(&lower)) {
             second.push(item);
         }
     }

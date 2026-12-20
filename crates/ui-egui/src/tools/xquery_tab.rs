@@ -34,6 +34,7 @@ use xmlcraft_xquery::{
 use crate::i18n::{fmt, tl};
 use crate::kit::{self, Tone};
 use crate::tools::query::line;
+use crate::tools::query_assist::FieldKind;
 use crate::tools::xpath_lab::{self, CostRow, CostTable, DebugAsk, DebugTool, Marks, Mode, ProfileAnswer, ProfileView, Running};
 use crate::{Panel, XmlCraftApp, widgets};
 
@@ -454,6 +455,10 @@ impl XmlCraftApp {
 
     /// The footer's button of the XQuery tab: run or profile, or start or stop debugging.
     pub(crate) fn xquery_primary(&mut self) {
+        // (The tab's own query is kept for its history; a query document is not.)
+        if !self.session.active_document().is_some_and(|d| d.language().is_xquery()) {
+            self.query_assist.xquery.history.push(&self.query.xquery.query);
+        }
         if self.query.xquery.mode != Mode::Debug {
             return self.run_xquery();
         }
@@ -764,7 +769,15 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut XmlCraftApp) -> Asked {
         .and_then(|(id, _)| app.session.position_of(id).and_then(|i| app.session.document(i)))
         .map(|d| (d.id(), d.editor().version()));
     let tab = &mut app.query.xquery;
-    kit::segmented(ui, &mut tab.mode, &[(Mode::Evaluate, tl!("Result")), (Mode::Profile, tl!("Profile")), (Mode::Debug, tl!("Debug"))]);
+    ui.horizontal(|ui| {
+        kit::segmented(ui, &mut tab.mode, &[(Mode::Evaluate, tl!("Result")), (Mode::Profile, tl!("Profile")), (Mode::Debug, tl!("Debug"))]);
+        // (Of the tab's own query: a query document has its text in the editor.)
+        if !shown_query {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                app.query_assist.xquery.history_menu(ui, FieldKind::XQuery.id(), &mut tab.query);
+            });
+        }
+    });
     ui.add_space(kit::GAP);
     match &shown {
         Some((id, _, language, name)) if language.is_xquery() => {
@@ -818,7 +831,11 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut XmlCraftApp) -> Asked {
             let job = xpath_lab::marked(ui, text.as_str(), &marks, wrap);
             ui.fonts_mut(|f| f.layout_job(job))
         };
+        let id = FieldKind::XQuery.id();
+        let field = &mut app.query_assist.xquery;
+        field.keys(ui, id, &mut tab.query);
         let output = egui::TextEdit::multiline(&mut tab.query)
+            .id(id)
             .desired_rows(8)
             .desired_width(f32::INFINITY)
             .code_editor()
@@ -827,6 +844,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut XmlCraftApp) -> Asked {
             .show(ui);
         let response = output.response.clone();
         widgets::name_for_assistive_technology(ui, &response, tl!("The XQuery query"));
+        field.follow(ui, &response, &output, &tab.query);
         if let Some(range) = output.cursor_range {
             let index = range.primary.index.0;
             tab.caret = Some(tab.query.char_indices().nth(index).map_or(tab.query.len(), |(b, _)| b));

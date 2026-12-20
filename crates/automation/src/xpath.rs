@@ -1,9 +1,10 @@
 //! `xpath_eval`: an XPath 3.1 expression evaluated over a document. `xpath_profile`: the same, profiled (what each part of the
-//! expression was evaluated for and what it cost).
+//! expression was evaluated for and what it cost). `xpath_complete`: what may be written at a place of an expression.
 //!
 //! The document is an open document (`id`), a file (`path`, through the root confinement) or `text`. Nothing is changed.
 
 use serde_json::{Map, Value, json};
+use xmlcraft_engine::xquery_assist::{MAX_TEXT, PathIndex, complete_xpath};
 use xmlcraft_query::{Evaluated, Limits, Options, Phase, Prepared, Profile, QueryError, evaluate, trace};
 use xmlcraft_text::Buffer;
 
@@ -52,7 +53,32 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             json!({ "type": "integer", "minimum": 1, "maximum": MAX_INSTRUCTIONS, "description": "Stop the run after this many engine instructions (default 50 000 000)" }),
         );
     }
+    let mut completion = source_properties();
+    if let Some(map) = completion.as_object_mut() {
+        map.insert("expression".into(), json!({ "type": "string", "description": "The XPath expression being written" }));
+        map.insert(
+            "offset".into(),
+            json!({ "type": "integer", "minimum": 0, "description": "Where in the expression, in bytes (default: at its end)" }),
+        );
+        map.insert(
+            "explicit".into(),
+            json!({ "type": "boolean", "description": "Treat the call as a request for completion: what fits is listed before anything is typed" }),
+        );
+    }
     vec![
+        ToolDef {
+            name: "xpath_complete",
+            title: "What may be written here in an XPath expression",
+            description: "What may be written at a place of an XPath 3.1 expression evaluated over a document: the element and attribute names at that step of the path \
+                          (`/catalog/book/` gives the children of those books, `@` their attributes; a name in a default namespace is `*:name`), functions with their \
+                          signatures and what they do, the variables in scope after `$`, axes, node tests and keywords. Predicates are not evaluated; where the start \
+                          of a path cannot be told, every element is taken for it. Each item has `label`, `kind`, `insert`, `cursor` (in the insert), `detail` and `info`; \
+                          `start` and `end` are what it replaces in the expression.",
+            input_schema: json!({ "type": "object", "properties": completion, "required": ["expression"], "additionalProperties": false }),
+            read_only: true,
+            destructive: false,
+            handler: xpath_complete,
+        },
         ToolDef {
             name: "xpath_eval",
             title: "Evaluate an XPath expression",
@@ -167,6 +193,31 @@ pub(crate) fn error_text(e: &QueryError) -> String {
     };
     let place = e.span.as_ref().map(|r| format!(" (at {}..{} of the expression)", r.start, r.end)).unwrap_or_default();
     format!("{phase} error {e}{place}")
+}
+
+fn xpath_complete(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
+    let expression = args.get("expression").and_then(Value::as_str).ok_or_else(|| ToolError::InvalidArgs("`expression` is required".into()))?;
+    let offset = match args.get("offset") {
+        None => expression.len(),
+        Some(v) => v
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .filter(|n| expression.is_char_boundary(*n))
+            .ok_or_else(|| ToolError::InvalidArgs("offset is a place in the expression, in bytes, between two characters".into()))?,
+    };
+    let s = source(a, args)?;
+    if !s.language.is_xml() && args.get("text").is_none() {
+        return fail("xpath_complete reads XML documents (a JSON or YAML document is not XML)");
+    }
+    if s.text.len() > MAX_TEXT {
+        return fail("the document is too large to read");
+    }
+    let explicit = args.get("explicit").and_then(Value::as_bool).unwrap_or(false);
+    let found = complete_xpath(expression, offset, explicit, Some(&PathIndex::new(&s.text)));
+    let mut answer = crate::xquery_assist::completion_json(found.as_ref(), offset);
+    answer["offset"] = json!(offset);
+    answer["lossy"] = json!(s.lossy);
+    json_result(answer)
 }
 
 fn xpath_eval(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
