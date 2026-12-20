@@ -12,19 +12,23 @@
 //! The run is bounded as the XPath profiler's is ([`Limits`]), and the engine's own bounds stop a rule that applies itself too deeply
 //! (an error, not a crash). See [`crate::xslt_map`] for how the places are found.
 
+use std::ops::Range;
+
 use xot::Xot;
 
 use crate::calls::{CallProfiler, Cost};
 use crate::probe::{Nodes, excerpt};
 use crate::profile::{Profiler, clock};
-use crate::xslt::{Param, compile, execute, read_document, written};
-use crate::xslt_map::{Activations, Sheet, TemplateInfo};
+use crate::xslt::{Param, compile_with, execute, read_document, written};
+use crate::xslt_map::{Activations, Instructions, Sheet, TemplateInfo};
 use crate::{Limits, Options, Phase, Profile, QueryError, SourceMap};
 
 /// The most characters of a part's text.
 const TEXT_CHARS: usize = 80;
 /// The most bytes of the written result kept.
 const MAX_OUTPUT: usize = 4 * 1024 * 1024;
+/// The most instructions listed (the stylesheet's elements bound them; this keeps a huge one's list readable).
+pub const MAX_INSTRUCTIONS: usize = 10_000;
 
 /// A template rule and what its runs cost.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,6 +45,31 @@ pub struct TemplateProfile {
     pub total_nanos: u64,
 }
 
+/// An instruction of the stylesheet (an XSLT instruction, a literal result element, an `xsl:when` or `xsl:otherwise`) and what its runs
+/// cost.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstructionProfile {
+    /// `xsl:for-each select="item"` (the value cut), or `<li>` for a literal result element.
+    pub label: String,
+    /// Its start tag in the stylesheet (bytes).
+    pub span: Range<usize>,
+    /// The line of its start tag (1-based).
+    pub line: usize,
+    /// How deep it is in its template (1 for a child of the template).
+    pub level: usize,
+    /// The template it is in (an index into [`XsltProfile::templates`]).
+    pub template: Option<usize>,
+    /// The times it ran.
+    pub hits: u64,
+    /// The engine instructions and time while it was the innermost instruction running (its own work, its expressions, and finding
+    /// and starting the rules it applies) and from its start to its end (counted once when it runs inside itself).
+    pub self_instructions: u64,
+    pub total_instructions: u64,
+    /// Nanoseconds (0 without a clock).
+    pub self_nanos: u64,
+    pub total_nanos: u64,
+}
+
 /// A profiled transformation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct XsltProfile {
@@ -49,6 +78,9 @@ pub struct XsltProfile {
     pub profile: Profile,
     /// The stylesheet's template rules in the order of its text, then the built-in rules that ran.
     pub templates: Vec<TemplateProfile>,
+    /// The instructions of the stylesheet that ran, in the order of its text (at most [`MAX_INSTRUCTIONS`]). The engine instruction
+    /// counts of the run include one more for each time an instruction was entered and left (the marks the profiler follows).
+    pub instructions: Vec<InstructionProfile>,
     /// The instructions and time outside every template rule.
     pub outside_instructions: u64,
     pub outside_nanos: u64,
@@ -72,6 +104,7 @@ fn failed(phase: Phase, message: String) -> XsltProfile {
             stopped: false,
         },
         templates: Vec::new(),
+        instructions: Vec::new(),
         outside_instructions: 0,
         outside_nanos: 0,
         output: None,
@@ -108,7 +141,7 @@ fn run(xml: &str, xslt: &str, params: &[Param], limits: &Limits) -> XsltProfile 
         Ok(sheet) => sheet,
         Err(e) => return failed(Phase::Compile, e.message),
     };
-    let program = match compile(&sheet.engine) {
+    let program = match compile_with(&sheet.engine, true) {
         Ok(program) => program,
         Err(e) => return failed(Phase::Compile, e.message),
     };
@@ -120,7 +153,8 @@ fn run(xml: &str, xslt: &str, params: &[Param], limits: &Limits) -> XsltProfile 
     let (rules, infos) = sheet.rules(&program);
     let placed = infos.iter().any(|t| t.builtin);
     let nodes = Nodes::of_within(&program, &sheet.virtual_source, |s| sheet.is_mapped(s));
-    let mut hook = CallProfiler::new(Profiler::new(nodes, limits), Activations::new(rules), infos.len());
+    let mut hook = CallProfiler::new(Profiler::new(nodes, limits), Activations::new(rules), infos.len())
+        .with_instructions(Instructions::new(sheet.engine_names()), sheet.element_count());
     let outcome = execute(&mut xot, root, &program, Some(&mut hook));
     let nanos = started.nanos();
     hook.end();
@@ -173,9 +207,32 @@ fn run(xml: &str, xslt: &str, params: &[Param], limits: &Limits) -> XsltProfile 
     };
     let mut templates: Vec<TemplateProfile> = infos.iter().zip(&hook.costs).filter(|(i, _)| !i.builtin).map(template).collect();
     templates.extend(infos.iter().zip(&hook.costs).filter(|(i, c)| i.builtin && c.hits > 0).map(template));
+    let instructions: Vec<InstructionProfile> = hook
+        .instruction_costs
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.hits > 0)
+        .filter_map(|(element, c)| {
+            let (label, span, level, template) = sheet.instruction(element)?;
+            Some(InstructionProfile {
+                label: label.to_owned(),
+                line: line_of(&lines, span.start),
+                span,
+                level,
+                template: template.filter(|_| placed),
+                hits: c.hits,
+                self_instructions: c.self_instructions,
+                total_instructions: c.total_instructions,
+                self_nanos: c.self_nanos,
+                total_nanos: c.total_nanos,
+            })
+        })
+        .take(MAX_INSTRUCTIONS)
+        .collect();
     XsltProfile {
         profile,
         templates,
+        instructions,
         outside_instructions: hook.outside.self_instructions,
         outside_nanos: hook.outside.self_nanos,
         output,

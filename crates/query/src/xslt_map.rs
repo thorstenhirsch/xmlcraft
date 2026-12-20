@@ -24,8 +24,10 @@ use xee_interpreter::interpreter::Program;
 use xee_interpreter::interpreter::hook::At;
 use xee_interpreter::sequence::Item;
 use xee_interpreter::stack;
+use xee_xslt_compiler::markers::{Mark, decode};
 use xot::{SpanInfoKey, Xot};
 
+use crate::probe::excerpt;
 use crate::xslt::{
     Edit, Param, ParamValue, TransformError, XSLT_NAMESPACE, attribute, is_xpath_attribute, is_xslt, parameters, substitute_mapped, write_parameters,
 };
@@ -40,6 +42,33 @@ const MIN_BASE: usize = 64;
 const PATTERN_ATTRIBUTES: &[&str] = &["match"];
 /// The engine's built-in template rules, in the order it compiles them (`xee-xslt-compiler`'s text-only-copy declarations).
 pub(crate) const BUILT_IN_RULES: &[&str] = &["document-node()", "element()", "text()", "@*", "processing-instruction()", "comment()"];
+/// The XSLT elements in a template that the engine compiles between instruction marks (`xee_xslt_compiler::markers`; literal result
+/// elements are too).
+const INSTRUCTIONS: &[&str] = &[
+    "apply-templates",
+    "value-of",
+    "if",
+    "choose",
+    "when",
+    "otherwise",
+    "for-each",
+    "copy",
+    "copy-of",
+    "sequence",
+    "element",
+    "text",
+    "attribute",
+    "namespace",
+    "comment",
+    "processing-instruction",
+    "variable",
+];
+/// The attribute an instruction's label shows, the first one it has.
+const LABEL_ATTRIBUTES: &[&str] = &["select", "test", "name", "match"];
+/// The most characters of the attribute value in an instruction's label.
+const LABEL_CHARS: usize = 40;
+/// The most instructions followed as running at once (the engine's own bound on recursion keeps a run far below it).
+const MAX_RUNNING: usize = 100_000;
 
 /// A template rule of a run.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,6 +96,8 @@ pub(crate) struct Expression {
     pub label: String,
     /// The template it is in (an index into [`Sheet::templates`]).
     pub template: Option<usize>,
+    /// How deep its element is in its template (see `Element::level`).
+    pub level: usize,
     /// It is the `match` of its template.
     pub is_match: bool,
     /// The parameter references replaced in it.
@@ -78,6 +109,16 @@ pub(crate) struct Expression {
 struct Element {
     /// From its `<` to the end of its end tag.
     span: Range<usize>,
+    /// Its start tag.
+    start_tag: Range<usize>,
+    /// `xsl:for-each select="item"` (the value cut), or `<li>` for a literal result element.
+    label: String,
+    /// How deep it is in its template (1 for a child of the template; 0 for the template and what is outside every template).
+    level: usize,
+    /// The engine follows it as an instruction (see [`Instructions`]).
+    instruction: bool,
+    /// The name an `xsl:variable` binds (`$x`).
+    variable: Option<String>,
     parent: Option<usize>,
     /// The template it is (an index into [`Sheet::templates`]), when it is a top-level `xsl:template`.
     template: Option<usize>,
@@ -94,6 +135,8 @@ pub(crate) enum Target {
     At(usize),
     /// A whole expression (an index into [`Sheet::expressions`]): its outermost part.
     Expression(usize),
+    /// An instruction (an element the engine follows as one, see [`Instructions`]): its start.
+    Instruction(usize),
 }
 
 /// A stylesheet prepared for a profiled or debugged run.
@@ -110,6 +153,8 @@ pub(crate) struct Sheet {
     /// The top-level `xsl:template`s, in the order of the text.
     pub templates: Vec<TemplateInfo>,
     elements: Vec<Element>,
+    /// The instruction elements by the offset of their name in [`Sheet::engine`] (see `xee_xslt_compiler::markers`).
+    engine_names: HashMap<usize, usize>,
     /// The global parameters and the values they run with.
     pub params: Vec<(String, ParamValue)>,
     /// Expressions that were not moved (over [`MAX_PADDING`] or [`MAX_EXPRESSIONS`]): their parts are not followed.
@@ -190,6 +235,24 @@ impl Sheet {
                 None
             };
             let in_template = template.or_else(|| parent.and_then(|p| Self::owner(&elements, p)));
+            let level = match (template, in_template) {
+                (None, Some(_)) => parent.and_then(|p| elements.get(p)).map_or(1, |p| p.level.saturating_add(1)),
+                _ => 0,
+            };
+            let instruction = level > 0 && (!in_xslt || INSTRUCTIONS.contains(&local.as_str()));
+            let written = xslt.get(name_span.clone()).unwrap_or_default();
+            let start_tag = start..start_tag_end(xslt, name_span.end);
+            let label = if in_xslt {
+                // (A variable by the name it binds.)
+                let order: &[&str] = if local == "variable" { &["name"] } else { LABEL_ATTRIBUTES };
+                match order.iter().find_map(|a| attribute(&xot, node, a).map(|v| (a, v))) {
+                    Some((a, v)) => format!("{written} {a}=\"{}\"", excerpt(&v, LABEL_CHARS)),
+                    None => written.to_owned(),
+                }
+            } else {
+                format!("<{written}>")
+            };
+            let variable = if in_xslt && local == "variable" { attribute(&xot, node, "name").map(|n| format!("${n}")) } else { None };
             let mut own = Vec::new();
             if in_xslt {
                 for (name, value) in xot.attributes(node).iter() {
@@ -211,6 +274,7 @@ impl Sheet {
                         raw,
                         label: format!("{local}/@{attr}"),
                         template: in_template,
+                        level,
                         is_match: template.is_some() && attr == "match",
                         edits,
                     });
@@ -219,7 +283,7 @@ impl Sheet {
             }
             index_of.insert(node, elements.len());
             nodes.push(node);
-            elements.push(Element { span: start..end, parent, template, expressions: own });
+            elements.push(Element { span: start..end, start_tag, label, level, instruction, variable, parent, template, expressions: own });
         }
         if !parameters.declared.is_empty() {
             write_parameters(&mut xot, top, &parameters)?;
@@ -260,7 +324,67 @@ impl Sheet {
         unmapped = unmapped.saturating_add(Self::count_over_cap(&xot, &skipped, top, expressions.len()));
         let engine = xot.to_string(root).map_err(|_| TransformError { message: "the stylesheet cannot be written".to_owned() })?;
         let params = parameters.values.into_iter().map(|(name, value, _)| (name, value)).collect();
-        Ok(Sheet { original: xslt.to_owned(), engine, virtual_source, base, expressions, templates, elements, params, unmapped })
+        let engine_names = Self::map_engine_names(&engine, &elements);
+        Ok(Sheet { original: xslt.to_owned(), engine, virtual_source, base, expressions, templates, elements, engine_names, params, unmapped })
+    }
+
+    /// The instruction elements by the offset of their name in the engine's copy: its elements are the stylesheet's in the same order
+    /// (the declarations of the parameters with values were taken out, as they are from `elements`). When the counts differ, none.
+    fn map_engine_names(engine: &str, elements: &[Element]) -> HashMap<usize, usize> {
+        let mut xot = Xot::new();
+        let Ok((root, spans)) = xot.parse_with_span_info(engine) else { return HashMap::new() };
+        let Ok(top) = xot.document_element(root) else { return HashMap::new() };
+        let names: Vec<usize> = xot
+            .descendants(top)
+            .filter(|&n| xot.element(n).is_some())
+            .filter_map(|n| spans.get(SpanInfoKey::ElementStart(n)).map(|s| s.start))
+            .collect();
+        if names.len() != elements.len() {
+            return HashMap::new();
+        }
+        names.into_iter().zip(elements).enumerate().filter(|(_, (_, e))| e.instruction).map(|(i, (offset, _))| (offset, i)).collect()
+    }
+
+    /// The instruction element whose name is at `offset` in the engine's copy.
+    #[cfg(test)]
+    pub(crate) fn instruction_at(&self, offset: usize) -> Option<usize> {
+        self.engine_names.get(&offset).copied()
+    }
+
+    /// The instruction elements by the offset of their name in the engine's copy.
+    pub(crate) fn engine_names(&self) -> HashMap<usize, usize> {
+        self.engine_names.clone()
+    }
+
+    /// How many elements the stylesheet has (the instruction indexes are below it).
+    pub(crate) fn element_count(&self) -> usize {
+        self.elements.len()
+    }
+
+    /// An instruction element's label (`xsl:for-each select="item"`), start tag, level in its template and template.
+    pub(crate) fn instruction(&self, element: usize) -> Option<(&str, Range<usize>, usize, Option<usize>)> {
+        let e = self.elements.get(element)?;
+        let template = Self::owner(&self.elements, element);
+        Some((e.label.as_str(), e.start_tag.clone(), e.level, template))
+    }
+
+    /// The name an `xsl:variable` element binds.
+    pub(crate) fn variable_name(&self, element: usize) -> Option<&str> {
+        self.elements.get(element)?.variable.as_deref()
+    }
+
+    /// Whether the run, in the instruction `at` (none: in its template, between instructions), is in the scope of the variable a
+    /// bound `xsl:variable` binds: its parent, or an element inside its parent after it. (It is asked once the variable is bound.)
+    pub(crate) fn in_scope(&self, variable: usize, at: Option<usize>) -> bool {
+        let Some(v) = self.elements.get(variable) else { return false };
+        let Some(parent_index) = v.parent else { return false };
+        let Some(parent) = self.elements.get(parent_index) else { return false };
+        let Some(at) = at else { return parent.template.is_some() };
+        if at == parent_index {
+            return true;
+        }
+        let Some(e) = self.elements.get(at) else { return false };
+        e.span.start >= v.span.end && e.span.end <= parent.span.end
     }
 
     /// The template an element is in, from its ancestors.
@@ -353,8 +477,16 @@ impl Sheet {
             return Some(Target::At(window.start.saturating_add(engine).min(window.end.saturating_sub(1).max(window.start))));
         }
         let line_end = self.original.get(offset..).and_then(|rest| rest.find('\n')).map_or(self.original.len(), |n| offset.saturating_add(n));
-        if let Some((k, e)) = self.expressions.iter().enumerate().find(|(_, e)| e.window.is_some() && e.raw.start >= offset && e.raw.start < line_end)
+        let followed = !self.engine_names.is_empty();
+        let on_line = |start: usize| start >= offset && start < line_end;
+        let instruction = self.elements.iter().position(|e| followed && e.instruction && on_line(e.start_tag.start));
+        let expression = self.expressions.iter().enumerate().find(|(_, e)| e.window.is_some() && on_line(e.raw.start));
+        if let Some(i) = instruction
+            && expression.is_none_or(|(_, x)| self.elements.get(i).is_some_and(|e| e.start_tag.start <= x.raw.start))
         {
+            return Some(Target::Instruction(i));
+        }
+        if let Some((k, e)) = expression {
             return Some(match (e.is_match, e.template) {
                 (true, Some(t)) => Target::Template(t),
                 _ => Target::Expression(k),
@@ -366,6 +498,9 @@ impl Sheet {
             let e = self.elements.get(at)?;
             if let Some(t) = e.template {
                 return Some(Target::Template(t));
+            }
+            if followed && e.instruction {
+                return Some(Target::Instruction(at));
             }
             if let Some(&k) = e.expressions.iter().find(|&&k| self.expressions.get(k).is_some_and(|x| x.window.is_some())) {
                 return Some(Target::Expression(k));
@@ -597,9 +732,192 @@ impl Activations {
     }
 }
 
+/// An instruction being run.
+#[derive(Clone, Debug)]
+pub(crate) struct Running {
+    /// The instruction (an index into the stylesheet's elements).
+    pub element: usize,
+    /// Its frame (the depth of the interpreter's frames).
+    pub frame: usize,
+    /// The instructions run and the time when it started.
+    pub instructions: u64,
+    pub nanos: u64,
+}
+
+/// What an instruction mark said.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Seen {
+    Entered(usize),
+    Left(usize),
+}
+
+/// Follows the instructions a run of a stylesheet compiled with marks is in (`xee_xslt_compiler::markers`): each enter mark puts its
+/// instruction on, each exit mark takes it off (with any still above it). An instruction's code is all in one engine function, so a
+/// frame that returned has left its instructions (only an error leaves them, and it ends the run). At most [`MAX_RUNNING`] are
+/// followed at once.
+#[derive(Debug, Default)]
+pub(crate) struct Instructions {
+    /// The instruction elements by the offset of their name in the engine's copy ([`Sheet::engine_names`]).
+    names: HashMap<usize, usize>,
+    /// The instructions running, the outermost first.
+    pub stack: Vec<Running>,
+}
+
+impl Instructions {
+    pub(crate) fn new(names: HashMap<usize, usize>) -> Self {
+        Self { names, stack: Vec::new() }
+    }
+
+    /// See the instruction about to run: the instructions of frames that returned are taken off, then a mark puts its instruction on or
+    /// takes it off. `on_end` is told about each one taken off with those still running.
+    pub(crate) fn see(&mut self, at: &At<'_, '_>, instructions: u64, nanos: u64, mut on_end: impl FnMut(&Running, &[Running])) -> Option<Seen> {
+        let depth = at.depth();
+        while self.stack.last().is_some_and(|top| top.frame > depth) {
+            if let Some(done) = self.stack.pop() {
+                on_end(&done, &self.stack);
+            }
+        }
+        let (mark, offset) = decode(at.span()?.range())?;
+        let element = *self.names.get(&offset)?;
+        match mark {
+            Mark::Enter => {
+                if self.stack.len() < MAX_RUNNING {
+                    self.stack.push(Running { element, frame: depth, instructions, nanos });
+                }
+                Some(Seen::Entered(element))
+            }
+            Mark::Exit => {
+                if let Some(at) = self.stack.iter().rposition(|r| r.element == element && r.frame == depth) {
+                    while self.stack.len() > at {
+                        if let Some(done) = self.stack.pop() {
+                            on_end(&done, &self.stack);
+                        }
+                    }
+                }
+                Some(Seen::Left(element))
+            }
+        }
+    }
+
+    /// The innermost instruction running in a frame.
+    pub(crate) fn innermost(&self, frame: usize) -> Option<usize> {
+        self.stack.iter().rev().find(|r| r.frame == frame).map(|r| r.element)
+    }
+
+    /// The run ended: every instruction still running is taken off, the innermost first.
+    pub(crate) fn end_all(&mut self, mut on_end: impl FnMut(&Running, &[Running])) {
+        while let Some(done) = self.stack.pop() {
+            on_end(&done, &self.stack);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Stylesheets over most of what the engine compiles, each with a document; some fail (at compile or at run time).
+    const SHEETS: &[(&str, &str)] = &[
+        (
+            "<a><b n='1'>x</b><b n='2'>y</b><b n='3'>z</b></a>",
+            r#"<xsl:stylesheet xmlns:xsl="http://www.w3.org/1999/XSL/Transform" version="3.0">
+<xsl:template match="/"><out><xsl:apply-templates select="a/b"/><xsl:for-each select="a/b"><xsl:sort select="@n" order="descending"/><i><xsl:value-of select="."/></i></xsl:for-each></out></xsl:template>
+<xsl:template match="b">
+  <xsl:variable name="v" select="@n * 2"/>
+  <xsl:choose>
+    <xsl:when test="$v &gt; 4"><big n="{$v}"><xsl:copy-of select="."/></big></xsl:when>
+    <xsl:when test="$v = 4"><xsl:copy><xsl:attribute name="m" select="$v"/><xsl:text>four</xsl:text></xsl:copy></xsl:when>
+    <xsl:otherwise><xsl:if test="true()"><s><xsl:comment>small</xsl:comment><xsl:processing-instruction name="p">q</xsl:processing-instruction></s></xsl:if></xsl:otherwise>
+  </xsl:choose>
+  <xsl:sequence select="(1, 'two', $v)"/>
+  <xsl:element name="e{@n}"><xsl:value-of select="1 to 3" separator="-"/></xsl:element>
+</xsl:template>
+</xsl:stylesheet>"#,
+        ),
+        (
+            "<n><n><n><n/></n></n></n>",
+            r#"<xsl:stylesheet xmlns:xsl="http://www.w3.org/1999/XSL/Transform" version="3.0">
+<xsl:template match="/"><xsl:apply-templates select="n"/></xsl:template>
+<xsl:template match="n"><xsl:variable name="d" select="count(ancestor::*)"/><xsl:if test="$d &lt; 3"><d><xsl:value-of select="$d"/></d><xsl:apply-templates select="n"/></xsl:if></xsl:template>
+</xsl:stylesheet>"#,
+        ),
+        (
+            "<a/>",
+            r#"<xsl:stylesheet xmlns:xsl="http://www.w3.org/1999/XSL/Transform" version="3.0">
+<xsl:template match="/"><r><xsl:value-of select="1 idiv 0"/></r></xsl:template>
+</xsl:stylesheet>"#,
+        ),
+        (
+            "<a/>",
+            r#"<xsl:stylesheet xmlns:xsl="http://www.w3.org/1999/XSL/Transform" version="3.0">
+<xsl:template match="/"><xsl:call-template name="t"/></xsl:template>
+<xsl:template name="t"><x/></xsl:template>
+</xsl:stylesheet>"#,
+        ),
+        ("<a>t</a>", r#"<xsl:stylesheet xmlns:xsl="http://www.w3.org/1999/XSL/Transform" version="3.0"/>"#),
+    ];
+
+    /// What a run of a compiled stylesheet gives: the written result, or the error.
+    fn outcome(xml: &str, xslt: &str, marked: bool) -> Result<(String, usize), String> {
+        // (The engine panics on some results it cannot write: the same with marks as without.)
+        std::panic::catch_unwind(|| outcome_of(xml, xslt, marked)).unwrap_or_else(|_| Err("the engine panicked".to_owned()))
+    }
+
+    fn outcome_of(xml: &str, xslt: &str, marked: bool) -> Result<(String, usize), String> {
+        let program = crate::xslt::compile_with(xslt, marked).map_err(|e| format!("compile: {}", e.message))?;
+        let mut xot = Xot::new();
+        let root = crate::xslt::read_document(&mut xot, xml).map_err(|e| e.message)?;
+        let sequence = crate::xslt::execute(&mut xot, root, &program, None).map_err(|e| format!("run: {}", e.message))?;
+        crate::xslt::written(&sequence, &xot).map(|w| (w.text, w.items)).map_err(|e| e.message)
+    }
+
+    #[test]
+    fn a_stylesheet_compiled_with_marks_gives_the_same_results_and_errors() {
+        let mut ran = 0;
+        for (xml, xslt) in SHEETS {
+            let plain = outcome(xml, xslt, false);
+            assert_eq!(outcome(xml, xslt, true), plain, "{xslt}");
+            ran += usize::from(plain.is_ok());
+        }
+        assert_eq!(ran, 2, "two of them run to the end");
+    }
+
+    #[test]
+    fn the_instruction_marks_name_the_elements_of_the_stylesheet() {
+        let (_, xslt) = SHEETS[0];
+        let sheet = Sheet::new(xslt, &[]).expect("prepared");
+        let program = crate::xslt::compile_with(&sheet.engine, true).expect("compiles");
+        let mut marked: Vec<(Mark, usize)> = Vec::new();
+        for function in &program.functions {
+            for span in &function.spans {
+                if let Some(mark) = decode(span.range()) {
+                    marked.push(mark);
+                }
+            }
+        }
+        assert!(!marked.is_empty());
+        let mut labels: Vec<&str> = Vec::new();
+        for (_, offset) in &marked {
+            let element = sheet.instruction_at(*offset).unwrap_or_else(|| panic!("the mark at {offset} is an instruction"));
+            let (label, span, _, template) = sheet.instruction(element).expect("an element");
+            assert!(template.is_some());
+            assert!(xslt.get(span).is_some_and(|t| t.starts_with('<') && t.ends_with('>')));
+            labels.push(label);
+        }
+        for want in [
+            "xsl:apply-templates select=\"a/b\"",
+            "xsl:for-each select=\"a/b\"",
+            "<i>",
+            "xsl:variable name=\"v\"",
+            "xsl:when test=\"$v > 4\"",
+            "xsl:otherwise",
+            "xsl:element name=\"e{@n}\"",
+            "<big>",
+        ] {
+            assert!(labels.contains(&want), "{want} in {labels:?}");
+        }
+        assert!(!labels.iter().any(|l| l.starts_with("xsl:sort")), "a sort is part of its for-each");
+    }
 
     #[test]
     fn an_offset_in_a_value_maps_through_references_and_line_ends() {
@@ -659,8 +977,11 @@ mod tests {
         let template = SHEET.find("<xsl:template match=\"i\"").expect("there");
         assert_eq!(sheet.resolve(template), Some(Target::Template(1)), "a template's start (its match is on the line)");
         let x = SHEET.find("<x>").expect("there");
-        assert_eq!(sheet.resolve(x), Some(Target::Expression(3)), "the first expression on the rest of the line");
-        let after = SHEET.find("</x></xsl:template>\n</xsl").expect("there");
+        assert_eq!(sheet.resolve(x), Some(Target::Instruction(5)), "the first instruction on the rest of the line");
+        let value_of = SHEET.find("<xsl:value-of").expect("there");
+        assert_eq!(sheet.resolve(value_of), Some(Target::Instruction(6)), "an instruction before its expression on the line");
+        assert_eq!(sheet.instruction(5).map(|i| i.0), Some("<x>"));
+        let after = SHEET.find("</xsl:template>\n</xsl").expect("there");
         assert_eq!(sheet.resolve(after), Some(Target::Template(1)), "nothing more on the line: the template it is in");
         assert_eq!(sheet.resolve(0), None, "the stylesheet element is not in a template");
         // The engine's copy has the param taken out and compiles.

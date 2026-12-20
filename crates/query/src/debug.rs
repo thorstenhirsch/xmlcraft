@@ -54,7 +54,7 @@ use crate::probe::{Event, Nodes, Op, Tracker, excerpt};
 use crate::profile::stopped_error;
 use crate::program::ProgramInfo;
 use crate::xslt::{Param, ParamValue};
-use crate::xslt_map::{Activation, Activations, Sheet, Target, TemplateInfo};
+use crate::xslt_map::{Activation, Activations, Instructions, Seen, Sheet, Target, TemplateInfo};
 use crate::{Evaluated, Limits, Options, Owner, Phase, Prepared, QueryError, ResultItem, SourceMap};
 
 /// The most events kept (the most recent).
@@ -567,7 +567,7 @@ fn run_xslt(shared: &Arc<Shared>, xml: &str, xslt: &str, params: &[Param], setti
         Ok(sheet) => sheet,
         Err(e) => return fail(Phase::Compile, e.message),
     };
-    let program = match crate::xslt::compile(&sheet.engine) {
+    let program = match crate::xslt::compile_with(&sheet.engine, true) {
         Ok(program) => program,
         Err(e) => return fail(Phase::Compile, e.message),
     };
@@ -597,7 +597,16 @@ fn run_xslt(shared: &Arc<Shared>, xml: &str, xslt: &str, params: &[Param], setti
         expression: &sheet.virtual_source,
         options,
         nodes,
-        xslt: Some(XsltSide { sheet: &sheet, infos, activations: Activations::new(rules), root, rule_breakpoints: HashSet::new() }),
+        xslt: Some(XsltSide {
+            sheet: &sheet,
+            infos,
+            activations: Activations::new(rules),
+            instructions: Instructions::new(sheet.engine_names()),
+            root,
+            rule_breakpoints: HashSet::new(),
+            instruction_breakpoints: HashSet::new(),
+            bound: Vec::new(),
+        }),
         program: None,
         owner: Owner::Tree(root),
     };
@@ -818,10 +827,16 @@ struct XsltSide<'p> {
     /// The rules (the built-in ones, then the stylesheet's templates).
     infos: Vec<TemplateInfo>,
     activations: Activations,
+    /// The instructions running.
+    instructions: Instructions,
     /// The document the stylesheet is applied to (its nodes have places in its text; the others were built by the run).
     root: xot::Node,
     /// The rules a breakpoint stops at the start of.
     rule_breakpoints: HashSet<usize>,
+    /// The instructions (elements) a breakpoint stops at the start of.
+    instruction_breakpoints: HashSet<usize>,
+    /// The `xsl:variable`s bound: their elements, frames and stack slots (at most [`MAX_VARIABLES`]).
+    bound: Vec<(usize, usize, usize)>,
 }
 
 /// A parameter's value as an item is shown.
@@ -890,11 +905,15 @@ impl Stepper<'_> {
         };
         self.breakpoints.clear();
         x.rule_breakpoints.clear();
+        x.instruction_breakpoints.clear();
         let builtins = x.infos.iter().filter(|i| i.builtin).count();
         for &offset in offsets {
             match x.sheet.resolve(offset) {
                 Some(Target::Template(t)) if builtins > 0 => {
                     x.rule_breakpoints.insert(builtins.saturating_add(t));
+                }
+                Some(Target::Instruction(i)) => {
+                    x.instruction_breakpoints.insert(i);
                 }
                 Some(Target::At(v)) => {
                     if let Some(n) = self.nodes.at_offset(v) {
@@ -940,7 +959,11 @@ impl Stepper<'_> {
         let n = self.nodes.node(node)?;
         let (span, text, depth) = match &self.xslt {
             // (One level below the template rule the part is in.)
-            Some(x) => (x.sheet.place(&n.span)?, excerpt(x.sheet.text(&n.span), 80), n.depth.saturating_add(1)),
+            Some(x) => {
+                // (Below the instruction it is in, or the template rule for a `match`.)
+                let level = x.sheet.expression_at(n.span.start).and_then(|k| x.sheet.expressions.get(k)).map_or(0, |e| e.level);
+                (x.sheet.place(&n.span)?, excerpt(x.sheet.text(&n.span), 80), level.saturating_add(1).saturating_add(n.depth))
+            }
             None => match &self.program {
                 Some(p) => (n.span.clone(), p.info.text(self.expression, &n.span), n.depth),
                 None => (n.span.clone(), excerpt(self.expression.get(n.span.clone()).unwrap_or_default(), 80), n.depth),
@@ -1021,6 +1044,9 @@ impl Stepper<'_> {
             Read::Local { frame, slot, .. } => frame < depth || (frame == depth && slot < height),
             Read::Closure { frame, .. } => frame <= depth,
         });
+        if let Some(x) = self.xslt.as_mut() {
+            x.bound.retain(|&(_, frame, slot)| frame < depth || (frame == depth && slot < height));
+        }
     }
 
     /// What the stop shows.
@@ -1067,6 +1093,17 @@ impl Stepper<'_> {
         if let Some(x) = &self.xslt {
             for (name, value) in &x.sheet.params {
                 add(format!("${name}"), vec![param_item(value)], 1);
+            }
+            // The `xsl:variable`s of this frame in scope where the run is.
+            let here = x.instructions.innermost(depth);
+            for &(element, frame, slot) in &x.bound {
+                if frame == depth
+                    && x.sheet.in_scope(element, here)
+                    && let Some(name) = x.sheet.variable_name(element)
+                {
+                    let (items, count) = self.value(at, stack.get(slot));
+                    add(name.to_owned(), items, count);
+                }
             }
         }
         if let Some(p) = &self.program {
@@ -1152,6 +1189,7 @@ impl Stepper<'_> {
             self.breakpoints.iter().filter_map(|&n| self.nodes.node(n)).filter_map(|n| self.shown_span(&n.span)).collect();
         if let Some(x) = &self.xslt {
             breakpoints.extend(x.rule_breakpoints.iter().filter_map(|&r| x.infos.get(r)).filter_map(|i| i.span.clone()));
+            breakpoints.extend(x.instruction_breakpoints.iter().filter_map(|&i| x.sheet.instruction(i)).map(|i| i.1));
         }
         breakpoints.sort_by_key(|r| (r.start, r.end));
         DebugState {
@@ -1416,7 +1454,51 @@ impl Hook for Stepper<'_> {
             }
         }
         self.events = events;
-        result
+        result?;
+        self.instruction_event(at)
+    }
+}
+
+impl Stepper<'_> {
+    /// XSLT: an instruction mark about to run starts or ends its instruction (after the parts that ended before it): an event, and a
+    /// variable bound when an `xsl:variable` ends.
+    fn instruction_event(&mut self, at: &At<'_, '_>) -> EngineResult<()> {
+        let depth = at.depth();
+        let instructions = self.tracker.instructions;
+        let Some(x) = self.xslt.as_mut() else { return Ok(()) };
+        let Some(seen) = x.instructions.see(at, instructions, 0, |_, _| {}) else { return Ok(()) };
+        let (element, kind) = match seen {
+            Seen::Entered(e) => (e, EventKind::Enter),
+            Seen::Left(e) => (e, EventKind::Exit),
+        };
+        let stack = at.stack();
+        // (At its exit mark an instruction's value is the newest local.)
+        let value = stack.len().checked_sub(1);
+        if kind == EventKind::Exit
+            && x.sheet.variable_name(element).is_some()
+            && let Some(slot) = value
+        {
+            x.bound.retain(|&(_, frame, s)| !(frame == depth && s == slot));
+            if x.bound.len() < MAX_VARIABLES {
+                x.bound.push((element, depth, slot));
+            }
+        }
+        let breakpoint = kind == EventKind::Enter && x.instruction_breakpoints.contains(&element);
+        let Some((label, span, level, _)) = x.sheet.instruction(element) else { return Ok(()) };
+        let items = match (kind, value.and_then(|v| stack.get(v))) {
+            (EventKind::Exit, Some(stack::Value::Sequence(s))) => Some(s.len()),
+            (EventKind::Exit, _) => Some(0),
+            _ => None,
+        };
+        let record = EventRecord { kind, span, text: label.to_owned(), frame: depth, depth: level, items };
+        if self.ring.len() >= MAX_EVENTS {
+            self.ring.pop_front();
+        }
+        self.ring.push_back(record.clone());
+        if self.stops_for(breakpoint, &record) {
+            return self.stop_here(at, record);
+        }
+        Ok(())
     }
 }
 
