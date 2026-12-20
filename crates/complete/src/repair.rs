@@ -18,6 +18,8 @@ const MAX_AT_END: usize = 24;
 /// The most sequences tried before giving up, and the most kept from one length to the next.
 const MAX_TRIED: usize = 256;
 const MAX_KEPT: usize = 64;
+/// The most children read again, over all the sequences tried, to see whether the whole content fits with one put in.
+const MAX_REREAD: usize = 100_000;
 /// The most ways offered to fill in what is missing.
 pub const MAX_WAYS: usize = 5;
 
@@ -245,6 +247,7 @@ fn before_child(content: &ParentContent<'_>, at: usize) -> Vec<Vec<Sym>> {
     let later = content.names.get(at..).unwrap_or_default();
     let mut level: Vec<(State, Vec<Sym>)> = vec![(state, Vec::new())];
     let mut tried = 0usize;
+    let mut reread = MAX_REREAD;
     for _ in 0..MAX_BEFORE {
         let mut next = Vec::new();
         let mut found: Vec<Vec<Sym>> = Vec::new();
@@ -258,7 +261,10 @@ fn before_child(content: &ParentContent<'_>, at: usize) -> Vec<Vec<Sym>> {
                 let mut longer = sequence.clone();
                 longer.push(sym);
                 if let Some(rest) = model.step(&after, target) {
-                    let fits = model.read(rest, later.iter().skip(1)).is_some();
+                    let fits = reread.checked_sub(later.len()).is_some_and(|left| {
+                        reread = left;
+                        model.read(rest, later.iter().skip(1)).is_some()
+                    });
                     if (fits || !longer.iter().any(|s| later.contains(&s.name))) && !found.contains(&longer) {
                         found.push(longer.clone());
                     }

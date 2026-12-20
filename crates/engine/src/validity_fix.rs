@@ -657,6 +657,23 @@ mod tests {
     }
 
     #[test]
+    fn a_count_of_many_is_offered_one_at_a_time_and_a_count_of_millions_is_left_alone() {
+        let schema = |min: &str| {
+            format!(
+                r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="list"><xs:complexType><xs:sequence>
+<xs:element name="item" type="xs:string" minOccurs="{min}" maxOccurs="2000000"/><xs:element name="tail" type="xs:string"/>
+</xs:sequence></xs:complexType></xs:element></xs:schema>"#
+            )
+        };
+        let text = "<list xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:noNamespaceSchemaLocation=\"o.xsd\"><tail/></list>";
+        // Counted and not unrolled, one is put in where it is wanted.
+        let found = fixes_with(text, &schema("1"), "  ", "\n");
+        assert_eq!(titles(&found), ["Insert <item> before <tail>"]);
+        // A million of them are not.
+        assert_eq!(titles(&fixes_with(text, &schema("1000000"), "  ", "\n")), Vec::<String>::new());
+    }
+
+    #[test]
     fn an_element_that_is_already_there_in_the_wrong_place_is_not_put_in_again() {
         let text = order("<item sku=\"1\"><name>n</name></item><customer>Ann</customer>");
         assert!(fixes(&text).iter().all(|f| !f.title.starts_with("Insert <customer>")), "{:?}", titles(&fixes(&text)));
