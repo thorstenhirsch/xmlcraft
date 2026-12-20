@@ -278,15 +278,22 @@ fn elements_of_one_name_in_a_model_must_have_one_type() {
 }
 
 #[test]
-fn a_model_that_is_too_large_is_refused_not_unrolled() {
+fn a_large_count_is_counted_not_unrolled() {
+    let started = std::time::Instant::now();
     let a = build(
         "<xs:complexType name=\"t\"><xs:sequence maxOccurs=\"100000\"><xs:sequence maxOccurs=\"100000\"><xs:element name=\"a\"/><xs:element name=\"b\"/></xs:sequence></xs:sequence></xs:complexType>\
-         <xs:complexType name=\"fine\"><xs:sequence><xs:element name=\"a\" maxOccurs=\"1000\"/></xs:sequence></xs:complexType>",
+         <xs:complexType name=\"fine\"><xs:sequence><xs:element name=\"a\" maxOccurs=\"1000\"/></xs:sequence></xs:complexType>\
+         <xs:complexType name=\"least\"><xs:sequence><xs:element name=\"a\" minOccurs=\"3000\" maxOccurs=\"999999999999\"/><xs:element name=\"b\"/></xs:sequence></xs:complexType>",
     );
-    assert_eq!(keys(&a), ["xsd.limit"], "{:?}", messages(&a));
-    let id = a.schema.type_by_name(&QName::new(Some(NS), "t")).expect("t");
-    assert!(a.schema.content_model(id).is_none());
+    assert_eq!(keys(&a), Vec::<&str>::new(), "{:?}", messages(&a));
+    let t = model(&a.schema, "t");
+    assert!(reads(t, &["a", "b", "a", "b"]) && !reads(t, &["a"]) && !reads(t, &["a", "b", "b"]));
     assert!(reads(model(&a.schema, "fine"), &["a"; 1000]) && !reads(model(&a.schema, "fine"), &["a"; 1001]));
+    let least = model(&a.schema, "least");
+    let mut enough = vec!["a"; 3000];
+    enough.push("b");
+    assert!(reads(least, &enough) && !reads(least, &enough[1..]));
+    assert!(started.elapsed() < std::time::Duration::from_secs(20), "took {:?}", started.elapsed());
 }
 
 #[test]

@@ -205,6 +205,7 @@ codes! {
     XsdDuplicateId => ("xsd.duplicate-id", Error, "The id '{0}' is used more than once in the schema document."),
     XsdOccurs => ("xsd.min-occurs-over-max-occurs", Error, "minOccurs {0} is greater than maxOccurs {1}."),
     XsdLimit => ("xsd.limit", Error, "The schema document is too large or nested too deeply: {0}."),
+    XsdLimitReached => ("xsd.limit-reached", Warning, "The content of '{0}' is checked only in part: {1}."),
     XsdLoadFailed => ("xsd.document-not-loaded", Error, "The schema document '{0}' could not be loaded: {1}."),
     XsdSchemaUnavailable => ("xsd.schema-unavailable", Error, "The document cannot be checked against a schema: {0}."),
     XsdImportNotLoaded => ("xsd.import-not-loaded", Warning, "The schema document for the import '{0}' could not be loaded: {1}."),

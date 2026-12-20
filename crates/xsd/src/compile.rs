@@ -55,6 +55,17 @@ enum At {
     All(AllState),
 }
 
+impl ModelState {
+    /// Whether the state is exact: it is not once the counts of a large counted particle were given up (too many ways to have read
+    /// the children so far), after which counts the model does not allow may be taken, but nothing it allows is refused.
+    pub fn is_exact(&self) -> bool {
+        match &self.at {
+            At::Automaton(s) => s.is_exact(),
+            At::All(_) => true,
+        }
+    }
+}
+
 /// What may come next in a content model.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Next<'a> {

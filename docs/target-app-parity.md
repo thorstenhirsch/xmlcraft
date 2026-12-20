@@ -1,6 +1,6 @@
 # XmlCraft parity with the leading commercial XML editors
 
-> **Last reviewed:** 2026-12-19 · **Last updated:** 2026-12-19 · **Change:** M9.22: KoSIT XRechnung testsuite 82 → 86 of 86 valid. Earlier changes are in the revision history. · **Target:** the leading commercial XML editors (public documentation)
+> **Last reviewed:** 2026-12-19 · **Last updated:** 2026-12-19 · **Change:** content models: Unique Particle Attribution per particle and counted occurrences: xsdtests 99.20% → 99.33%, xsdtests11 99.26% → 99.39%. Earlier changes are in the revision history. · **Target:** the leading commercial XML editors (public documentation)
 
 The authoritative assessment of how close XmlCraft is to the leading commercial XML editors. [ROADMAP.md](../ROADMAP.md) summarizes it and [gaps.md](gaps.md) lists every shortfall.
 
@@ -14,8 +14,8 @@ The authoritative assessment of how close XmlCraft is to the leading commercial 
 | Must-have (P0) features | 22.2% shipped, 59.5% weighted (14 shipped + 47 partial of 63) | measured |
 | W3C xmlconf, not-well-formed | **100%** (1017 of 1017 applicable tests) | measured (`cargo xtask conformance xmlconf`, 2026-10-28) |
 | W3C xmlconf, valid and invalid | **100%** (721 of 721 valid, 227 of 227 invalid): a valid document has no well-formedness or validity error, an invalid one is well-formed and has at least one validity error (which one is not compared; 73 of the 227 are documents with no DOCTYPE, invalid because there is nothing to validate against) | measured (same run) |
-| W3C xsdtests (XSD 1.0) | **99.2%** (38,129 of 38,438 accepted tests: schemas 98.5%, instances 99.6%) | measured (`cargo xtask conformance xsdtests`, 2026-12-19) |
-| W3C xsdtests (XSD 1.1, w3c/xsdtests at 7bc3365) | **99.3%** (41,075 of 41,382 accepted and stable tests for a 1.1 processor: schemas 98.5%, instances 99.7%) | measured (`cargo xtask conformance xsdtests11`, 2026-12-19) |
+| W3C xsdtests (XSD 1.0) | **99.3%** (38,182 of 38,438 accepted tests: schemas 98.9%, instances 99.6%) | measured (`cargo xtask conformance xsdtests`, 2026-12-19) |
+| W3C xsdtests (XSD 1.1, w3c/xsdtests at 7bc3365) | **99.4%** (41,131 of 41,382 accepted and stable tests for a 1.1 processor: schemas 98.9%, instances 99.7%) | measured (`cargo xtask conformance xsdtests11`, 2026-12-19) |
 | W3C QT3 (XQuery 3.1, `prod/` and `fn/`, cases in scope) | **91.3%** (18,896 of 20,699; fn 89.33%, prod 93.02%; 2,643 skipped as out of scope) | measured (`cargo xtask conformance xquery`, 2026-12-19) |
 | YAML Test Suite (data-2022-01-17, 402 cases) | **100%** of each check: 308 of 308 valid cases read with no error, 94 of 94 invalid ones reported, 279 of 279 cases with `in.json` read to its data (256 one-document, 23 multi-document or empty), 402 of 402 with every place between characters; the event stream is not compared | measured (`cargo xtask conformance yaml`, 2026-12-06) |
 | KoSIT XRechnung tests (testsuite 2026-08-31, 86 valid invoices; XRechnung Schematron 2.6.0 unit tests, 1,108 xmute instructions) | testsuite **100%** valid (86 of 86: every stage passes, every rule evaluated, with KoSIT's rule levels per profile); unit tests: the rule an instruction says must fire is reported **99.8%** (952 of 954), the rule it says must stay quiet is quiet **100%** (839 of 839); 2 not evaluated | measured (`cargo xtask conformance einvoice`, 2026-12-11) |
@@ -36,10 +36,10 @@ The authoritative assessment of how close XmlCraft is to the leading commercial 
 |---|---:|---:|
 | NIST (datatypes) | 3938 of 3938 | 19142 of 19142 |
 | Sun | 677 of 679 | 903 of 919 |
-| Microsoft | 8912 of 9110 | 4557 of 4650 |
-| **All** | **13527 of 13727 (98.5%)** | **24602 of 24711 (99.6%)** |
+| Microsoft | 8961 of 9110 | 4561 of 4650 |
+| **All** | **13576 of 13727 (98.9%)** | **24606 of 24711 (99.6%)** |
 
-The 309 that fail are listed in `xtask/baselines/xsdtests.txt` (321 until #216 read `\p{Zl}` and `\p{Zp}`, categories of one character, which 12 Microsoft regex tests use; 322 until M10.14, when a default or fixed value an element or attribute takes went into the ID table and `msMeta/IdentityConstraint_w3c.xml#idZ012/idZ012.i`, a defaulted IDREFS that names no ID, became invalid as the suite says; 349 before every listed schema document was read, M10.13: 28 tests that need the second document pass, and `msMeta/Schema_w3c.xml#schA5/schA5.i` fails, an instance the 2007 release calls invalid only because the processor is to use the document its `xsi:schemaLocation` names, which the runner does not, and whose verdict the working group later queried and made indeterminate (bug 4131); 682 before `xs:redefine` was applied and restrictions were checked against their bases, M3.19 and M3.20); a new failure fails the run, and so does one that is fixed and still listed. Three of them are verdicts of the suite that the specification contradicts (`mgO013` and its instance, `particlesZ001`). What they are is in [gaps.md](gaps.md) (gap 21).
+The 256 that fail are listed in `xtask/baselines/xsdtests.txt` (309 until the content-model fixes of 2026-12-19: 26 tests where copies of one counted particle were taken for two competing particles, and 27 with counts too large to unroll, which are now counted; 321 until #216 read `\p{Zl}` and `\p{Zp}`, categories of one character, which 12 Microsoft regex tests use; 322 until M10.14, when a default or fixed value an element or attribute takes went into the ID table and `msMeta/IdentityConstraint_w3c.xml#idZ012/idZ012.i`, a defaulted IDREFS that names no ID, became invalid as the suite says; 349 before every listed schema document was read, M10.13: 28 tests that need the second document pass, and `msMeta/Schema_w3c.xml#schA5/schA5.i` fails, an instance the 2007 release calls invalid only because the processor is to use the document its `xsi:schemaLocation` names, which the runner does not, and whose verdict the working group later queried and made indeterminate (bug 4131); 682 before `xs:redefine` was applied and restrictions were checked against their bases, M3.19 and M3.20); a new failure fails the run, and so does one that is fixed and still listed. Three of them are verdicts of the suite that the specification contradicts (`mgO013` and its instance, `particlesZ001`). What they are is in [gaps.md](gaps.md) (gap 21).
 
 ## W3C XML Schema Test Suite for XSD 1.1 (xsdtests11, w3c/xsdtests)
 
@@ -48,12 +48,12 @@ The 309 that fail are listed in `xtask/baselines/xsdtests.txt` (321 until #216 r
 | Contributor | Schema tests | Instance tests |
 |---|---:|---:|
 | NIST (datatypes) | 3953 of 3953 | 19217 of 19217 |
-| Microsoft | 9482 of 9653 | 4607 of 4646 |
-| Sun | 676 of 677 | 901 of 917 |
-| IBM | 504 of 515 | 385 of 404 |
-| Saxonica | 455 of 504 | 814 of 870 |
+| Microsoft | 9534 of 9653 | 4612 of 4646 |
+| Sun | 676 of 677 | 902 of 917 |
+| IBM | 510 of 515 | 400 of 404 |
+| Saxonica | 458 of 504 | 843 of 870 |
 | Oracle | 9 of 9 | 17 of 17 |
-| **All** | **15079 of 15311 (98.5%)** | **25941 of 26071 (99.5%)** |
+| **All** | **15140 of 15311 (98.9%)** | **25991 of 26071 (99.7%)** |
 
 Before slice 1 (M10.13), with the schema read as 1.0, it was 96.79% (40,053 of 41,382; 1,329 failures); the version switch made it 97.28% and conditional inclusion with the 1.1 built-in types 97.67%; reading every document a schema test lists (as for xsdtests) made it 97.78% (40,462). Slice 2 (M10.14, the structures), one feature at a time: the 1.1 wildcards 98.03%, the relaxed `xs:all` 98.18%, open content 98.37%, default attributes, local target namespaces and the 1.1 ID rules 98.61%, `xs:override` 98.69% (40,840), and the review fixes 98.70% (40,842: open content as a suffix only once the model may end). Two tests failed on the way and pass again or are explained: `saxonMeta/All.testSet#all237` (a valid restriction of an all group of wildcards, refused by the 1.0 particle rules: the semantic 1.1 restriction check is not implemented; it passed before only because the wildcards were taken out) is in the baseline, and `ibmMeta/openContent.testSet#s3_4_1si05` passes since open content. Slice 3 (M10.15, the XPath constructs, evaluated by the vendored xee through `xmlcraft-query`'s `SchemaXPath`): 99.07% with assertions, the assertion facet, type alternatives, `inheritable` and `xpathDefaultNamespace` (40,996 at the first measurement, 22 tests newly failing until the union-member rule for alternative types, `##defaultNamespace` resolved where each expression is, `##targetNamespace` after a chameleon include, unprefixed type names under `xpathDefaultNamespace` left not checked rather than refused, and `/` as XPDY0050 on the parentless tree were fixed: 0 new failures), then the schema rules of alternatives (only the last without a test, equivalent type tables, a restriction keeps inheritability) and the asserting element untyped in its own assertions: 99.10% (41,008), 166 tests fixed; #216 (`\p{Zl}`, `\p{Zp}`) 99.13% (41,020). The 362 that fail are listed in `xtask/baselines/xsdtests11.txt`: 8 in the test sets of slice 3 (type annotations, which the engine does not know: 4 CTA and 1 assertion test; `castable as double` under `xpathDefaultNamespace`: 2; `base-uri()` in an alternative: 1), about 45 on the 1.1 ID/IDREF binding rules, 11 on identity constraints with 1.1 attributes, and the rest shared with the 1.0 gaps (gap 21), the semantic restriction check and the suite's newer verdicts. What is missing is in [gaps.md](gaps.md) (gap 9).
 
@@ -167,6 +167,7 @@ The baseline is empty. How the 359 not-well-formed tests that needed the DTD clo
 
 ## Revision history
 
+- 2026-12-19: content models: xsdtests 99.20% → 99.33% (309 → 256 known failures) and xsdtests11 99.26% → 99.39% (307 → 251), measured. Copies of one counted particle no longer compete for Unique Particle Attribution (26 and 27 tests); counts too large to unroll are counted (27 and 30 tests). One 1.1 test, `particlesZ033_g`, now fails: it passed only because its model was refused as too large; read as 1.1 its schema is valid (an element particle and a wildcard may compete, §3.8.6.4), while the suite gives the 1.0 verdict (invalid, for that competition). The 1.1 contributor table had not been updated since M10.15 and now has the measured numbers.
 - 2026-12-19: M9.22: KoSIT's XRechnung testsuite 82 → 86 of 86 valid (the rule levels of KoSIT's validator configuration per profile: extension, CVD, plain), unit tests unchanged (952 of 954 fire, 839 of 839 quiet); time per testsuite invoice 0.35 s → 0.27 s on one thread of the dev build.
 - 2026-12-19: M10.18: xsdtests11 99.13% → 99.26% (362 → 307 known failures; the `ref` of identity constraints, `xpathDefaultNamespace` on their paths, the 1.1 ID/IDREF binding, `ENTITY` values); xsdtests (1.0) unchanged (99.20%).
 - 2026-12-19: #216: QT3 91.27% → 91.29% (18,896; 5 regex tests, none newly failing), xsdtests 99.16% → 99.20% (38,129) and xsdtests11 99.10% → 99.13% (41,020), both from `\p{Zl}` and `\p{Zp}`; the headline rows, the QT3 table and the Microsoft rows.
