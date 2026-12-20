@@ -237,3 +237,90 @@ fn two_problems_that_start_at_the_same_place_each_have_their_own_fix() {
     h.run_steps(3);
     assert!(h.query_by_label_contains("Fix: Close <a>").is_some(), "the unclosed element has its fix");
 }
+
+/// A document with a DTD in it: an element that is misspelled and a value that is not of the enumeration.
+const INVALID: &str = "<!DOCTYPE r [<!ELEMENT r (name)><!ELEMENT name (#PCDATA)><!ATTLIST r kind (red | green) #IMPLIED>]>\n\
+                       <r kind=\"gren\">\n  <nmae>x</nmae>\n</r>\n";
+
+fn text(h: &Harness<'static, XmlCraftApp>) -> String {
+    h.state().session.active_document().expect("shown").editor().text()
+}
+
+/// The document opened and validated, with the grammar the fixes are worked out from.
+fn open_invalid(h: &mut Harness<'static, XmlCraftApp>, dir: &Path) {
+    open(h, &file(dir, "v.xml", INVALID));
+    assert!(h.state_mut().execute("xml.validate"));
+    wait(h, "the validation and the grammar", |app| app.validity().is_some() && app.has_grammar());
+}
+
+#[test]
+fn a_validity_problem_with_several_fixes_opens_a_menu_from_its_button() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut h = shell();
+    open_invalid(&mut h, dir.path());
+    // (F8 shows the Problems panel.)
+    // One way for the element: the button does it.
+    h.get_by_label("Fix: Rename <nmae> to <name>").click();
+    h.run_steps(4);
+    assert!(text(&h).contains("<name>x</name>"), "{}", text(&h));
+    // Two for the value: the button lists them.
+    wait(&mut h, "the next validation", |app| app.validity().is_some());
+    h.get_by_label("Fix: choose one of 2").click();
+    h.run_steps(4);
+    h.get_by_label("Change the value to \"red\"").click();
+    h.run_steps(4);
+    assert!(text(&h).contains("kind=\"red\""), "{}", text(&h));
+    assert!(h.state_mut().execute("edit.undo"));
+    assert!(text(&h).contains("kind=\"gren\""), "one step");
+}
+
+#[test]
+fn quick_fix_at_the_caret_asks_which_way_when_there_are_several() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut h = shell();
+    open_invalid(&mut h, dir.path());
+    let at = INVALID.find("gren").expect("in the text");
+    h.state_mut().session.active_document_mut().expect("shown").editor_mut().place_caret(at, false);
+    h.run_steps(2);
+    assert!(h.state_mut().execute("edit.quick_fix"));
+    h.run_steps(3);
+    assert_eq!(text(&h), INVALID, "nothing is changed before a choice");
+    h.get_by_label("Apply Change the value to \"green\"");
+    // The second, with the keyboard.
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!(text(&h).contains("kind=\"red\""), "{}", text(&h));
+    assert!(h.query_by_label("Apply Change the value to \"green\"").is_none(), "the menu is gone");
+    // Escape leaves the text as it is.
+    assert!(h.state_mut().execute("edit.undo"));
+    wait(&mut h, "the validation", |app| app.validity().is_some());
+    h.state_mut().session.active_document_mut().expect("shown").editor_mut().place_caret(at, false);
+    assert!(h.state_mut().execute("edit.quick_fix"));
+    h.run_steps(3);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(text(&h), INVALID);
+    assert!(h.query_by_label("Apply Change the value to \"green\"").is_none());
+}
+
+#[test]
+fn the_list_of_fixes_stays_when_it_is_opened_from_the_edit_menu_and_takes_the_keyboard() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut h = shell();
+    open_invalid(&mut h, dir.path());
+    let at = INVALID.find("gren").expect("in the text");
+    h.state_mut().session.active_document_mut().expect("shown").editor_mut().place_caret(at, false);
+    h.run_steps(2);
+    h.get_by_label("Menu").click();
+    h.run_steps(3);
+    h.get_by_label("Edit").click();
+    h.run_steps(3);
+    h.get_by_label_contains("Quick Fix").click();
+    h.run_steps(6);
+    h.get_by_label("Apply Change the value to \"green\"");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!(text(&h).contains("kind=\"green\""), "{}", text(&h));
+}

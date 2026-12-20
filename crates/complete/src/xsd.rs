@@ -24,11 +24,11 @@ const MAX_DEPTH: usize = 64;
 const MAX_TREE_DEPTH: usize = 512;
 const MAX_ID_ELEMENTS: usize = 20_000;
 
-fn start_tag_of(element: &SyntaxNode) -> Option<SyntaxNode> {
+pub(crate) fn start_tag_of(element: &SyntaxNode) -> Option<SyntaxNode> {
     element.children().find(|c| c.kind() == SyntaxKind::StartTag)
 }
 
-fn grammar_name(name: &QName) -> Name {
+pub(crate) fn grammar_name(name: &QName) -> Name {
     Name { namespace: name.namespace.clone(), local: name.local.clone() }
 }
 
@@ -82,7 +82,7 @@ pub(crate) fn is_empty(schema: &Schema, type_id: TypeId) -> bool {
 
 /// The element declared as `id`, as a choice at a place whose namespaces are `scope`. An abstract element is not one that may be
 /// written.
-fn element_choice(schema: &Schema, id: ElementId, mandatory: bool, scope: &Scope) -> Option<ElementChoice> {
+pub(crate) fn element_choice(schema: &Schema, id: ElementId, mandatory: bool, scope: &Scope) -> Option<ElementChoice> {
     let decl = schema.element(id)?;
     if decl.abstract_ {
         return None;
@@ -123,11 +123,11 @@ fn attribute_choices(schema: &Schema, uses: &[AttributeUse], start: Option<&Synt
 }
 
 /// What the walk down to an element found out about it.
-struct Typed {
+pub(crate) struct Typed {
     /// The namespaces in scope inside the element (its own declarations included).
-    scope: Scope,
+    pub(crate) scope: Scope,
     /// Its type: the one `xsi:type` names, else that of its declaration; none when it is not declared or not known.
-    type_id: Option<TypeId>,
+    pub(crate) type_id: Option<TypeId>,
 }
 
 /// Read the child elements of `parent` that come before `stop` says to stop (it is given each child, in order, and is asked before it is
@@ -163,7 +163,7 @@ fn xsi_type(schema: &Schema, start: &SyntaxNode, scope: &Scope) -> Option<TypeId
 }
 
 /// Type the last element of `chain` (the elements from the root element down to one).
-fn type_chain(chain: &[SyntaxNode], schema: &Schema) -> Typed {
+pub(crate) fn type_chain(chain: &[SyntaxNode], schema: &Schema) -> Typed {
     let mut scope = Scope::default();
     let mut typed = Typed { scope: Scope::default(), type_id: None };
     // What is known of the content of the element that was typed last: its model, and the element it belongs to.

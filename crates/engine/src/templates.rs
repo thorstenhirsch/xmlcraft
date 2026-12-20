@@ -45,18 +45,53 @@ pub const TEMPLATES: &[Template] = &[
         text: "<!ELEMENT root (item*)>\n<!ELEMENT item (#PCDATA)>\n<!ATTLIST item\n  id ID #IMPLIED>\n",
     },
     Template {
-        id: "xhtml",
-        title: "XHTML 1.0 Strict page",
-        description: "A page that names the XHTML 1.0 Strict DTD by its public identifier (the app has the DTD, so it validates without downloading).",
-        name: "page.xhtml",
-        text: "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Strict//EN\" \"http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd\">\n<html xmlns=\"http://www.w3.org/1999/xhtml\" xml:lang=\"en\" lang=\"en\">\n  <head>\n    <title>Title</title>\n  </head>\n  <body>\n    <p>Text.</p>\n  </body>\n</html>\n",
-    },
-    Template {
         id: "xslt",
         title: "XSLT 1.0 stylesheet",
         description: "A stylesheet that copies its input and has a place for the templates that change it.",
         name: "stylesheet.xsl",
         text: "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<xsl:stylesheet version=\"1.0\" xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\">\n  <xsl:output method=\"xml\" indent=\"yes\"/>\n\n  <xsl:template match=\"@*|node()\">\n    <xsl:copy>\n      <xsl:apply-templates select=\"@*|node()\"/>\n    </xsl:copy>\n  </xsl:template>\n</xsl:stylesheet>\n",
+    },
+    Template {
+        id: "xquery",
+        title: "XQuery",
+        description: "A query that sorts a few items and returns them as a list, ready to be changed.",
+        name: "query.xq",
+        text: "xquery version \"3.1\";\n\n(: The items below stand in for your own data. :)\ndeclare variable $items := (\n  <item id=\"2\">Second</item>,\n  <item id=\"1\">First</item>\n);\n\n<list>{\n  for $item in $items\n  order by $item/@id\n  return <entry>{ string($item) }</entry>\n}</list>\n",
+    },
+    Template {
+        id: "json",
+        title: "JSON document",
+        description: "An object with a few members, one of them a list.",
+        name: "document.json",
+        text: "{\n  \"name\": \"example\",\n  \"version\": 1,\n  \"items\": [\n    { \"id\": 1, \"title\": \"First\" }\n  ]\n}\n",
+    },
+    Template {
+        id: "json-schema",
+        title: "JSON Schema",
+        description: "A schema (draft 2020-12) of an object with a required and an optional member.",
+        name: "item.schema.json",
+        text: "{\n  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n  \"title\": \"Item\",\n  \"type\": \"object\",\n  \"properties\": {\n    \"id\": { \"type\": \"integer\", \"minimum\": 1 },\n    \"title\": { \"type\": \"string\" }\n  },\n  \"required\": [\"id\"],\n  \"additionalProperties\": false\n}\n",
+    },
+    Template {
+        id: "yaml",
+        title: "YAML document",
+        description: "A mapping with a few keys, one of them a list.",
+        name: "document.yaml",
+        text: "# A list of items.\nname: example\nversion: 1\nitems:\n  - id: 1\n    title: First\n",
+    },
+    Template {
+        id: "html",
+        title: "HTML page",
+        description: "A page with the HTML5 doctype, a character set and a title.",
+        name: "page.html",
+        text: "<!DOCTYPE html>\n<html lang=\"en\">\n  <head>\n    <meta charset=\"utf-8\">\n    <title>Title</title>\n  </head>\n  <body>\n    <h1>Title</h1>\n    <p>Text.</p>\n  </body>\n</html>\n",
+    },
+    Template {
+        id: "xhtml",
+        title: "XHTML 1.0 Strict page",
+        description: "A page that names the XHTML 1.0 Strict DTD by its public identifier (the app has the DTD, so it validates without downloading).",
+        name: "page.xhtml",
+        text: "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Strict//EN\" \"http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd\">\n<html xmlns=\"http://www.w3.org/1999/xhtml\" xml:lang=\"en\" lang=\"en\">\n  <head>\n    <title>Title</title>\n  </head>\n  <body>\n    <p>Text.</p>\n  </body>\n</html>\n",
     },
     Template {
         id: "catalog",
@@ -77,6 +112,7 @@ mod tests {
     use xmlcraft_syntax::{Severity, parse};
 
     use super::*;
+    use crate::language::{JsonFlavor, Language};
 
     #[test]
     fn the_ids_are_unique_and_every_template_says_what_it_is() {
@@ -90,8 +126,32 @@ mod tests {
     }
 
     #[test]
+    fn every_template_is_read_without_a_problem_in_the_language_its_name_says() {
+        for t in TEMPLATES {
+            let analysis = crate::analysis::analyze_as(Language::of_name(t.name), t.text, 0);
+            let problems: Vec<_> = analysis.diagnostics.iter().map(|d| d.message()).collect();
+            assert!(problems.is_empty(), "{}: {problems:?}", t.id);
+        }
+    }
+
+    #[test]
+    fn there_is_a_template_for_each_kind_of_document() {
+        for (name, language) in [
+            ("a.xq", Language::XQuery),
+            ("a.json", Language::Json(JsonFlavor::Json)),
+            ("a.yaml", Language::Yaml),
+            ("a.html", Language::Html),
+            ("a.dtd", Language::Dtd),
+            ("a.xml", Language::Xml),
+        ] {
+            assert_eq!(Language::of_name(name), language);
+            assert!(TEMPLATES.iter().any(|t| Language::of_name(t.name) == language), "none for {name}");
+        }
+    }
+
+    #[test]
     fn every_template_that_is_xml_is_well_formed() {
-        for t in TEMPLATES.iter().filter(|t| !t.name.ends_with(".dtd")) {
+        for t in TEMPLATES.iter().filter(|t| Language::of_name(t.name) == Language::Xml) {
             let parsed = parse(t.text);
             let errors: Vec<_> = parsed.diagnostics().iter().filter(|d| d.severity() == Severity::Error).map(|d| d.message()).collect();
             assert!(errors.is_empty(), "{}: {errors:?}", t.id);
@@ -108,6 +168,10 @@ mod tests {
                 "dtd" => &["dtd"],
                 "xhtml" => &["xhtml"],
                 "xslt" => &["xsl", "xslt"],
+                "xquery" => &["xq"],
+                "json" | "json-schema" => &["json"],
+                "yaml" => &["yaml"],
+                "html" => &["html"],
                 other => panic!("a template this test does not know: {other}"),
             };
             assert!(extension.is_some_and(|e| expected.contains(&e)), "{}: {}", t.id, t.name);

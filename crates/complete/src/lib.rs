@@ -14,14 +14,18 @@
 //!   those of its type (with the values an enumeration, a boolean, an IDREF/IDREFS or a default or fixed value gives), and so are the
 //!   values its text may have. An IDREF or IDREFS is offered the IDs the document has.
 //!   Names are written as the document writes them (the prefix a namespace has at the place, or the declaration it needs).
+//! - [`names_at`], [`insertions`] and [`text_values`] say what would put content right (for quick fixes): the names an element could
+//!   have where it is, the elements that could be put in so that its parent's content fits, and the values its text may have.
 
 mod choices;
+mod repair;
 mod scope;
 mod snippet;
 mod xsd;
 mod xsd_snippet;
 
 pub use choices::{AttributeChoice, Choices, ElementChoice, EntityChoice, choices_at, entities};
+pub use repair::{Insertions, MAX_WAYS, Rules, insertions, names_at, text_values};
 pub use scope::{Declaration, Written};
 pub use snippet::{MAX_SNIPPET_BYTES, MAX_SNIPPET_DEPTH, Snippet, attribute_snippet, element_snippet, entity_snippet};
 pub use xsd::{MAX_ELEMENTS, MAX_VALUES, xsd_choices_at};

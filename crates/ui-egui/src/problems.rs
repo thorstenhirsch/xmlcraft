@@ -353,19 +353,39 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
                         t.text_faint,
                     );
                     // A problem that can be put right has a Fix button before its place.
-                    let fix = problem.jump.as_ref().and_then(|j| app.fixes_of_problem(j.start, problem.code).first());
+                    let fixes = problem.jump.as_ref().map(|j| app.fixes_of_problem(j.start, problem.code)).unwrap_or_default();
                     let mut text_right = right - place_galley.size().x - 12.0;
-                    if let Some(fix) = fix {
-                        let pill = Rect::from_min_size(egui::pos2(text_right - 40.0, rect.center().y - 9.0), vec2(40.0, 18.0));
+                    if let Some(first) = fixes.first() {
+                        // With more than one way, the button opens a list of them.
+                        let several = fixes.len() > 1;
+                        let width = if several { 52.0 } else { 40.0 };
+                        let pill = Rect::from_min_size(egui::pos2(text_right - width, rect.center().y - 9.0), vec2(width, 18.0));
                         let button = ui.interact(pill, response.id.with("fix"), Sense::click());
-                        let label = fmt(tl!("Fix: {what}"), &[("what", &fix.title)]);
+                        let label = if several {
+                            fmt(tl!("Fix: choose one of {count}"), &[("count", &fixes.len().to_string())])
+                        } else {
+                            fmt(tl!("Fix: {what}"), &[("what", &first.title)])
+                        };
                         button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label.clone()));
                         let wash = if button.hovered() { t.accent } else { t.accent_soft };
                         let ink = if button.hovered() { egui::Color32::WHITE } else { t.accent_text };
                         ui.painter().rect_filled(pill, 9.0, wash);
-                        ui.painter().text(pill.center(), egui::Align2::CENTER_CENTER, tl!("Fix"), theme::semibold(11.0), ink);
-                        if theme::hand(button).on_hover_text(&fix.title).clicked() {
-                            fix_clicked = Some(fix.clone());
+                        let middle = if several { pill.center() - vec2(6.0, 0.0) } else { pill.center() };
+                        ui.painter().text(middle, egui::Align2::CENTER_CENTER, tl!("Fix"), theme::semibold(11.0), ink);
+                        if several {
+                            let chevron = Rect::from_center_size(pill.right_center() - vec2(13.0, 0.0), vec2(12.0, 12.0));
+                            icons::paint(ui, chevron, "chevron-down", 12.0, ink);
+                            let button = theme::hand(button);
+                            egui::Popup::menu(&button).show(|ui| {
+                                for fix in &fixes {
+                                    if ui.button(&fix.title).clicked() {
+                                        fix_clicked = Some(fix.clone());
+                                        ui.close();
+                                    }
+                                }
+                            });
+                        } else if theme::hand(button).on_hover_text(&first.title).clicked() {
+                            fix_clicked = Some(first.clone());
                         }
                         text_right = pill.left() - 8.0;
                     }

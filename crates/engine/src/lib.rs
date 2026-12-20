@@ -44,6 +44,7 @@ pub mod soap;
 mod tag_context;
 pub mod templates;
 pub mod validation;
+pub mod validity_fix;
 mod worker;
 pub mod xbrl;
 pub mod xinclude;

@@ -4,6 +4,7 @@
 //! needs the DTD or the schema the helpers read; without one, element names already used in the document are offered after `<`.
 
 use xmlcraft_complete::{Choices, attribute_snippet, entity_snippet};
+use xmlcraft_engine::quickfix::QuickFix;
 use xmlcraft_engine::xml_complete::{DocumentChoices, Kind, context, document_choices};
 use xmlcraft_text::Edit;
 
@@ -40,6 +41,8 @@ pub(crate) struct Completion {
     pub end: usize,
     pub items: Vec<Item>,
     pub selected: usize,
+    /// When this is the menu of the quick fixes rather than a completion: the fix of each item.
+    pub fixes: Vec<QuickFix>,
 }
 
 /// Keep the items that fit what was typed: those that start with it, then those that contain it (any case); all of them when nothing
@@ -252,8 +255,16 @@ impl XmlCraftApp {
             .into_iter()
             .map(|i| Item { info: String::new(), label: i.label, detail: i.detail, text: i.insert, caret: i.cursor })
             .collect();
-        self.completion =
-            Some(Completion { doc: id, version, start: found.replace.start, caret: head, end: found.replace.end.max(head), items, selected: 0 });
+        self.completion = Some(Completion {
+            doc: id,
+            version,
+            start: found.replace.start,
+            caret: head,
+            end: found.replace.end.max(head),
+            items,
+            selected: 0,
+            fixes: Vec::new(),
+        });
         true
     }
 
@@ -276,8 +287,16 @@ impl XmlCraftApp {
             .into_iter()
             .map(|i| Item { info: String::new(), label: i.label, detail: i.detail, text: i.insert, caret: i.cursor })
             .collect();
-        self.completion =
-            Some(Completion { doc: id, version, start: found.replace.start, caret: head, end: found.replace.end.max(head), items, selected: 0 });
+        self.completion = Some(Completion {
+            doc: id,
+            version,
+            start: found.replace.start,
+            caret: head,
+            end: found.replace.end.max(head),
+            items,
+            selected: 0,
+            fixes: Vec::new(),
+        });
         true
     }
 
@@ -327,7 +346,7 @@ impl XmlCraftApp {
             return;
         }
         items.truncate(200);
-        self.completion = Some(Completion { doc: id, version, start: ctx.start, caret: head, end: head, items, selected: 0 });
+        self.completion = Some(Completion { doc: id, version, start: ctx.start, caret: head, end: head, items, selected: 0, fixes: Vec::new() });
     }
 
     /// Whether the popup that is open is about the text as it is in the document being shown.
@@ -340,7 +359,8 @@ impl XmlCraftApp {
     /// taken from the frame's input so that the editor does not also act on them.
     pub(crate) fn completion_keys(&mut self, ui: &mut egui::Ui) {
         // The keys are the editor's: with the keyboard in the find bar, the palette or a dialog the popup is not theirs to take them.
-        if self.completion.is_some() && (!self.completion_is_current() || !self.editor_has_focus) {
+        // (While the editor is about to be given the keyboard, as after a command from a menu, it is as good as there.)
+        if self.completion.is_some() && (!self.completion_is_current() || !(self.editor_has_focus || self.focus_editor)) {
             self.completion = None;
         }
         let Some(c) = &mut self.completion else { return };
@@ -371,6 +391,12 @@ impl XmlCraftApp {
     /// Write the chosen item in place of what was typed.
     pub(crate) fn accept_completion(&mut self) {
         let Some(c) = self.completion.take() else { return };
+        if !c.fixes.is_empty() {
+            if let Some(fix) = c.fixes.get(c.selected) {
+                self.apply_quick_fix(fix);
+            }
+            return;
+        }
         let Some(item) = c.items.get(c.selected) else { return };
         let Some(doc) = self.session.active_document_mut() else { return };
         let editor = doc.editor_mut();
@@ -409,6 +435,7 @@ impl XmlCraftApp {
             }
         };
         let t = Tokens::get(ctx);
+        let menu = !c.fixes.is_empty();
         let shown = c.items.len().min(MAX_ROWS);
         let first = c.selected.saturating_sub(MAX_ROWS - 1).min(c.items.len().saturating_sub(shown));
         let mut picked: Option<usize> = None;
@@ -424,7 +451,15 @@ impl XmlCraftApp {
                     .show(ui, |ui| {
                         // (Wider when the items say more of themselves: a function's signature and what it does.)
                         let wide = c.items.iter().any(|i| !i.info.is_empty());
-                        ui.set_width(if wide { 360.0 } else { 280.0 });
+                        ui.set_width(if menu {
+                            // As wide as the longest title, within reason.
+                            let longest = c.items.iter().map(|i| ui.painter().layout_no_wrap(i.label.clone(), theme::regular(12.5), t.text).size().x);
+                            longest.fold(200.0_f32, f32::max).min(460.0) + 16.0
+                        } else if wide {
+                            360.0
+                        } else {
+                            280.0
+                        });
                         for (i, item) in c.items.iter().enumerate().skip(first).take(shown) {
                             let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.0), egui::Sense::click());
                             let chosen = i == c.selected;
@@ -432,16 +467,17 @@ impl XmlCraftApp {
                                 picked = Some(i);
                             }
                             response.widget_info(|| {
-                                egui::WidgetInfo::selected(egui::Role::ListBoxOption, true, chosen, format!("Complete {}", item.label))
+                                let what = if menu { "Apply" } else { "Complete" };
+                                egui::WidgetInfo::selected(egui::Role::ListBoxOption, true, chosen, format!("{what} {}", item.label))
                             });
                             if chosen {
                                 ui.painter().rect_filled(rect, 5.0, t.accent_soft);
                             }
-                            ui.painter().text(
+                            ui.painter().with_clip_rect(rect).text(
                                 rect.left_center() + egui::vec2(8.0, 0.0),
                                 egui::Align2::LEFT_CENTER,
                                 &item.label,
-                                theme::mono(12.5),
+                                if menu { theme::regular(12.5) } else { theme::mono(12.5) },
                                 if chosen { t.accent_text } else { t.text },
                             );
                             if !item.detail.is_empty() {

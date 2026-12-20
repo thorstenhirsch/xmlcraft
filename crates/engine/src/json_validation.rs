@@ -358,6 +358,16 @@ mod tests {
     }
 
     #[test]
+    fn the_template_for_a_json_schema_passes_the_meta_schema_of_the_draft_it_names() {
+        let text = crate::templates::template("json-schema").expect("a template").text;
+        let v = check(text, Language::Json(JsonFlavor::Json));
+        assert_eq!((v.verdict, v.problems.len()), (Verdict::Valid, 0), "{:?}", v.problems);
+        // The meta-schema is what was asked: a type that there is not is found.
+        let wrong = text.replace("\"integer\"", "\"intger\"");
+        assert_eq!(check(&wrong, Language::Json(JsonFlavor::Json)).verdict, Verdict::Invalid);
+    }
+
+    #[test]
     fn a_json_document_is_checked_against_the_schema_it_names_and_each_problem_is_where_it_is() {
         let ok = r#"{"$schema": "s.json", "name": "x", "n": 2}"#;
         let v = check(ok, Language::Json(JsonFlavor::Json));

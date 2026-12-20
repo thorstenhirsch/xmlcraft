@@ -169,7 +169,7 @@ impl XmlCraftApp {
                 Item { info: c.documentation.clone().unwrap_or_default(), label: c.label.clone(), detail, text: c.insert.clone(), caret: c.cursor }
             })
             .collect();
-        self.completion = Some(Completion { doc: id, version, start, caret: head, end, items, selected: 0 });
+        self.completion = Some(Completion { doc: id, version, start, caret: head, end, items, selected: 0, fixes: Vec::new() });
         true
     }
 

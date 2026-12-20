@@ -37,7 +37,12 @@ pub fn show(ui: &mut egui::Ui, recent: &[PathBuf]) -> Option<Choice> {
                 ui.add_space(26.0);
                 let cards = [
                     ("file-plus", tl!("New document"), tl!("Start with an empty XML document."), "file.new"),
-                    ("layout-grid", tl!("New from Template…"), tl!("XML, a schema, a DTD, XHTML, XSLT or a catalog."), "file.new_from_template"),
+                    (
+                        "layout-grid",
+                        tl!("New from Template…"),
+                        tl!("XML, XSD, DTD, XSLT, XQuery, JSON, YAML, HTML and more."),
+                        "file.new_from_template",
+                    ),
                     ("folder-open", tl!("Open file…"), tl!("Open XML, a schema, a DTD, JSON or YAML. Or drop a file here."), "file.open"),
                 ];
                 let columns = if width >= 640.0 { 3 } else { 1 };
