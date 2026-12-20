@@ -78,6 +78,12 @@ fn a_profile_lists_the_template_rules_and_parts_and_a_click_selects_the_place_in
     h.get_by_label_contains("4: price &gt; $min  3 hits").click();
     h.run_steps(3);
     assert_eq!(selected(&h), "price &gt; $min");
+    h.get_by_label("Instructions").click();
+    h.run_steps(2);
+    h.get_by_label_contains("7: <x>  2 hits").click();
+    h.run_steps(3);
+    assert_eq!(selected(&h), "<x>", "an instruction is listed and its start tag selected");
+    assert!(h.query_by_label_contains("4: xsl:apply-templates select=\"shop/item[price > $min]\"  1 hits").is_some());
     assert!(h.state().session.documents().len() == 2, "a profile opens no result document");
 }
 
