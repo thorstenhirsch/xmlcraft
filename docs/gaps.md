@@ -57,6 +57,7 @@ Details are added here as each gap is worked, including known approximations (fo
 
 ## Revision history
 
+- 2026-12-20: `unparsed-text` and `json-doc` read files, open documents and catalog entries only, never a server or another computer's share (the address could carry what was read); and they ignore `declare base-uri`, resolving against the query's own location.
 - 2026-12-20: gap 6 narrowed: `format-number` and decimal formats, `format-integer`, `format-date`/`-dateTime`/`-time`, `unparsed-text` and its kin, `json-doc`, `json-to-xml`, `xml-to-json`, `nilled`, `default-language`, `collation-key` (vendored patches 19–23); QT3 91.3% → 94.8% (measured; the runner now gives tests their resources).
 - 2026-12-20: gap 6 narrowed: the Query tool's XPath and XQuery fields complete while typing, following the path through the queried document (`xquery_assist::path`, `xpath_complete`), and keep a history; built-in functions the engines lack are no longer offered.
 - 2026-12-19: gaps 3, 19 and 21 narrowed (content models): copies of one counted particle do not compete for Unique Particle Attribution; counts too large to unroll are counted; xsdtests 99.20% → 99.33% (309 → 256 known failures), xsdtests11 99.26% → 99.39% (307 → 251), measured; the approximations of the counters are listed in gap 19.

@@ -18,7 +18,7 @@ use xmlcraft_catalog::{Catalog, Catalogs, Loader};
 use crate::budget::{Budget, MAX_DOWNLOAD_BYTES};
 use crate::cache::{CacheEntry, ResourceCache};
 use crate::env::{Buffers, Clock, Conditions, FetchLimits, FetchOutcome, Fetcher, FileAccess};
-use crate::location::{file_path, https_of, join, normalized, scheme_of};
+use crate::location::{file_path, https_of, join, network_share, normalized, scheme_of};
 use crate::trail::{Outcome, Stage, Trail};
 
 /// What kind of name a reference is.
@@ -43,23 +43,34 @@ pub struct Request<'a> {
     /// Look in the open documents and the catalogs only, never at the address itself (not as a file and not on the web). A namespace is
     /// asked for so: it names a schema, and is not where one is.
     pub lookup_only: bool,
+    /// Read what this computer has (open documents, catalogs, the bundle, files, the download cache) and ask no server: not the web
+    /// and not another machine's file share. For a reference a program makes up while it runs (`fn:unparsed-text`), whose address
+    /// could carry what was read to whoever answers it.
+    pub local_only: bool,
 }
 
 impl<'a> Request<'a> {
     /// A DTD's external subset or parameter entity.
     pub fn external_id(public: Option<&'a str>, system: Option<&'a str>, base: &'a str) -> Self {
-        Self { kind: Kind::Identifier, public, system, base, lookup_only: false }
+        Self { kind: Kind::Identifier, public, system, base, lookup_only: false, local_only: false }
     }
 
     /// A schema import, include or location.
     pub fn uri(uri: &'a str, base: &'a str) -> Self {
-        Self { kind: Kind::Uri, public: None, system: Some(uri), base, lookup_only: false }
+        Self { kind: Kind::Uri, public: None, system: Some(uri), base, lookup_only: false, local_only: false }
     }
 
     /// The same reference, looked for in the open documents and the catalogs only (see [`Request::lookup_only`]).
     #[must_use]
     pub fn lookup_only(mut self) -> Self {
         self.lookup_only = true;
+        self
+    }
+
+    /// The same reference, read from this computer or not at all (see [`Request::local_only`]).
+    #[must_use]
+    pub fn local_only(mut self) -> Self {
+        self.local_only = true;
         self
     }
 
@@ -263,6 +274,13 @@ impl Resolver {
         let written = request.system.filter(|s| !s.is_empty());
         let absolute = written.map(|s| join(request.base, s));
         let fail = |message: String, trail: Trail| Failure { message, trail };
+        // Another machine's file share is a server too (and reading it says who is reading): only the one the referring file is on.
+        if request.local_only
+            && let Some(share) = absolute.as_deref().and_then(file_path).as_deref().and_then(network_share)
+            && file_path(request.base).as_deref().and_then(network_share).as_deref() != Some(share.as_str())
+        {
+            return Err(fail(format!("{}: it is on another computer", request.describe()), trail));
+        }
         // 1. The open documents come before everything else.
         if let Some(location) = &absolute
             && !self.is_remote(location)
@@ -279,7 +297,7 @@ impl Resolver {
                 continue;
             }
             let Some(target) = self.through(stage, catalogs, request, absolute.as_deref(), &mut trail) else { continue };
-            match self.load(&target, &mut trail) {
+            match self.load(&target, request.local_only, &mut trail) {
                 Ok(found) => return self.finish(found, budget, trail),
                 Err(_) => continue,
             }
@@ -290,7 +308,7 @@ impl Resolver {
                 trail.push(Stage::File, request.describe(), Outcome::Skipped("it is looked up in the catalogs only".to_owned()));
                 Err(fail(format!("no catalog knows {}", request.describe()), trail))
             }
-            Some(location) => match self.load(&location, &mut trail) {
+            Some(location) => match self.load(&location, request.local_only, &mut trail) {
                 Ok(found) => self.finish(found, budget, trail),
                 Err(why) => Err(fail(why, trail)),
             },
@@ -350,7 +368,7 @@ impl Resolver {
     }
 
     /// Read what `target` names (not through the catalogs). Open documents are asked for a file-like `target`.
-    fn load(&self, target: &str, trail: &mut Trail) -> Result<Found, String> {
+    fn load(&self, target: &str, local_only: bool, trail: &mut Trail) -> Result<Found, String> {
         match scheme_of(target).as_deref() {
             Some("bundled") => {
                 let bytes = xmlcraft_schemas::path_of(target).and_then(xmlcraft_schemas::get);
@@ -389,7 +407,7 @@ impl Resolver {
                     }
                 }
             }
-            Some("http" | "https") => self.network(target, trail),
+            Some("http" | "https") => self.network(target, local_only, trail),
             Some(other) => {
                 let why = format!("{target}: the scheme {other}: is not read (only files, http and https)");
                 trail.push(Stage::File, target, Outcome::Failed(why.clone()));
@@ -399,7 +417,7 @@ impl Resolver {
     }
 
     /// The cache first, then, when allowed, the network.
-    fn network(&self, url: &str, trail: &mut Trail) -> Result<Found, String> {
+    fn network(&self, url: &str, local_only: bool, trail: &mut Trail) -> Result<Found, String> {
         let now = self.env.clock.now();
         let cached = self.env.cache.as_ref().and_then(|c| c.get(url));
         let from_cache =
@@ -410,7 +428,9 @@ impl Resolver {
             trail.push(Stage::Cache, url, Outcome::Found);
             return Ok(from_cache(entry, false));
         }
-        let refusal = if !self.policy.auto_download {
+        let refusal = if local_only {
+            Some("it is read from this computer only")
+        } else if !self.policy.auto_download {
             Some("downloading is not done here")
         } else if self.env.fetcher.is_none() {
             Some("this build cannot download")

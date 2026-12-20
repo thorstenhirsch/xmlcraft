@@ -52,7 +52,7 @@ impl ModuleResolver for ResolverModules {
     fn text(&self, href: &str, base: &str) -> Result<Vec<u8>, String> {
         // (A poisoned lock still holds a budget: what was spent stays spent.)
         let mut budget = self.text_budget.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.resolver.resolve(&Request::uri(href, base), &mut budget).map(|r| r.bytes).map_err(|f| f.message)
+        self.resolver.resolve(&Request::uri(href, base).local_only(), &mut budget).map(|r| r.bytes).map_err(|f| f.message)
     }
 }
 
@@ -275,6 +275,43 @@ mod tests {
         assert_eq!(text(3), Err("FOUT1170".to_owned()), "only what the resolver reads");
         let read: usize = text(4).ok().and_then(|t| t.parse().ok()).unwrap_or(0);
         assert!(read > 0 && read <= xmlcraft_resolve::MAX_RESOURCES, "{read}");
+    }
+
+    #[test]
+    fn a_text_resource_is_never_asked_of_a_server() {
+        #[derive(Default)]
+        struct Asked(std::sync::Mutex<Vec<String>>);
+        impl xmlcraft_resolve::Fetcher for Asked {
+            fn fetch(
+                &self,
+                url: &str,
+                _: &xmlcraft_resolve::Conditions,
+                _: &xmlcraft_resolve::FetchLimits,
+            ) -> Result<xmlcraft_resolve::FetchOutcome, xmlcraft_resolve::FetchError> {
+                self.0.lock().unwrap().push(url.to_owned());
+                Err(xmlcraft_resolve::FetchError::Status(404))
+            }
+        }
+        let asked = Arc::new(Asked::default());
+        let fetcher = asked.clone();
+        let files = Arc::new(Files(HashMap::from([("/etc/secret".to_owned(), b"s3cret".to_vec())])));
+        // Downloading is allowed, as it is for schemas.
+        let factory: ResolverFactory = Arc::new(move |buffers| {
+            let env = Environment { buffers, files: files.clone(), fetcher: Some(fetcher.clone()), cache: None, clock: Arc::new(FixedClock(0)) };
+            Resolver::new(env, Policy::default(), &[])
+        });
+        let runner = XQueryRunner::inline(factory);
+        runner.submit(XQueryJob {
+            serial: 1,
+            query: "unparsed-text('https://example.org/?q=' || encode-for-uri(unparsed-text('/etc/secret')))".into(),
+            context: None,
+            options: Options { location: "/q/main.xq".into(), ..Options::default() },
+            mode: XQueryMode::Run,
+            open: Vec::new(),
+        });
+        let outcomes = runner.poll();
+        assert_eq!(outcomes[0].result.as_ref().map(|_| ()).map_err(|e| e.code.clone()), Err("FOUT1170".to_owned()));
+        assert!(asked.0.lock().unwrap().is_empty());
     }
 
     #[test]
