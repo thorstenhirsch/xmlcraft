@@ -136,3 +136,125 @@ proptest! {
         }
     }
 }
+
+fn instruction<'p>(p: &'p XsltProfile, label: &str) -> &'p xmlcraft_query::InstructionProfile {
+    p.instructions.iter().find(|i| i.label == label).unwrap_or_else(|| panic!("no instruction {label:?} in {:?}", p.instructions))
+}
+
+#[test]
+fn instructions_are_counted_at_their_start_tags() {
+    let p = xslt_profile(&shop(10), SHEET, &[], &Limits::default());
+    assert!(p.profile.result.is_ok());
+    let out = instruction(&p, "<out>");
+    let apply = instruction(&p, "xsl:apply-templates select=\"shop/item[price > $min]\"");
+    let x = instruction(&p, "<x>");
+    let value_of = instruction(&p, "xsl:value-of select=\"name\"");
+    assert_eq!((out.hits, apply.hits, x.hits, value_of.hits), (1, 1, 9, 9));
+    assert_eq!((out.line, x.line), (3, 4));
+    assert_eq!((out.level, apply.level, x.level, value_of.level), (1, 2, 1, 2));
+    assert!(SHEET[apply.span.clone()].starts_with("<xsl:apply-templates select="), "its start tag");
+    assert_eq!(apply.template, Some(0));
+    assert_eq!(x.template, Some(1));
+    // An instruction's total holds what runs inside it, the rules it applies too.
+    assert!(out.total_instructions >= apply.total_instructions);
+    assert!(apply.total_instructions >= x.total_instructions + apply.self_instructions);
+    assert!(x.total_instructions >= x.self_instructions + value_of.total_instructions);
+    assert!(p.instructions.windows(2).all(|w| w[0].span.start < w[1].span.start), "in the order of the text");
+}
+
+/// Stylesheets run with and without the profiler and debugger: the same results and errors.
+const SHEETS: &[(&str, &str)] = &[
+    (
+        "<a><b n='1'>x</b><b n='2'>y</b><b n='3'>z</b></a>",
+        r#"<xsl:stylesheet xmlns:xsl="http://www.w3.org/1999/XSL/Transform" version="3.0">
+<xsl:template match="/"><out><xsl:apply-templates select="a/b"/><xsl:for-each select="a/b"><i><xsl:value-of select="."/></i></xsl:for-each></out></xsl:template>
+<xsl:template match="b">
+  <xsl:variable name="v" select="@n * 2"/>
+  <xsl:choose>
+    <xsl:when test="$v &gt; 4"><big n="{$v}"><xsl:copy-of select="."/></big></xsl:when>
+    <xsl:when test="$v = 4"><xsl:copy><xsl:attribute name="m" select="$v"/><xsl:text>four</xsl:text></xsl:copy></xsl:when>
+    <xsl:otherwise><s><xsl:comment>small</xsl:comment><xsl:processing-instruction name="p">q</xsl:processing-instruction></s></xsl:otherwise>
+  </xsl:choose>
+  <xsl:sequence select="(1, 'two', $v)"/>
+  <xsl:element name="e{@n}"><xsl:value-of select="1 to 3" separator="-"/></xsl:element>
+</xsl:template>
+</xsl:stylesheet>"#,
+    ),
+    (
+        "<n><n><n><n/></n></n></n>",
+        r#"<xsl:stylesheet xmlns:xsl="http://www.w3.org/1999/XSL/Transform" version="3.0">
+<xsl:param name="max" select="3"/>
+<xsl:template match="/"><xsl:apply-templates select="n"/></xsl:template>
+<xsl:template match="n"><xsl:variable name="d" select="count(ancestor::*)"/><xsl:if test="$d &lt; $max"><d><xsl:value-of select="$d"/></d><xsl:apply-templates select="n"/></xsl:if></xsl:template>
+</xsl:stylesheet>"#,
+    ),
+    (
+        "<a/>",
+        r#"<xsl:stylesheet xmlns:xsl="http://www.w3.org/1999/XSL/Transform" version="3.0">
+<xsl:template match="/"><r><xsl:value-of select="1 idiv 0"/></r></xsl:template>
+</xsl:stylesheet>"#,
+    ),
+    (
+        "<a/>",
+        r#"<xsl:stylesheet xmlns:xsl="http://www.w3.org/1999/XSL/Transform" version="3.0">
+<xsl:template match="/"><xsl:call-template name="t"/></xsl:template>
+<xsl:template name="t"><x/></xsl:template>
+</xsl:stylesheet>"#,
+    ),
+];
+
+#[test]
+fn a_run_with_the_profiler_or_debugger_gives_what_a_plain_run_gives() {
+    use xmlcraft_query::debug::{Action, Debugger, Settings, Status};
+    for (xml, xslt) in SHEETS {
+        let plain = xmlcraft_query::transform_with(xml, xslt, &[]);
+        let profiled = xslt_profile(xml, xslt, &[], &Limits::default());
+        match &plain {
+            Ok(t) => {
+                assert_eq!(profiled.output.as_deref(), Some(t.text.as_str()), "{xslt}");
+                assert_eq!(profiled.profile.result.as_ref().map(|r| r.count).ok(), Some(t.items));
+            }
+            Err(e) => {
+                let message = profiled.profile.result.as_ref().err().map(|q| q.message.clone()).unwrap_or_default();
+                // (The profiler names the phase on its own; the engine's message is the same.)
+                let engine = e.message.rsplit(": ").next().unwrap_or_default();
+                assert!(message.ends_with(engine), "{message:?} against {:?}", e.message);
+            }
+        }
+        // The debugger, stepping into everything: the same result.
+        let session = match Debugger::start_xslt(xml, xslt, &[], Settings::default()) {
+            Ok(s) => s,
+            Err(e) => {
+                assert!(plain.is_err(), "{e:?}");
+                continue;
+            }
+        };
+        let mut state = session.wait(std::time::Duration::from_secs(10));
+        let mut steps = 0;
+        while state.status == Status::Paused {
+            steps += 1;
+            assert!(steps < 5000);
+            assert!(session.step(Action::Into));
+            state = session.wait(std::time::Duration::from_secs(10));
+        }
+        assert_eq!(state.status, Status::Finished);
+        let result = state.result.expect("ended");
+        match (&plain, &result) {
+            (Ok(t), Ok(r)) => assert_eq!(r.count, t.items, "{xslt}"),
+            (Err(_), Err(_)) => {}
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_huge_loop_is_counted_without_a_list_that_grows_with_it() {
+    let sheet = r#"<xsl:stylesheet xmlns:xsl="http://www.w3.org/1999/XSL/Transform" version="3.0">
+  <xsl:template match="/"><xsl:for-each select="1 to 200000"><xsl:if test=". mod 2 = 0"><e/></xsl:if></xsl:for-each></xsl:template>
+</xsl:stylesheet>"#;
+    let p = xslt_profile("<a/>", sheet, &[], &Limits::default());
+    assert!(p.profile.result.is_ok(), "{:?}", p.profile.result);
+    assert_eq!(instruction(&p, "xsl:if test=\". mod 2 = 0\"").hits, 200_000);
+    assert_eq!(instruction(&p, "<e>").hits, 100_000);
+    assert_eq!(p.instructions.len(), 3);
+}

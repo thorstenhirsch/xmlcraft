@@ -4,7 +4,7 @@ use xee_interpreter::error::Result as EngineResult;
 use xee_interpreter::interpreter::hook::{At, Hook};
 
 use crate::profile::{Profiler, clock};
-use crate::xslt_map::{Activation, Activations};
+use crate::xslt_map::{Activation, Activations, Instructions, Running, Seen};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Cost {
@@ -24,6 +24,10 @@ pub(crate) struct CallProfiler {
     activations: Activations,
     pub(crate) costs: Vec<Cost>,
     pub(crate) outside: Cost,
+    /// XSLT: the instructions running (a stylesheet compiled with marks), and what each instruction element cost (indexed as the
+    /// elements; self: while it was the innermost instruction running).
+    pub(crate) instructions: Option<Instructions>,
+    pub(crate) instruction_costs: Vec<Cost>,
     clock: clock::Clock,
     last: u64,
 }
@@ -31,7 +35,23 @@ pub(crate) struct CallProfiler {
 impl CallProfiler {
     /// A profiler for `functions` callables, `activations` saying which engine function is which.
     pub(crate) fn new(inner: Profiler, activations: Activations, functions: usize) -> Self {
-        Self { inner, activations, costs: vec![Cost::default(); functions], outside: Cost::default(), clock: clock::Clock::start(), last: 0 }
+        Self {
+            inner,
+            activations,
+            costs: vec![Cost::default(); functions],
+            outside: Cost::default(),
+            instructions: None,
+            instruction_costs: Vec::new(),
+            clock: clock::Clock::start(),
+            last: 0,
+        }
+    }
+
+    /// Also follow the instructions of a stylesheet compiled with marks, with `elements` instruction elements.
+    pub(crate) fn with_instructions(mut self, instructions: Instructions, elements: usize) -> Self {
+        self.instructions = Some(instructions);
+        self.instruction_costs = vec![Cost::default(); elements];
+        self
     }
 
     /// The instruction before and its time go to the innermost function running (or to what is outside them).
@@ -45,6 +65,21 @@ impl CallProfiler {
         if let Some(c) = cost {
             c.self_instructions = c.self_instructions.saturating_add(1);
             c.self_nanos = c.self_nanos.saturating_add(spent);
+        }
+        if let Some(c) = self.instructions.as_ref().and_then(|i| i.stack.last()).and_then(|r| self.instruction_costs.get_mut(r.element)) {
+            c.self_instructions = c.self_instructions.saturating_add(1);
+            c.self_nanos = c.self_nanos.saturating_add(spent);
+        }
+    }
+
+    /// An instruction ended: its total, unless it is still running further out (in a rule that applied itself).
+    fn close_instruction(costs: &mut [Cost], done: &Running, running: &[Running], instructions: u64, now: u64) {
+        if running.iter().any(|r| r.element == done.element) {
+            return;
+        }
+        if let Some(c) = costs.get_mut(done.element) {
+            c.total_instructions = c.total_instructions.saturating_add(instructions.saturating_sub(done.instructions));
+            c.total_nanos = c.total_nanos.saturating_add(now.saturating_sub(done.nanos));
         }
     }
 
@@ -68,6 +103,10 @@ impl CallProfiler {
         let instructions = self.inner.tracker.instructions;
         let costs = &mut self.costs;
         self.activations.end_all(|done, running| Self::close(costs, done, running, instructions, now));
+        let costs = &mut self.instruction_costs;
+        if let Some(i) = self.instructions.as_mut() {
+            i.end_all(|done, running| Self::close_instruction(costs, done, running, instructions, now));
+        }
     }
 }
 
@@ -83,6 +122,16 @@ impl Hook for CallProfiler {
         self.activations.end(at, |done, running| Self::close(costs, done, running, instructions, now));
         if let Some(rule) = self.activations.start(at, instructions, now)
             && let Some(c) = self.costs.get_mut(rule)
+        {
+            c.hits = c.hits.saturating_add(1);
+        }
+        let costs = &mut self.instruction_costs;
+        let seen = self
+            .instructions
+            .as_mut()
+            .and_then(|i| i.see(at, instructions, now, |done, running| Self::close_instruction(costs, done, running, instructions, now)));
+        if let Some(Seen::Entered(element)) = seen
+            && let Some(c) = self.instruction_costs.get_mut(element)
         {
             c.hits = c.hits.saturating_add(1);
         }

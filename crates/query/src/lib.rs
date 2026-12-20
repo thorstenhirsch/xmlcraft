@@ -45,7 +45,7 @@ pub use xslt::{
     literal_default, transform, transform_with,
 };
 pub use xslt_map::TemplateInfo;
-pub use xslt_profile::{TemplateProfile, XsltProfile, xslt_profile};
+pub use xslt_profile::{InstructionProfile, TemplateProfile, XsltProfile, xslt_profile};
 
 /// What to evaluate with.
 #[derive(Clone, Debug)]

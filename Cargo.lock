@@ -7116,8 +7116,6 @@ dependencies = [
 [[package]]
 name = "xee-xslt-compiler"
 version = "0.1.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6d3fa4149ac8b04b6a1755e2e8fac2ffd44ebd75f7390d0a03339c8bf9f5a891"
 dependencies = [
  "ahash",
  "ibig",

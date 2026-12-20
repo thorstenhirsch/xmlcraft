@@ -51,7 +51,7 @@ fn a_session_stops_at_a_line_steps_and_ends() {
         .expect("starts");
     let id = r["session"].as_u64().expect("an id");
     assert_eq!(r["status"], "paused", "{r}");
-    assert_eq!((r["at"]["text"].as_str(), r["at"]["line"].as_u64()), (Some("name"), Some(5)), "the value-of on line 5");
+    assert_eq!((r["at"]["text"].as_str(), r["at"]["line"].as_u64()), (Some("<x>"), Some(5)), "the literal result element that starts line 5");
     assert_eq!(r["templates"][0]["label"], "match=\"item\"");
     assert_eq!(r["templates"][0]["node"]["path"], "/shop[1]/item[1]");
     assert_eq!(r["templates"][0]["node"]["line"], 2, "the node's line in the document");
@@ -92,4 +92,28 @@ fn at_most_four_sessions_are_held_and_bad_input_is_refused() {
         Err(ToolError::InvalidArgs(_))
     ));
     assert!(matches!(call(&mut a, "xslt_debug_step", json!({ "session": 1, "action": "sideways" })), Err(ToolError::InvalidArgs(_))));
+}
+
+#[test]
+fn instructions_are_profiled_and_stepped_through_the_tools() {
+    let mut a = Automation::new();
+    let r = call(&mut a, "xslt_profile", json!({ "text": SHOP, "stylesheet": { "text": SHEET }, "params": { "min": 1 } })).expect("profiles");
+    let steps = r["xslt_instructions"].as_array().expect("instructions");
+    assert_eq!(r["xslt_instruction_count"].as_u64(), Some(steps.len() as u64));
+    let x = steps.iter().find(|s| s["label"] == "<x>").expect("the literal result element");
+    assert_eq!((x["hits"].as_u64(), x["place"]["line"].as_u64(), x["level"].as_u64(), x["template"].as_u64()), (Some(2), Some(5), Some(1), Some(1)));
+    let value_of = steps.iter().find(|s| s["label"] == "xsl:value-of select=\"name\"").expect("the value-of");
+    assert_eq!(value_of["hits"].as_u64(), Some(2));
+    assert_eq!(value_of["place"]["column"].as_u64().map(|c| c - x["place"]["column"].as_u64().unwrap_or(0)), Some(3), "after <x>");
+    assert!(x["total_instructions"].as_u64() >= value_of["total_instructions"].as_u64());
+    // The debugger: into the first rule, then <out>, then the apply-templates; over it ends the run's work in the rule.
+    let r = call(&mut a, "xslt_debug_start", json!({ "text": SHOP, "stylesheet": { "text": SHEET } })).expect("starts");
+    let id = r["session"].as_u64().expect("an id");
+    let r = call(&mut a, "xslt_debug_step", json!({ "session": id, "action": "into" })).expect("steps");
+    assert_eq!((r["at"]["text"].as_str(), r["at"]["kind"].as_str(), r["at"]["line"].as_u64()), (Some("<out>"), Some("enter"), Some(3)), "{r}");
+    let r = call(&mut a, "xslt_debug_step", json!({ "session": id, "action": "into" })).expect("steps");
+    assert_eq!(r["at"]["text"].as_str(), Some("xsl:apply-templates select=\"shop/item[price > $min]\""), "{r}");
+    let r = call(&mut a, "xslt_debug_step", json!({ "session": id, "action": "out" })).expect("steps");
+    assert_eq!((r["at"]["text"].as_str(), r["at"]["kind"].as_str()), (Some("<out>"), Some("exit")), "out of the apply-templates: <out> ends: {r}");
+    call(&mut a, "xslt_debug_stop", json!({ "session": id })).expect("stops");
 }

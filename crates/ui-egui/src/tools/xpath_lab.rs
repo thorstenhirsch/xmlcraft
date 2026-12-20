@@ -346,7 +346,7 @@ pub(crate) fn cost_table(ui: &mut egui::Ui, table: &CostTable<'_>, rows: &[CostR
         order.sort_by_key(|p| std::cmp::Reverse(cost(p.self_nanos, p.self_instructions)));
     }
     let mut clicked = None;
-    kit::section(ui, title, |ui| {
+    let body = |ui: &mut egui::Ui| {
         if let Some((template, nanos, instructions)) = outside {
             let outside = if timed { millis(nanos) } else { instructions.to_string() };
             let unit = if timed { tl!("ms") } else { tl!("instructions") };
@@ -388,14 +388,13 @@ pub(crate) fn cost_table(ui: &mut egui::Ui, table: &CostTable<'_>, rows: &[CostR
                     egui::Rect::from_min_size(egui::pos2(bar_area.left(), rect.center().y - 4.0), egui::vec2(bar_area.width().max(0.0) * share, 8.0));
                 ui.painter().rect_filled(bar, 2.0, t.accent.gamma_multiply(0.7));
                 let color = if p.muted { t.text_muted } else { t.text };
+                // A name too long for its column ends in "…" (the whole of it is in the row's hover text).
                 let name_rect = egui::Rect::from_min_max(rect.min, egui::pos2(x - 8.0, rect.max.y));
-                ui.painter().with_clip_rect(name_rect).text(
-                    rect.left_center() + egui::vec2(6.0, 0.0),
-                    egui::Align2::LEFT_CENTER,
-                    &p.name,
-                    egui::FontId::monospace(12.5),
-                    color,
-                );
+                let mut job = egui::text::LayoutJob::simple_singleline(p.name.clone(), egui::FontId::monospace(12.5), color);
+                job.wrap = egui::text::TextWrapping::truncate_at_width((name_rect.width() - 6.0).max(0.0));
+                let galley = ui.painter().layout_job(job);
+                let at = egui::pos2(rect.left() + 6.0, rect.center().y - galley.size().y / 2.0);
+                ui.painter().with_clip_rect(name_rect).galley(at, galley, color);
                 for (k, value) in [p.hits.to_string(), total, own].iter().enumerate() {
                     ui.painter().text(
                         egui::pos2(edges[k], rect.center().y),
@@ -416,7 +415,14 @@ pub(crate) fn cost_table(ui: &mut egui::Ui, table: &CostTable<'_>, rows: &[CostR
             let which = if sort { tl!("… {count} more, cheaper ones are not listed.") } else { tl!("… {count} more are not listed.") };
             kit::help(ui, &fmt(which, &[("count", &more.to_string())]));
         }
-    });
+    };
+    // (Without a title the caller names the table, as the XSLT tab's switch between rules and instructions does.)
+    if title.is_empty() {
+        ui.add_space(4.0);
+        body(ui);
+    } else {
+        kit::section(ui, title, body);
+    }
     clicked
 }
 

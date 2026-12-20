@@ -154,3 +154,5 @@ xee-xpath-ast = { path = "vendor/xee-xpath-ast" }
 # take quadratic time, and the code generator returns errors instead of panicking (#220).
 xee-xpath-lexer = { path = "vendor/xee-xpath-lexer" }
 xee-ir = { path = "vendor/xee-ir" }
+# The XSLT compiler (vendor/README.md), vendored so that the XSLT debugger and profiler see its instructions (M7.22).
+xee-xslt-compiler = { path = "vendor/xee-xslt-compiler" }

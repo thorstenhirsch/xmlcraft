@@ -29,6 +29,16 @@ fn wait(h: &mut Harness<'static, XmlCraftApp>, what: &str, done: impl Fn(&XmlCra
     h.run_steps(2);
 }
 
+/// Step until something with `label` is shown: what a result of the background brings (the verdict kept from before is not it).
+fn wait_for(h: &mut Harness<'static, XmlCraftApp>, label: &str) {
+    let started = Instant::now();
+    while h.query_by_label(label).is_none() {
+        assert!(started.elapsed() < Duration::from_secs(10), "waiting for {label:?}");
+        h.run_steps(1);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 fn open(h: &mut Harness<'static, XmlCraftApp>, path: &Path) {
     assert!(h.state_mut().open_path(path));
     wait(h, "the first analysis", |app| app.problems().is_some());
@@ -264,7 +274,7 @@ fn a_validity_problem_with_several_fixes_opens_a_menu_from_its_button() {
     h.run_steps(4);
     assert!(text(&h).contains("<name>x</name>"), "{}", text(&h));
     // Two for the value: the button lists them.
-    wait(&mut h, "the next validation", |app| app.validity().is_some());
+    wait_for(&mut h, "Fix: choose one of 2");
     h.get_by_label("Fix: choose one of 2").click();
     h.run_steps(4);
     h.get_by_label("Change the value to \"red\"").click();

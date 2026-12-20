@@ -366,6 +366,12 @@ fn run(xml: &str, xslt: &str, params: &[Param]) -> Result<Transformed, Transform
 
 /// Compile a stylesheet as the engine is given it.
 pub(crate) fn compile(xslt: &str) -> Result<xee_interpreter::interpreter::Program, TransformError> {
+    compile_with(xslt, false)
+}
+
+/// [`compile`], with each instruction between the marks the XSLT debugger and profiler follow (`marked`; see
+/// `xee_xslt_compiler::markers`): the same results and errors, a few more engine instructions.
+pub(crate) fn compile_with(xslt: &str, marked: bool) -> Result<xee_interpreter::interpreter::Program, TransformError> {
     let units = measure(xslt)?;
     let namespaces = Namespaces::new(Namespaces::default_namespaces(), String::new(), FN_NAMESPACE.to_string());
     // On a stack sized for the largest declaration (`stack`, #220): the engine compiles each template, function and the global
@@ -379,7 +385,10 @@ pub(crate) fn compile(xslt: &str) -> Result<xee_interpreter::interpreter::Progra
         }
         sc
     };
-    crate::stack::with_stack_for(units, || xee_xslt_compiler::parse(static_context(), xslt)).map_err(|e| TransformError {
+    let parse = || {
+        if marked { xee_xslt_compiler::parse_with_markers(static_context(), xslt) } else { xee_xslt_compiler::parse(static_context(), xslt) }
+    };
+    crate::stack::with_stack_for(units, parse).map_err(|e| TransformError {
         message: format!("the stylesheet cannot be used: {} (the engine does not implement all of XSLT)", describe(&e)),
     })
 }

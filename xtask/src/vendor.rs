@@ -1,11 +1,11 @@
 //! Keeps the patched window stack in the build: winit and the egui crates are the storytold forks at immutable revisions (the ones
 //! PdfCraft builds against; see vendor/README.md). An eframe upgrade that asked for another winit or egui than the pinned fork would
 //! make cargo resolve it from crates.io again, silently dropping the patches. The vendored copies of winit and egui-wgpu are
-//! provenance for the patches XmlCraft carried before the forks. `xee-interpreter` is a path patch with the XPath NaN comparison fix, `xee-xpath-ast` one with the XPath parser's nesting fix, and `xee-xpath-lexer` and `xee-ir` ones for long flat expressions (#220). The checks are tests, so `cargo xtask test` and the CI gate run them.
+//! provenance for the patches XmlCraft carried before the forks. `xee-interpreter` is a path patch with the XPath NaN comparison fix, `xee-xpath-ast` one with the XPath parser's nesting fix, and `xee-xpath-lexer` and `xee-ir` ones for long flat expressions (#220), and `xee-xslt-compiler` one for the XSLT debugger and profiler (M7.22). The checks are tests, so `cargo xtask test` and the CI gate run them.
 
 /// The vendored crates and their directory names under `vendor/`.
 #[cfg(test)]
-const VENDORED: &[&str] = &["winit", "egui-wgpu", "xee-interpreter", "xee-xpath-ast", "xee-xpath-lexer", "xee-ir"];
+const VENDORED: &[&str] = &["winit", "egui-wgpu", "xee-interpreter", "xee-xpath-ast", "xee-xpath-lexer", "xee-ir", "xee-xslt-compiler"];
 
 /// The stanza of `Cargo.lock` for the package `name`: from its `name = ` line to the next blank line.
 #[cfg(test)]
@@ -111,7 +111,7 @@ mod tests {
         let manifest = read("Cargo.toml");
         let patch = manifest.split("[patch.crates-io]").nth(1).expect("the root manifest has a [patch.crates-io] table");
         let lock = read("Cargo.lock");
-        for name in ["xee-xpath-lexer", "xee-ir"] {
+        for name in ["xee-xpath-lexer", "xee-ir", "xee-xslt-compiler"] {
             assert!(patch.contains(&format!("{name} = {{ path = \"vendor/{name}\" }}")), "{name} is not patched in from vendor/");
             let stanza = lock_stanza(&lock, name).unwrap_or_else(|| panic!("{name} is in Cargo.lock"));
             assert!(!stanza.contains("source ="), "{name} resolves from a registry, not vendor/:\n{stanza}");

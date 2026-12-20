@@ -149,3 +149,102 @@ fn a_runaway_or_self_applying_stylesheet_ends_without_hanging() {
     assert_eq!(session.wait(WAIT).status, Status::Paused);
     drop(session);
 }
+
+const LOOP: &str = r#"<xsl:stylesheet xmlns:xsl="http://www.w3.org/1999/XSL/Transform" version="3.0">
+  <xsl:template match="/">
+    <list>
+      <xsl:for-each select="shop/item">
+        <xsl:variable name="p" select="price * 2"/>
+        <xsl:if test="$p &gt; 20">
+          <li><xsl:value-of select="name"/></li>
+        </xsl:if>
+      </xsl:for-each>
+    </list>
+  </xsl:template>
+</xsl:stylesheet>"#;
+
+fn line_of(text: &str, needle: &str) -> usize {
+    text.find(needle).map(|i| text[..i].rfind('\n').map_or(0, |n| n + 1)).expect("there")
+}
+
+#[test]
+fn instructions_are_stops_of_their_own_at_their_start_tags() {
+    let session = Debugger::start_xslt(SHOP, LOOP, &[], Settings::default()).expect("compiles");
+    let (stops, end) = run_through(&session, Action::Into);
+    assert_eq!(end.status, Status::Finished);
+    let instructions: Vec<String> = stops
+        .iter()
+        .filter_map(|s| s.at.as_ref())
+        .filter(|a| a.kind == EventKind::Enter && (a.text.starts_with("xsl:") || a.text.starts_with('<')))
+        .map(|a| a.text.clone())
+        .collect();
+    assert_eq!(instructions.iter().filter(|t| *t == "<li>").count(), 2, "items a and c: {instructions:?}");
+    assert_eq!(instructions.iter().filter(|t| t.as_str() == "xsl:if test=\"$p > 20\"").count(), 3);
+    assert_eq!(instructions.first().map(String::as_str), Some("<list>"));
+    for s in &stops {
+        let a = s.at.as_ref().expect("at");
+        if a.text == "xsl:for-each select=\"shop/item\"" {
+            assert!(LOOP[a.span.clone()].starts_with("<xsl:for-each select=\"shop/item\">"), "its start tag");
+            assert_eq!(a.depth, 2, "inside <list>");
+        }
+    }
+}
+
+#[test]
+fn stepping_over_an_instruction_skips_its_body_and_out_leaves_it() {
+    let session = Debugger::start_xslt(SHOP, LOOP, &[], Settings::default()).expect("compiles");
+    // Into the rule, <list>, then the for-each.
+    let mut state = session.wait(WAIT);
+    while state.status == Status::Paused && at_text(&state) != "xsl:for-each select=\"shop/item\"" {
+        assert!(session.step(Action::Into));
+        state = session.wait(WAIT);
+    }
+    assert_eq!(state.status, Status::Paused, "stops at the for-each");
+    assert!(session.step(Action::Over));
+    let after = session.wait(WAIT);
+    // Over the for-each: its body is skipped; the next stop is at its level or above (the end of <list>, or the end).
+    if let Some(a) = after.at.as_ref() {
+        assert!(a.depth <= 2, "not inside the loop: {a:?}");
+    }
+    let session = Debugger::start_xslt(SHOP, LOOP, &[], Settings::default()).expect("compiles");
+    let mut state = session.wait(WAIT);
+    while state.status == Status::Paused && at_text(&state) != "<li>" {
+        assert!(session.step(Action::Into));
+        state = session.wait(WAIT);
+    }
+    assert_eq!(state.at.as_ref().map(|a| a.depth), Some(4));
+    assert!(session.step(Action::Out));
+    let out = session.wait(WAIT);
+    let a = out.at.as_ref().expect("a stop");
+    assert!(a.depth < 4 && a.kind == EventKind::Exit, "it stops where an instruction around it ends: {a:?}");
+}
+
+#[test]
+fn a_breakpoint_on_an_instruction_line_stops_there_with_its_variables() {
+    let at = line_of(LOOP, "<li>");
+    let session =
+        Debugger::start_xslt(SHOP, LOOP, &[], Settings { breakpoints: vec![at], stop_at_start: false, ..Settings::default() }).expect("compiles");
+    let (stops, end) = run_through(&session, Action::Continue);
+    assert_eq!(end.status, Status::Finished);
+    assert_eq!(stops.len(), 2, "once per item over 20");
+    let first = &stops[0];
+    assert_eq!(at_text(first), "<li>");
+    assert!(first.breakpoints.iter().any(|b| LOOP[b.clone()].starts_with("<li>")), "{:?}", first.breakpoints);
+    let p = first.variables.iter().find(|v| v.name == "$p").expect("the variable is in scope");
+    assert_eq!(p.items.first().map(|i| i.text.as_str()), Some("40"));
+    assert_eq!(first.context.as_ref().and_then(|c| c.position), Some(1), "the loop's item");
+    assert_eq!(stops[1].variables.iter().find(|v| v.name == "$p").and_then(|v| v.items.first()).map(|i| i.text.as_str()), Some("60"));
+}
+
+#[test]
+fn a_rule_that_applies_itself_deeply_is_followed_without_growing_without_bound() {
+    let sheet = r#"<xsl:stylesheet xmlns:xsl="http://www.w3.org/1999/XSL/Transform" version="3.0">
+  <xsl:template match="/"><xsl:apply-templates select="*"/></xsl:template>
+  <xsl:template match="*"><d><xsl:apply-templates select="*"/></d></xsl:template>
+</xsl:stylesheet>"#;
+    let xml = format!("{}{}", "<a>".repeat(3000), "</a>".repeat(3000));
+    let session = Debugger::start_xslt(&xml, sheet, &[], Settings { stop_at_start: false, ..Settings::default() }).expect("compiles");
+    let end = session.wait(Duration::from_secs(120));
+    assert!(matches!(end.status, Status::Finished | Status::Stopped), "{:?}", end.status);
+    assert!(end.result.is_some());
+}

@@ -30,7 +30,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
     if let Some(map) = start.as_object_mut() {
         map.insert(
             "breakpoints".into(),
-            json!({ "type": "array", "items": { "type": "integer", "minimum": 0 }, "maxItems": MAX_BREAKPOINTS, "description": "Places in the stylesheet (byte offsets) to stop at: in an expression its part there; in an instruction outside its expressions the instruction's first expression; elsewhere in a template the template's start" }),
+            json!({ "type": "array", "items": { "type": "integer", "minimum": 0 }, "maxItems": MAX_BREAKPOINTS, "description": "Places in the stylesheet (byte offsets) to stop at: in an expression its part there; at or in an instruction (xsl:for-each, xsl:if, a literal result element, …) outside its expressions the instruction's start; elsewhere in a template the template's start" }),
         );
         map.insert(
             "lines".into(),
@@ -48,7 +48,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             name: "xslt_debug_start",
             title: "Start debugging an XSLT transformation",
             description: "Start applying an XSLT stylesheet to a document in the debugger, on its own thread, and wait (at most `wait_ms`) until it stops: at its first \
-                          event, or at a breakpoint when `stop_at_start` is false. The events are a template rule being applied (`enter`, at its start tag) and the \
+                          event, or at a breakpoint when `stop_at_start` is false. The events are a template rule being applied (`enter`, at its start tag), an XSLT instruction (xsl:for-each, xsl:value-of, xsl:if, xsl:choose/when/otherwise, xsl:variable, xsl:apply-templates, a literal result element, …) starting and ending (`enter` and `exit` at its start tag, `text` its label such as `xsl:for-each select=\"item\"`, `depth` its level in its template, so that `over` skips its body and `out` stops where it ends; an `exit` has the `items` of its value), and the \
                           parts of the stylesheet's expressions (select, test, match, …) as xpath_debug_start has them. Returns the `session` id and the state (see \
                           xslt_debug_state). At most 4 sessions are held; end one with xslt_debug_stop.",
             input_schema: json!({ "type": "object", "properties": start, "additionalProperties": false }),
@@ -79,7 +79,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             description: "The state of a session, as xpath_debug_state gives it, with the places in the stylesheet (`at`, `breakpoints`) given a `line` and `column` \
                           too, and `templates`: the template rules being applied, the innermost first, each with its `label` (match=\"…\"), its `place` in the \
                           stylesheet and the `node` it was applied to (with its place in the document), its `position` and `last`. `variables` start with the \
-                          global parameters and the values they run with; `partial` is the nodes the run has built and holds.",
+                          global parameters and the values they run with, then the `xsl:variable`s in scope where the run is; `partial` is the nodes the run has built and holds.",
             input_schema: json!({ "type": "object", "properties": { "session": session }, "required": ["session"], "additionalProperties": false }),
             read_only: true,
             destructive: false,

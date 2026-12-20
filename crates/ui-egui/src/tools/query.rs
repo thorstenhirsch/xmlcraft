@@ -123,10 +123,20 @@ struct XsltProfileAnswer {
     /// no place is selected).
     answer: ProfileAnswer,
     templates: Vec<xmlcraft_query::TemplateProfile>,
+    /// The XSLT instructions that ran.
+    instructions: Vec<xmlcraft_query::InstructionProfile>,
     outside_nanos: u64,
     outside_instructions: u64,
     /// The stylesheet was the document shown.
     sheet_shown: bool,
+}
+
+/// What an XSLT profile lists above the parts of its expressions (one at a time, so that the parts keep their room).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum CostView {
+    #[default]
+    Rules,
+    Instructions,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -136,6 +146,8 @@ struct Xslt {
     /// The last profile, and how it is listed.
     profile: Option<XsltProfileAnswer>,
     profile_view: ProfileView,
+    /// The costs listed above the parts: the template rules or the instructions.
+    cost_view: CostView,
     /// A place chosen in the profile.
     selected: Option<Range<usize>>,
     /// The Debug mode; its breakpoints are places in the stylesheet, its `doc` and `version` the shown document's.
@@ -588,6 +600,7 @@ impl XmlCraftApp {
                         self.query.xslt.profile = Some(XsltProfileAnswer {
                             answer: ProfileAnswer { doc, version, expression: sheet, profile: p.profile },
                             templates: p.templates,
+                            instructions: p.instructions,
                             outside_nanos: p.outside_nanos,
                             outside_instructions: p.outside_instructions,
                             sheet_shown,
@@ -1279,7 +1292,7 @@ fn xslt_results(
                     kit::help(
                         ui,
                         tl!(
-                            "Press Profile the transformation. Each template rule and each part of the stylesheet's expressions is listed with its hits and its time."
+                            "Press Profile the transformation. Each template rule, each instruction and each part of the stylesheet's expressions is listed with its hits and its time."
                         ),
                     );
                 }
@@ -1287,7 +1300,12 @@ fn xslt_results(
             };
             // A place is selected when the stylesheet profiled is the document shown, as it was.
             let placeable = answer.sheet_shown && sheet_shown && answer.answer.doc == doc && answer.answer.version == version;
-            let mut jump = templates_table(ui, answer, xslt.selected.as_ref());
+            ui.add_space(kit::GAP);
+            kit::segmented(ui, &mut xslt.cost_view, &[(CostView::Rules, tl!("Template rules")), (CostView::Instructions, tl!("Instructions"))]);
+            let mut jump = match xslt.cost_view {
+                CostView::Rules => templates_table(ui, answer, xslt.selected.as_ref()),
+                CostView::Instructions => instructions_table(ui, answer, xslt.selected.as_ref()),
+            };
             ui.add_space(kit::GAP);
             if let Some(span) = xpath_lab::profile_view(ui, &answer.answer, &mut xslt.profile_view, xslt.selected.as_ref()) {
                 jump = Some(span);
@@ -1332,12 +1350,43 @@ fn templates_table(ui: &mut egui::Ui, answer: &XsltProfileAnswer, selected: Opti
         })
         .collect();
     let table = xpath_lab::CostTable {
-        title: tl!("Template rules"),
+        title: "",
         first: tl!("Template rule"),
         salt: "xmlcraft-xslt-templates",
         timed: answer.answer.profile.timed,
         sort: true,
         outside: Some((tl!("Outside every rule: {cost} {unit}"), answer.outside_nanos, answer.outside_instructions)),
+    };
+    xpath_lab::cost_table(ui, &table, &rows, selected)
+}
+
+/// The instructions of a profile (`xsl:for-each select="…"`, `<li>`, …), the costliest first. Returns the start tag of the one clicked.
+fn instructions_table(ui: &mut egui::Ui, answer: &XsltProfileAnswer, selected: Option<&Range<usize>>) -> Option<Range<usize>> {
+    if answer.instructions.is_empty() {
+        kit::help(ui, tl!("No instruction of the stylesheet ran."));
+        return None;
+    }
+    let rows: Vec<xpath_lab::CostRow> = answer
+        .instructions
+        .iter()
+        .map(|p| xpath_lab::CostRow {
+            name: format!("{}: {}", p.line, p.label),
+            muted: false,
+            span: Some(p.span.clone()),
+            hits: p.hits,
+            self_instructions: p.self_instructions,
+            total_instructions: p.total_instructions,
+            self_nanos: p.self_nanos,
+            total_nanos: p.total_nanos,
+        })
+        .collect();
+    let table = xpath_lab::CostTable {
+        title: "",
+        first: tl!("Instruction"),
+        salt: "xmlcraft-xslt-instructions",
+        timed: answer.answer.profile.timed,
+        sort: true,
+        outside: None,
     };
     xpath_lab::cost_table(ui, &table, &rows, selected)
 }
