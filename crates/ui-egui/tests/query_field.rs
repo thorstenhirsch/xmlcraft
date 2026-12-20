@@ -148,3 +148,69 @@ fn edit_complete_lists_what_fits_in_the_focused_field() {
     h.run_steps(3);
     assert!(offered(&h, "catalog"), "asked for before anything is typed");
 }
+
+/// Put `text` in place of what the field holds and run it (⌘/Ctrl+Enter).
+fn run(h: &mut Harness<'static, XmlCraftApp>, field: &str, text: &str) {
+    h.get_by_label(field).focus();
+    h.run_steps(1);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_steps(1);
+    h.get_by_label(field).type_text(text);
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Enter);
+    h.run_steps(3);
+}
+
+#[test]
+fn up_at_the_start_of_the_field_goes_back_through_what_was_run() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut h = shell(dir.path());
+    run(&mut h, XPATH, "count(//book)");
+    run(&mut h, XPATH, "count(//title)");
+    // In the middle of the text ↑ only moves the caret to the start; there it goes back.
+    press(&mut h, Key::ArrowUp);
+    assert_eq!(value(&h, XPATH), "count(//title)");
+    press(&mut h, Key::ArrowUp);
+    assert_eq!(value(&h, XPATH), "count(//book)");
+    press(&mut h, Key::ArrowDown);
+    assert_eq!(value(&h, XPATH), "count(//title)");
+    assert!(focused(&h, XPATH));
+}
+
+#[test]
+fn the_history_menu_writes_an_earlier_expression_and_can_be_cleared() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut h = shell(dir.path());
+    run(&mut h, XPATH, "count(//book)");
+    run(&mut h, XPATH, "count(//title)");
+    h.get_by_label("History").click();
+    h.run_steps(3);
+    h.get_by_label("count(//book)").click();
+    h.run_steps(3);
+    assert_eq!(value(&h, XPATH), "count(//book)");
+    assert!(focused(&h, XPATH), "ready to be run again");
+    h.get_by_label("History").click();
+    h.run_steps(3);
+    h.get_by_label("Clear history").click();
+    h.run_steps(3);
+    h.get_by_label("History").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("count(//title)").is_none());
+    assert!(h.query_by_label("Nothing has been run yet.").is_some());
+}
+
+#[test]
+fn the_xquery_field_has_its_own_history() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut h = shell(dir.path());
+    run(&mut h, XPATH, "count(//book)");
+    h.get_by_label("XQuery").click();
+    h.run_steps(3);
+    run(&mut h, XQUERY, "1 + 1");
+    run(&mut h, XQUERY, "2 + 2");
+    press(&mut h, Key::Home);
+    press(&mut h, Key::ArrowUp);
+    assert_eq!(value(&h, XQUERY), "1 + 1");
+    press(&mut h, Key::ArrowUp);
+    assert_eq!(value(&h, XQUERY), "1 + 1", "the XPath field's are not its own");
+}

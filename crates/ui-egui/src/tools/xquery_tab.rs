@@ -455,6 +455,10 @@ impl XmlCraftApp {
 
     /// The footer's button of the XQuery tab: run or profile, or start or stop debugging.
     pub(crate) fn xquery_primary(&mut self) {
+        // (The tab's own query is kept for its history; a query document is not.)
+        if !self.session.active_document().is_some_and(|d| d.language().is_xquery()) {
+            self.query_assist.xquery.history.push(&self.query.xquery.query);
+        }
         if self.query.xquery.mode != Mode::Debug {
             return self.run_xquery();
         }
@@ -765,7 +769,15 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut XmlCraftApp) -> Asked {
         .and_then(|(id, _)| app.session.position_of(id).and_then(|i| app.session.document(i)))
         .map(|d| (d.id(), d.editor().version()));
     let tab = &mut app.query.xquery;
-    kit::segmented(ui, &mut tab.mode, &[(Mode::Evaluate, tl!("Result")), (Mode::Profile, tl!("Profile")), (Mode::Debug, tl!("Debug"))]);
+    ui.horizontal(|ui| {
+        kit::segmented(ui, &mut tab.mode, &[(Mode::Evaluate, tl!("Result")), (Mode::Profile, tl!("Profile")), (Mode::Debug, tl!("Debug"))]);
+        // (Of the tab's own query: a query document has its text in the editor.)
+        if !shown_query {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                app.query_assist.xquery.history_menu(ui, FieldKind::XQuery.id(), &mut tab.query);
+            });
+        }
+    });
     ui.add_space(kit::GAP);
     match &shown {
         Some((id, _, language, name)) if language.is_xquery() => {

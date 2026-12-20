@@ -282,6 +282,7 @@ impl XmlCraftApp {
 
     /// Ask the worker to evaluate the expression on the document being shown.
     fn run_xpath(&mut self) {
+        self.query_assist.xpath.history.push(&self.query.expression);
         let Some(doc) = self.session.active_document() else { return };
         let (id, version) = (doc.id(), doc.editor().version());
         let failed = |outcome: Outcome| Some(Answer { doc: id, version, outcome, trace: None });
@@ -309,6 +310,7 @@ impl XmlCraftApp {
 
     /// Start debugging the expression on the document being shown (a session already going is ended first).
     fn start_xpath_debug(&mut self) {
+        self.query_assist.xpath.history.push(&self.query.expression);
         let Some(doc) = self.session.active_document() else { return };
         let (id, version, text) = (doc.id(), doc.editor().version(), doc.editor().text());
         let debug = &mut self.query.debug;
@@ -914,14 +916,17 @@ pub(crate) fn primary_caret(editor: &xmlcraft_editor::Editor) -> Option<usize> {
 /// The expression and its options. True when Cmd/Ctrl+Enter was pressed in the expression.
 fn xpath_form(ui: &mut egui::Ui, tool: &mut QueryTool, field: &mut QueryField) -> bool {
     let mut submit = false;
-    kit::segmented(ui, &mut tool.mode, &[(Mode::Evaluate, tl!("Result")), (Mode::Profile, tl!("Profile")), (Mode::Debug, tl!("Debug"))]);
+    let id = FieldKind::XPath.id();
+    ui.horizontal(|ui| {
+        kit::segmented(ui, &mut tool.mode, &[(Mode::Evaluate, tl!("Result")), (Mode::Profile, tl!("Profile")), (Mode::Debug, tl!("Debug"))]);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| field.history_menu(ui, id, &mut tool.expression));
+    });
     ui.add_space(kit::GAP);
     let marks = marks(tool);
     let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap: f32| {
         let job = xpath_lab::marked(ui, text.as_str(), &marks, wrap);
         ui.fonts_mut(|f| f.layout_job(job))
     };
-    let id = FieldKind::XPath.id();
     field.keys(ui, id, &mut tool.expression);
     let output = egui::TextEdit::multiline(&mut tool.expression)
         .id(id)
