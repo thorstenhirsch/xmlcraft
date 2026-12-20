@@ -14,6 +14,8 @@ mod format_number;
 mod format_picture;
 // XmlCraft patch: fn:unparsed-text and friends, fn:json-doc.
 mod unparsed;
+// XmlCraft patch: fn:json-to-xml, fn:xml-to-json.
+mod json_xml;
 // XmlCraft patch: public, for `set_xquery_host`.
 pub mod hidden_xquery;
 mod hidden_xslt;
@@ -61,5 +63,6 @@ pub(crate) fn static_function_descriptions() -> Vec<StaticFunctionDescription> {
     descriptions.extend(format_number::static_function_descriptions());
     descriptions.extend(format_picture::static_function_descriptions());
     descriptions.extend(unparsed::static_function_descriptions());
+    descriptions.extend(json_xml::static_function_descriptions());
     descriptions
 }

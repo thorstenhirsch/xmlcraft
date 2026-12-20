@@ -57,3 +57,45 @@ fn text_resources_come_only_from_the_module_resolver() {
     assert_eq!(run("unparsed-text('/etc/passwd')"), Err("FOUT1170".to_owned()));
     assert_eq!(run("json-doc('file:///etc/passwd')"), Err("FOUT1170".to_owned()));
 }
+
+#[test]
+fn json_to_xml_and_back() {
+    let q = r#"let $x := json-to-xml('{"a": [1, true, null, "x\"y"], "b": {"c": -1.5e3}}')
+               return (serialize($x), xml-to-json($x))"#;
+    let out = run(q).unwrap_or_else(|e| panic!("{e}"));
+    assert!(out.contains(r#"<map xmlns="http://www.w3.org/2005/xpath-functions"><array key="a"><number>1</number><boolean>true</boolean><null/><string>x"y</string></array><map key="b"><number key="c">-1.5e3</number></map></map>"#), "{out}");
+    assert!(out.ends_with(r#"{"a":[1,true,null,"x\"y"],"b":{"c":-1500}}"#), "{out}");
+    assert_eq!(run(r#"json-to-xml('"a\u0000b"')/string()"#).as_deref(), Ok("a\u{FFFD}b"));
+    assert_eq!(run(r#"json-to-xml('"a\\b\u0000"', map{'escape': true()})/*/@escaped/string()"#).as_deref(), Ok("true"));
+    assert_eq!(run(r#"json-to-xml('"\u0001"', map{'fallback': function($s) { 'F' || $s }})/string()"#).as_deref(), Ok("F\\u0001"));
+    assert_eq!(run(r#"count(json-to-xml('{"a":1,"a":2}')/*/*)"#).as_deref(), Ok("2"));
+    assert_eq!(run(r#"count(json-to-xml('{"a":1,"a":2}', map{'duplicates': 'use-first'})/*/*)"#).as_deref(), Ok("1"));
+    assert_eq!(run(r#"json-to-xml('{"a":1,"a":2}', map{'duplicates': 'reject'})"#), Err("FOJS0003".to_owned()));
+    assert_eq!(run(r#"json-to-xml('1', map{'validate': true()})"#), Err("FOJS0004".to_owned()));
+    assert_eq!(run(r#"json-to-xml('1', map{'duplicates': 'maybe'})"#), Err("FOJS0005".to_owned()));
+    for bad in ["", "{", "[1,]", "01", "1.", "tru", "\"\\x\"", "{\"a\" 1}", "[1] 2"] {
+        assert_eq!(run(&format!("json-to-xml('{bad}')")), Err("FOJS0001".to_owned()), "{bad}");
+    }
+    // Deep nesting is refused, never a stack overflow.
+    let deep = "[".repeat(100_000);
+    assert!(run(&format!("json-to-xml('{deep}')")).is_err());
+    let deep_ok = format!("{}{}", "[".repeat(200), "]".repeat(200));
+    assert!(run(&format!("count(json-to-xml('{deep_ok}')//*)")).is_ok());
+    let fns = "declare default element namespace 'http://www.w3.org/2005/xpath-functions';";
+    assert_eq!(run(&format!("{fns} xml-to-json(<string>a/b&#x9;</string>)")).as_deref(), Ok(r#""a\/b\t""#));
+    assert_eq!(run(&format!(r#"{fns} xml-to-json(<string escaped="true">a\nb</string>)"#)).as_deref(), Ok(r#""a\nb""#));
+    assert_eq!(run(&format!(r#"{fns} xml-to-json(<string escaped="true">a\qb</string>)"#)), Err("FOJS0007".to_owned()));
+    for bad in [
+        "<map><number>1</number></map>",
+        r#"<map><number key="a">1</number><number key="a">2</number></map>"#,
+        "<number>x</number>",
+        "<boolean>yes</boolean>",
+        "<null>1</null>",
+        r#"<string foo="1">a</string>"#,
+        "<array>text<number>1</number></array>",
+    ] {
+        assert_eq!(run(&format!("{fns} xml-to-json({bad})")), Err("FOJS0006".to_owned()), "{bad}");
+    }
+    assert_eq!(run("xml-to-json(<a/>)"), Err("FOJS0006".to_owned()));
+    assert_eq!(run("xml-to-json(())").as_deref(), Ok(""));
+}

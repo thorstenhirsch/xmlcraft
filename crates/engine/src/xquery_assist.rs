@@ -1010,8 +1010,7 @@ fn builtin_item(b: &Builtin, prefix: &str, paren_follows: bool) -> XQueryItem {
 
 /// The built-in functions of the list the engines do not have yet: hover still says what they are, completion does not offer them.
 /// (A test keeps the rest honest.)
-const NOT_IN_ENGINE: &[&str] =
-    &["collation-key", "default-language", "idref", "json-to-xml", "load-xquery-module", "nilled", "transform", "xml-to-json"];
+const NOT_IN_ENGINE: &[&str] = &["collation-key", "default-language", "idref", "load-xquery-module", "nilled", "transform"];
 
 /// The functions a query may call: its own, the public ones of what it imports, and the built-ins.
 fn functions(p: &Prolog, modules: &[Seen<'_>], fn_prefix: bool, paren_follows: bool) -> Vec<XQueryItem> {
