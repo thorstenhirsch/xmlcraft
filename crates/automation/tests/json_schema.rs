@@ -159,3 +159,18 @@ fn a_bson_document_is_checked_as_the_values_its_extended_json_stands_for() {
     let from_file = ok(&mut a, json!({ "path": path.to_str().expect("utf-8"), "schema_text": schema }));
     assert_eq!((from_file["valid"].as_bool(), from_file["violation_count"].as_u64()), (Some(true), Some(0)), "{from_file}");
 }
+
+#[test]
+fn a_schema_and_an_openapi_description_are_checked_without_naming_a_schema() {
+    let mut a = Automation::new();
+    let mut valid = |text: &str| {
+        let out = call(&mut a, json!({ "text": text, "language": "json" })).expect("checked");
+        out["valid"].as_bool().expect("a verdict")
+    };
+    assert!(valid(r#"{"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "string"}"#));
+    assert!(!valid(r#"{"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "strin"}"#));
+    assert!(valid(r#"{"$schema": "http://json-schema.org/draft-07/schema#", "type": "object"}"#));
+    assert!(!valid(r#"{"$schema": "http://json-schema.org/draft-07/schema#", "required": 1}"#));
+    assert!(valid(r#"{"openapi": "3.1.0", "info": {"title": "t", "version": "1"}, "paths": {}}"#));
+    assert!(!valid(r#"{"openapi": "3.1.0", "paths": {}}"#));
+}
