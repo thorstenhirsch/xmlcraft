@@ -21,12 +21,15 @@
 //! **XSLT** ([`Debugger::start_xslt`]): a stylesheet applied in the same way. The parts are those of the stylesheet's expressions
 //! (`select`, `test`, `match`, …) and the spans are places in the stylesheet's text (see [`crate::xslt_map`]); a template rule being
 //! applied is an event too (*enter*, at its start tag, one level above its expressions, so that stepping over it skips its body and
-//! the rules it applies). A stop also says which rules are running and on which node ([`DebugState::templates`]); the context is the
-//! node of the innermost rule (or the item of a loop in its frame), the variables are the global parameters with the values they run
-//! with and the variables read so far, and the output so far is the nodes the run has built and holds. A breakpoint is a place in
-//! the stylesheet: in an expression its part there, in an instruction outside its expressions the instruction's first expression,
-//! elsewhere in a template the template's start. An instruction without an expression (a literal result element, `xsl:text`) is not
-//! a place of its own; `xsl:message` and `xsl:call-template` are not implemented by the engine.
+//! the rules it applies). Each instruction of a template (`xsl:for-each`, `xsl:if`, `xsl:variable`, a literal result element, …; the
+//! stylesheet is compiled with the engine's instruction marks, see [`crate::xslt_map::Instructions`]) is an *enter* and an *exit* at
+//! its start tag, at its level in the template, with its parts one level below it: stepping over it skips its body, stepping out
+//! stops where the instruction around it ends. A stop also says which rules are running and on which node
+//! ([`DebugState::templates`]); the context is the node of the innermost rule (or the item of a loop in its frame), the variables are
+//! the global parameters with the values they run with, the `xsl:variable`s in scope (from the end of their instruction) and the
+//! variables read so far, and the output so far is the nodes the run has built and holds. A breakpoint is a place in the
+//! stylesheet: in an expression its part there, at or in an instruction outside its expressions the instruction's start, elsewhere in
+//! a template the template's start. `xsl:message` and `xsl:call-template` are not implemented by the engine.
 //!
 //! **A compiled program** ([`Debugger::start_program`], XQuery): a program a language compiled to the engine, with what the language
 //! says about it ([`ProgramInfo`]). The parts are those of the language's text. The call stack lists the declared functions running,

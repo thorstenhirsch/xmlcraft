@@ -77,7 +77,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
                       finding the rules for what it applies templates to) and from its start to its end (`total_…`, with the rules it applied; a rule \
                       inside itself counted once); `outside_instructions` is the rest, so the self counts add up to `instructions`. `hot` and `tree`: the \
                       parts of the stylesheet's expressions (select, test, match, …; a path is its steps) as xpath_profile lists them, with `span`, `line` \
-                      and `column` in the stylesheet. An instruction without an expression is not a part. Returns the result `text` too (cut at 4 MB). A run \
+                      and `column` in the stylesheet. `xslt_instructions`: the XSLT instructions that ran (xsl:for-each, xsl:value-of, xsl:if, xsl:choose/when/otherwise, xsl:variable, xsl:apply-templates, literal result elements, …; the first 500 in the order of the text, `xslt_instruction_count` says how many) with a `label` (`xsl:for-each select=\"item\"`, `<li>`), the `place` of the start tag, its `level` in its template, its `template` (an index into `templates`), `hits` and self and total costs as for the rules (an instruction inside itself counted once); `instructions` counts one more engine instruction for each time an instruction is entered and left. Returns the result `text` too (cut at 4 MB). A run \
                       over `max_instructions` or `max_ms` is stopped and says so (`stopped`); a rule that applies itself too deeply is an error. Nothing is changed.",
             input_schema: json!({ "type": "object", "properties": profiled, "additionalProperties": false }),
             read_only: true,
@@ -212,8 +212,31 @@ fn xslt_profile_tool(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
             v
         })
         .collect();
+    let steps: Vec<Value> = p
+        .instructions
+        .iter()
+        .take(MAX_TOP)
+        .map(|i| {
+            let mut v = json!({
+                "label": i.label,
+                "level": i.level,
+                "template": i.template,
+                "hits": i.hits,
+                "self_instructions": i.self_instructions,
+                "total_instructions": i.total_instructions,
+                "place": place_json(&i.span, &buffer),
+            });
+            if p.profile.timed {
+                v["self_ms"] = json!(millis(i.self_nanos));
+                v["total_ms"] = json!(millis(i.total_nanos));
+            }
+            v
+        })
+        .collect();
     let mut answer = json!({
         "instructions": p.profile.instructions,
+        "xslt_instructions": steps,
+        "xslt_instruction_count": p.instructions.len(),
         "outside_instructions": p.outside_instructions,
         "stopped": p.profile.stopped,
         "timed": p.profile.timed,
