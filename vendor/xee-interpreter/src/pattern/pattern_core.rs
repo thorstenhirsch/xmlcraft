@@ -87,7 +87,7 @@ pub(crate) trait PredicateMatcher {
             pattern::PathRoot::Rooted {
                 root: _,
                 predicates: _,
-            } => todo!(),
+            } => false, // XmlCraft patch: the XSLT compiler refuses these patterns (XMLC0010).
             pattern::PathRoot::AbsoluteSlash => self.matches_absolute_steps(&path_expr.steps, node),
             pattern::PathRoot::AbsoluteDoubleSlash => {
                 self.matches_absolute_double_slash_steps(&path_expr.steps, node)
@@ -213,6 +213,14 @@ pub(crate) trait PredicateMatcher {
         } else if step.forward == pattern::ForwardAxis::Attribute {
             return (false, step.forward);
         }
+        // XmlCraft patch: a name test matches the principal node kind of its
+        // axis only (XPath 3.1 §3.3.2.1): an element, or an attribute on the
+        // attribute axis; `*` never matches a document, text or comment node.
+        if matches!(step.node_test, pattern::NodeTest::NameTest(_))
+            && !(self.xot().is_element(node) || self.xot().is_attribute_node(node))
+        {
+            return (false, step.forward);
+        }
         if !Self::matches_node_test(&step.node_test, node, self.xot()) {
             return (false, step.forward);
         }
@@ -253,12 +261,9 @@ pub(crate) trait PredicateMatcher {
     fn matches_name_test(name_test: &pattern::NameTest, node: xot::Node, xot: &Xot) -> bool {
         match name_test {
             pattern::NameTest::Name(expected_name) => {
-                // TODO: unwrap - what if prefix couldn't be identified?
-                if let Some(node_name) = xot.node_name_ref(node).unwrap() {
-                    expected_name.value.maybe_to_ref(xot) == Some(node_name)
-                } else {
-                    false
-                }
+                // XmlCraft patch: by namespace and local name (no panic for
+                // a node whose namespace has no prefix in scope).
+                crate::xml::kind_test::name_is(xot, node, &expected_name.value)
             }
             pattern::NameTest::Star => true,
             pattern::NameTest::LocalName(expected_local_name) => {

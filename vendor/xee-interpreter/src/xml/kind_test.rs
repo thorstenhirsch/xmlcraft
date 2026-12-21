@@ -81,12 +81,10 @@ fn element_or_attribute_test(
         // the name has to match first
         let name_matches = match &test.name_or_wildcard {
             ast::NameOrWildcard::Name(name) => {
-                // TODO: what if we can't find a prefix here?
-                if let Some(node_name) = xot.node_name_ref(node).unwrap() {
-                    name.maybe_to_ref(xot) == Some(node_name)
-                } else {
-                    false
-                }
+                // XmlCraft patch: compared by namespace and local name, so
+                // that a node whose namespace has no prefix in scope (one a
+                // transformation built) is not a panic.
+                name_is(xot, node, name)
             }
             ast::NameOrWildcard::Wildcard => true,
         };
@@ -323,5 +321,18 @@ mod tests {
         assert!(!kind_test(&kt, &xot, doc));
         // the 'a' node doesn't match either as it's not a document node
         assert!(!kind_test(&kt, &xot, a));
+    }
+}
+
+/// XmlCraft patch: whether the node's name is `name` (by namespace and local
+/// name; a node without a name is not).
+pub(crate) fn name_is(xot: &Xot, node: xot::Node, name: &ast::Name) -> bool {
+    use xot::xmlname::NameStrInfo;
+    match xot.node_name(node) {
+        Some(id) => {
+            let (local, namespace) = xot.name_ns_str(id);
+            local == name.local_name() && namespace == name.namespace()
+        }
+        None => false,
     }
 }

@@ -77,8 +77,6 @@ fn-format-dateTime/format-dateTime-025b
 fn-format-dateTime/format-dateTime-025c
 fn-format-dateTime/format-dateTime-025d
 fn-format-dateTime/format-dateTime-025e
-fn-format-number/numberformat121
-fn-format-number/numberformat122
 fn-format-time/format-time-025a
 fn-format-time/format-time-025b
 fn-format-time/format-time-025c
@@ -432,7 +430,6 @@ prod-AxisStep.preceding/preceding-1
 prod-AxisStep/Axes041-1
 prod-AxisStep/Axes084-5
 prod-AxisStep/Axes089
-prod-AxisStep/Axes095
 prod-AxisStep/Axes102
 prod-AxisStep/Axes111
 prod-AxisStep/Axes117

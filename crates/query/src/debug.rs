@@ -575,7 +575,7 @@ fn run_xslt(shared: &Arc<Shared>, xml: &str, xslt: &str, params: &[Param], setti
         Err(e) => return fail(Phase::Compile, e.message),
     };
     let mut xot = xot::Xot::new();
-    let root = match crate::xslt::read_document(&mut xot, xml) {
+    let root = match crate::xslt::read_source(&mut xot, xml, &sheet.original) {
         Ok(root) => root,
         Err(e) => return fail(Phase::Document, e.message),
     };
@@ -614,7 +614,7 @@ fn run_xslt(shared: &Arc<Shared>, xml: &str, xslt: &str, params: &[Param], setti
         owner: Owner::Tree(root),
     };
     stepper.set_breakpoints(&settings.breakpoints);
-    let outcome = crate::xslt::execute(&mut xot, root, &program, Some(&mut stepper));
+    let outcome = crate::xslt::execute(&mut xot, root, &program, &sheet.given, Some(&mut stepper));
     let result = match outcome {
         Ok(sequence) => Ok(crate::describe_items(&sequence, &program, &xot, Some((&map, xml, root)), &Options::default())),
         Err(e) => Err(QueryError { phase: Phase::Run, code: String::new(), message: e.message, span: None }),

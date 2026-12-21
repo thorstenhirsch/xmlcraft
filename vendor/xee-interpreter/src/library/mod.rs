@@ -21,6 +21,7 @@ mod misc31;
 // XmlCraft patch: public, for `set_xquery_host`.
 pub mod hidden_xquery;
 mod hidden_xslt;
+pub(crate) mod xslt_runtime;
 mod hof;
 mod id;
 mod json;
@@ -56,6 +57,7 @@ pub(crate) fn static_function_descriptions() -> Vec<StaticFunctionDescription> {
     descriptions.extend(array::static_function_descriptions());
     descriptions.extend(map::static_function_descriptions());
     descriptions.extend(hidden_xslt::static_function_descriptions());
+    descriptions.extend(xslt_runtime::static_function_descriptions());
     descriptions.extend(hidden_xquery::static_function_descriptions());
     descriptions.extend(uri::static_function_descriptions());
     descriptions.extend(external::static_function_descriptions());

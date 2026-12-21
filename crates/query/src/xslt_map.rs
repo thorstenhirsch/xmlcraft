@@ -28,9 +28,7 @@ use xee_xslt_compiler::markers::{Mark, decode};
 use xot::{SpanInfoKey, Xot};
 
 use crate::probe::excerpt;
-use crate::xslt::{
-    Edit, Param, ParamValue, TransformError, XSLT_NAMESPACE, attribute, is_xpath_attribute, is_xslt, parameters, substitute_mapped, write_parameters,
-};
+use crate::xslt::{Edit, Param, ParamValue, TransformError, XSLT_NAMESPACE, attribute, is_xpath_attribute, is_xslt, parameters};
 
 /// The most bytes of padding written into the engine's copy of the stylesheet.
 pub const MAX_PADDING: usize = 16 * 1024 * 1024;
@@ -46,6 +44,8 @@ pub(crate) const BUILT_IN_RULES: &[&str] = &["document-node()", "element()", "te
 /// elements are too).
 const INSTRUCTIONS: &[&str] = &[
     "apply-templates",
+    "call-template",
+    "message",
     "value-of",
     "if",
     "choose",
@@ -155,8 +155,10 @@ pub(crate) struct Sheet {
     elements: Vec<Element>,
     /// The instruction elements by the offset of their name in [`Sheet::engine`] (see `xee_xslt_compiler::markers`).
     engine_names: HashMap<usize, usize>,
-    /// The global parameters and the values they run with.
+    /// The global parameters given and the literal defaults of the others (what a debugger shows).
     pub params: Vec<(String, ParamValue)>,
+    /// The values given for global parameters (what the run is given).
+    pub given: Vec<(String, ParamValue)>,
     /// Expressions that were not moved (over [`MAX_PADDING`] or [`MAX_EXPRESSIONS`]): their parts are not followed.
     pub unmapped: usize,
 }
@@ -194,8 +196,7 @@ impl Sheet {
         };
         let top = xot.document_element(root).map_err(|_| TransformError { message: "the stylesheet has no element".to_owned() })?;
         let parameters = parameters(&xot, top, params)?;
-        let literals = parameters.literals();
-        let skipped: Vec<xot::Node> = parameters.declared.clone();
+        let skipped: Vec<xot::Node> = Vec::new();
         // The elements, in the order of the text, with their XPath attributes as written (before the parameters are written in).
         let mut elements: Vec<Element> = Vec::new();
         let mut nodes: Vec<xot::Node> = Vec::new();
@@ -264,10 +265,7 @@ impl Sheet {
                     if expressions.len() >= MAX_EXPRESSIONS {
                         break;
                     }
-                    let mut edits = Vec::new();
-                    if is_xpath_attribute(true, attr) && !literals.is_empty() {
-                        substitute_mapped(value, &literals, &mut edits);
-                    }
+                    let edits = Vec::new();
                     own.push(expressions.len());
                     expressions.push(Expression {
                         window: None,
@@ -284,9 +282,6 @@ impl Sheet {
             index_of.insert(node, elements.len());
             nodes.push(node);
             elements.push(Element { span: start..end, start_tag, label, level, instruction, variable, parent, template, expressions: own });
-        }
-        if !parameters.declared.is_empty() {
-            write_parameters(&mut xot, top, &parameters)?;
         }
         // The base: past every value and text the stylesheet has, so that what is not moved stays below it.
         let mut longest = 0usize;
@@ -323,9 +318,9 @@ impl Sheet {
         }
         unmapped = unmapped.saturating_add(Self::count_over_cap(&xot, &skipped, top, expressions.len()));
         let engine = xot.to_string(root).map_err(|_| TransformError { message: "the stylesheet cannot be written".to_owned() })?;
-        let params = parameters.values.into_iter().map(|(name, value, _)| (name, value)).collect();
+        let (params, given) = (parameters.shown, parameters.values);
         let engine_names = Self::map_engine_names(&engine, &elements);
-        Ok(Sheet { original: xslt.to_owned(), engine, virtual_source, base, expressions, templates, elements, engine_names, params, unmapped })
+        Ok(Sheet { original: xslt.to_owned(), engine, virtual_source, base, expressions, templates, elements, engine_names, params, given, unmapped })
     }
 
     /// The instruction elements by the offset of their name in the engine's copy: its elements are the stylesheet's in the same order
@@ -509,9 +504,34 @@ impl Sheet {
         }
     }
 
-    /// The template rules of a compiled stylesheet: for each rule function its rule, and the rules (the built-in ones, then the
-    /// stylesheet's templates). When the rule functions do not line up with the templates (another engine version), the rules are
-    /// numbered and not placed.
+    /// The function `xsl:call-template` calls for template `t`: the last compiled of those whose places are all in it (the
+    /// functions inside it are compiled before it, and the last function of all is the whole stylesheet's).
+    fn named_function(&self, program: &Program, t: usize, taken: &HashMap<usize, usize>) -> Option<usize> {
+        let template_of = |at: usize| {
+            if at < self.base {
+                self.engine_names.get(&at).map(|&element| Self::owner(&self.elements, element))
+            } else {
+                self.expression_at(at).and_then(|k| self.expressions.get(k)).map(|e| e.template)
+            }
+        };
+        let last = program.functions.len().saturating_sub(1);
+        (0..last).rev().filter(|f| !taken.contains_key(f)).find(|&f| {
+            let Some(function) = program.functions.get(f) else { return false };
+            let mut found = false;
+            let only = function.spans.iter().map(|s| s.range()).filter(|s| !s.is_empty()).all(|s| match template_of(s.start) {
+                Some(owner) => {
+                    found = true;
+                    owner == Some(t)
+                }
+                None => true,
+            });
+            found && only
+        })
+    }
+
+    /// The templates of a compiled stylesheet: for each function that is a template its entry, and the entries (the built-in
+    /// rules, then the stylesheet's templates in the order of its text). When the rule functions do not line up with the templates
+    /// that have a `match` (another engine version), the rules are numbered and not placed.
     pub(crate) fn rules(&self, program: &Program) -> (HashMap<usize, usize>, Vec<TemplateInfo>) {
         let functions = program.declarations.mode_lookup.rule_functions();
         let mut infos: Vec<TemplateInfo> = BUILT_IN_RULES
@@ -526,9 +546,11 @@ impl Sheet {
             })
             .collect();
         infos.extend(self.templates.iter().cloned());
-        let lined_up = functions.len() == infos.len()
+        // The templates that are rules, in order: the engine makes one rule function for each.
+        let matched: Vec<usize> = self.templates.iter().enumerate().filter(|(_, t)| t.pattern.is_some()).map(|(t, _)| t).collect();
+        let lined_up = functions.len() == BUILT_IN_RULES.len().saturating_add(matched.len())
             && functions.iter().enumerate().all(|(i, &f)| {
-                let template = i.checked_sub(BUILT_IN_RULES.len());
+                let template = i.checked_sub(BUILT_IN_RULES.len()).and_then(|k| matched.get(k).copied());
                 program.functions.get(f).is_some_and(|function| {
                     function.spans.iter().map(|s| s.range()).filter(|s| !s.is_empty()).all(|s| {
                         if s.start < self.base {
@@ -541,7 +563,25 @@ impl Sheet {
                 })
             });
         if lined_up {
-            return (functions.into_iter().enumerate().map(|(i, f)| (f, i)).collect(), infos);
+            let mut entries: HashMap<usize, usize> = functions
+                .iter()
+                .enumerate()
+                .map(|(i, &f)| {
+                    let entry = match i.checked_sub(BUILT_IN_RULES.len()).and_then(|k| matched.get(k)) {
+                        Some(&t) => BUILT_IN_RULES.len().saturating_add(t),
+                        None => i,
+                    };
+                    (f, entry)
+                })
+                .collect();
+            for (t, template) in self.templates.iter().enumerate() {
+                if template.name.is_some()
+                    && let Some(f) = self.named_function(program, t, &entries)
+                {
+                    entries.insert(f, BUILT_IN_RULES.len().saturating_add(t));
+                }
+            }
+            return (entries, infos);
         }
         let infos = functions
             .iter()
@@ -855,20 +895,31 @@ mod tests {
 </xsl:stylesheet>"#,
         ),
         ("<a>t</a>", r#"<xsl:stylesheet xmlns:xsl="http://www.w3.org/1999/XSL/Transform" version="3.0"/>"#),
+        (
+            "<a><b n='2'>x</b><b n='1'>y</b></a>",
+            r#"<xsl:stylesheet xmlns:xsl="http://www.w3.org/1999/XSL/Transform" version="3.0">
+<xsl:output method="xml" indent="yes"/>
+<xsl:variable name="g" select="count(//b) + $p"/>
+<xsl:param name="p" select="10"/>
+<xsl:template match="/"><r g="{$g}"><xsl:apply-templates select="//b"><xsl:sort select="@n"/><xsl:with-param name="t" select="'t'" tunnel="yes"/></xsl:apply-templates>
+<xsl:call-template name="n"><xsl:with-param name="v" select="3"/></xsl:call-template><xsl:message>m</xsl:message></r></xsl:template>
+<xsl:template match="b"><xsl:param name="t" tunnel="yes"/><c t="{$t}" cur="{current()/@n}"><xsl:value-of select="."/></c></xsl:template>
+<xsl:template name="n"><xsl:param name="v"/><xsl:param name="w" select="$v * 2"/><n><xsl:value-of select="$w"/></n></xsl:template>
+</xsl:stylesheet>"#,
+        ),
     ];
 
     /// What a run of a compiled stylesheet gives: the written result, or the error.
     fn outcome(xml: &str, xslt: &str, marked: bool) -> Result<(String, usize), String> {
-        // (The engine panics on some results it cannot write: the same with marks as without.)
         std::panic::catch_unwind(|| outcome_of(xml, xslt, marked)).unwrap_or_else(|_| Err("the engine panicked".to_owned()))
     }
 
     fn outcome_of(xml: &str, xslt: &str, marked: bool) -> Result<(String, usize), String> {
         let program = crate::xslt::compile_with(xslt, marked).map_err(|e| format!("compile: {}", e.message))?;
         let mut xot = Xot::new();
-        let root = crate::xslt::read_document(&mut xot, xml).map_err(|e| e.message)?;
-        let sequence = crate::xslt::execute(&mut xot, root, &program, None).map_err(|e| format!("run: {}", e.message))?;
-        crate::xslt::written(&sequence, &xot).map(|w| (w.text, w.items)).map_err(|e| e.message)
+        let root = crate::xslt::read_source(&mut xot, xml, xslt).map_err(|e| e.message)?;
+        let sequence = crate::xslt::execute(&mut xot, root, &program, &[], None).map_err(|e| format!("run: {}", e.message))?;
+        crate::xslt::written(&sequence, &mut xot, xslt).map(|w| (w.text, w.items)).map_err(|e| e.message)
     }
 
     #[test]
@@ -879,7 +930,7 @@ mod tests {
             assert_eq!(outcome(xml, xslt, true), plain, "{xslt}");
             ran += usize::from(plain.is_ok());
         }
-        assert_eq!(ran, 2, "two of them run to the end");
+        assert_eq!(ran, 5, "five of them run to the end");
     }
 
     #[test]
@@ -961,15 +1012,15 @@ mod tests {
         assert_eq!(sheet.templates.len(), 2);
         assert_eq!(sheet.templates[0].label, "match=\"/\"");
         let labels: Vec<&str> = sheet.expressions.iter().map(|e| e.label.as_str()).collect();
-        assert_eq!(labels, ["template/@match", "apply-templates/@select", "template/@match", "value-of/@select"], "the param's select is gone");
-        let select = &sheet.expressions[1];
+        assert_eq!(labels, ["param/@select", "template/@match", "apply-templates/@select", "template/@match", "value-of/@select"]);
+        let select = &sheet.expressions[2];
         let window = select.window.clone().expect("moved");
         assert!(window.start >= sheet.base);
-        // The engine's value is `r/i[@n > (1)]`: the `(1)` maps back to `$min`, the `>` to `&gt;`.
-        assert_eq!(sheet.virtual_source.get(window.clone()), Some("r/i[@n > (1)]"));
+        // The engine's value is `r/i[@n > $min]`: the `>` maps back to `&gt;`.
+        assert_eq!(sheet.virtual_source.get(window.clone()), Some("r/i[@n > $min]"));
         let gt = window.start + 7;
         assert_eq!(sheet.text(&(gt..gt + 1)), "&gt;");
-        assert_eq!(sheet.text(&(gt + 2..gt + 5)), "$min");
+        assert_eq!(sheet.text(&(gt + 2..gt + 6)), "$min");
         assert_eq!(sheet.text(&window), "r/i[@n &gt; $min]");
         // A place in the text resolves to the part there; one in a template outside its expressions to the template.
         let min = SHEET.find("$min").expect("there");
@@ -977,15 +1028,15 @@ mod tests {
         let template = SHEET.find("<xsl:template match=\"i\"").expect("there");
         assert_eq!(sheet.resolve(template), Some(Target::Template(1)), "a template's start (its match is on the line)");
         let x = SHEET.find("<x>").expect("there");
-        assert_eq!(sheet.resolve(x), Some(Target::Instruction(5)), "the first instruction on the rest of the line");
+        assert_eq!(sheet.resolve(x), Some(Target::Instruction(6)), "the first instruction on the rest of the line");
         let value_of = SHEET.find("<xsl:value-of").expect("there");
-        assert_eq!(sheet.resolve(value_of), Some(Target::Instruction(6)), "an instruction before its expression on the line");
-        assert_eq!(sheet.instruction(5).map(|i| i.0), Some("<x>"));
+        assert_eq!(sheet.resolve(value_of), Some(Target::Instruction(7)), "an instruction before its expression on the line");
+        assert_eq!(sheet.instruction(6).map(|i| i.0), Some("<x>"));
         let after = SHEET.find("</xsl:template>\n</xsl").expect("there");
         assert_eq!(sheet.resolve(after), Some(Target::Template(1)), "nothing more on the line: the template it is in");
         assert_eq!(sheet.resolve(0), None, "the stylesheet element is not in a template");
-        // The engine's copy has the param taken out and compiles.
-        assert!(!sheet.engine.contains("xsl:param"));
+        // The engine's copy keeps the param (the engine implements it) and compiles.
+        assert!(sheet.engine.contains("xsl:param"));
         assert!(crate::xslt::compile(&sheet.engine).is_ok());
     }
 }

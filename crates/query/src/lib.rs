@@ -25,6 +25,7 @@ mod stack;
 mod trace;
 mod xslt;
 mod xslt_map;
+mod xslt_output;
 mod xslt_profile;
 
 use std::ops::Range;
@@ -42,9 +43,10 @@ pub use source_map::SourceMap;
 pub use trace::{Step, Trace, trace};
 pub use xslt::{
     DeclaredParam, MAX_OUTPUT_BYTES, MAX_PARAMS, MAX_STYLESHEET_DEPTH, Param, ParamValue, TransformError, Transformed, declared_params,
-    literal_default, transform, transform_with,
+    literal_default, transform, transform_for_conformance, transform_with,
 };
 pub use xslt_map::TemplateInfo;
+pub use xslt_output::Method as OutputMethod;
 pub use xslt_profile::{InstructionProfile, TemplateProfile, XsltProfile, xslt_profile};
 
 /// What to evaluate with.

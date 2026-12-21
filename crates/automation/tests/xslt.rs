@@ -10,7 +10,7 @@ fn call(a: &mut Automation, args: Value) -> Result<Value, ToolError> {
     })
 }
 
-const XSL: &str = r#"<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:template match="/"><out><xsl:for-each select="//item"><i><xsl:value-of select="."/></i></xsl:for-each></out></xsl:template></xsl:stylesheet>"#;
+const XSL: &str = r#"<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:output omit-xml-declaration="yes"/><xsl:template match="/"><out><xsl:for-each select="//item"><i><xsl:value-of select="."/></i></xsl:for-each></out></xsl:template></xsl:stylesheet>"#;
 const DOC: &str = "<doc><item>a</item><item>b</item></doc>";
 
 #[test]
@@ -52,7 +52,7 @@ fn what_is_missing_wrong_or_not_implemented_is_an_error_that_says_so() {
     assert!(e.is_err(), "JSON is not XML");
 }
 
-const PARAMS: &str = r#"<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:param name="who" select="'world'"/><xsl:param name="n" select="2"/><xsl:param name="flag" select="false()"/><xsl:template match="/"><out><xsl:value-of select="concat('hello ', $who)"/><xsl:if test="$flag">!</xsl:if><xsl:value-of select="$n + 1"/></out></xsl:template></xsl:stylesheet>"#;
+const PARAMS: &str = r#"<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:output omit-xml-declaration="yes"/><xsl:param name="who" select="'world'"/><xsl:param name="n" select="2"/><xsl:param name="flag" select="false()"/><xsl:template match="/"><out><xsl:value-of select="concat('hello ', $who)"/><xsl:if test="$flag">!</xsl:if><xsl:value-of select="$n + 1"/></out></xsl:template></xsl:stylesheet>"#;
 
 #[test]
 fn global_parameters_are_declared_given_by_type_defaulted_and_checked() {
@@ -77,10 +77,13 @@ fn global_parameters_are_declared_given_by_type_defaulted_and_checked() {
         call(&mut a, json!({ "text": DOC, "stylesheet": { "text": PARAMS }, "params": [{ "name": "n", "value": "x", "type": "number" }] })),
         Err(ToolError::InvalidArgs(_))
     ));
-    // A default that is an expression must be given.
+    // A default that is an expression is evaluated; a required parameter must be given.
     let expr = PARAMS.replace("select=\"2\"", "select=\"count(//item)\"");
-    let e = call(&mut a, json!({ "text": DOC, "stylesheet": { "text": expr.clone() } })).expect_err("expression default");
-    assert!(e.to_string().contains("give it a value"), "{e}");
+    let r = call(&mut a, json!({ "text": DOC, "stylesheet": { "text": expr.clone() } })).expect("expression default");
+    assert_eq!(r["text"].as_str(), Some("<out>hello world3</out>"), "{r}");
+    let required = PARAMS.replace("select=\"2\"", "required=\"yes\"");
+    let e = call(&mut a, json!({ "text": DOC, "stylesheet": { "text": required } })).expect_err("required");
+    assert!(e.to_string().contains("XTDE0050"), "{e}");
     let r = call(&mut a, json!({ "text": DOC, "stylesheet": { "text": expr }, "params": { "n": 5 } })).expect("runs");
     assert_eq!(r["text"].as_str(), Some("<out>hello world6</out>"), "{r}");
 }

@@ -42,8 +42,11 @@ pub fn run(args: &[String]) -> Result<()> {
         Some("xquery") => crate::qt3::run(fetch, write, verbose),
         Some("yaml") => crate::yaml::run(fetch, write, verbose),
         Some("einvoice") => crate::einvoice::run(fetch, write, verbose),
-        Some(other) => bail!("unknown suite `{other}` (available: xmlconf, xsdtests, xsdtests11, jsonschema, xquery, yaml, einvoice)"),
-        None => bail!("usage: cargo xtask conformance <xmlconf|xsdtests|xsdtests11|jsonschema|xquery|yaml|einvoice> [--fetch] [--write] [--verbose]"),
+        Some("xslt") => crate::xslt30::run(fetch, write, verbose),
+        Some(other) => bail!("unknown suite `{other}` (available: xmlconf, xsdtests, xsdtests11, jsonschema, xquery, yaml, einvoice, xslt)"),
+        None => {
+            bail!("usage: cargo xtask conformance <xmlconf|xsdtests|xsdtests11|jsonschema|xquery|yaml|einvoice|xslt> [--fetch] [--write] [--verbose]")
+        }
     }
 }
 

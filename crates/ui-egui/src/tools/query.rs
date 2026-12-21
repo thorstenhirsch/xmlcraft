@@ -172,6 +172,8 @@ struct Xslt {
     /// What the result is named after, for the request being waited for.
     result_for: String,
     error: Option<String>,
+    /// What the stylesheet's xsl:message said in the last transformation that ran to its end.
+    messages: Option<String>,
 }
 
 /// The form of the Query tool window and what it found last.
@@ -504,6 +506,7 @@ impl XmlCraftApp {
         self.query.xslt.profiling = profile;
         self.query.xslt.result_for = source_name;
         self.query.xslt.error = None;
+        self.query.xslt.messages = None;
         if profile {
             self.query.xslt.selected = None;
         }
@@ -617,6 +620,10 @@ impl XmlCraftApp {
                     let name = result_name(&self.query.xslt.result_for, result_extension(&made.text));
                     self.open_generated(&name, &made.text);
                     self.status = fmt(tl!("Transformed into {name}"), &[("name", &name)]);
+                    self.query.xslt.messages = messages_text(&made.messages, made.messages_dropped);
+                    if self.query.xslt.messages.is_some() {
+                        self.workbench.set_attention(Panel::Query);
+                    }
                 }
                 Err(e) => {
                     self.query.xslt.error = Some(e.to_string());
@@ -1237,11 +1244,32 @@ fn xslt_form(ui: &mut egui::Ui, xslt: &mut Xslt, choices: &[(String, Other)], sh
             ui.label(if xslt.profiling { tl!("Profiling…") } else { tl!("Transforming…") });
         });
     }
+    if let Some(messages) = &xslt.messages {
+        ui.add_space(kit::GAP);
+        kit::banner(ui, Tone::Neutral, messages);
+    }
     if let Some(message) = &xslt.error {
         ui.add_space(kit::GAP);
         kit::banner(ui, Tone::Bad, message);
     }
     pick
+}
+
+/// What xsl:message said, as the XSLT tab shows it (none when it said nothing).
+fn messages_text(messages: &[String], dropped: usize) -> Option<String> {
+    if messages.is_empty() && dropped == 0 {
+        return None;
+    }
+    let mut text = tl!("xsl:message said:").to_owned();
+    for m in messages {
+        text.push('\n');
+        text.push_str(m);
+    }
+    if dropped > 0 {
+        text.push('\n');
+        text.push_str(&fmt(tl!("(and {count} more messages)"), &[("count", &dropped.to_string())]));
+    }
+    Some(text)
 }
 
 /// The breakpoints of the XSLT debugger: places in the stylesheet, each removable.

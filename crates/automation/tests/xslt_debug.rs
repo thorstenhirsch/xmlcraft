@@ -23,7 +23,7 @@ const SHEET: &str = "<xsl:stylesheet xmlns:xsl=\"http://www.w3.org/1999/XSL/Tran
 fn a_profile_lists_the_templates_and_parts_with_their_lines() {
     let mut a = Automation::new();
     let r = call(&mut a, "xslt_profile", json!({ "text": SHOP, "stylesheet": { "text": SHEET } })).expect("profiles");
-    assert_eq!(r["text"].as_str(), Some("<out><x>a</x></out>"), "{r}");
+    assert_eq!(r["text"].as_str(), Some("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<out><x>a</x></out>"), "{r}");
     let templates = r["templates"].as_array().expect("templates");
     assert_eq!(templates[0]["label"], "match=\"/\"");
     assert_eq!((templates[1]["match"].as_str(), templates[1]["hits"].as_u64()), (Some("item"), Some(1)));
@@ -34,7 +34,7 @@ fn a_profile_lists_the_templates_and_parts_with_their_lines() {
     let name = tree.iter().find(|p| p["text"] == "5: name  (value-of/@select)").expect("the value-of");
     assert_eq!((name["line"].as_u64(), name["hits"].as_u64()), (Some(5), Some(1)));
     let r = call(&mut a, "xslt_profile", json!({ "text": SHOP, "stylesheet": { "text": SHEET }, "params": { "min": 1 } })).expect("profiles");
-    assert_eq!(r["text"].as_str(), Some("<out><x>a</x><x>b</x></out>"));
+    assert_eq!(r["text"].as_str(), Some("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<out><x>a</x><x>b</x></out>"));
     let r = call(&mut a, "xslt_profile", json!({ "text": SHOP, "stylesheet": { "text": SHEET }, "max_instructions": 50 })).expect("stopped");
     assert_eq!(r["stopped"], true, "{r}");
     assert!(call(&mut a, "xslt_profile", json!({ "text": SHOP, "stylesheet": { "text": "<nope" } })).is_err());
