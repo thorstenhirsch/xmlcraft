@@ -35,10 +35,23 @@ pub struct Interpreter<'a> {
     // XmlCraft patch: how many calls from library functions into inline functions are running inside one another (`fn:for-each`,
     // `fn:sort` with a key, `fn:xmlcraft-try`). Each runs the interpreter's loop again on the Rust stack, so it is bounded.
     pub(crate) nested_calls: usize,
+    // XmlCraft patch: the state of an XSLT run (`library::xslt_runtime`).
+    pub(crate) xslt: crate::library::xslt_runtime::XsltRuntime,
 }
 
-/// XmlCraft patch: the most library-to-inline calls running inside one another (see `Interpreter::nested_calls`).
+/// XmlCraft patch: the most library-to-inline calls running inside one another (see `Interpreter::nested_calls`): nested
+/// `xsl:apply-templates`, chains of global variables, `fn:for-each`, `fn:sort` keys. Each runs the interpreter's loop again on the
+/// Rust stack, which grows as it is needed; `xsltproc` allows 3,000 by default.
+#[cfg(not(target_arch = "wasm32"))]
+const NESTED_CALLS_MAX: usize = 4_000;
+/// On `wasm32` the remaining stack cannot be measured, so the calls have to fit the thread's own.
+#[cfg(target_arch = "wasm32")]
 const NESTED_CALLS_MAX: usize = 192;
+/// XmlCraft patch: the stack left under which a nested call goes on in a new piece of stack, and the size of that piece.
+#[cfg(not(target_arch = "wasm32"))]
+const NESTED_RED_ZONE: usize = 256 * 1024;
+#[cfg(not(target_arch = "wasm32"))]
+const NESTED_STACK: usize = 4 * 1024 * 1024;
 
 pub struct ContextInfo {
     pub item: stack::Value,
@@ -63,6 +76,7 @@ impl<'a> Interpreter<'a> {
             state: State::new(xot),
             hook: None,
             nested_calls: 0,
+            xslt: Default::default(),
         }
     }
 
@@ -114,6 +128,15 @@ impl<'a> Interpreter<'a> {
     pub fn run(&mut self, start_base: usize) -> error::SpannedResult<()> {
         // annotate run with detailed error information
         self.run_actual(start_base).map_err(|e| self.err(e))
+    }
+
+    /// XmlCraft patch: the loop run again for a call made from a library function, with stack to spare.
+    fn run_nested(&mut self) -> error::Result<()> {
+        let base = self.state.frame().base();
+        #[cfg(not(target_arch = "wasm32"))]
+        return stacker::maybe_grow(NESTED_RED_ZONE, NESTED_STACK, || self.run_actual(base));
+        #[cfg(target_arch = "wasm32")]
+        self.run_actual(base)
     }
 
     pub(crate) fn run_actual(&mut self, start_base: usize) -> error::Result<()> {
@@ -555,11 +578,13 @@ impl<'a> Interpreter<'a> {
                     self.state.push(name);
                 }
                 EncodedInstruction::XmlDocument => {
+                    crate::limits::built(1, 0)?;
                     let root_node = self.state.xot.new_document();
                     let item = sequence::Item::Node(root_node);
                     self.state.push(item);
                 }
                 EncodedInstruction::XmlElement => {
+                    crate::limits::built(1, 0)?;
                     let name_id = self.pop_xot_name()?;
                     let element_node = self.state.xot.new_element(name_id);
                     let item = sequence::Item::Node(element_node);
@@ -567,6 +592,7 @@ impl<'a> Interpreter<'a> {
                 }
                 EncodedInstruction::XmlAttribute => {
                     let value = self.pop_atomic()?;
+                    crate::limits::built(1, value.string_value().len())?;
                     let name_id = self.pop_xot_name()?;
                     let attribute_node = self
                         .state
@@ -576,6 +602,7 @@ impl<'a> Interpreter<'a> {
                     self.state.push(item);
                 }
                 EncodedInstruction::XmlNamespace => {
+                    crate::limits::built(1, 0)?;
                     let uri = self.pop_atomic()?;
                     let namespace_id = self.state.xot.add_namespace(&uri.string_value());
                     let prefix = self.pop_atomic()?;
@@ -587,6 +614,7 @@ impl<'a> Interpreter<'a> {
                 EncodedInstruction::XmlText => {
                     let text_atomic = self.pop_atomic()?;
                     let text = text_atomic.into_canonical();
+                    crate::limits::built(1, text.len())?;
                     let text_node = self.state.xot.new_text(&text);
                     let item = sequence::Item::Node(text_node);
                     self.state.push(item);
@@ -594,6 +622,7 @@ impl<'a> Interpreter<'a> {
                 EncodedInstruction::XmlComment => {
                     let text_atomic = self.pop_atomic()?;
                     let text = text_atomic.into_canonical();
+                    crate::limits::built(1, text.len())?;
                     let comment_node = self.state.xot.new_comment(&text);
                     let item = sequence::Item::Node(comment_node);
                     self.state.push(item);
@@ -608,6 +637,7 @@ impl<'a> Interpreter<'a> {
                     };
                     let target_atomic = self.pop_atomic()?;
                     let target = target_atomic.into_canonical();
+                    crate::limits::built(1, target.len().saturating_add(text.map_or(0, str::len)))?;
                     let target_id = self.state.xot.add_name(&target);
                     let pi_node = self.state.xot.new_processing_instruction(target_id, text);
                     let item = sequence::Item::Node(pi_node);
@@ -634,6 +664,7 @@ impl<'a> Interpreter<'a> {
                     let copy = match &item {
                         sequence::Item::Atomic(_) | sequence::Item::Function(_) => item.clone(),
                         sequence::Item::Node(node) => {
+                            crate::limits::built(1, 0)?;
                             let copied_node = self.shallow_copy_node(*node);
                             sequence::Item::Node(copied_node)
                         }
@@ -651,6 +682,7 @@ impl<'a> Interpreter<'a> {
                         let copy = match &item {
                             sequence::Item::Atomic(_) | sequence::Item::Function(_) => item.clone(),
                             sequence::Item::Node(node) => {
+                                self.count_copy(*node)?;
                                 let copied_node = self.state.xot.clone_node(*node);
                                 sequence::Item::Node(copied_node)
                             }
@@ -764,7 +796,7 @@ impl<'a> Interpreter<'a> {
             self.nested_calls += 1;
             // run interpreter until we return to the base
             // we started in
-            let result = self.run_actual(self.state.frame().base());
+            let result = self.run_nested();
             self.nested_calls -= 1;
             result?;
         }
@@ -1220,6 +1252,7 @@ impl<'a> Interpreter<'a> {
             }
             _ => {}
         }
+        copy_budget(xot, node)?;
         let copy = xot.clone_node(node);
         xot.any_append(parent_node, copy).map_err(|_| error::Error::XPTY0004)?;
         Ok(())
@@ -1234,14 +1267,31 @@ impl<'a> Interpreter<'a> {
         self.state.xot.append(parent_node, text_node).map_err(|_| error::Error::XPTY0004)
     }
 
+    // XmlCraft patch: a deep copy is counted against the build budget (`crate::limits::built`).
+    fn count_copy(&self, node: xot::Node) -> error::Result<()> {
+        copy_budget(self.state.xot(), node)
+    }
+
     fn shallow_copy_node(&mut self, node: xot::Node) -> xot::Node {
         let xot = &mut self.state.xot;
         let value = xot.value(node);
         match value {
             // root and element are shallow copies
             xot::Value::Document => xot.new_document(),
-            // TODO: work on copying prefixes
-            xot::Value::Element(element) => xot.new_element(element.name()),
+            // XmlCraft patch: an element keeps the namespaces in scope on it (XSLT 3.0 §11.9.1, `copy-namespaces="yes"`), so that a
+            // copy serializes with the prefixes it had.
+            xot::Value::Element(element) => {
+                let name = element.name();
+                let xml = xot.xml_prefix();
+                let in_scope: Vec<(xot::PrefixId, xot::NamespaceId)> =
+                    xot.namespaces_in_scope(node).filter(|(p, _)| *p != xml).collect();
+                let copy = xot.new_element(name);
+                for (prefix, namespace) in in_scope {
+                    let ns = xot.new_namespace_node(prefix, namespace);
+                    let _ = xot.any_append(copy, ns);
+                }
+                copy
+            }
             // we can clone (deep-copy) these nodes as it's the same
             // operation as shallow copy
             _ => xot.clone_node(node),
@@ -1383,4 +1433,22 @@ fn flatten_content(
         }
     }
     Ok(())
+}
+
+// XmlCraft patch: count the nodes and text of a deep copy of `node` against the build budget, when one is installed.
+fn copy_budget(xot: &xot::Xot, node: xot::Node) -> error::Result<()> {
+    if !crate::limits::build_budget() {
+        return Ok(());
+    }
+    let mut nodes = 0usize;
+    let mut bytes = 0usize;
+    for n in xot.descendants(node) {
+        nodes = nodes.saturating_add(1);
+        bytes = bytes.saturating_add(xot.text_str(n).map_or(0, str::len));
+        for (_, value) in xot.attributes(n).iter() {
+            nodes = nodes.saturating_add(1);
+            bytes = bytes.saturating_add(value.len());
+        }
+    }
+    crate::limits::built(nodes, bytes)
 }

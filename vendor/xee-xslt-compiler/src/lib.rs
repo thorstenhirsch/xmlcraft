@@ -1,5 +1,4 @@
 mod ast_ir;
-mod default_declarations;
 pub mod markers;
 mod priority;
 mod run;

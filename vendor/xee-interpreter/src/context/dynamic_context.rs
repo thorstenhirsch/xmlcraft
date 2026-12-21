@@ -43,7 +43,14 @@ pub struct DynamicContext<'a> {
     environment_variables: HashMap<String, String>,
     // XmlCraft patch: where unparsed-text and json-doc read from.
     pub(crate) text_resources: Option<super::TextResourcesRef>,
+    // XmlCraft patch: the messages of `xsl:message` (XSLT), kept for the embedder: at most `MAX_MESSAGES`, and how many more.
+    pub(crate) messages: std::cell::RefCell<(Vec<String>, usize)>,
 }
+
+/// XmlCraft patch: the most `xsl:message` messages a run keeps (the rest are counted).
+pub const MAX_MESSAGES: usize = 1000;
+/// XmlCraft patch: the most bytes of one kept message.
+pub const MAX_MESSAGE_BYTES: usize = 64 * 1024;
 
 impl<'a> DynamicContext<'a> {
     #[allow(clippy::too_many_arguments)]
@@ -71,7 +78,30 @@ impl<'a> DynamicContext<'a> {
             uri_collections,
             environment_variables,
             text_resources: None,
+            messages: std::cell::RefCell::new((Vec::new(), 0)),
         }
+    }
+
+    /// XmlCraft patch: the messages `xsl:message` gave so far (at most [`MAX_MESSAGES`], each cut at [`MAX_MESSAGE_BYTES`]), and how
+    /// many more were not kept.
+    pub fn messages(&self) -> (Vec<String>, usize) {
+        self.messages.try_borrow().map(|m| m.clone()).unwrap_or_default()
+    }
+
+    pub(crate) fn add_message(&self, mut text: String) {
+        let Ok(mut messages) = self.messages.try_borrow_mut() else { return };
+        if messages.0.len() >= MAX_MESSAGES {
+            messages.1 = messages.1.saturating_add(1);
+            return;
+        }
+        if text.len() > MAX_MESSAGE_BYTES {
+            let mut end = MAX_MESSAGE_BYTES;
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            text.truncate(end);
+        }
+        messages.0.push(text);
     }
 
     /// XmlCraft patch: read a text resource through the embedder (`None`: there is nothing to read with).

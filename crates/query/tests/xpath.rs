@@ -270,3 +270,24 @@ fn a_regex_engine_internal_error_is_an_invalid_pattern_not_a_panic() {
     let e = evaluate(DOC, "matches('a', '(')", &Options::default()).expect_err("an invalid pattern");
     assert_eq!(e.code, "FORX0002");
 }
+
+/// Rounding to a precision far past what the number has was an integer overflow (a panic) in the engine.
+#[test]
+fn rounding_to_any_precision_is_a_value_not_a_crash() {
+    for (expression, expected) in [
+        ("round(555, -3)", "1000"),
+        ("round(555, -12)", "0"),
+        ("round(1234567, -2147483648)", "0"),
+        ("round-half-to-even(12450, -2)", "12400"),
+        ("round-half-to-even(12, -30)", "0"),
+        ("round(12.5, -40)", "0"),
+        ("round-half-to-even(12.5, -40)", "0"),
+        ("round(1.25e0, 20)", "1.25"),
+        ("round(1.25e0, 2147483647)", "1.25"),
+        ("round(125e0, -400)", "0"),
+        ("round(3.14159, 2)", "3.14"),
+    ] {
+        let r = run(expression);
+        assert_eq!(r.items.first().map(|i| i.text.as_str()), Some(expected), "{expression}");
+    }
+}

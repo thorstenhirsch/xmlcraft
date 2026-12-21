@@ -118,7 +118,9 @@ fn transform_on_small_stack(xslt: String) -> Result<String, String> {
 }
 
 fn sheet(body: &str) -> String {
-    format!(r#"<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">{body}</xsl:stylesheet>"#)
+    format!(
+        r#"<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:output omit-xml-declaration="yes"/>{body}</xsl:stylesheet>"#
+    )
 }
 
 /// XSLT reads its expressions (`select`, value templates) and patterns (`match`) with the same parser.

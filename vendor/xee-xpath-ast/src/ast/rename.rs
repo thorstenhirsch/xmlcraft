@@ -43,12 +43,16 @@ impl Names {
         // this always returns a name, even if the
         // name is unknown, in which case a unique bogus
         // name is generated
-        self.names
-            .iter()
-            .rev()
-            .find(|(old_name, _)| old_name == name)
-            .map(|(_, new_name)| new_name.clone())
-            .unwrap_or_else(|| self.generator.generate(name))
+        if let Some((_, new_name)) = self.names.iter().rev().find(|(old_name, _)| old_name == name) {
+            return new_name.clone();
+        }
+        // XmlCraft patch: an unknown (free) name gets its name once and keeps
+        // it, as the outermost binding: a second reference to the same free
+        // variable (an XSLT variable the parser was not told of) is the same
+        // variable, not a new bogus one.
+        let new_name = self.generator.generate(name);
+        self.names.insert(0, (name.clone(), new_name.clone()));
+        new_name
     }
 
     fn push_name(&mut self, name: &Name) -> Name {

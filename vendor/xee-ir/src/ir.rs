@@ -326,6 +326,9 @@ pub struct Rule {
     pub priority: Decimal,
     pub pattern: Pattern<FunctionDefinition>,
     pub function_definition: FunctionDefinition,
+    // XmlCraft patch: more patterns that run the same function, each with its priority (the alternatives of a union pattern,
+    // XSLT 3.0 §6.5: each is a rule of its own with its own default priority).
+    pub alternatives: Vec<(Decimal, Pattern<FunctionDefinition>)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

@@ -101,8 +101,19 @@ impl<'a> DeclarationCompiler<'a> {
         let pattern = transform_pattern(&rule.pattern, |function_definition| {
             function_compiler.compile_function_id(function_definition, (0..0).into())
         })?;
+        // XmlCraft patch: the other patterns of a union run the same function.
+        let mut alternatives = Vec::new();
+        for (priority, alternative) in &rule.alternatives {
+            let pattern = transform_pattern(alternative, |function_definition| {
+                function_compiler.compile_function_id(function_definition, (0..0).into())
+            })?;
+            alternatives.push((*priority, pattern));
+        }
 
         self.add_rule(&rule.modes, rule.priority, &pattern, function_id);
+        for (priority, pattern) in alternatives {
+            self.add_rule(&rule.modes, priority, &pattern, function_id);
+        }
         Ok(())
     }
 
