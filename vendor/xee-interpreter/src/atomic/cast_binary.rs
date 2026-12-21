@@ -26,7 +26,7 @@ fn cast_untyped_arithmetic(value: atomic::Atomic) -> error::Result<atomic::Atomi
     // 4: If an atomized operand of of type xs:untypedAtomic, it is cast
     // to xs:double
     if let atomic::Atomic::Untyped(s) = value {
-        atomic::Atomic::parse_atomic::<f64>(&s)
+        atomic::Atomic::parse_atomic::<f64>(super::cast_numeric::collapsed(&s))
     } else {
         Ok(value)
     }

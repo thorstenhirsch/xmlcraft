@@ -14,11 +14,17 @@ use crate::error;
 use super::cast::Parsed;
 use super::StringType;
 
+/// XmlCraft patch: a lexical form without the XML white space around it, as a cast from a string collapses it (XPath 3.1
+/// §19.2). Inside the value white space stays, and makes the form invalid for these types.
+pub(crate) fn collapsed(s: &str) -> &str {
+    s.trim_matches([' ', '\t', '\n', '\r'])
+}
+
 impl atomic::Atomic {
     pub(crate) fn canonical_float<F>(f: F) -> String
     where
         F: Float
-            + TryInto<Decimal, Error = rust_decimal::Error>
+            + std::fmt::Display
             + lexical::ToLexicalWithOptions<Options = lexical::WriteFloatOptions>
             + num::Signed,
     {
@@ -31,9 +37,9 @@ impl atomic::Atomic {
         let minimum: F = num::cast(0.000001).unwrap();
         let maximum: F = num::cast(1000000.0).unwrap();
         if abs_f >= minimum && abs_f < maximum {
-            // TODO: is this the right conversion?
-            let d: Decimal = f.try_into().unwrap();
-            atomic::Atomic::Decimal(d.into()).into_canonical()
+            // XmlCraft patch: the shortest decimal that is this float or double (Rust's `Display` writes it, without an
+            // exponent). Upstream went through `rust_decimal`, which keeps about 16 digits: `0.1e0 + 0.2e0` read `0.3`.
+            f.to_string()
         } else {
             if f.is_zero() {
                 if f.is_negative() {
@@ -116,9 +122,9 @@ impl atomic::Atomic {
 
     pub(crate) fn cast_to_float(self) -> error::Result<atomic::Atomic> {
         match self {
-            atomic::Atomic::Untyped(s) => Self::parse_atomic::<f32>(&s),
+            atomic::Atomic::Untyped(s) => Self::parse_atomic::<f32>(collapsed(&s)),
             atomic::Atomic::String(StringType::AnyURI, _) => Err(error::Error::XPTY0004),
-            atomic::Atomic::String(_, s) => Self::parse_atomic::<f32>(&s),
+            atomic::Atomic::String(_, s) => Self::parse_atomic::<f32>(collapsed(&s)),
             atomic::Atomic::Float(_) => Ok(self.clone()),
             // TODO: this should implement the rule in 19.1.2.1
             atomic::Atomic::Double(OrderedFloat(d)) => {
@@ -149,9 +155,9 @@ impl atomic::Atomic {
 
     pub(crate) fn cast_to_double(self) -> error::Result<atomic::Atomic> {
         match self {
-            atomic::Atomic::Untyped(s) => Self::parse_atomic::<f64>(s.trim()),
+            atomic::Atomic::Untyped(s) => Self::parse_atomic::<f64>(collapsed(&s)),
             atomic::Atomic::String(StringType::AnyURI, _) => Err(error::Error::XPTY0004),
-            atomic::Atomic::String(_, s) => Self::parse_atomic::<f64>(s.trim()),
+            atomic::Atomic::String(_, s) => Self::parse_atomic::<f64>(collapsed(&s)),
             atomic::Atomic::Float(OrderedFloat(f)) => {
                 Ok(atomic::Atomic::Double(OrderedFloat(f as f64)))
             }
@@ -172,9 +178,9 @@ impl atomic::Atomic {
 
     pub(crate) fn cast_to_decimal(self) -> error::Result<atomic::Atomic> {
         match self {
-            atomic::Atomic::Untyped(s) => Self::parse_atomic::<Decimal>(&s),
+            atomic::Atomic::Untyped(s) => Self::parse_atomic::<Decimal>(collapsed(&s)),
             atomic::Atomic::String(StringType::AnyURI, _) => Err(error::Error::XPTY0004),
-            atomic::Atomic::String(_, s) => Self::parse_atomic::<Decimal>(&s),
+            atomic::Atomic::String(_, s) => Self::parse_atomic::<Decimal>(collapsed(&s)),
             atomic::Atomic::Float(OrderedFloat(f)) => {
                 if f.is_nan() || f.is_infinite() {
                     return Err(error::Error::FOCA0002);
@@ -350,12 +356,12 @@ impl atomic::Atomic {
         Parsed<V>: FromStr<Err = error::Error>,
     {
         match self {
-            atomic::Atomic::Untyped(s) => Ok(s
+            atomic::Atomic::Untyped(s) => Ok(collapsed(&s)
                 .parse::<Parsed<V>>()
                 .map_err(|_| error::Error::FORG0001)?
                 .into_inner()),
             atomic::Atomic::String(StringType::AnyURI, _) => Err(error::Error::XPTY0004),
-            atomic::Atomic::String(_, s) => Ok(s
+            atomic::Atomic::String(_, s) => Ok(collapsed(&s)
                 .parse::<Parsed<V>>()
                 .map_err(|_| error::Error::FORG0001)?
                 .into_inner()),

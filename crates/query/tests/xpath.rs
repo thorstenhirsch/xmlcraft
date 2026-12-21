@@ -291,3 +291,67 @@ fn rounding_to_any_precision_is_a_value_not_a_crash() {
         assert_eq!(r.items.first().map(|i| i.text.as_str()), Some(expected), "{expression}");
     }
 }
+
+/// What a result reads as, the items joined with `|`, or the error.
+fn read(expression: &str) -> String {
+    let xml = "<r><n> 42 </n><b> true </b></r>";
+    match xmlcraft_query::evaluate(xml, expression, &xmlcraft_query::Options::default()) {
+        Ok(result) => result.items.iter().map(|i| i.text.clone()).collect::<Vec<_>>().join("|"),
+        Err(e) => format!("ERROR {}", e.code),
+    }
+}
+
+/// A cast from a string collapses the white space around the value first (XPath 3.1 §19.2), so the values of indented documents are
+/// numbers and booleans.
+#[test]
+fn a_cast_collapses_the_white_space_around_a_value() {
+    for (expression, expected) in [
+        ("xs:integer(' 42 ')", "42"),
+        ("'\t42\n' cast as xs:unsignedByte", "42"),
+        ("xs:decimal(' 1.5 ')", "1.5"),
+        ("xs:float(' INF ')", "INF"),
+        ("xs:boolean(//b)", "true()"),
+        ("xs:integer(//n)", "42"),
+        ("//n + 1", "43"),
+        ("(//n + 1) instance of xs:double", "true()"),
+        ("xs:integer('4 2')", "ERROR FORG0001"),
+        // Only XML's white space: not a no-break space.
+        ("xs:integer('\u{a0}42')", "ERROR FORG0001"),
+    ] {
+        assert_eq!(read(expression), expected, "{expression}");
+    }
+}
+
+/// A double reads as the shortest decimal that is it.
+#[test]
+fn a_double_reads_as_the_shortest_number_that_is_it() {
+    for (expression, expected) in [
+        ("0.1e0 + 0.2e0", "0.30000000000000004"),
+        ("xs:double(xs:float('0.1'))", "0.10000000149011612"),
+        ("xs:float('0.1')", "0.1"),
+        ("999999.999999e0", "999999.999999"),
+        ("0.000001e0", "0.000001"),
+        ("1.0e7", "1.0E7"),
+        ("2e0 * 3", "6"),
+        ("-1.5e0", "-1.5"),
+    ] {
+        assert_eq!(read(expression), expected, "{expression}");
+    }
+}
+
+/// The entries of a map keep the order they were added in, on every run.
+#[test]
+fn a_map_keeps_the_order_of_its_entries() {
+    for (expression, expected) in [
+        ("string-join(map:keys(map{'b':1,'a':2,'c':3,'d':4,'e':5,'f':6,'g':7,'h':8}), '')", "\"bacdefgh\""),
+        ("serialize(parse-json('{\"z\":1,\"y\":2,\"x\":3,\"w\":4,\"v\":5}'), map{'method':'json'})", "'{\"z\":1,\"y\":2,\"x\":3,\"w\":4,\"v\":5}'"),
+        ("serialize(map:put(map{'b':1,'a':2}, 'b', 9), map{'method':'json'})", "'{\"b\":9,\"a\":2}'"),
+        ("serialize(map:remove(map{'b':1,'a':2,'c':3}, 'a'), map{'method':'json'})", "'{\"b\":1,\"c\":3}'"),
+        (
+            "serialize(map:merge((map{'b':1,'a':2}, map{'c':3,'b':4}), map{'duplicates':'use-last'}), map{'method':'json'})",
+            "'{\"b\":4,\"a\":2,\"c\":3}'",
+        ),
+    ] {
+        assert_eq!(read(expression), expected, "{expression}");
+    }
+}
