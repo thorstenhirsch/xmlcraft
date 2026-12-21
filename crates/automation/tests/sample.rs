@@ -68,8 +68,13 @@ fn a_root_is_chosen_by_name_with_or_without_a_namespace() {
     let result = sample(&mut a, json!({ "text": schema, "root": "{urn:t}b" })).expect("runs");
     assert!(text_of(&result).contains("<ns1:b xmlns:ns1=\"urn:t\">1</ns1:b>"), "{result}");
     assert_eq!(result["roots"], json!(["{urn:t}a", "{urn:t}b"]));
-    let err = sample(&mut a, json!({ "text": schema, "root": "b" })).expect_err("b is in a namespace");
-    assert!(err.to_string().contains("not declared"), "{err}");
+    // The bare name means the one element of that name, whatever its namespace.
+    let bare = sample(&mut a, json!({ "text": schema, "root": "b" })).expect("runs");
+    assert_eq!((text_of(&bare), bare["root"].clone()), (text_of(&result), json!("{urn:t}b")));
+    for wrong in ["c", "{urn:u}b"] {
+        let err = sample(&mut a, json!({ "text": schema, "root": wrong })).expect_err("no such element");
+        assert!(err.to_string().contains("not declared"), "{err}");
+    }
 }
 
 #[test]
