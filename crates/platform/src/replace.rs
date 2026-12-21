@@ -412,7 +412,7 @@ mod tests {
         let before = fs::read(&latin).expect("reads");
         let refused = run(&request(dir.path(), query("thé", false), "茶"));
         assert_eq!(refused.count, 0);
-        assert_eq!(refused.skipped, [Skip { path: latin.clone(), why: Why::Unmappable { ch: '茶', encoding: "windows-1252" } }]);
+        assert_eq!(refused.skipped, [Skip { path: latin.clone(), why: Why::Unmappable { ch: '茶', encoding: "ISO-8859-1" } }]);
         assert_eq!(fs::read(&latin).expect("reads"), before, "never a `?`: the file is untouched");
     }
 
@@ -638,7 +638,7 @@ mod tests {
         dry.apply = false;
         let done = run(&dry);
         assert_eq!((done.count, done.files.len()), (0, 0), "{done:?}");
-        assert_eq!(done.skipped, [Skip { path: latin, why: Why::Unmappable { ch: '茶', encoding: "windows-1252" } }]);
+        assert_eq!(done.skipped, [Skip { path: latin, why: Why::Unmappable { ch: '茶', encoding: "ISO-8859-1" } }]);
         // (The size check is in the same step, `encoded`; a file near the 256 MiB XmlCraft opens is too large for a test.)
     }
 

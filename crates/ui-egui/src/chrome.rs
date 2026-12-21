@@ -791,6 +791,7 @@ fn status_parts(ui: &mut egui::Ui, doc: &xmlcraft_engine::Document) -> Option<St
                         ("UTF-8 BOM", Encoding::UTF_8, true),
                         ("UTF-16 LE BOM", Encoding::UTF_16LE, true),
                         ("UTF-16 BE BOM", Encoding::UTF_16BE, true),
+                        ("ISO-8859-1", Encoding::LATIN_1, false),
                         ("Windows-1252", Encoding::WINDOWS_1252, false),
                     ];
                     for (label, enc, with_bom) in items {
@@ -856,6 +857,9 @@ pub(crate) fn document_summary(doc: &xmlcraft_engine::Document) -> Vec<String> {
     let mut name = encoding.encoding.name().to_owned();
     if encoding.bom {
         name.push_str(" BOM");
+    }
+    if let Some(declared) = doc.declaration_mismatch() {
+        name = crate::i18n::fmt(tl!("{name} (declared {declared})"), &[("name", &name), ("declared", &declared)]);
     }
     let endings = doc.line_endings();
     let eol = if endings.is_mixed() { tl!("Mixed line endings").to_owned() } else { editor.settings().eol.label().to_owned() };

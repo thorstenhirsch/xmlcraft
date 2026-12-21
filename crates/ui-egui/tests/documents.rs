@@ -100,7 +100,7 @@ fn a_latin_1_file_stays_latin_1() {
     h.key_press_modifiers(Modifiers::COMMAND, Key::S);
     h.run_steps(3);
     assert_eq!(std::fs::read(&path).expect("reads"), original);
-    assert!(h.query_by_label("windows-1252").is_some(), "the status bar names the encoding it reads it as");
+    assert!(h.query_by_label("ISO-8859-1").is_some(), "the status bar names the encoding it reads it as");
 }
 
 #[test]

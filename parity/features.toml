@@ -302,8 +302,8 @@ milestone = "M1"
 status = "partial"
 commands = []
 tools = ["doc_set_encoding"]
-evidence = ["crates/ui-egui/tests/status_pickers.rs::the_encoding_menu_changes_how_the_file_is_written", "crates/text/src/encoding.rs::any_bytes_are_either_flagged_or_written_back_identically", "crates/ui-egui/tests/documents.rs::a_latin_1_file_stays_latin_1"]
-notes = "UTF-8, UTF-16 (both orders) and legacy encodings are read, shown in the status bar and written back; a character the encoding cannot hold offers character references or UTF-8. The status bar's encoding menu (and `doc_set_encoding`) changes how the file is written from now on, bringing the XML declaration in line. Not yet: reloading the file as another encoding (to repair one that was misdetected). ISO-8859-1 is read as windows-1252."
+evidence = ["crates/text/src/encoding.rs::iso_8859_1_and_ascii_are_what_they_name_and_not_the_windows_code_page", "crates/engine/src/document.rs::a_character_of_windows_1252_is_not_written_into_an_iso_8859_1_file", "crates/ui-egui/tests/status_pickers.rs::the_encoding_menu_changes_how_the_file_is_written", "crates/text/src/encoding.rs::any_bytes_are_either_flagged_or_written_back_identically", "crates/ui-egui/tests/documents.rs::a_latin_1_file_stays_latin_1"]
+notes = "UTF-8, UTF-16 (both orders) and legacy encodings are read, shown in the status bar and written back; a character the encoding cannot hold offers character references or UTF-8. The status bar's encoding menu (and `doc_set_encoding`) changes how the file is written from now on, bringing the XML declaration in line. Not yet: reloading the file as another encoding (to repair one that was misdetected). ISO-8859-1 is read as windows-1252. US-ASCII, ISO-8859-1, -9 and -11 are read and written as what they name (not as the Windows code pages that extend them); a file that declares one and holds other bytes is read as what it is and the status bar shows the difference."
 
 [[feature]]
 id = "editor.line-endings"
