@@ -19,7 +19,7 @@ use xot::Xot;
 use crate::calls::{CallProfiler, Cost};
 use crate::probe::{Nodes, excerpt};
 use crate::profile::{Profiler, clock};
-use crate::xslt::{Param, compile_with, execute, read_document, written};
+use crate::xslt::{Param, compile_with, execute, read_source, written};
 use crate::xslt_map::{Activations, Instructions, Sheet, TemplateInfo};
 use crate::{Limits, Options, Phase, Profile, QueryError, SourceMap};
 
@@ -86,6 +86,8 @@ pub struct XsltProfile {
     pub outside_nanos: u64,
     /// The result written out (as [`crate::transform`] writes it, cut at 4 MB), when the run ended.
     pub output: Option<String>,
+    /// The output method it was written with.
+    pub method: crate::OutputMethod,
     /// Expressions whose parts were not followed (a stylesheet over the padding the places need, see [`crate::xslt_map`]).
     pub unmapped: usize,
     /// The rules were matched to the stylesheet's templates (else they are numbered).
@@ -108,6 +110,7 @@ fn failed(phase: Phase, message: String) -> XsltProfile {
         outside_instructions: 0,
         outside_nanos: 0,
         output: None,
+        method: crate::OutputMethod::default(),
         unmapped: 0,
         templates_placed: false,
     }
@@ -146,7 +149,7 @@ fn run(xml: &str, xslt: &str, params: &[Param], limits: &Limits) -> XsltProfile 
         Err(e) => return failed(Phase::Compile, e.message),
     };
     let mut xot = Xot::new();
-    let root = match read_document(&mut xot, xml) {
+    let root = match read_source(&mut xot, xml, &sheet.original) {
         Ok(root) => root,
         Err(e) => return failed(Phase::Document, e.message),
     };
@@ -155,10 +158,11 @@ fn run(xml: &str, xslt: &str, params: &[Param], limits: &Limits) -> XsltProfile 
     let nodes = Nodes::of_within(&program, &sheet.virtual_source, |s| sheet.is_mapped(s));
     let mut hook = CallProfiler::new(Profiler::new(nodes, limits), Activations::new(rules), infos.len())
         .with_instructions(Instructions::new(sheet.engine_names()), sheet.element_count());
-    let outcome = execute(&mut xot, root, &program, Some(&mut hook));
+    let outcome = execute(&mut xot, root, &program, &sheet.given, Some(&mut hook));
     let nanos = started.nanos();
     hook.end();
     hook.inner.finish(outcome.as_ref().map_or(0, |s| s.len()));
+    let mut method = crate::OutputMethod::default();
     let (result, output) = if hook.inner.stopped {
         (Err(QueryError { phase: Phase::Run, code: String::new(), message: hook.inner.stopped_message(limits), span: None }), None)
     } else {
@@ -166,7 +170,9 @@ fn run(xml: &str, xslt: &str, params: &[Param], limits: &Limits) -> XsltProfile 
             Ok(sequence) => {
                 let map = SourceMap::of(xml);
                 let items = crate::describe_items(&sequence, &program, &xot, Some((&map, xml, root)), &Options::default());
-                let mut text = written(&sequence, &xot).map(|t| t.text).ok();
+                let done = written(&sequence, &mut xot, &sheet.original).ok();
+                method = done.as_ref().map_or_else(Default::default, |t| t.method);
+                let mut text = done.map(|t| t.text);
                 if let Some(t) = text.as_mut()
                     && t.len() > MAX_OUTPUT
                 {
@@ -236,6 +242,7 @@ fn run(xml: &str, xslt: &str, params: &[Param], limits: &Limits) -> XsltProfile 
         outside_instructions: hook.outside.self_instructions,
         outside_nanos: hook.outside.self_nanos,
         output,
+        method,
         unmapped: sheet.unmapped,
         templates_placed: placed,
     }

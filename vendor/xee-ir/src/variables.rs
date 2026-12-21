@@ -18,6 +18,9 @@ pub struct Variables {
     counter: usize,
     variables: HashMap<ast::Name, ir::Name>,
     context_scope: Vec<ContextItem>,
+    // XmlCraft patch: what a reference to a global variable of a stylesheet compiles to (a call that gives its value), for the
+    // names no local variable has.
+    globals: HashMap<ast::Name, ir::Expr>,
 }
 
 impl Variables {
@@ -26,6 +29,7 @@ impl Variables {
             counter: 0,
             variables: HashMap::new(),
             context_scope: Vec::new(),
+            globals: HashMap::new(),
         }
     }
 
@@ -80,6 +84,12 @@ impl Variables {
     }
 
     pub fn var_ref(&mut self, name: &ast::Name, span: Span) -> error::SpannedResult<Bindings> {
+        // XmlCraft patch: a global variable of a stylesheet, when no local variable has the name.
+        if !self.variables.contains_key(name) {
+            if let Some(expr) = self.globals.get(name).cloned() {
+                return Ok(Bindings::new(self.new_binding(expr, span)));
+            }
+        }
         let ir_name = self
             .variables
             .get(name)
@@ -135,5 +145,36 @@ impl Variables {
 
     pub fn fn_last(&mut self, span: Span) -> error::SpannedResult<Bindings> {
         self.context_name(|names| names.last.clone(), span)
+    }
+}
+
+// XmlCraft patch: the scopes of a stylesheet's variables, which the XSLT compiler keeps (the XPath compiler maps a name to the same
+// variable for the whole compilation).
+impl Variables {
+    /// Make `name` refer to the global variable whose value `expr` gives (where no local variable has the name).
+    pub fn set_global(&mut self, name: ast::Name, expr: ir::Expr) {
+        self.globals.insert(name, expr);
+    }
+
+    /// The local variables in scope, to put back with [`Variables::restore_locals`] when a scope ends.
+    pub fn locals(&self) -> HashMap<ast::Name, ir::Name> {
+        self.variables.clone()
+    }
+
+    /// Put back the local variables [`Variables::locals`] gave.
+    pub fn restore_locals(&mut self, locals: HashMap<ast::Name, ir::Name>) {
+        self.variables = locals;
+    }
+
+    /// A new variable for `name`, which hides one of the same name until the scope ends.
+    pub fn bind_local(&mut self, name: &ast::Name) -> ir::Name {
+        let new_name = self.new_name();
+        self.variables.insert(name.clone(), new_name.clone());
+        new_name
+    }
+
+    /// Make `name` refer to the variable `ir_name`.
+    pub fn alias_local(&mut self, name: &ast::Name, ir_name: ir::Name) {
+        self.variables.insert(name.clone(), ir_name);
     }
 }

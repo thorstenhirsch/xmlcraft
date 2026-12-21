@@ -231,3 +231,49 @@ pub fn nested_repetition(pattern: &str) -> bool {
 pub fn installed() -> Option<Limits> {
     current()
 }
+
+// XmlCraft patch: a budget for the nodes one run constructs (XSLT and XQuery node constructors, copies), for transformations from
+// untrusted stylesheets: a template that copies its input twice at every level of a recursion doubles the tree each time.
+
+thread_local! {
+    // (nodes built so far, the most nodes, text bytes built so far, the most text bytes)
+    static BUILT: Cell<Option<(usize, usize, usize, usize)>> = const { Cell::new(None) };
+}
+
+/// While it lives, a run on this thread may construct at most the nodes and text given to [`install_build`].
+#[must_use = "the budget is removed when the guard is dropped"]
+pub struct BuildInstalled {
+    previous: Option<(usize, usize, usize, usize)>,
+}
+
+impl Drop for BuildInstalled {
+    fn drop(&mut self) {
+        let previous = self.previous;
+        let _ = BUILT.try_with(|b| b.set(previous));
+    }
+}
+
+/// Allow at most `max_nodes` constructed nodes and `max_text_bytes` bytes of constructed text, attribute, comment and
+/// processing-instruction values on this thread until the returned guard is dropped.
+pub fn install_build(max_nodes: usize, max_text_bytes: usize) -> BuildInstalled {
+    let previous = BUILT.try_with(|b| b.replace(Some((0, max_nodes, 0, max_text_bytes)))).ok().flatten();
+    BuildInstalled { previous }
+}
+
+/// `nodes` nodes with `bytes` bytes of text are about to be constructed (XPDY0130 past the installed budget).
+pub(crate) fn built(nodes: usize, bytes: usize) -> error::Result<()> {
+    let Ok(Some((n, max_n, b, max_b))) = BUILT.try_with(Cell::get) else { return Ok(()) };
+    let n = n.saturating_add(nodes);
+    let b = b.saturating_add(bytes);
+    let _ = BUILT.try_with(|c| c.set(Some((n, max_n, b, max_b))));
+    if n > max_n || b > max_b {
+        Err(error::Error::XPDY0130)
+    } else {
+        Ok(())
+    }
+}
+
+/// Whether a build budget is installed (copies are then counted node by node).
+pub(crate) fn build_budget() -> bool {
+    matches!(BUILT.try_with(Cell::get), Ok(Some(_)))
+}

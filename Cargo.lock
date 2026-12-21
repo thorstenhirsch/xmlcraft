@@ -6956,6 +6956,7 @@ dependencies = [
  "rand_xoshiro",
  "regexml",
  "rust_decimal",
+ "stacker",
  "static_assertions",
  "strum",
  "thiserror 2.0.21",
@@ -7099,8 +7100,6 @@ dependencies = [
 [[package]]
 name = "xee-xslt-ast"
 version = "0.1.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3571df589308fd66f93de243123690d9c5f9e658ccaa00662b20ed15aeff8cf1"
 dependencies = [
  "ahash",
  "blanket",
@@ -7784,6 +7783,7 @@ dependencies = [
  "xmlcraft-invoice-pdf",
  "xmlcraft-json",
  "xmlcraft-json-syntax",
+ "xmlcraft-query",
  "xmlcraft-resolve",
  "xmlcraft-schemas",
  "xmlcraft-syntax",

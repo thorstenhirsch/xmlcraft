@@ -55,7 +55,10 @@ fn the_stylesheet_a_document_names_is_applied_and_the_result_opens_as_a_new_docu
         std::thread::sleep(Duration::from_millis(5));
     }
     let shown = h.state().session.active_document().expect("shown");
-    assert_eq!((shown.name(), shown.editor().text().as_str()), ("d-result.xml", "<out><i>a</i><i>b</i></out>"));
+    assert_eq!(
+        (shown.name(), shown.editor().text().as_str()),
+        ("d-result.xml", "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<out><i>a</i><i>b</i></out>")
+    );
     assert!(h.state().status.contains("d-result.xml"), "{}", h.state().status);
     assert!(names(&h).contains(&"d.xml".to_owned()), "the source is untouched");
 }
@@ -114,7 +117,11 @@ fn a_stylesheet_in_front_is_the_stylesheet_and_the_source_is_chosen_from_the_ope
         std::thread::sleep(Duration::from_millis(5));
     }
     let shown = h.state().session.active_document().expect("shown");
-    assert_eq!((shown.name(), shown.editor().text().as_str()), ("d-result.xml", "<out><i>x</i><i>y</i></out>"), "named after the source");
+    assert_eq!(
+        (shown.name(), shown.editor().text().as_str()),
+        ("d-result.xml", "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<out><i>x</i><i>y</i></out>"),
+        "named after the source"
+    );
     assert!(names(&h).contains(&"style.xsl".to_owned()) && names(&h).contains(&"d.xml".to_owned()), "both are untouched");
 }
 

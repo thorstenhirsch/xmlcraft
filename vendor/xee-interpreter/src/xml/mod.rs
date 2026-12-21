@@ -2,7 +2,7 @@
 mod document_order;
 mod base;
 mod document;
-mod kind_test;
+pub(crate) mod kind_test;
 mod step;
 
 pub(crate) use document_order::DocumentOrderAccess;
