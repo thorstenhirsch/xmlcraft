@@ -128,7 +128,22 @@ fn refused(what: &str, errors: &[String]) -> String {
     format!("{what} has {} error(s), so no document is made from it: {}", errors.len(), shown.join(" "))
 }
 
+/// The root that was asked for. A name without a namespace also means the one element of that local name the schema declares in a
+/// namespace; where there are several, or none, it stays as it is (and is then refused).
+fn root_of(schema: &Schema, asked: QName) -> QName {
+    let roots = schema_roots(schema);
+    if asked.namespace.is_some() || roots.contains(&asked) {
+        return asked;
+    }
+    let mut same = roots.into_iter().filter(|q| q.local == asked.local);
+    match (same.next(), same.next()) {
+        (Some(only), None) => only,
+        _ => asked,
+    }
+}
+
 fn from_schema(schema: &Schema, root: Option<QName>, options: &SampleOptions) -> Result<SampleDone, String> {
+    let root = root.map(|asked| root_of(schema, asked));
     let made = sample_from_schema(schema, root.as_ref(), options).map_err(|e| e.to_string())?;
     let roots: Vec<String> = schema_roots(schema).iter().map(|q| q.to_string()).collect();
     Ok(SampleDone {
@@ -483,6 +498,19 @@ mod tests {
         ] {
             assert!(!is_instance(grammar), "{grammar}");
         }
+    }
+
+    #[test]
+    fn a_root_may_be_asked_for_by_its_name_without_the_namespace() {
+        let options = SampleOptions::default();
+        let xsd = "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\" targetNamespace=\"urn:t\"><xs:element name=\"a\"/><xs:element name=\"z\"/></xs:schema>";
+        let z = sample_document(xsd, "", None, Some("z"), &options, &resolver(), &mut NoLoader).expect("a sample");
+        assert_eq!(z.root.as_deref(), Some("{urn:t}z"));
+        assert!(z.text.contains(":z"), "{}", z.text);
+        let whole = sample_document(xsd, "", None, Some("{urn:t}z"), &options, &resolver(), &mut NoLoader).expect("a sample");
+        assert_eq!(whole.text, z.text);
+        let none = sample_document(xsd, "", None, Some("q"), &options, &resolver(), &mut NoLoader).map(|d| d.text);
+        assert!(none.as_ref().is_err_and(|why| why.contains("'q' is not declared")), "{none:?}");
     }
 
     /// Resolvers that find only what is open.
