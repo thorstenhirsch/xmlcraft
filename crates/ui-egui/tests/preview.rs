@@ -135,7 +135,7 @@ fn an_xml_document_is_shown_through_the_stylesheet_it_names_and_follows_the_styl
     h.run_steps(3);
     let shown = h.state().session.active_document().expect("a new tab");
     assert_eq!(shown.name(), "books-preview.html");
-    assert!(shown.editor().text().contains("<title>Library</title><") && shown.editor().text().contains("<p>One</p>"));
+    assert!(shown.editor().text().contains("<title>Library</title>") && shown.editor().text().contains("<p>One</p>"));
     assert!(std::fs::read_to_string(&doc).expect("reads").starts_with("<?xml-stylesheet"), "the document is not changed");
 }
 

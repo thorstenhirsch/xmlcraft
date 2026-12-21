@@ -33,7 +33,7 @@ pub(crate) fn xslt_properties() -> Value {
         map.insert(
             "params".into(),
             json!({
-                "description": "Values for the global `xsl:param`s of the stylesheet: an object of names and values (a JSON string is passed as xs:string, a number as xs:integer or xs:double, true or false as xs:boolean) or a list of {name, value, type} with `type` string, number or boolean. A parameter with a literal default (`'text'`, `12`, `true()`) that is not given keeps it; one whose default is an expression must be given; a name the stylesheet does not declare is an error.",
+                "description": "Values for the global `xsl:param`s of the stylesheet: an object of names and values (a JSON string is passed as xs:string, a number as xs:integer or xs:double, true or false as xs:boolean) or a list of {name, value, type} with `type` string, number or boolean. A parameter that is not given has its default; a required one must be given; a name the stylesheet does not declare is an error.",
                 "anyOf": [
                     { "type": "object", "additionalProperties": { "type": ["string", "number", "boolean"] } },
                     { "type": "array", "items": { "type": "object", "properties": { "name": { "type": "string" }, "value": {}, "type": { "type": "string", "enum": ["string", "number", "boolean"] } }, "required": ["name"], "additionalProperties": false } }
@@ -87,9 +87,10 @@ pub(crate) fn tools() -> Vec<ToolDef> {
         ToolDef {
             name: "xslt_transform",
             title: "Transform a document with XSLT",
-            description: "Apply an XSLT stylesheet to an XML document and return the result as `text` (the length is `bytes`; `truncated` says if the answer was cut). The engine is `xee`, \
-                      which implements part of XSLT 3.0 (templates and apply-templates, for-each, value-of, literal result elements, …): what it does not implement \
-                      (a top-level xsl:variable and more, as of this version) is an error that says so. Global `xsl:param`s are supported (`params`: the engine has no xsl:param, so each value is written into the expressions of a copy of the stylesheet that use it; defaults must be literals, see there), and `declared_params` in the answer lists the top-level `xsl:param`s of the stylesheet with their `select`, never a crash. Nothing is changed.",
+            description: "Apply an XSLT stylesheet to an XML document and return the result as `text`, serialized as the stylesheet's xsl:output asks (method xml, html, xhtml or text; the length is `bytes`; `truncated` says if the answer was cut). \
+                      The engine is `xee` (vendored and extended by XmlCraft), which implements the core of XSLT 3.0: template rules and modes, named templates, xsl:param and xsl:with-param (tunnel too), global variables and parameters, \
+                      xsl:sort, for-each, choose, value-of, copy, element/attribute constructors, xsl:message, xsl:strip-space and literal result elements. What it does not implement (xsl:key, xsl:function, for-each-group, xsl:number, xsl:import, …) \
+                      is an error that names it and its line, never a crash. `messages` lists what xsl:message said (`messages_dropped` counts those past the cap); `declared_params` lists the top-level `xsl:param`s with their `select`. Nothing is changed.",
             input_schema: json!({ "type": "object", "properties": properties, "additionalProperties": false }),
             read_only: true,
             destructive: false,
@@ -131,7 +132,7 @@ fn xslt_transform(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
                 end -= 1;
             }
             json_result(
-                json!({ "text": done.text.get(..end).unwrap_or_default(), "bytes": done.text.len(), "items": done.items, "truncated": truncated, "declared_params": declared }),
+                json!({ "text": done.text.get(..end).unwrap_or_default(), "bytes": done.text.len(), "items": done.items, "truncated": truncated, "declared_params": declared, "messages": done.messages, "messages_dropped": done.messages_dropped }),
             )
         }
         Err(e) => fail(e.to_string()),

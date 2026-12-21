@@ -5,7 +5,8 @@
 
 /// The vendored crates and their directory names under `vendor/`.
 #[cfg(test)]
-const VENDORED: &[&str] = &["winit", "egui-wgpu", "xee-interpreter", "xee-xpath-ast", "xee-xpath-lexer", "xee-ir", "xee-xslt-compiler"];
+const VENDORED: &[&str] =
+    &["winit", "egui-wgpu", "xee-interpreter", "xee-xpath-ast", "xee-xpath-lexer", "xee-ir", "xee-xslt-compiler", "xee-xslt-ast"];
 
 /// The stanza of `Cargo.lock` for the package `name`: from its `name = ` line to the next blank line.
 #[cfg(test)]
@@ -111,7 +112,7 @@ mod tests {
         let manifest = read("Cargo.toml");
         let patch = manifest.split("[patch.crates-io]").nth(1).expect("the root manifest has a [patch.crates-io] table");
         let lock = read("Cargo.lock");
-        for name in ["xee-xpath-lexer", "xee-ir", "xee-xslt-compiler"] {
+        for name in ["xee-xpath-lexer", "xee-ir", "xee-xslt-compiler", "xee-xslt-ast"] {
             assert!(patch.contains(&format!("{name} = {{ path = \"vendor/{name}\" }}")), "{name} is not patched in from vendor/");
             let stanza = lock_stanza(&lock, name).unwrap_or_else(|| panic!("{name} is in Cargo.lock"));
             assert!(!stanza.contains("source ="), "{name} resolves from a registry, not vendor/:\n{stanza}");

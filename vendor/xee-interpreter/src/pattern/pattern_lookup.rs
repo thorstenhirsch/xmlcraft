@@ -32,8 +32,11 @@ impl PredicateMatcher for Interpreter<'_> {
         // again see apply_templates_sequence
         let function = function::InlineFunctionData::new(inline_function_id, Vec::new()).into();
         let arguments = if let Item::Node(node) = item {
-            if let Some(parent) = self.xot().parent(*node) {
-                let position = self.xot().child_index(parent, *node).unwrap() + 1;
+            // XmlCraft patch: an attribute or namespace node has a parent but
+            // is not one of its children (no panic: position and size 1).
+            let index = self.xot().parent(*node).and_then(|parent| Some((parent, self.xot().child_index(parent, *node)?)));
+            if let Some((parent, index)) = index {
+                let position = index.saturating_add(1);
                 let size = self.xot().children(parent).count();
                 [
                     item.clone().into(),

@@ -111,7 +111,8 @@ fn a_rule_that_applies_itself_too_deeply_is_an_error_not_a_crash() {
 #[test]
 fn what_cannot_be_read_or_compiled_says_so() {
     assert_eq!(xslt_profile("<r/>", "<nope", &[], &Limits::default()).profile.result.expect_err("x").phase, Phase::Compile);
-    let unsupported = r#"<xsl:stylesheet xmlns:xsl="http://www.w3.org/1999/XSL/Transform" version="3.0"><xsl:template name="n"/></xsl:stylesheet>"#;
+    let unsupported =
+        r#"<xsl:stylesheet xmlns:xsl="http://www.w3.org/1999/XSL/Transform" version="3.0"><xsl:key name="k" match="a" use="."/></xsl:stylesheet>"#;
     assert_eq!(xslt_profile("<r/>", unsupported, &[], &Limits::default()).profile.result.expect_err("x").phase, Phase::Compile);
     assert_eq!(xslt_profile("<r>", SHEET, &[], &Limits::default()).profile.result.expect_err("x").phase, Phase::Document);
 }

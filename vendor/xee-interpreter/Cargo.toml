@@ -51,6 +51,10 @@ serde = [
 name = "xee_interpreter"
 path = "src/lib.rs"
 
+# XmlCraft patch: nested calls go on in a new piece of stack.
+[dependencies.stacker]
+version = "0.1.25"
+
 [dependencies.ahash]
 version = "0.8.11"
 
