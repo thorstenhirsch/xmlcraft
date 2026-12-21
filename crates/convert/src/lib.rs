@@ -183,9 +183,12 @@ fn one_or_all(mut documents: Vec<Value>) -> Value {
 
 /// Convert `text` from one format to another.
 pub fn convert(text: &str, from: Format, to: Format, options: &ConvertOptions) -> Result<Converted, ConvertError> {
-    let mut value = read_value(text, from, options)?;
-    let indent = options.indent.map(|n| n.min(MAX_INDENT));
     let mut warnings = Vec::new();
+    let mut value = match from {
+        Format::Xml if !options.standard_mapping => xml::xml_to_value_noting(text, &options.xml_to_data, &mut warnings)?,
+        _ => read_value(text, from, options)?,
+    };
+    let indent = options.indent.map(|n| n.min(MAX_INDENT));
     // Out of BSON's text into a format that has no such types, the typed values become plain ones.
     if from == Format::Bson && to != Format::Bson {
         let (plain, changed) = extended::extended_to_plain_noting(&value);
