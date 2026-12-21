@@ -125,6 +125,9 @@ pub enum Why {
     TooManyMatches,
     /// The replacements in it would be more than [`MAX_REPLACED_BYTES`].
     TooMuchText,
+    /// The replacement refers to a group the pattern does not have. (The request is refused before any file is read, so this is
+    /// only met if a caller skips that.)
+    NoSuchGroup(Box<str>),
     /// It would be larger than the files XmlCraft opens.
     TooLarge,
     /// Its matches would take the request past [`MAX_REPLACEMENTS`].
@@ -146,6 +149,7 @@ impl std::fmt::Display for Why {
             Why::Unmappable { ch, encoding } => write!(f, "the character U+{:04X} cannot be written in its encoding ({encoding})", u32::from(*ch)),
             Why::TooManyMatches => write!(f, "it has more than {MAX_MATCHES} matches"),
             Why::TooMuchText => write!(f, "its replacements would be more than {} MiB", MAX_REPLACED_BYTES / (1024 * 1024)),
+            Why::NoSuchGroup(name) => write!(f, "the pattern has no group {name}"),
             Why::TooLarge => f.write_str("it would be larger than the files XmlCraft opens"),
             Why::OverTheLimit => write!(f, "it would take the replacements past {MAX_REPLACEMENTS}"),
             Why::WriteFailed(e) => write!(f, "it could not be written ({e})"),
@@ -181,6 +185,7 @@ pub struct Replaced {
 /// and is reported. An invalid pattern is an error; anything that goes wrong with a file is reported for that file.
 pub fn replace_in_files(request: &Request, may_write: &dyn Fn(&Path) -> Result<(), String>) -> Result<Replaced, QueryError> {
     let matcher = Matcher::new(&request.options.query)?;
+    matcher.check(&request.replacement).map_err(|refused| QueryError::Invalid(format!("in the replacement, {refused}")))?;
     let mut out = Replaced::default();
     let (paths, named) = match &request.scope {
         Scope::All => {
@@ -279,6 +284,7 @@ fn one_file(
         }
         Scope::All | Scope::Files(_) => matcher.replace_all(text, 0..text.len(), &replacement, MAX_MATCHES).map_err(|refused| match refused {
             Refused::TooManyMatches => Why::TooManyMatches,
+            Refused::NoSuchGroup(name) => Why::NoSuchGroup(name),
             Refused::TooMuchText => Why::TooMuchText,
         })?,
     };
@@ -469,14 +475,16 @@ mod tests {
     }
 
     #[test]
-    fn groups_whole_matches_dollars_and_missing_groups_follow_the_regex_crate() {
+    fn groups_whole_matches_and_dollars_are_replaced_and_a_missing_group_is_refused() {
         let dir = tempfile::tempdir().expect("dir");
         let file = put(dir.path(), "a.xml", b"<a x=\"1\"/> <b x=\"2\"/>\n");
-        run(&request(dir.path(), query(r#"<(?<tag>\w) x="(\d)"/>"#, true), "<${tag}$2>$$[$0][${1}z][$1z][$9]</$1>"));
+        run(&request(dir.path(), query(r#"<(?<tag>\w) x="(\d)"/>"#, true), "<${tag}$2>$$[$0][${1}z][$1z]</$1>"));
+        let missing = replace_in_files(&request(dir.path(), query(r#"x="(\d)""#, true), "$2"), &|_| Ok(()));
+        assert!(missing.is_err_and(|e| e.to_string().contains("no group 2")), "refused before any file is written");
         assert_eq!(
             fs::read_to_string(&file).expect("reads"),
-            "<a1>$[<a x=\"1\"/>][az][][]</a> <b2>$[<b x=\"2\"/>][bz][][]</b>\n",
-            "`$1z` is a group named `1z` (empty), `$9` does not exist (empty)"
+            "<a1>$[<a x=\"1\"/>][az][az]</a> <b2>$[<b x=\"2\"/>][bz][bz]</b>\n",
+            "`$1z` is group 1 and a `z`"
         );
         // In a text search the replacement is literal.
         run(&request(dir.path(), query("<a1>", false), "$1"));
