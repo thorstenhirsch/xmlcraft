@@ -42,10 +42,11 @@ pub enum Segment {
 }
 
 impl Value {
-    /// The member of an object with this name (the first, if there are several).
+    /// The member of an object with this name. If there are several it is the last, the one JSON readers in common use keep
+    /// (RFC 8259 §4).
     pub fn get(&self, key: &str) -> Option<&Value> {
         match &self.data {
-            Data::Object(members) => members.iter().find(|m| m.key == key).map(|m| &m.value),
+            Data::Object(members) => members.iter().rfind(|m| m.key == key).map(|m| &m.value),
             _ => None,
         }
     }
@@ -57,7 +58,7 @@ impl Value {
     }
 
     /// The path to the innermost value that holds `offset`, from this value down (the empty path when only this value does); none when
-    /// `offset` is outside it. A place in the name of a member is the member's value's path. In an object that repeats a name, the path names the member, but a pointer resolves a repeated name to its first member.
+    /// `offset` is outside it. A place in the name of a member is the member's value's path. In an object that repeats a name, the path names the member, but a pointer resolves a repeated name to its last member.
     pub fn path_at(&self, offset: usize) -> Option<Vec<Segment>> {
         if !(self.span.start <= offset && offset <= self.span.end) {
             return None;
@@ -102,7 +103,7 @@ impl Value {
             let token = unescape_token(raw)?;
             match &current.data {
                 Data::Object(members) => {
-                    let m = members.iter().find(|m| m.key == token)?;
+                    let m = members.iter().rfind(|m| m.key == token)?;
                     place = m.key_span.clone();
                     current = &m.value;
                 }

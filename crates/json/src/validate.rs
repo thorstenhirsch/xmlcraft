@@ -174,7 +174,16 @@ fn number_of(value: &Value) -> Option<Num> {
 }
 
 fn find<'v>(members: &'v [Member], key: &str) -> Option<&'v Value> {
-    members.iter().find(|m| m.key == key).map(|m| &m.value)
+    // (The last of a repeated name, the one JSON readers in common use keep.)
+    members.iter().rfind(|m| m.key == key).map(|m| &m.value)
+}
+
+/// The members of an object that count: the last of each name, in the order of the text.
+pub(crate) fn last_of_each(members: &[Member]) -> Vec<&Member> {
+    let mut seen = HashSet::new();
+    let mut list: Vec<&Member> = members.iter().rev().filter(|m| seen.insert(m.key.as_str())).collect();
+    list.reverse();
+    list
 }
 
 /// The JSON type name of `value` for messages.
@@ -208,10 +217,9 @@ fn is_type(value: &Value, wanted: &str, draft: Draft) -> bool {
     }
 }
 
-/// The members of an object once each (the first of a repeated name), by name.
+/// The members of an object once each (the last of a repeated name), by name.
 fn entries(members: &[Member]) -> Vec<(&str, &Value)> {
-    let mut seen = HashSet::new();
-    let mut list: Vec<(&str, &Value)> = members.iter().filter(|m| seen.insert(m.key.as_str())).map(|m| (m.key.as_str(), &m.value)).collect();
+    let mut list: Vec<(&str, &Value)> = last_of_each(members).into_iter().map(|m| (m.key.as_str(), &m.value)).collect();
     list.sort_by_key(|(k, _)| *k);
     list
 }
@@ -278,9 +286,7 @@ fn bucket(value: &Value, out: &mut String, budget: &mut usize) -> bool {
             out.push(']');
         }
         Data::Object(members) => {
-            let mut seen = HashSet::new();
-            let mut entries: Vec<(&str, &Value)> =
-                members.iter().filter(|m| seen.insert(m.key.as_str())).map(|m| (m.key.as_str(), &m.value)).collect();
+            let mut entries: Vec<(&str, &Value)> = last_of_each(members).into_iter().map(|m| (m.key.as_str(), &m.value)).collect();
             entries.sort_by_key(|(k, _)| *k);
             out.push('{');
             for (key, member) in entries {
@@ -772,16 +778,8 @@ impl Run<'_> {
         depth: usize,
         ann: &mut Ann,
     ) {
-        let mut names: Vec<&str> = Vec::new();
-        {
-            let mut seen = HashSet::new();
-            for m in object {
-                if seen.insert(m.key.as_str()) {
-                    names.push(m.key.as_str());
-                }
-            }
-        }
-        let value_of = |name: &str| object.iter().find(|m| m.key == name).map(|m| &m.value);
+        let names: Vec<&str> = last_of_each(object).into_iter().map(|m| m.key.as_str()).collect();
+        let value_of = |name: &str| find(object, name);
         let count = |key: &str| find(members, key).and_then(number_of).and_then(|n| n.is_integer().then_some(n.to_f64()));
         if let Some(min) = count("minProperties")
             && (names.len() as f64) < min
@@ -939,9 +937,8 @@ impl Run<'_> {
     #[allow(clippy::too_many_arguments)]
     fn unevaluated(&mut self, doc: usize, members: &[Member], sp: &str, inst: &Value, ip: &str, base: &str, depth: usize, ann: &mut Ann) {
         if let (Some(sub), Data::Object(object)) = (find(members, "unevaluatedProperties"), &inst.data) {
-            let mut seen = HashSet::new();
-            for m in object {
-                if !seen.insert(m.key.as_str()) || ann.props.contains(&m.key) {
+            for m in last_of_each(object) {
+                if ann.props.contains(&m.key) {
                     continue;
                 }
                 let path = format!("{ip}/{}", uri::escape_token(&m.key));

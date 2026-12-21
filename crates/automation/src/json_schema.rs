@@ -10,7 +10,7 @@ use xmlcraft_json_syntax::{Data, Dialect, Options, Severity, parse};
 use xmlcraft_platform::file_uri;
 use xmlcraft_text::Buffer;
 
-use crate::documents::{Source, fail, json_result, language_source_properties, position_json, severity_name, source, text_arg};
+use crate::documents::{Source, analysis_of, fail, json_result, language_source_properties, position_json, severity_name, source, text_arg};
 use crate::file_access::Confinement;
 use crate::tools::ToolDef;
 use crate::{Automation, Content, Result, ToolError};
@@ -22,12 +22,12 @@ pub(crate) fn tools() -> Vec<ToolDef> {
     vec![ToolDef {
         name: "json_validate",
         title: "Validate against a JSON Schema",
-        description: "Check a JSON or BSON document (an open document `id`, a file `path`, or `text` with `language` json, jsonc, json5, jsonl or bson; a BSON document is checked as the values its Extended JSON stands for: `{\"$numberInt\": \"5\"}` is 5, an `$oid` or `$date` is a string) against a JSON Schema: drafts 04, 06, 07, \
+        description: "Check a JSON, YAML or BSON document (an open document `id`, a file `path`, or `text` with `language` json, jsonc, json5, jsonl, yaml or bson; a BSON document is checked as the values its Extended JSON stands for: `{\"$numberInt\": \"5\"}` is 5, an `$oid` or `$date` is a string) against a JSON Schema: drafts 04, 06, 07, \
                       2019-09 and 2020-12, the draft taken from the schema's `$schema` (else `draft`, else 2020-12). The schema is a file (`schema`), text (`schema_text`), or, when \
-                      neither is given, the file the document's own `$schema` names (a relative path or a file: URI). Without them, a document whose `$schema` names a draft is a \
+                      neither is given, the file the document's own `$schema` (or a YAML document's `# yaml-language-server: $schema=` comment) names (a relative path or a file: URI). Without them, a document whose `$schema` names a draft is a \
                       schema and is checked against that draft's bundled meta-schema, and an OpenAPI description against the schema of its version. Schemas it refers to with `$ref` are read as files, relative \
                       to the schema; nothing is downloaded. Returns whether it is valid and the violations, each with the place in the instance (a JSON Pointer and a position in \
-                      the text), the keyword that was not met and a message; syntax errors of the document are listed too (`syntax_errors`).",
+                      the text), the keyword that was not met and a message; syntax errors of the document are listed too (`syntax_errors`), and `warnings` such as a name used twice in an object (the last one is the value checked, as JSON readers in common use keep it).",
         input_schema: {
             let mut properties = language_source_properties();
             if let Some(map) = properties.as_object_mut() {
@@ -63,49 +63,34 @@ impl Loader for ConfinedSchemas<'_> {
     }
 }
 
-fn dialect_of(language: Language) -> Dialect {
-    match language {
-        Language::Json(flavor) => flavor.dialect(),
-        Language::Xml | Language::Yaml | Language::Bson | Language::Html | Language::XQuery | Language::Dtd => Dialect::Json,
-    }
-}
-
 fn json_validate(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
-    let source = source(a, args)?;
-    let language = if source.language.is_xml() && args.get("language").is_none() {
-        Language::Json(xmlcraft_engine::language::JsonFlavor::Json)
-    } else {
-        source.language
-    };
-    if !language.is_json_like() {
-        return fail(
-            "json_validate reads JSON and BSON: give language json, jsonc, json5, jsonl or bson for text, or a document with such a name (YAML documents are not checked against a schema by this tool yet)",
-        );
+    let mut source = source(a, args)?;
+    if source.language.is_xml() && args.get("language").is_none() {
+        source.language = Language::Json(xmlcraft_engine::language::JsonFlavor::Json);
     }
+    let language = source.language;
+    let Some(instances) = xmlcraft_engine::json_validation::instance_values(&source.text, language) else {
+        return fail(
+            "json_validate reads JSON, YAML and BSON: give language json, jsonc, json5, jsonl, yaml or bson for text, or a document with such a name",
+        );
+    };
     let instance_buffer = Buffer::from_text(&source.text);
-    let bson = language == Language::Bson;
-    let lines = language == Language::Json(xmlcraft_engine::language::JsonFlavor::Lines)
-        || (bson && xmlcraft_bson::layout_of_text(&source.text) == xmlcraft_bson::Layout::Lines);
-    let options = Options { dialect: dialect_of(language), ..Options::default() };
-    // JSON Lines are a list of values: validate each against the schema, with the line number as the first place.
-    let reads: Vec<(std::ops::Range<usize>, xmlcraft_json_syntax::Parse)> =
-        if lines { xmlcraft_json_syntax::parse_lines(&source.text, &options) } else { vec![(0..source.text.len(), parse(&source.text, &options))] };
-    let syntax_errors: Vec<Value> = reads
-        .iter()
-        .flat_map(|(_, read)| read.diagnostics.iter())
-        .filter(|d| d.severity() == Severity::Error)
-        .take(MAX_LISTED)
-        .map(|d| {
-            let (line, column) = position_json(&instance_buffer, d.span.start.min(instance_buffer.len()));
-            json!({ "severity": severity_name(d.severity()), "code": d.code.key(), "message": d.message(), "line": line, "column": column })
-        })
-        .collect();
+    let diagnostics = analysis_of(&source)?.diagnostics;
+    let listed_of = |severity: Severity| -> Vec<Value> {
+        diagnostics
+            .iter()
+            .filter(|d| d.severity() == severity)
+            .take(MAX_LISTED)
+            .map(|d| {
+                let (line, column) = position_json(&instance_buffer, d.span.start.min(instance_buffer.len()));
+                json!({ "severity": severity_name(d.severity()), "code": d.code.key(), "message": d.message(), "line": line, "column": column })
+            })
+            .collect()
+    };
+    let (syntax_errors, warnings) = (listed_of(Severity::Error), listed_of(Severity::Warning));
 
-    let named = reads
-        .first()
-        .and_then(|(_, r)| r.root.as_ref())
-        .and_then(|root| root.get("$schema"))
-        .and_then(|v| if let Data::String(s) = &v.data { Some(s.clone()) } else { None });
+    let named =
+        instances.first().and_then(|root| root.get("$schema")).and_then(|v| if let Data::String(s) = &v.data { Some(s.clone()) } else { None });
     // With no schema given, a document that says what it is (a schema of a draft, an OpenAPI description) is checked against the
     // bundled schema for that, as the window checks it.
     let by_what_it_is = (text_arg(args, "schema").is_none()
@@ -124,11 +109,7 @@ fn json_validate(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
 
     let mut listed: Vec<Value> = Vec::new();
     let (mut count, mut truncated, mut valid) = (0usize, false, syntax_errors.is_empty());
-    for (_, read) in &reads {
-        let Some(parsed) = &read.root else { continue };
-        // (A BSON document is checked as the values its type wrappers stand for, at the places of the wrappers.)
-        let plain = if bson { xmlcraft_bson::bson_to_plain_json(parsed) } else { parsed.clone() };
-        let root = &plain;
+    for root in &instances {
         let outcome = set.validate(root);
         truncated |= outcome.truncated;
         valid &= outcome.is_valid();
@@ -155,6 +136,7 @@ fn json_validate(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
         "violations": listed,
         "truncated": truncated,
         "syntax_errors": syntax_errors,
+        "warnings": warnings,
         "schema_problems": set.problems.iter().map(|p| json!({ "document": p.document, "pointer": p.pointer, "message": p.message })).collect::<Vec<_>>(),
         "lossy": source.lossy,
     }))
