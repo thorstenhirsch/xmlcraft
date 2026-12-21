@@ -1,11 +1,15 @@
 use std::rc::Rc;
 
-use ahash::{HashMap, HashMapExt};
+use indexmap::IndexMap;
 use xee_schema_type::Xs;
 use xee_xpath_ast::ast;
 use xot::Xot;
 
 use crate::{atomic, context, error, sequence, string};
+
+/// XmlCraft patch: the entries of a map in the order they were added (upstream has a randomly seeded hash map, so the entries came
+/// out in another order on every run, in `map:keys`, `map:for-each` and JSON output).
+type Entries = IndexMap<atomic::MapKey, (atomic::Atomic, sequence::Sequence), ahash::RandomState>;
 
 /// An XPath Map (a collection of key-value pairs).
 #[derive(Debug, Clone, PartialEq)]
@@ -34,7 +38,7 @@ impl Map {
         }
     }
 
-    fn from_map(map: HashMap<atomic::MapKey, (atomic::Atomic, sequence::Sequence)>) -> Self {
+    fn from_map(map: Entries) -> Self {
         match map.len() {
             0 => Self::Empty(EmptyMap),
             1 => {
@@ -55,17 +59,16 @@ impl Map {
         maps: impl Iterator<Item = error::Result<Map>>,
         combine: impl Fn(sequence::Sequence, sequence::Sequence) -> error::Result<sequence::Sequence>,
     ) -> error::Result<Map> {
-        let mut result = HashMap::new();
+        let mut result = Entries::default();
         for map in maps {
             for (map_key, (key, value)) in map?.full_entries() {
-                let map_key = map_key.clone();
-                let entry = result.remove(&map_key);
-                let value = if let Some((_, a)) = entry {
-                    combine(a, value.clone())?
-                } else {
-                    value.clone()
-                };
-                result.insert(map_key, (key.clone(), value));
+                // (A key met again keeps its place.)
+                match result.get_mut(map_key) {
+                    Some(entry) => *entry = (key.clone(), combine(entry.1.clone(), value.clone())?),
+                    None => {
+                        result.insert(map_key.clone(), (key.clone(), value.clone()));
+                    }
+                }
             }
         }
         Ok(Map::from_map(result))
@@ -445,11 +448,11 @@ impl Mappable for OneMap {
 
 // a normal map uses a hashmap to store > 1 key-value pairs
 #[derive(Debug, Clone, PartialEq)]
-pub struct ManyMap(Rc<HashMap<atomic::MapKey, (atomic::Atomic, sequence::Sequence)>>);
+pub struct ManyMap(Rc<Entries>);
 
 impl ManyMap {
     fn new(entries: Vec<(atomic::Atomic, sequence::Sequence)>) -> error::Result<Self> {
-        let mut map = HashMap::new();
+        let mut map = Entries::default();
         for (key, value) in entries {
             let map_key = atomic::MapKey::new(key.clone())?;
             if map.contains_key(&map_key) {
@@ -474,12 +477,13 @@ impl ManyMap {
     pub(crate) fn remove_keys(
         &self,
         keys: impl Iterator<Item = error::Result<atomic::Atomic>>,
-    ) -> error::Result<HashMap<atomic::MapKey, (atomic::Atomic, sequence::Sequence)>> {
-        let mut map = self.0.as_ref().clone();
+    ) -> error::Result<Entries> {
+        let mut gone = ahash::HashSet::default();
         for key in keys {
-            let map_key = atomic::MapKey::new(key?.clone()).unwrap();
-            map.remove(&map_key);
+            gone.insert(atomic::MapKey::new(key?)?);
         }
+        let mut map = self.0.as_ref().clone();
+        map.retain(|map_key, _| !gone.contains(map_key));
         Ok(map)
     }
 }

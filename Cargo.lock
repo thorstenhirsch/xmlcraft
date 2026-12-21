@@ -6943,6 +6943,7 @@ dependencies = [
  "ibig",
  "icu",
  "icu_provider_adapters 1.5.0",
+ "indexmap",
  "iri-string",
  "json",
  "lexical",

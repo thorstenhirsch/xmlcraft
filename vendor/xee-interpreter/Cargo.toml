@@ -55,6 +55,9 @@ path = "src/lib.rs"
 [dependencies.stacker]
 version = "0.1.25"
 
+[dependencies.indexmap]
+version = "2"
+
 [dependencies.ahash]
 version = "0.8.11"
 
