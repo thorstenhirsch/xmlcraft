@@ -1,0 +1,447 @@
+//! What a stylesheet's declarations ask of the run around the engine: how the result is serialized (`xsl:output`, XSLT 3.0 §26 and
+//! Serialization 3.1) and which white space of the source document is stripped (`xsl:strip-space`, `xsl:preserve-space`, §4.3).
+//!
+//! The engine compiles the templates; these declarations are read here from the stylesheet's text. A serialization parameter or value
+//! XmlCraft does not implement is an error that names it, never ignored.
+
+use xee_interpreter::sequence::Sequence;
+use xot::Xot;
+
+use crate::xslt::{TransformError, attribute, is_xslt};
+
+/// The output method.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Method {
+    #[default]
+    Xml,
+    Html,
+    Xhtml,
+    Text,
+}
+
+/// The serialization parameters of the unnamed output definition.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Output {
+    /// `None`: the default (html for a result whose first element is `html`, else xml).
+    pub method: Option<Method>,
+    pub indent: Option<bool>,
+    pub omit_xml_declaration: Option<bool>,
+    pub encoding: Option<String>,
+    pub doctype_public: Option<String>,
+    pub doctype_system: Option<String>,
+    pub standalone: Option<bool>,
+    pub include_content_type: Option<bool>,
+    pub media_type: Option<String>,
+    pub version: Option<String>,
+    /// (namespace, local) of each `cdata-section-elements` name.
+    pub cdata_section_elements: Vec<(String, String)>,
+    pub item_separator: Option<String>,
+}
+
+/// A name test of `xsl:strip-space` or `xsl:preserve-space`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum NameTest {
+    /// `*`
+    Any,
+    /// `prefix:*` (the namespace)
+    Namespace(String),
+    /// `*:local`
+    Local(String),
+    /// A QName: (namespace, local).
+    Name(String, String),
+}
+
+impl NameTest {
+    fn priority(&self) -> i32 {
+        match self {
+            NameTest::Any => -2,
+            NameTest::Namespace(_) | NameTest::Local(_) => -1,
+            NameTest::Name(..) => 0,
+        }
+    }
+
+    fn matches(&self, namespace: &str, local: &str) -> bool {
+        match self {
+            NameTest::Any => true,
+            NameTest::Namespace(ns) => ns == namespace,
+            NameTest::Local(l) => l == local,
+            NameTest::Name(ns, l) => ns == namespace && l == local,
+        }
+    }
+}
+
+/// What the stylesheet declares for the run.
+#[derive(Clone, Debug, Default)]
+pub struct Declared {
+    pub output: Output,
+    /// The white-space name tests in the order of the declarations: (strip, test).
+    space: Vec<(bool, NameTest)>,
+}
+
+fn yes_no(value: &str, name: &str) -> Result<bool, TransformError> {
+    match value.trim() {
+        "yes" | "true" | "1" => Ok(true),
+        "no" | "false" | "0" => Ok(false),
+        other => Err(TransformError { message: format!("xsl:output {name}=\"{other}\" is not yes or no (XTSE0020)") }),
+    }
+}
+
+/// The namespace of a prefix at an element of the stylesheet (`""` for none; `None` when it is not declared).
+fn namespace_of(xot: &Xot, node: xot::Node, prefix: &str) -> Option<String> {
+    if prefix.is_empty() {
+        return Some(String::new());
+    }
+    if prefix == "xml" {
+        return Some("http://www.w3.org/XML/1998/namespace".to_owned());
+    }
+    let id = xot.prefix(prefix)?;
+    xot.namespace_for_prefix(node, id).map(|ns| xot.namespace_str(ns).to_owned())
+}
+
+/// What the top-level declarations of `xslt` ask (none when it cannot be read: the engine says why).
+pub fn declared(xslt: &str) -> Result<Declared, TransformError> {
+    let mut xot = Xot::new();
+    let Ok(root) = xot.parse(xslt) else { return Ok(Declared::default()) };
+    let Ok(top) = xot.document_element(root) else { return Ok(Declared::default()) };
+    let mut out = Declared::default();
+    for node in xot.children(top).collect::<Vec<_>>() {
+        if is_xslt(&xot, node, "output") {
+            if attribute(&xot, node, "name").is_some() {
+                // (A named output definition is for xsl:result-document, which is not implemented.)
+                continue;
+            }
+            read_output(&xot, node, &mut out.output)?;
+        } else if is_xslt(&xot, node, "strip-space") || is_xslt(&xot, node, "preserve-space") {
+            let strip = is_xslt(&xot, node, "strip-space");
+            let elements = attribute(&xot, node, "elements").unwrap_or_default();
+            for token in elements.split_whitespace() {
+                let test = if token == "*" {
+                    NameTest::Any
+                } else if let Some(prefix) = token.strip_suffix(":*") {
+                    let ns = namespace_of(&xot, node, prefix)
+                        .ok_or_else(|| TransformError { message: format!("the prefix of '{token}' is not declared (XTSE0280)") })?;
+                    NameTest::Namespace(ns)
+                } else if let Some(local) = token.strip_prefix("*:") {
+                    NameTest::Local(local.to_owned())
+                } else {
+                    let (prefix, local) = token.split_once(':').unwrap_or(("", token));
+                    // (An unprefixed name is in no namespace, XSLT 3.0 §4.3, whatever the default namespace.)
+                    let ns = if prefix.is_empty() {
+                        String::new()
+                    } else {
+                        namespace_of(&xot, node, prefix)
+                            .ok_or_else(|| TransformError { message: format!("the prefix of '{token}' is not declared (XTSE0280)") })?
+                    };
+                    NameTest::Name(ns, local.to_owned())
+                };
+                out.space.push((strip, test));
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn read_output(xot: &Xot, node: xot::Node, output: &mut Output) -> Result<(), TransformError> {
+    for (name, value) in xot.attributes(node).iter() {
+        let (local, namespace) = xot.name_ns_str(name);
+        if !namespace.is_empty() {
+            continue;
+        }
+        let value = value.clone();
+        match local {
+            "method" => {
+                output.method = Some(match value.trim() {
+                    "xml" => Method::Xml,
+                    "html" => Method::Html,
+                    "xhtml" => Method::Xhtml,
+                    "text" => Method::Text,
+                    other => {
+                        return Err(TransformError {
+                            message: format!(
+                                "xsl:output method=\"{other}\" is not implemented by XmlCraft's XSLT engine (xml, html, xhtml and text are)"
+                            ),
+                        });
+                    }
+                });
+            }
+            "indent" => output.indent = Some(yes_no(&value, local)?),
+            "omit-xml-declaration" => output.omit_xml_declaration = Some(yes_no(&value, local)?),
+            "include-content-type" => output.include_content_type = Some(yes_no(&value, local)?),
+            "standalone" => {
+                output.standalone = match value.trim() {
+                    "omit" => None,
+                    other => Some(yes_no(other, local)?),
+                }
+            }
+            "encoding" => {
+                let e = value.trim().to_ascii_lowercase();
+                if !matches!(e.as_str(), "utf-8" | "utf8" | "utf-16" | "iso-8859-1" | "latin1" | "us-ascii" | "ascii") {
+                    return Err(TransformError {
+                        message: format!(
+                            "xsl:output encoding=\"{value}\" is not implemented by XmlCraft's XSLT engine (UTF-8, UTF-16, ISO-8859-1 and US-ASCII are)"
+                        ),
+                    });
+                }
+                output.encoding = Some(value.trim().to_owned());
+            }
+            "doctype-public" => output.doctype_public = Some(value),
+            "doctype-system" => output.doctype_system = Some(value),
+            "media-type" => output.media_type = Some(value),
+            "version" => output.version = Some(value),
+            "item-separator" => output.item_separator = Some(value),
+            "cdata-section-elements" => {
+                for token in value.split_whitespace() {
+                    let (prefix, local) = token.split_once(':').unwrap_or(("", token));
+                    // (An unprefixed name is in the default namespace here, XSLT 3.0 §26.1.)
+                    let ns = if prefix.is_empty() {
+                        xot.prefix("").and_then(|p| xot.namespace_for_prefix(node, p)).map(|n| xot.namespace_str(n).to_owned()).unwrap_or_default()
+                    } else {
+                        namespace_of(xot, node, prefix)
+                            .ok_or_else(|| TransformError { message: format!("the prefix of '{token}' is not declared (XTSE0280)") })?
+                    };
+                    output.cdata_section_elements.push((ns, local.to_owned()));
+                }
+            }
+            // Without effect on a result that is returned as text, or for the methods implemented.
+            "byte-order-mark" | "escape-uri-attributes" | "html-version" | "undeclare-prefixes" | "name" => {}
+            "normalization-form" if matches!(value.trim(), "none") => {}
+            other => {
+                return Err(TransformError { message: format!("xsl:output {other}=\"{value}\" is not implemented by XmlCraft's XSLT engine") });
+            }
+        }
+    }
+    Ok(())
+}
+
+impl Declared {
+    /// Strip the white-space text nodes of the document `root` that the declarations ask to strip (XSLT 3.0 §4.3): those whose
+    /// parent element matches a strip-space test better than a preserve-space one (the later one when they are equally good), unless
+    /// an `xml:space="preserve"` is in effect.
+    pub fn strip(&self, xot: &mut Xot, root: xot::Node) {
+        if !self.space.iter().any(|(strip, _)| *strip) {
+            return;
+        }
+        let xml_space = xot.add_name_ns("space", xot.xml_namespace());
+        let mut remove = Vec::new();
+        for node in xot.descendants(root) {
+            let Some(text) = xot.text_str(node) else { continue };
+            if !text.chars().all(|c| matches!(c, ' ' | '\t' | '\n' | '\r')) {
+                continue;
+            }
+            let Some(parent) = xot.parent(node) else { continue };
+            let Some(element) = xot.element(parent) else { continue };
+            let preserved = xot.ancestors(parent).find_map(|a| xot.get_attribute(a, xml_space)).is_some_and(|v| v.trim() == "preserve");
+            if preserved {
+                continue;
+            }
+            let (local, namespace) = xot.name_ns_str(element.name());
+            let mut best: Option<(i32, bool)> = None;
+            for (strip, test) in &self.space {
+                if test.matches(namespace, local) && best.is_none_or(|(p, _)| test.priority() >= p) {
+                    best = Some((test.priority(), *strip));
+                }
+            }
+            if best.is_some_and(|(_, strip)| strip) {
+                remove.push(node);
+            }
+        }
+        for node in remove {
+            let _ = xot.remove(node);
+        }
+    }
+}
+
+/// The result of a transformation written out as the output definition asks (Serialization 3.1): the result sequence made into a
+/// document (sequence normalization, §2), then written with the method.
+pub fn serialize(sequence: &Sequence, xot: &mut Xot, output: &Output, max: usize) -> Result<(String, Method), TransformError> {
+    let fail = |message: String| TransformError { message };
+    let separator = output.item_separator.as_deref().unwrap_or(" ");
+    // A function item cannot be serialized as XML, HTML or text (SENR0001); the engine's normalization says so too.
+    let document = sequence.normalize(separator, xot).map_err(|e| fail(format!("the result cannot be serialized: {}", e.message())))?;
+    // The constructed elements get prefixes for namespaces nothing declared, and no declaration twice.
+    for child in xot.children(document).collect::<Vec<_>>() {
+        if xot.is_element(child) {
+            let _ = xot.create_missing_prefixes(child);
+            // (The xml namespace needs no declaration, and the writers know its prefix: a prefix made up for it goes.)
+            let xml = xot.xml_namespace();
+            let elements: Vec<xot::Node> = xot.descendants(child).filter(|d| xot.is_element(*d)).collect();
+            for element in elements {
+                let made_up: Vec<xot::PrefixId> =
+                    xot.namespaces(element).iter().filter(|(p, ns)| **ns == xml && xot.prefix_str(*p) != "xml").map(|(p, _)| p).collect();
+                for prefix in made_up {
+                    xot.namespaces_mut(element).remove(prefix);
+                }
+            }
+            xot.deduplicate_namespaces(child);
+        }
+    }
+    let first = xot.children(document).find(|c| xot.is_element(*c));
+    let text_before = xot.children(document).take_while(|c| Some(*c) != first).any(|c| xot.text_str(c).is_some_and(|t| !t.trim().is_empty()));
+    let method = output.method.unwrap_or_else(|| {
+        let html = first.and_then(|e| xot.element(e)).is_some_and(|e| {
+            let (local, namespace) = xot.name_ns_str(e.name());
+            namespace.is_empty() && local.eq_ignore_ascii_case("html")
+        });
+        if html && !text_before { Method::Html } else { Method::Xml }
+    });
+    let encoding = output.encoding.clone().unwrap_or_else(|| "UTF-8".to_owned());
+    let text = match method {
+        Method::Text => xot.string_value(document),
+        Method::Xml | Method::Xhtml => {
+            if method == Method::Xhtml && output.include_content_type != Some(false) {
+                add_content_type(xot, document, output, &encoding, true);
+            }
+            let declaration = (output.omit_xml_declaration != Some(true))
+                .then(|| xot::output::xml::Declaration { encoding: Some(encoding.clone()), standalone: output.standalone });
+            let doctype = match (&output.doctype_public, &output.doctype_system) {
+                (Some(public), Some(system)) => Some(xot::output::xml::DocType::Public { public: public.clone(), system: system.clone() }),
+                (None, Some(system)) => Some(xot::output::xml::DocType::System { system: system.clone() }),
+                // (A public identifier without a system one is ignored, Serialization 3.1 §5.)
+                _ => None,
+            };
+            let cdata_section_elements = output
+                .cdata_section_elements
+                .iter()
+                .map(|(ns, local)| {
+                    let ns = xot.add_namespace(ns);
+                    xot.add_name_ns(local, ns)
+                })
+                .collect();
+            let indentation = (output.indent == Some(true) || (method == Method::Xhtml && output.indent.is_none()))
+                .then(|| xot::output::Indentation { suppress: Vec::new() });
+            let parameters = xot::output::xml::Parameters { indentation, cdata_section_elements, declaration, doctype, ..Default::default() };
+            let mut text = xot.serialize_xml_string(parameters, document).map_err(|e| fail(format!("the result cannot be serialized: {e}")))?;
+            if output.omit_xml_declaration != Some(true) && !text.starts_with("<?xml") {
+                text.insert_str(0, &format!("<?xml version=\"1.0\" encoding=\"{encoding}\"?>\n"));
+            }
+            text
+        }
+        Method::Html => {
+            if output.include_content_type != Some(false) {
+                add_content_type(xot, document, output, &encoding, false);
+            }
+            let indentation = (output.indent != Some(false)).then(|| xot::output::Indentation { suppress: Vec::new() });
+            let cdata_section_elements = Vec::new();
+            let only_elements = xot.children(document).all(|c| xot.is_element(c));
+            let mut text = if only_elements {
+                xot.html5()
+                    .serialize_string(xot::output::html5::Parameters { indentation, cdata_section_elements }, document)
+                    .map_err(|e| fail(format!("the result cannot be serialized: {e}")))?
+            } else {
+                // (The HTML5 writer takes text only inside an element: text, comments and processing instructions at the top are
+                // written here, each element by the writer.)
+                let pieces: Vec<Result<xot::Node, String>> = xot
+                    .children(document)
+                    .filter_map(|child| match xot.value(child) {
+                        xot::Value::Element(_) => Some(Ok(child)),
+                        xot::Value::Text(t) => Some(Err(t.get().replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;"))),
+                        xot::Value::Comment(c) => Some(Err(format!("<!--{}-->", c.get()))),
+                        xot::Value::ProcessingInstruction(pi) => {
+                            let target = xot.local_name_str(pi.target());
+                            Some(Err(match pi.data() {
+                                Some(data) => format!("<?{target} {data}>"),
+                                None => format!("<?{target}>"),
+                            }))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                let mut out = String::new();
+                for piece in pieces {
+                    match piece {
+                        Ok(element) => {
+                            let parameters = xot::output::html5::Parameters {
+                                indentation: indentation.as_ref().map(|_| xot::output::Indentation { suppress: Vec::new() }),
+                                cdata_section_elements: Vec::new(),
+                            };
+                            let written = xot.html5().serialize_string(parameters, element);
+                            out.push_str(&written.map_err(|e| fail(format!("the result cannot be serialized: {e}")))?);
+                        }
+                        Err(text) => out.push_str(&text),
+                    }
+                }
+                out
+            };
+            let doctype = match (&output.doctype_public, &output.doctype_system) {
+                (Some(public), Some(system)) => Some(format!("<!DOCTYPE html PUBLIC \"{public}\" \"{system}\">\n")),
+                (Some(public), None) => Some(format!("<!DOCTYPE html PUBLIC \"{public}\">\n")),
+                (None, Some(system)) => Some(format!("<!DOCTYPE html SYSTEM \"{system}\">\n")),
+                (None, None) => None,
+            };
+            if let Some(doctype) = doctype {
+                // (The HTML5 serializer writes `<!DOCTYPE html>` of its own; the one asked for replaces it.)
+                if let Some(rest) = text.strip_prefix("<!DOCTYPE html>") {
+                    text = rest.trim_start_matches('\n').to_owned();
+                }
+                text.insert_str(0, &doctype);
+            }
+            text
+        }
+    };
+    let text = encode(text, &encoding, method)?;
+    if text.len() > max {
+        return Err(fail(format!("the result is larger than the {} MB that are written out", max / (1024 * 1024))));
+    }
+    Ok((text, method))
+}
+
+/// The meta element that says the content type (Serialization 3.1 §7.4.4): the first child of `head`, replacing one there was.
+fn add_content_type(xot: &mut Xot, document: xot::Node, output: &Output, encoding: &str, xhtml: bool) {
+    let xhtml_ns = "http://www.w3.org/1999/xhtml";
+    let Some(html) = xot.children(document).find(|c| xot.is_element(*c)) else { return };
+    let is = |xot: &Xot, node: xot::Node, name: &str| {
+        xot.element(node).is_some_and(|e| {
+            let (local, namespace) = xot.name_ns_str(e.name());
+            local.eq_ignore_ascii_case(name) && (namespace.is_empty() || (xhtml && namespace == xhtml_ns))
+        })
+    };
+    if !is(xot, html, "html") {
+        return;
+    }
+    let Some(head) = xot.children(html).find(|c| is(xot, *c, "head")) else { return };
+    let http_equiv = xot.add_name("http-equiv");
+    let old: Vec<xot::Node> = xot
+        .children(head)
+        .filter(|c| is(xot, *c, "meta") && xot.get_attribute(*c, http_equiv).is_some_and(|v| v.eq_ignore_ascii_case("content-type")))
+        .collect();
+    for node in old {
+        let _ = xot.remove(node);
+    }
+    let namespace = xot.element(head).map(|e| xot.name_ns_str(e.name()).1.to_owned()).unwrap_or_default();
+    let ns = xot.add_namespace(&namespace);
+    let meta_name = xot.add_name_ns("meta", ns);
+    let meta = xot.new_element(meta_name);
+    let content = xot.add_name("content");
+    let media = output.media_type.clone().unwrap_or_else(|| "text/html".to_owned());
+    xot.set_attribute(meta, http_equiv, "Content-Type");
+    xot.set_attribute(meta, content, format!("{media}; charset={encoding}"));
+    let _ = match xot.first_child(head) {
+        Some(first) => xot.insert_before(first, meta),
+        None => xot.append(head, meta),
+    };
+}
+
+/// The text with each character the encoding cannot represent written as a character reference (for the text method, an error,
+/// SERE0008).
+fn encode(text: String, encoding: &str, method: Method) -> Result<String, TransformError> {
+    let max = match encoding.to_ascii_lowercase().as_str() {
+        "iso-8859-1" | "latin1" => 0xFF,
+        "us-ascii" | "ascii" => 0x7F,
+        _ => return Ok(text),
+    };
+    if text.chars().all(|c| (c as u32) <= max) {
+        return Ok(text);
+    }
+    if method == Method::Text {
+        return Err(TransformError { message: format!("the result has a character the encoding {encoding} cannot represent (SERE0008)") });
+    }
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if (c as u32) <= max {
+            out.push(c);
+        } else {
+            out.push_str(&format!("&#x{:X};", c as u32));
+        }
+    }
+    Ok(out)
+}

@@ -11,7 +11,7 @@ fn call(a: &mut Automation, args: Value) -> Result<Value, ToolError> {
     })
 }
 
-const XSL: &str = r#"<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:output method="html"/><xsl:template match="/"><html><head><title>Items</title></head><body><xsl:for-each select="//item"><p><xsl:value-of select="."/></p></xsl:for-each></body></html></xsl:template></xsl:stylesheet>"#;
+const XSL: &str = r#"<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:output method="html" indent="no"/><xsl:template match="/"><html><head><title>Items</title></head><body><xsl:for-each select="//item"><p><xsl:value-of select="."/></p></xsl:for-each></body></html></xsl:template></xsl:stylesheet>"#;
 
 #[test]
 fn an_html_document_is_returned_as_it_is_with_the_policy() {

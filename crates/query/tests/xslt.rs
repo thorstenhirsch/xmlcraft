@@ -6,7 +6,7 @@ const DOC: &str = "<doc><item n=\"1\">a</item><item n=\"2\">b</item></doc>";
 const XSL: &str = "http://www.w3.org/1999/XSL/Transform";
 
 fn sheet(body: &str) -> String {
-    format!("<xsl:stylesheet version=\"3.0\" xmlns:xsl=\"{XSL}\">{body}</xsl:stylesheet>")
+    format!("<xsl:stylesheet version=\"3.0\" xmlns:xsl=\"{XSL}\"><xsl:output omit-xml-declaration=\"yes\"/>{body}</xsl:stylesheet>")
 }
 
 #[test]
@@ -35,10 +35,9 @@ fn what_the_engine_does_not_implement_is_an_error_that_says_so_and_a_bad_stylesh
     assert!(e.message.contains("cannot be used"), "{e}");
     let e = transform("<doc>", &sheet(r#"<xsl:template match="/"/>"#)).expect_err("not well-formed");
     assert!(e.message.contains("document cannot be read"), "{e}");
-    // Variables are not implemented in this engine yet: that is an error, not a panic.
-    let e = transform(DOC, &sheet(r#"<xsl:template match="/"><xsl:variable name="v" select="1"/><x><xsl:value-of select="$v"/></x></xsl:template>"#))
-        .err();
-    assert!(e.is_none_or(|e| !e.message.is_empty()), "an error or a result, never a crash");
+    // What is not implemented is named, with its line.
+    let e = transform(DOC, &sheet("\n<xsl:key name=\"k\" match=\"item\" use=\"@n\"/>")).expect_err("xsl:key");
+    assert!(e.message.contains("xsl:key (line 2) is not implemented"), "{e}");
 }
 
 proptest::proptest! {
@@ -49,7 +48,7 @@ proptest::proptest! {
     }
 }
 
-const SHEET: &str = r#"<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:param name="who" select="'world'"/><xsl:param name="n" select="2"/><xsl:template match="/"><out><xsl:value-of select="concat($who, ':', $n * 2)"/></out></xsl:template></xsl:stylesheet>"#;
+const SHEET: &str = r#"<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:output omit-xml-declaration="yes"/><xsl:param name="who" select="'world'"/><xsl:param name="n" select="2"/><xsl:template match="/"><out><xsl:value-of select="concat($who, ':', $n * 2)"/></out></xsl:template></xsl:stylesheet>"#;
 
 #[test]
 fn global_parameters_are_passed_as_typed_values_and_a_literal_default_is_kept() {

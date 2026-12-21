@@ -19,6 +19,8 @@
 
 use std::fmt;
 
+use xmlcraft_query::OutputMethod;
+
 use xmlcraft_syntax::{Severity, SyntaxKind, SyntaxNode, decode_references, parse, split_qname};
 
 /// The most bytes of a document, and of a stylesheet's result, the preview shows.
@@ -35,7 +37,6 @@ const MAX_TITLE_CHARS: usize = 200;
 const PROLOG_BYTES: usize = 64 * 1024;
 
 pub const SVG_NAMESPACE: &str = "http://www.w3.org/2000/svg";
-const XSLT_NAMESPACE: &str = "http://www.w3.org/1999/XSL/Transform";
 
 /// The scheme the browser view serves the document under.
 pub const SCHEME: &str = "xmlcraft-preview";
@@ -137,11 +138,8 @@ pub fn prepare(input: Input<'_>) -> Result<Prepared, PreviewError> {
             let mut warnings = Vec::new();
             if let Some(sheet) = stylesheet {
                 too_large(sheet)?;
-                // (The engine implements no serialization declarations: `xsl:output` is read here and left out of what it compiles.)
-                let output = output_declarations(sheet);
-                let compiled = without(sheet, &output.ranges);
-                match crate::guard(|| xmlcraft_query::transform(text, &compiled)) {
-                    Ok(Ok(done)) => match html_of_result(output.method.as_deref(), &done.text) {
+                match crate::guard(|| xmlcraft_query::transform(text, sheet)) {
+                    Ok(Ok(done)) => match html_of_result(done.method, &done.text) {
                         Some(html) => {
                             too_large(&html)?;
                             let title = html_title(&html);
@@ -405,68 +403,26 @@ fn is_svg(element: &SyntaxNode) -> bool {
     tag_name(element).is_some_and(|n| local(&n) == "svg") && own_namespace(element).as_deref() == Some(SVG_NAMESPACE)
 }
 
-/// The serialization declarations of a stylesheet: the `method` of its unnamed `xsl:output`, if it says one, and where every top-level
-/// `xsl:output` is in the text.
-struct OutputDeclarations {
-    method: Option<String>,
-    ranges: Vec<std::ops::Range<usize>>,
-}
-
-fn output_declarations(stylesheet: &str) -> OutputDeclarations {
-    let mut found = OutputDeclarations { method: None, ranges: Vec::new() };
-    let parsed = parse(stylesheet);
-    let Some(root) = parsed.syntax().children().find(|n| n.kind() == SyntaxKind::Element) else { return found };
-    let prefix_of_xslt = attributes(&root).into_iter().find_map(|(name, value)| {
-        if value != XSLT_NAMESPACE {
-            return None;
+/// The page a stylesheet's result makes, when the stylesheet writes HTML: written by the `html` output method (which is also the
+/// default for a result whose root is `html`), by `xhtml`, or as `xml` with an `html` root. `text` and other XML are not pages. A
+/// result written as XML has its elements that are not void in HTML closed with an end tag (`<p></p>`, not `<p/>`, which the HTML
+/// parser would leave open) and its XML declaration left out. A page without a doctype gets `<!DOCTYPE html>`.
+fn html_of_result(method: OutputMethod, result: &str) -> Option<String> {
+    match method {
+        OutputMethod::Text => return None,
+        OutputMethod::Html => {
+            let start: String = result.trim_start().chars().take(9).collect();
+            return Some(if start.eq_ignore_ascii_case("<!doctype") { result.to_owned() } else { format!("<!DOCTYPE html>\n{result}") });
         }
-        if name == "xmlns" { Some(String::new()) } else { name.strip_prefix("xmlns:").map(str::to_owned) }
-    });
-    let output_name = match prefix_of_xslt.as_deref() {
-        Some("") => "output".to_owned(),
-        Some(prefix) => format!("{prefix}:output"),
-        None => "xsl:output".to_owned(),
-    };
-    for output in root.children().filter(|n| n.kind() == SyntaxKind::Element && tag_name(n).as_deref() == Some(output_name.as_str())) {
-        found.ranges.push(usize::from(output.text_range().start())..usize::from(output.text_range().end()));
-        let attributes = attributes(&output);
-        if found.method.is_none() && !attributes.iter().any(|(name, _)| name == "name") {
-            found.method = attributes.into_iter().find(|(name, _)| name == "method").map(|(_, v)| v.trim().to_owned());
-        }
+        OutputMethod::Xhtml | OutputMethod::Xml => {}
     }
-    found
-}
-
-/// `text` without the `ranges` (in order, not overlapping).
-fn without(text: &str, ranges: &[std::ops::Range<usize>]) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut at = 0;
-    for range in ranges {
-        let start = range.start.clamp(at, text.len());
-        out.push_str(text.get(at..start).unwrap_or_default());
-        at = range.end.clamp(start, text.len());
-    }
-    out.push_str(text.get(at..).unwrap_or_default());
-    out
-}
-
-/// The page a stylesheet's result makes, when the stylesheet writes HTML: its output method is `html` or `xhtml`; or it says none, or
-/// `xml`, and the result's root is `html` (XHTML written as XML: the engine writes a result element without its namespace
-/// declaration, so the namespace cannot be asked; `text` and other methods are not pages). The result is written as XML, so an
-/// element that is not void in HTML and was written `<p/>` gets its end tag (`<p></p>`): the HTML parser would leave it open. A
-/// result without a doctype gets `<!DOCTYPE html>` (what the html output method of XSLT 3.0 writes).
-fn html_of_result(method: Option<&str>, result: &str) -> Option<String> {
+    // (The XML declaration of a result means nothing to the HTML parser, nor does the line break after it.)
+    let result = result.strip_prefix("<?xml ").and_then(|rest| rest.split_once("?>")).map_or(result, |(_, after)| after.trim_start());
     let parsed = parse(result);
     let document = parsed.syntax();
     let root = document.children().find(|n| n.kind() == SyntaxKind::Element);
-    let root_name = root.as_ref().and_then(tag_name);
-    let root_is_html = root_name.as_deref().is_some_and(|n| local(n).eq_ignore_ascii_case("html"));
-    let html = match method.map(|m| local(m).to_ascii_lowercase()) {
-        Some(m) if m == "html" || m == "xhtml" => true,
-        None => root_is_html,
-        Some(m) => m == "xml" && root_is_html,
-    };
-    if !html {
+    let root_is_html = root.as_ref().and_then(tag_name).is_some_and(|n| local(&n).eq_ignore_ascii_case("html"));
+    if method == OutputMethod::Xml && !root_is_html {
         return None;
     }
     let mut out = String::with_capacity(result.len() + 32);
@@ -483,10 +439,6 @@ fn html_of_result(method: Option<&str>, result: &str) -> Option<String> {
             out.push_str("></");
             out.push_str(&name);
             out.push('>');
-            continue;
-        }
-        // (The XML declaration of a result means nothing to the HTML parser.)
-        if token.parent().is_some_and(|p| p.kind() == SyntaxKind::XmlDecl) {
             continue;
         }
         out.push_str(token.text());
@@ -685,8 +637,8 @@ mod tests {
     fn a_stylesheet_that_writes_html_gives_its_result_with_non_void_elements_closed() {
         let p = prepare(Input::Xml { text: BOOKS, stylesheet: Some(XSL_HTML) }).expect("prepares");
         assert_eq!((p.shown, p.media_type), (Shown::Transformed, HTML_MEDIA_TYPE), "{p:?}");
-        assert!(p.body.starts_with("<!DOCTYPE html>\n<html>"), "{}", p.body);
-        assert!(p.body.contains("<li>One</li><li>Two &amp; three</li>"), "{}", p.body);
+        assert!(p.body.starts_with("<!DOCTYPE html>") && p.body.contains("<html>"), "{}", p.body);
+        assert!(p.body.contains("<li>One</li>") && p.body.contains("<li>Two &amp; three</li>"), "{}", p.body);
         assert!(p.body.contains("<div></div>") && !p.body.contains("<div/>"), "{}", p.body);
         assert_eq!(p.title.as_deref(), Some("Books"));
     }
@@ -696,6 +648,12 @@ mod tests {
         let sheet = "<xsl:stylesheet version=\"3.0\" xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\"><xsl:template match=\"/\"><html><body><br/><p title=\"a/>b\"/><img src=\"x\"/></body></html></xsl:template></xsl:stylesheet>";
         let p = prepare(Input::Xml { text: "<r/>", stylesheet: Some(sheet) }).expect("prepares");
         assert_eq!(p.shown, Shown::Transformed, "no output method and an html root: HTML");
+        assert!(p.body.contains("<br>") && p.body.contains("<img src=\"x\">"), "{}", p.body);
+        assert!(p.body.contains("<p title=\"a/&gt;b\"></p>") || p.body.contains("<p title=\"a/>b\"></p>"), "{}", p.body);
+        // Written as XML, only an element that is not void in HTML gets an end tag, and a `/>` in a value is not one.
+        let xml = sheet.replace("<xsl:template", "<xsl:output method=\"xml\"/><xsl:template");
+        let p = prepare(Input::Xml { text: "<r/>", stylesheet: Some(&xml) }).expect("prepares");
+        assert!(p.body.starts_with("<!DOCTYPE html>\n<html>"), "{}", p.body);
         assert!(p.body.contains("<br/>") && p.body.contains("<img src=\"x\"/>"), "{}", p.body);
         assert!(p.body.contains("<p title=\"a/&gt;b\"></p>") || p.body.contains("<p title=\"a/>b\"></p>"), "{}", p.body);
     }
@@ -716,15 +674,7 @@ mod tests {
         assert!(p.warnings.iter().any(|w| w.contains("does not write HTML")), "{:?}", p.warnings);
         // A named output is not the one the result is written with; another prefix for XSLT is still XSLT.
         let named = "<x:stylesheet version=\"3.0\" xmlns:x=\"http://www.w3.org/1999/XSL/Transform\"><x:output name=\"o\" method=\"xml\"/><x:output method=\"html\"/><x:template match=\"/\"><page/></x:template></x:stylesheet>";
-        let declared = output_declarations(named);
-        assert_eq!((declared.method.as_deref(), declared.ranges.len()), (Some("html"), 2));
-        assert_eq!(
-            without(named, &declared.ranges),
-            "<x:stylesheet version=\"3.0\" xmlns:x=\"http://www.w3.org/1999/XSL/Transform\"><x:template match=\"/\"><page/></x:template></x:stylesheet>"
-        );
-        assert_eq!(shown(named), Shown::Transformed, "the engine runs the stylesheet without its declarations");
-        assert_eq!(output_declarations("<nope").method, None);
-        assert_eq!(without("abc", &[1..2, 5..9]), "ac", "ranges past the end take nothing");
+        assert_eq!(shown(named), Shown::Transformed, "the unnamed definition is the one the result is written with");
     }
 
     #[test]

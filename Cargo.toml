@@ -156,3 +156,5 @@ xee-xpath-lexer = { path = "vendor/xee-xpath-lexer" }
 xee-ir = { path = "vendor/xee-ir" }
 # The XSLT compiler (vendor/README.md), vendored so that the XSLT debugger and profiler see its instructions (M7.22).
 xee-xslt-compiler = { path = "vendor/xee-xslt-compiler" }
+# The XSLT parser (vendor/README.md), vendored so that its errors say what and where, and literal result elements keep their namespaces.
+xee-xslt-ast = { path = "vendor/xee-xslt-ast" }

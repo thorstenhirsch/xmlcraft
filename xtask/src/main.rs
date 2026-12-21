@@ -20,6 +20,7 @@ mod schemas;
 mod vendor;
 mod version;
 mod xsdtests;
+mod xslt30;
 mod yaml;
 
 type Command = fn(&[String]) -> anyhow::Result<()>;
@@ -40,7 +41,7 @@ const COMMANDS: &[(&str, &str, Command)] = &[
     ("assets", "Enforce the asset policy (AGENTS.md §1) against ATTRIBUTION.toml; --write regenerates ATTRIBUTION.md", assets::run),
     (
         "conformance",
-        "Run a conformance suite (xmlconf, xsdtests, xsdtests11, jsonschema, xquery, yaml, einvoice) against the engines and hold the ratchet: `conformance <suite> [--fetch] [--write] [-v]`",
+        "Run a conformance suite (xmlconf, xsdtests, xsdtests11, jsonschema, xquery, yaml, einvoice, xslt) against the engines and hold the ratchet: `conformance <suite> [--fetch] [--write] [-v]`",
         conformance::run,
     ),
     (

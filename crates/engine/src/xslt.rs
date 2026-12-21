@@ -98,7 +98,13 @@ fn run(job: XsltJob) -> XsltOutcome {
         return match crate::guard(|| xmlcraft_query::xslt_profile(&job.xml, &job.xslt, &job.params, &limits)) {
             Ok(p) => {
                 let result = match (&p.profile.result, &p.output) {
-                    (Ok(_), Some(text)) => Ok(Transformed { text: text.clone(), items: p.profile.result.as_ref().map_or(0, |r| r.count) }),
+                    (Ok(_), Some(text)) => Ok(Transformed {
+                        text: text.clone(),
+                        method: p.method,
+                        items: p.profile.result.as_ref().map_or(0, |r| r.count),
+                        messages: Vec::new(),
+                        messages_dropped: 0,
+                    }),
                     (Err(e), _) => Err(TransformError { message: e.message.clone() }),
                     (Ok(_), None) => Err(TransformError { message: "the result has no text".to_owned() }),
                 };
@@ -165,7 +171,7 @@ mod tests {
         runner.submit(XsltJob { serial: 5, xml: "<r>".to_owned(), xslt: xsl.to_owned(), params: Vec::new(), profile: false });
         let outcomes = runner.poll();
         assert_eq!(outcomes.iter().map(|o| o.serial).collect::<Vec<_>>(), [4, 5]);
-        assert_eq!(outcomes[0].result.as_ref().expect("transforms").text, "<n>2</n>");
+        assert_eq!(outcomes[0].result.as_ref().expect("transforms").text, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<n>2</n>");
         assert!(outcomes[1].result.is_err());
         assert!(outcomes.iter().all(|o| o.profile.is_none()));
     }
@@ -177,7 +183,7 @@ mod tests {
         runner.submit(XsltJob { serial: 6, xml: "<r><i/><i/></r>".to_owned(), xslt: xsl.to_owned(), params: Vec::new(), profile: true });
         runner.submit(XsltJob { serial: 7, xml: "<r>".to_owned(), xslt: xsl.to_owned(), params: Vec::new(), profile: true });
         let outcomes = runner.poll();
-        assert_eq!(outcomes[0].result.as_ref().expect("transforms").text, "<n>2</n>");
+        assert_eq!(outcomes[0].result.as_ref().expect("transforms").text, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<n>2</n>");
         let profile = outcomes[0].profile.as_ref().expect("profiled");
         assert!(profile.templates.iter().any(|t| t.template.pattern.as_deref() == Some("/") && t.hits == 1));
         assert!(outcomes[1].result.is_err());

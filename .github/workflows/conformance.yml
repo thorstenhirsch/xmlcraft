@@ -1,6 +1,6 @@
 name: Conformance
 
-# The W3C XML conformance suite (xmlconf), the W3C XML Schema Test Suite (xsdtests for XSD 1.0, xsdtests11 for XSD 1.1), the JSON Schema Test Suite (jsonschema), the YAML Test Suite (yaml) and KoSIT's XRechnung tests (einvoice) against XmlCraft, with the ratchets in
+# The W3C XML conformance suite (xmlconf), the W3C XML Schema Test Suite (xsdtests for XSD 1.0, xsdtests11 for XSD 1.1), the JSON Schema Test Suite (jsonschema), the YAML Test Suite (yaml), the W3C QT3 (xquery) and XSLT 3.0 (xslt) test suites and KoSIT's XRechnung tests (einvoice) against XmlCraft, with the ratchets in
 # xtask/baselines/: a new failure fails the run, and so does a fixed test that is still listed. The suite is fetched (pinned by URL and SHA-256) into the ignored conformance/ directory, which is
 # why this is its own workflow: the gate in ci.yml skips it when it is not there. Weekly, by hand, and when a ratchet, a runner or
 # the code under test (the parser, the text layer, the DTD and schema engines, the e-invoice rules and their XPath engine) changes. More suites are added here as they land.
@@ -50,6 +50,11 @@ on:
       # The bundled schemas and e-invoice rules themselves.
       - "schemas/**"
       - "vendor/xee-interpreter/**"
+      - "vendor/xee-ir/**"
+      - "vendor/xee-xpath-ast/**"
+      - "vendor/xee-xpath-lexer/**"
+      - "vendor/xee-xslt-ast/**"
+      - "vendor/xee-xslt-compiler/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/conformance.yml"
@@ -194,6 +199,32 @@ jobs:
       # set and fails on any difference from xtask/baselines/xquery.txt.
       - name: QT3 XQuery tests
         run: cargo xtask conformance xquery --fetch --verbose
+
+  xslt:
+    name: xslt
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: v1-rust-conformance
+          key: ${{ hashFiles('Cargo.toml') }}
+          save-if: false
+
+      # The W3C XSLT 3.0 test suite (w3c/xslt30-test at a pinned commit, checked by SHA-256), the test cases in the engine's scope:
+      # prints the pass rate per test set and fails on any difference from xtask/baselines/xslt.txt.
+      - name: XSLT 3.0 tests
+        run: cargo xtask conformance xslt --fetch
 
   yaml:
     name: yaml

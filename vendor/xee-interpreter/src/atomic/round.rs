@@ -33,16 +33,33 @@ fn round_integer(i: Rc<IBig>, precision: i32) -> Result<atomic::Atomic, error::E
     }
 }
 
+/// XmlCraft patch: 10 to the power of `precision` as a big integer, or `None`
+/// when it is larger than `arg` can reach (rounding to it gives 0): never an
+/// overflow, and never a power larger than the number.
+fn power_for(arg: &IBig, precision: u32) -> Option<IBig> {
+    let digits = arg.to_string().len();
+    let precision = usize::try_from(precision).ok()?;
+    (precision <= digits).then(|| IBig::from(10u8).pow(precision))
+}
+
+/// XmlCraft patch: 10 to the power of `precision` as a decimal (`None` past
+/// the 28 digits a decimal has: rounding to it gives 0).
+fn decimal_power(precision: u32) -> Option<Decimal> {
+    (precision <= 28).then(|| Decimal::from_i128_with_scale(10i128.pow(precision), 0))
+}
+
 fn round_integer_negative(arg: IBig, precision: u32) -> atomic::Atomic {
     // TODO: this is definitely not the most optimized way to
     // implement this.
 
     // The qt3 test suite doesn't seem to cover
     // the integer case very well either, so I wrote a few more tests.
-    let d = 10u32.pow(precision);
-    let mut divided = arg.clone() / d;
-    let remainder = arg.clone() % d;
-    if remainder.abs() > (d / 2).into() {
+    let Some(d) = power_for(&arg, precision) else {
+        return IBig::from(0u8).into();
+    };
+    let mut divided = arg.clone() / &d;
+    let remainder = arg.clone() % &d;
+    if remainder.abs() > &d / 2 {
         if arg < 0.into() {
             divided -= 1;
         } else {
@@ -63,7 +80,9 @@ fn round_decimal(arg: Decimal, precision: i32) -> error::Result<atomic::Atomic> 
             .round_dp_with_strategy(precision as u32, rounding_strategy)
             .into()),
         Ordering::Less => {
-            let d: Decimal = 10u32.pow(precision.unsigned_abs()).into();
+            let Some(d) = decimal_power(precision.unsigned_abs()) else {
+                return Ok(Decimal::ZERO.into());
+            };
             let arg = arg / d;
             let arg = arg.round_dp_with_strategy(0, rounding_strategy);
             let arg = arg * d;
@@ -79,22 +98,23 @@ fn round_float<F: num_traits::Float>(arg: F, precision: i32) -> error::Result<F>
 
     match precision.cmp(&0) {
         Ordering::Equal => Ok(round_float_ties_to_positive_infinity(arg)),
+        // XmlCraft patch: the power as a double (no integer overflow); past
+        // what a double holds the number is kept (more digits than it has) or
+        // is 0 (rounded to a power larger than it).
         Ordering::Greater => {
-            let d = 10i32.pow(precision.unsigned_abs());
-            let d = F::from(d);
-            if let Some(d) = d {
-                Ok(round_float_ties_to_positive_infinity(arg * d) / d)
-            } else {
-                Err(error::Error::FOAR0001)
+            let d = F::from(10f64.powi(precision));
+            match d {
+                Some(d) if d.is_finite() && (arg * d).is_finite() => {
+                    Ok(round_float_ties_to_positive_infinity(arg * d) / d)
+                }
+                _ => Ok(arg),
             }
         }
         Ordering::Less => {
-            let d = 10i32.pow(precision.unsigned_abs());
-            let d = F::from(d);
-            if let Some(d) = d {
-                Ok(round_float_ties_to_positive_infinity(arg / d) * d)
-            } else {
-                Err(error::Error::FOAR0001)
+            let d = F::from(10f64.powi(precision.saturating_neg()));
+            match d {
+                Some(d) if d.is_finite() => Ok(round_float_ties_to_positive_infinity(arg / d) * d),
+                _ => Ok(F::zero().copysign(arg)),
             }
         }
     }
@@ -172,14 +192,16 @@ fn round_half_to_even_integer(i: Rc<IBig>, precision: i32) -> Result<atomic::Ato
 }
 
 fn round_half_to_even_integer_negative(arg: IBig, precision: u32) -> atomic::Atomic {
-    let d = 10u32.pow(precision);
-    let mut divided = arg.clone() / d;
-    let remainder = arg.clone() % d;
-    let halfway = d / 2;
+    let Some(d) = power_for(&arg, precision) else {
+        return IBig::from(0u8).into();
+    };
+    let mut divided = arg.clone() / &d;
+    let remainder = arg.clone() % &d;
+    let halfway = &d / 2;
 
     let remainder_abs = remainder.abs();
-    if remainder_abs > halfway.into()
-        || (remainder_abs == halfway.into() && divided.clone() % 2 != 0)
+    if remainder_abs > halfway
+        || (remainder_abs == halfway && divided.clone() % 2 != 0)
     {
         if arg < 0.into() {
             divided -= 1;
@@ -202,7 +224,9 @@ fn round_half_to_even_decimal(x: Decimal, precision: i32) -> Decimal {
         Ordering::Less => {
             // round-half-to-even(12450.00, -2) = 12400
             // round-half-to-even(12350.00, -2) = 12400
-            let d = Decimal::new(10i64.pow(precision.unsigned_abs()), 0);
+            let Some(d) = decimal_power(precision.unsigned_abs()) else {
+                return Decimal::ZERO;
+            };
             let x = x / d;
             let x = x.round_dp_with_strategy(0, RoundingStrategy::MidpointNearestEven);
             x * d

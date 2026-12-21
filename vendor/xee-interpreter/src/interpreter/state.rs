@@ -12,7 +12,10 @@ use crate::stack;
 
 // XmlCraft patch: the frames are a `Vec` bounded by `FRAMES_MAX` (an `ArrayVec` of 64 before). XQuery functions recurse, and
 // 64 calls deep was too shallow for them; inline calls run in the interpreter's loop, not on the Rust stack, so the bound is about
-// memory only.
+// memory only. (XSLT's recursive named templates and functions over long lists are why it is this high.)
+#[cfg(not(target_arch = "wasm32"))]
+const FRAMES_MAX: usize = 16_384;
+#[cfg(target_arch = "wasm32")]
 const FRAMES_MAX: usize = 4096;
 
 #[derive(Debug, Clone)]
