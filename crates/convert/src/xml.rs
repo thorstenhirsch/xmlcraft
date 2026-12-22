@@ -7,6 +7,7 @@
 //!   becoming arrays) or both, with `#text` for text beside them.
 //!
 //! Comments and processing instructions are not data and are left out; entity and character references are replaced; CDATA is text.
+//! Data has no place for text between elements or for the order of differently named ones: both are said as warnings.
 
 use std::collections::HashMap;
 
@@ -27,7 +28,8 @@ pub struct XmlToData {
     pub text_key: String,
     /// Text (of an element or an attribute) that is a number, `true`, `false` or `null` becomes that (otherwise it stays a string).
     pub guess_types: bool,
-    /// White space between elements is dropped, and the text of an element is trimmed when it has children.
+    /// White space between elements is dropped, and the text of an element that has child elements is trimmed (XML white space only;
+    /// not under `xml:space="preserve"`). The text of an element without them is kept as it is.
     pub trim: bool,
 }
 
@@ -98,11 +100,22 @@ fn name_of(node: &SyntaxNode) -> Option<String> {
 
 struct Read<'a> {
     options: &'a XmlToData,
+    /// What the data does not hold, said once each.
+    warnings: &'a mut Vec<String>,
 }
 
+/// The white space of XML (`S`), which is not all that Unicode calls white space.
+const XML_SPACE: [char; 4] = [' ', '\t', '\r', '\n'];
+
 impl Read<'_> {
-    /// The value of the element `element` and its name.
-    fn element(&self, element: &SyntaxNode, depth: usize) -> Result<(String, Value), ConvertError> {
+    fn warn(&mut self, warning: &str) {
+        if !self.warnings.iter().any(|w| w == warning) {
+            self.warnings.push(warning.to_owned());
+        }
+    }
+
+    /// The value of the element `element` and its name; `preserve` is the `xml:space` in force around it.
+    fn element(&mut self, element: &SyntaxNode, depth: usize, mut preserve: bool) -> Result<(String, Value), ConvertError> {
         if depth > MAX_DEPTH {
             return Err(error(Some(usize::from(element.text_range().start())), "elements are nested too deeply"));
         }
@@ -115,6 +128,13 @@ impl Read<'_> {
                 let Some(attr_name) = name_of(&attribute) else { continue };
                 let raw = attribute.children().find(|n| n.kind() == SyntaxKind::AttrValue).map(|v| v.text().to_string()).unwrap_or_default();
                 let inner = unquote(&raw);
+                if attr_name == "xml:space" {
+                    preserve = match inner {
+                        "preserve" => true,
+                        "default" => false,
+                        _ => preserve,
+                    };
+                }
                 members.push(Member {
                     key: format!("{}{attr_name}", self.options.attribute_prefix),
                     key_span: 0..0,
@@ -129,7 +149,7 @@ impl Read<'_> {
                 rowan::NodeOrToken::Token(t) if matches!(t.kind(), SyntaxKind::Text | SyntaxKind::CharRef | SyntaxKind::EntityRef) => {
                     text.push_str(&decode_references(t.text()));
                 }
-                rowan::NodeOrToken::Node(n) if n.kind() == SyntaxKind::Element => children.push(self.element(&n, depth + 1)?),
+                rowan::NodeOrToken::Node(n) if n.kind() == SyntaxKind::Element => children.push(self.element(&n, depth + 1, preserve)?),
                 rowan::NodeOrToken::Node(n) if n.kind() == SyntaxKind::CData => {
                     let cdata: String = n
                         .children_with_tokens()
@@ -143,7 +163,19 @@ impl Read<'_> {
             }
         }
         let has_structure = !members.is_empty() || !children.is_empty();
-        let text = if self.options.trim && has_structure { text.trim().to_owned() } else { text };
+        let text = if !self.options.trim || children.is_empty() {
+            text
+        } else if text.trim_matches(XML_SPACE).is_empty() {
+            // (Gathered into one member, the white space between elements would mean nothing.)
+            String::new()
+        } else if preserve {
+            text
+        } else {
+            text.trim_matches(XML_SPACE).to_owned()
+        };
+        if !children.is_empty() && !text.trim_matches(XML_SPACE).is_empty() {
+            self.warn("text between elements (mixed content) was gathered into one member: where it stood is not kept");
+        }
         if !has_structure {
             let value = if text.is_empty() { val(Data::Null) } else { text_value(&text, self.options.guess_types) };
             return Ok((name, value));
@@ -151,11 +183,17 @@ impl Read<'_> {
         // Children grouped by name, in the order each name first appears; a name that repeats is an array.
         let mut order: Vec<String> = Vec::new();
         let mut groups: HashMap<String, Vec<Value>> = HashMap::new();
+        let mut interleaved = false;
         for (child_name, value) in children {
             if !groups.contains_key(&child_name) {
                 order.push(child_name.clone());
+            } else if order.last() != Some(&child_name) {
+                interleaved = true;
             }
             groups.entry(child_name).or_default().push(value);
+        }
+        if interleaved {
+            self.warn("elements of one name were gathered into one list: their order among differently named elements is not kept");
         }
         if !text.is_empty() {
             members.push(Member { key: self.options.text_key.clone(), key_span: 0..0, value: text_value(&text, self.options.guess_types) });
@@ -172,13 +210,18 @@ impl Read<'_> {
 /// The data an XML text stands for: an object with one member, the root element. A text that is not well-formed is refused with its
 /// first problem.
 pub fn xml_to_value(text: &str, options: &XmlToData) -> Result<Value, ConvertError> {
+    xml_to_value_noting(text, options, &mut Vec::new())
+}
+
+/// [`xml_to_value`], adding to `warnings` what the data does not hold.
+pub(crate) fn xml_to_value_noting(text: &str, options: &XmlToData, warnings: &mut Vec<String>) -> Result<Value, ConvertError> {
     let parsed = parse(text);
     if let Some(d) = parsed.diagnostics().iter().find(|d| d.severity() == xmlcraft_syntax::Severity::Error) {
         return Err(error(Some(d.span.start), format!("the XML is not well-formed: {}", d.message())));
     }
     let root = parsed.syntax();
     let element = root.children().find(|n| n.kind() == SyntaxKind::Element).ok_or_else(|| error(None, "the XML has no element"))?;
-    let (name, value) = Read { options }.element(&element, 0)?;
+    let (name, value) = Read { options, warnings }.element(&element, 0, false)?;
     Ok(val(Data::Object(vec![Member { key: name, key_span: 0..0, value }])))
 }
 

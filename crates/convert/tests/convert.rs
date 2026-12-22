@@ -142,7 +142,7 @@ fn json_and_yaml_convert_into_each_other_and_say_what_is_lost() {
     assert_eq!(convert("{a: +1, b: 0x10, c: 'q'}", Format::Json, Format::Json, &five).expect("converts").text, r#"{"a":1,"b":16,"c":"q"}"#);
     // A repeated name is said once.
     let d = convert(r#"{"a":1,"a":2}"#, Format::Json, Format::Yaml, &five).expect("converts");
-    assert_eq!(d.text, "a: 1\n");
+    assert_eq!(d.text, "a: 2\n");
     assert_eq!(d.warnings.len(), 1);
 }
 
@@ -275,7 +275,7 @@ fn lists_and_several_documents_become_one_bson_document_to_a_line() {
     // A document that is not a document is refused, without a place in text that was not the input.
     let e = convert_to("[1, 2]", Format::Json, Format::Bson, &o).expect_err("not documents");
     assert_eq!(e.offset, None);
-    // Repeated names are kept (BSON allows them) where JSON would keep the first only.
+    // Repeated names are kept (BSON allows them) where JSON would keep the last only.
     let repeated = convert_to("{\"a\":1,\"a\":2}", Format::Json, Format::Bson, &o).expect("converts");
     assert_eq!(repeated.text.matches("\"a\"").count(), 2, "{}", repeated.text);
     let json = convert_to("{\"a\":1,\"a\":2}", Format::Json, Format::Json, &o).expect("converts");
@@ -482,4 +482,36 @@ fn an_old_date_is_a_lost_type_even_though_it_is_written_as_a_number() {
     // The warning about characters is given once however many there are.
     let two = convert_to("{\"a\": \"\\u0001\", \"b\": {\"@k\": \"\\u0002\"}}", Format::Json, Format::Xml, &o).expect("converts");
     assert_eq!(two.warnings.iter().filter(|w| w.contains("cannot hold")).count(), 1, "{two:?}");
+}
+
+#[test]
+fn of_a_repeated_name_the_last_is_written() {
+    let o = ConvertOptions { indent: None, ..ConvertOptions::default() };
+    for to in [Format::Json, Format::Yaml] {
+        let made = convert_to("{\"a\":1,\"b\":2,\"a\":3}", Format::Json, to, &o).expect("converts");
+        let back = convert_to(&made.text, to, Format::Json, &o).expect("converts");
+        assert_eq!(back.text, "{\"b\":2,\"a\":3}", "{to:?}: {made:?}");
+        assert!(made.warnings.iter().any(|w| w.contains("only the last")), "{made:?}");
+    }
+}
+
+#[test]
+fn the_text_of_an_element_is_kept_and_what_data_cannot_hold_is_said() {
+    let o = ConvertOptions { indent: None, ..ConvertOptions::default() };
+    let json = |xml: &str| convert_to(xml, Format::Xml, Format::Json, &o).expect("converts");
+    // Without child elements nothing is trimmed, whether there are attributes or not.
+    assert_eq!(json("<t xml:space=\"preserve\">  x  </t>").text, "{\"t\":{\"@xml:space\":\"preserve\",\"#text\":\"  x  \"}}");
+    assert_eq!(json("<t k=\"1\">  x  </t>").text, "{\"t\":{\"@k\":\"1\",\"#text\":\"  x  \"}}");
+    // A no-break space is text, not white space of XML.
+    assert_eq!(json("<t>\n  <b>1</b>&#160;\n</t>").text, "{\"t\":{\"#text\":\"\u{a0}\",\"b\":\"1\"}}");
+    // Beside child elements the text is trimmed, unless xml:space says otherwise, here or above.
+    let mixed = json("<m> pre <b>1</b> post </m>");
+    assert_eq!(mixed.text, "{\"m\":{\"#text\":\"pre  post\",\"b\":\"1\"}}");
+    assert!(mixed.warnings.iter().any(|w| w.contains("mixed content")), "{mixed:?}");
+    let kept = json("<r xml:space=\"preserve\"><m> pre <b>1</b> post </m></r>");
+    assert_eq!(kept.text, "{\"r\":{\"@xml:space\":\"preserve\",\"m\":{\"#text\":\" pre  post \",\"b\":\"1\"}}}");
+    let apart = json("<r><a>1</a><b>2</b><a>3</a></r>");
+    assert!(apart.warnings.iter().any(|w| w.contains("order")), "{apart:?}");
+    let together = json("<r>\n  <a>1</a>\n  <a>3</a>\n  <b>2</b>\n</r>");
+    assert!(together.warnings.is_empty(), "{together:?}");
 }

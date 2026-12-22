@@ -27,7 +27,7 @@ pub fn json_text(value: &Value, indent: Option<usize>, warnings: &mut Vec<String
 }
 
 /// [`json_text`] that keeps every member of an object whose name is repeated (BSON documents may have such, and Extended JSON keeps
-/// them) instead of writing only the first.
+/// them) instead of writing only the last.
 pub(crate) fn json_text_all(value: &Value, indent: Option<usize>, warnings: &mut Vec<String>) -> Result<String, ConvertError> {
     json_text_with(value, indent, warnings, true)
 }
@@ -121,14 +121,11 @@ fn json(
         Data::Object(members) if members.is_empty() => out.push_str("{}"),
         Data::Object(members) => {
             out.push('{');
-            let mut seen = std::collections::HashSet::new();
+            let last = last_indexes(members);
             let mut first = true;
-            for m in members {
-                if !seen.insert(m.key.as_str()) && !keep_repeats {
-                    let note = format!("the name '{}' was used more than once in an object; only the first is written", m.key);
-                    if !warnings.contains(&note) {
-                        warnings.push(note);
-                    }
+            for (i, m) in members.iter().enumerate() {
+                if !keep_repeats && last.get(m.key.as_str()) != Some(&i) {
+                    note_repeat(&m.key, warnings);
                     continue;
                 }
                 if !first {
@@ -228,19 +225,28 @@ fn scalar(value: &Value) -> String {
     }
 }
 
+/// Where each name of an object is used last: the member that counts, as JSON readers in common use have it.
+fn last_indexes(members: &[xmlcraft_json_syntax::Member]) -> std::collections::HashMap<&str, usize> {
+    members.iter().enumerate().map(|(i, m)| (m.key.as_str(), i)).collect()
+}
+
+fn note_repeat(key: &str, warnings: &mut Vec<String>) {
+    let note = format!("the name '{key}' was used more than once in an object; only the last is written");
+    if !warnings.contains(&note) {
+        warnings.push(note);
+    }
+}
+
 fn is_container(v: &Value) -> bool {
     matches!(&v.data, Data::Array(a) if !a.is_empty()) || matches!(&v.data, Data::Object(o) if !o.is_empty())
 }
 
 fn map(members: &[xmlcraft_json_syntax::Member], level: usize, out: &mut String, warnings: &mut Vec<String>) {
     let pad = "  ".repeat(level);
-    let mut seen = std::collections::HashSet::new();
-    for m in members {
-        if !seen.insert(m.key.as_str()) {
-            let note = format!("the name '{}' was used more than once in an object; only the first is written", m.key);
-            if !warnings.contains(&note) {
-                warnings.push(note);
-            }
+    let last = last_indexes(members);
+    for (i, m) in members.iter().enumerate() {
+        if last.get(m.key.as_str()) != Some(&i) {
+            note_repeat(&m.key, warnings);
             continue;
         }
         out.push_str(&pad);
