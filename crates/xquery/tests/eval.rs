@@ -332,3 +332,11 @@ fn a_regular_expression_that_used_to_backtrack_for_ever_is_answered_at_once() {
     assert_eq!(analyzed, Ok("non-match".to_owned()));
     assert_eq!(back_reference, Err("XPDY0130".to_owned()));
 }
+
+#[test]
+fn a_test_that_needs_a_schema_is_an_error_and_not_a_panic() {
+    assert_eq!(fails("schema-element(p)"), "XPST0008");
+    assert_eq!(fails("<p/> instance of schema-element(p)"), "XPST0008");
+    assert_eq!(fails("declare function local:f($x as schema-attribute(p)) { $x }; 1"), "XPST0008");
+    assert_eq!(run("document { 'x' } instance of document-node(element(p))"), "false");
+}

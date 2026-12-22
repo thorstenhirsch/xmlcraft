@@ -7,13 +7,10 @@ pub(crate) fn kind_test(kind_test: &ast::KindTest, xot: &Xot, node: xot::Node) -
     match kind_test {
         ast::KindTest::Document(dt) => document_test(dt.as_ref(), xot, node),
         ast::KindTest::Element(et) => element_test(et.as_ref(), xot, node),
-        ast::KindTest::SchemaElement(_set) => {
-            todo!()
-        }
+        // XmlCraft patch: there is no schema here, so the parser refuses these two tests (XPST0008); they were `todo!`.
+        ast::KindTest::SchemaElement(_set) => false,
         ast::KindTest::Attribute(at) => attribute_test(at.as_ref(), xot, node),
-        ast::KindTest::SchemaAttribute(_sat) => {
-            todo!()
-        }
+        ast::KindTest::SchemaAttribute(_sat) => false,
         ast::KindTest::Any => true,
         // text() matches any text node
         ast::KindTest::Text => xot.is_text(node),
@@ -48,20 +45,24 @@ fn document_test(test: Option<&ast::DocumentTest>, xot: &Xot, node: xot::Node) -
         return false;
     }
 
-    if let Some(document_test) = test {
-        // get document element node
-
-        // will always succeed as node is the root node
-        let document_element_node = xot.document_element(node).unwrap();
-
-        match document_test {
-            ast::DocumentTest::Element(et) => element_test(et.as_ref(), xot, document_element_node),
-            ast::DocumentTest::SchemaElement(_set) => {
-                todo!()
-            }
+    let Some(document_test) = test else {
+        return true;
+    };
+    // XmlCraft patch: the document node has exactly one element child, and otherwise only comments and processing instructions
+    // (XPath 3.1 §2.5.5.3). `document_element(node).unwrap()` panicked on a document with no element, and a document with two
+    // elements or with text passed the test.
+    let mut element = None;
+    for child in xot.children(node) {
+        match xot.value(child) {
+            xot::Value::Element(_) if element.is_none() => element = Some(child),
+            xot::Value::Comment(_) | xot::Value::ProcessingInstruction(_) => {}
+            _ => return false,
         }
-    } else {
-        true
+    }
+    match (element, document_test) {
+        (Some(element), ast::DocumentTest::Element(et)) => element_test(et.as_ref(), xot, element),
+        // Refused by the parser, as above.
+        (_, ast::DocumentTest::SchemaElement(_)) | (None, _) => false,
     }
 }
 

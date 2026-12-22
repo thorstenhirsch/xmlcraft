@@ -1,4 +1,5 @@
 use ahash::{HashSet, HashSetExt};
+use indexmap::IndexSet;
 use std::rc::Rc;
 use xot::Xot;
 
@@ -12,6 +13,23 @@ use super::{
     traits::SequenceCore,
     variant::{Empty, Range, RangeIterator},
 };
+
+/// The nodes of a set in document order.
+///
+/// XmlCraft patch: a tree gets its place in document order when one of its nodes is first asked for. The nodes are asked in the
+/// order the set holds them (the order of the operands), so that nodes of different trees come out the same way every time: the
+/// set was hashed with a random seed, and `parse-xml($a)/* | parse-xml($b)/*` came out in either order.
+pub(crate) fn in_document_order(
+    s: IndexSet<xot::Node>,
+    annotations: &xml::DocumentOrderAccess,
+) -> Vec<xot::Node> {
+    let mut nodes = s.into_iter().collect::<Vec<_>>();
+    for node in &nodes {
+        annotations.get(*node);
+    }
+    nodes.sort_by_key(|n| annotations.get(*n));
+    nodes
+}
 
 impl Sequence {
     pub(crate) fn new(items: Vec<Item>) -> Self {
@@ -95,7 +113,7 @@ impl Sequence {
 
     // https://www.w3.org/TR/xpath-31/#id-path-operator
     pub(crate) fn deduplicate(self, annotations: xml::DocumentOrderAccess) -> error::Result<Self> {
-        let mut s = HashSet::new();
+        let mut s = IndexSet::new();
         let mut non_node_seen = false;
 
         for item in self.iter() {
@@ -122,13 +140,10 @@ impl Sequence {
     }
 
     pub(crate) fn process_set_result(
-        s: HashSet<xot::Node>,
+        s: IndexSet<xot::Node>,
         annotations: xml::DocumentOrderAccess,
     ) -> Self {
-        // sort nodes by document order
-        let mut nodes = s.into_iter().collect::<Vec<_>>();
-        nodes.sort_by_key(|n| annotations.get(*n));
-        nodes.into()
+        in_document_order(s, &annotations).into()
     }
 
     pub fn sorted(
@@ -201,7 +216,7 @@ impl Sequence {
         other: Self,
         annotations: xml::DocumentOrderAccess,
     ) -> error::Result<Self> {
-        let mut s = HashSet::new();
+        let mut s = IndexSet::new();
         for node in self.nodes() {
             s.insert(node?);
         }
@@ -217,18 +232,16 @@ impl Sequence {
         other: Self,
         annotations: xml::DocumentOrderAccess,
     ) -> error::Result<Self> {
-        let mut s = HashSet::new();
-        let mut r = HashSet::new();
+        let mut s = IndexSet::new();
         for node in self.nodes() {
             s.insert(node?);
         }
+        let mut theirs = HashSet::new();
         for node in other.nodes() {
-            let node = node?;
-            if s.contains(&node) {
-                r.insert(node);
-            }
+            theirs.insert(node?);
         }
-        Ok(Self::process_set_result(r, annotations))
+        s.retain(|node| theirs.contains(node));
+        Ok(Self::process_set_result(s, annotations))
     }
 
     pub(crate) fn except(
@@ -236,13 +249,15 @@ impl Sequence {
         other: Self,
         annotations: xml::DocumentOrderAccess,
     ) -> error::Result<Self> {
-        let mut s = HashSet::new();
+        let mut s = IndexSet::new();
         for node in self.nodes() {
             s.insert(node?);
         }
+        let mut theirs = HashSet::new();
         for node in other.nodes() {
-            s.remove(&node?);
+            theirs.insert(node?);
         }
+        s.retain(|node| !theirs.contains(node));
         Ok(Self::process_set_result(s, annotations))
     }
 

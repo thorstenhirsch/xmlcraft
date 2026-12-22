@@ -95,3 +95,41 @@ fn blocks_of_unicode_and_categories_in_guarded_patterns() {
     // The braces of `\p{…}` are no repetition: a back-reference pattern naming sets runs on long input.
     assert_eq!(xpath("matches(string-join((1 to 100000) ! 'a'), '(\\p{L})\\1')"), Ok("true()".into()));
 }
+
+#[test]
+fn a_back_reference_pattern_that_never_ends_does_not_run_as_written() {
+    // Each of these ran for ever in the backtracking engine, on four characters.
+    let patterns = [
+        r"(\d)\1+?",
+        r"(\d)\1*?\1+?",
+        r"^(\d+){2,}?a\1$",
+        r"^(\d+){2}?a\1$",
+        r"^(\d+){2,3}?a\1$",
+        r"^(\d{1,2}){2,}?a\1$",
+        r"^(\d)\1{2,}?a$",
+        r"^(2)\1{2}?a$",
+        r"^(2)(?:\1|x){2,}?a$",
+        r"(a)\1|^(\d+){2,}?a$",
+    ];
+    for pattern in patterns {
+        // `matches` asks only whether there is a match, which the greedy pattern answers.
+        assert_eq!(xpath(&format!("matches('22a3', '{pattern}')")), xpath(&format!("matches('22a3', '{}')", pattern.replace("}?", "}").replace("+?", "+").replace("*?", "*"))), "{pattern}");
+        // The others give what matched, which depends on reluctance, and refuse.
+        for call in ["replace('22a3', 'P', 'x')", "tokenize('22a3', 'P')", "analyze-string('22a3', 'P')"] {
+            let call = call.replace('P', pattern);
+            assert_eq!(xpath(&call), Err("XPDY0130".into()), "{call}");
+        }
+    }
+    assert_eq!(xpath(r"matches('2222', '^(2)\1+?$')"), Ok("true()".into()));
+    assert_eq!(xpath(r"matches('22a22', '^(\d+){1,}?a\1$')"), Ok("true()".into()));
+    // The `x` flag skips white space, so it hides nothing.
+    assert_eq!(xpath(r"replace('22a3', '^(\d+) {2 ,} ?a\1$', 'x', 'x')"), Err("XPDY0130".into()));
+    // Only quantifiers are made greedy, and only they are refused: not what a class or an escape holds, nor `(?:`.
+    assert_eq!(xpath(r"replace('aa+?', '(a)\1[+?]+?', 'x')"), Ok("\"x?\"".into()));
+    assert_eq!(xpath(r"replace('aa??b', '(a)\1\??\??b', 'x')"), Ok("\"x\"".into()));
+    assert_eq!(xpath(r"replace('abab', '(?:a)(b)a\1', 'x')"), Ok("\"x\"".into()));
+    assert_eq!(xpath(r"matches('a)?a', '^(a)[)][?]??\1$')"), Ok("true()".into()));
+    // Greedy, or reluctant on a single character: the pattern runs as written.
+    assert_eq!(xpath(r"replace('2222', '(\d)\1+', 'x')"), Ok("\"x\"".into()));
+    assert_eq!(xpath(r"replace('22-22', '(\d)\1.*?-', 'x')"), Ok("\"x22\"".into()));
+}

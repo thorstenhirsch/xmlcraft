@@ -40,6 +40,11 @@ pub enum ParserError {
         span: Span,
         limit: usize,
     },
+    /// XmlCraft patch: a `schema-element()` or `schema-attribute()` test. There
+    /// is no schema here to declare what it names.
+    SchemaTest {
+        span: Span,
+    },
 }
 
 impl ParserError {
@@ -53,6 +58,7 @@ impl ParserError {
             Self::IllegalFunctionInPattern { span, .. } => *span,
             Self::NestingTooDeep { span, .. } => *span,
             Self::TooLong { span, .. } => *span,
+            Self::SchemaTest { span } => *span,
         }
     }
 
@@ -67,6 +73,7 @@ impl ParserError {
             IllegalFunctionInPattern { span, .. } => span,
             NestingTooDeep { span, .. } => span,
             TooLong { span, .. } => span,
+            SchemaTest { span } => span,
         };
         // XmlCraft patch: saturating, so no offset can overflow.
         *span = Span::new(

@@ -1145,6 +1145,7 @@ impl<'a> Parser<'a> {
             let debug = format!("{e:?}");
             let code = if debug.contains("UnknownPrefix") || debug.contains("XPST0081") { "XPST0081" } else { "XPST0003" };
             let code = if debug.contains("XPST0051") || debug.contains("UnknownType") { "XPST0051" } else { code };
+            let code = if debug.contains("SchemaTest") { "XPST0008" } else { code };
             self.err(code, format!("'{text}' is not a sequence type this engine reads"), start..start.saturating_add(text.len()))
         })
     }

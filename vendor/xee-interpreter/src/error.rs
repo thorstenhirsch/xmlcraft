@@ -204,6 +204,14 @@ pub enum Error {
     /// back-references backtracks, and each `?` or `{n,m}` multiplies that figure by the ways it can match. Any other pattern is refused when its compiled size times the length of the input is over 2^40.
     #[strum(to_string = "XPDY0130")]
     XPDY0130Regex,
+    // XmlCraft patch: `regexml` does not return from some of these.
+    /// Implementation-dependent limit exceeded: a regular expression with a back-reference cannot repeat a group reluctantly here.
+    ///
+    /// The engine that has back-references may never finish on `(\d)\1+?` or `^(\d+){2,}?a\1$`, so `replace`, `tokenize` and
+    /// `analyze-string` refuse a reluctant quantifier on a group or a back-reference. Write it greedy (`+` for `+?`), or leave out
+    /// the back-reference. `matches` runs such a pattern.
+    #[strum(to_string = "XPDY0130")]
+    XPDY0130Reluctant,
     /// Namespace axis not supported.
     ///
     /// The namespace axis is not supported.
@@ -877,6 +885,8 @@ impl From<xee_xpath_ast::ParserError> for SpannedError {
             ParserError::NestingTooDeep { .. } => Error::XPST0003NestingTooDeep,
             // XmlCraft patch (#220).
             ParserError::TooLong { .. } => Error::XPST0003TooLong,
+            // XmlCraft patch: there is no schema to name a declaration of.
+            ParserError::SchemaTest { .. } => Error::XPST0008,
         };
         SpannedError {
             error,

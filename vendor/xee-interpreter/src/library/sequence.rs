@@ -1,6 +1,6 @@
 // https://www.w3.org/TR/xpath-functions-31/#sequence-functions
 
-use ahash::HashMap;
+use indexmap::IndexSet;
 use ibig::IBig;
 use xee_xpath_macros::xpath_fn;
 
@@ -176,24 +176,11 @@ fn distinct_values(
         .static_context()
         .resolve_collation_str(Some(collation))?;
     let default_offset = context.implicit_timezone();
-    // we use a HashMap first to remove items to compare. It removes easy
+    // we use a set first to remove items to compare. It removes easy
     // duplicates. It can't generate false positives as the default
-    // string compare is in use. We store the order in the value.
-    let distinct_set = arg
-        .enumerate()
-        .map(|(i, atom)| Ok((atom?, i)))
-        .collect::<error::Result<HashMap<_, _>>>()?;
-    if distinct_set.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    // now we sort the distinct set by the order
-    let mut distinct_set = distinct_set.into_iter().collect::<Vec<_>>();
-    distinct_set.sort_by_key(|(_, order)| *order);
-    let distinct_values = distinct_set
-        .into_iter()
-        .map(|(atom, _)| atom)
-        .collect::<Vec<_>>();
+    // string compare is in use.
+    // XmlCraft patch: a value stands where it first appears. It stood where it last appeared, since a map kept the last index.
+    let distinct_values = arg.collect::<error::Result<IndexSet<_>>>()?;
 
     // now we use an exhaustive, and expensive, deep-equal check to filter out
     // more duplicates

@@ -29,7 +29,14 @@ pub enum Compiled {
     /// Translated, run by automata (every pattern without a back-reference).
     Linear(XPathRegex),
     /// A pattern the translation leaves to `regexml` (see the module), guarded by [`backtracking`].
-    Backtracking(regexml::Regex, String),
+    Backtracking {
+        pattern: String,
+        /// For `fn:matches`: the pattern with its reluctant quantifiers made greedy. Reluctance chooses which match is found, not
+        /// whether there is one, and `regexml` returns from the greedy pattern.
+        finds: regexml::Regex,
+        /// For the functions that give what matched: `None` for a pattern `regexml` may not return from ([`greedy_copy`]).
+        extracts: Option<regexml::Regex>,
+    },
 }
 
 impl Compiled {
@@ -42,7 +49,10 @@ impl Compiled {
             Err(XPathRegexError::Pattern(e))
                 if matches!(e.kind, ErrorKind::BackReference | ErrorKind::QuantifierTooLarge | ErrorKind::UnknownBlock(_)) =>
             {
-                Ok(Self::Backtracking(regexml::Regex::xpath(pattern, flags)?, pattern.to_owned()))
+                let (greedy, never_ends) = greedy_copy(pattern, flags.contains('x'));
+                let finds = regexml::Regex::xpath(&greedy, flags)?;
+                let extracts = if never_ends { None } else { Some(regexml::Regex::xpath(pattern, flags)?) };
+                Ok(Self::Backtracking { pattern: pattern.to_owned(), finds, extracts })
             }
             Err(e) => Err(e.into()),
         }
@@ -52,9 +62,9 @@ impl Compiled {
     pub fn is_match(&self, input: &str) -> error::Result<bool> {
         match self {
             Self::Linear(regex) => Ok(regex.is_match(input)?),
-            Self::Backtracking(regex, pattern) => {
+            Self::Backtracking { pattern, finds, .. } => {
                 backtracking(pattern, input)?;
-                Ok(regex.is_match(input))
+                Ok(finds.is_match(input))
             }
         }
     }
@@ -63,9 +73,9 @@ impl Compiled {
     pub fn replace(&self, input: &str, replacement: &str) -> error::Result<String> {
         match self {
             Self::Linear(regex) => Ok(regex.replace(input, replacement)?),
-            Self::Backtracking(regex, pattern) => {
+            Self::Backtracking { pattern, extracts, .. } => {
                 backtracking(pattern, input)?;
-                Ok(regex.replace_all(input, replacement)?)
+                Ok(returning(extracts)?.replace_all(input, replacement)?)
             }
         }
     }
@@ -74,9 +84,9 @@ impl Compiled {
     pub fn tokenize(&self, input: &str) -> error::Result<Vec<String>> {
         match self {
             Self::Linear(regex) => Ok(regex.tokenize(input)?),
-            Self::Backtracking(regex, pattern) => {
+            Self::Backtracking { pattern, extracts, .. } => {
                 backtracking(pattern, input)?;
-                Ok(regex.tokenize(input)?.collect())
+                Ok(returning(extracts)?.tokenize(input)?.collect())
             }
         }
     }
@@ -85,9 +95,9 @@ impl Compiled {
     pub fn analyze(&self, input: &str) -> error::Result<Vec<Analyzed>> {
         match self {
             Self::Linear(regex) => Ok(regex.analyze(input)?),
-            Self::Backtracking(regex, pattern) => {
+            Self::Backtracking { pattern, extracts, .. } => {
                 backtracking(pattern, input)?;
-                Ok(regex
+                Ok(returning(extracts)?
                     .analyze(input)?
                     .filter_map(|entry| match entry {
                         regexml::AnalyzeEntry::Match(parts) => Some(Analyzed::Match(match_parts(&parts))),
@@ -111,6 +121,81 @@ fn match_parts(entries: &[regexml::MatchEntry]) -> Vec<MatchPart> {
             }
         })
         .collect()
+}
+
+fn returning(extracts: &Option<regexml::Regex>) -> error::Result<&regexml::Regex> {
+    extracts.as_ref().ok_or(error::Error::XPDY0130Reluctant)
+}
+
+/// `pattern` without the `?` that make its quantifiers reluctant, and whether one of those was on a group or a back-reference.
+///
+/// `regexml` (0.2) does not return from some such patterns, on a few characters of input: `(\d)\1+?`, `^(\d+){2,}?a\1$`. Every
+/// pattern found to do so (by the hundred, among thousands made at random) had a reluctant quantifier on a group or a
+/// back-reference, and none did once it was greedy. `extended` is the `x` flag: white space may then stand before the `?`.
+fn greedy_copy(pattern: &str, extended: bool) -> (String, bool) {
+    let mut greedy = String::with_capacity(pattern.len());
+    let mut never_ends = false;
+    let mut chars = pattern.chars().peekable();
+    // Whether the atom just read is a group or a back-reference, and whether a quantifier has just been read.
+    let mut group = false;
+    let mut quantified: Option<bool> = None;
+    let mut class_depth = 0usize;
+    while let Some(c) = chars.next() {
+        if extended && class_depth == 0 && c.is_whitespace() {
+            greedy.push(c);
+            continue;
+        }
+        if let Some(on_group) = quantified.take() {
+            if c == '?' {
+                never_ends |= on_group;
+                continue;
+            }
+        }
+        greedy.push(c);
+        let atom = std::mem::replace(&mut group, false);
+        match c {
+            '\\' => {
+                let Some(escaped) = chars.next() else { break };
+                greedy.push(escaped);
+                if escaped.is_ascii_digit() {
+                    while let Some(digit) = chars.next_if(char::is_ascii_digit) {
+                        greedy.push(digit);
+                    }
+                    group = class_depth == 0;
+                } else if matches!(escaped, 'p' | 'P') {
+                    // The braces of `\p{…}` name a set of characters; they are no quantifier.
+                    for n in chars.by_ref() {
+                        greedy.push(n);
+                        if n == '}' {
+                            break;
+                        }
+                    }
+                }
+            }
+            '[' => class_depth = class_depth.saturating_add(1),
+            ']' => class_depth = class_depth.saturating_sub(1),
+            _ if class_depth > 0 => {}
+            // The `?` of `(?:` is no quantifier.
+            '(' => {
+                if let Some(question) = chars.next_if_eq(&'?') {
+                    greedy.push(question);
+                }
+            }
+            ')' => group = true,
+            '{' => {
+                for n in chars.by_ref() {
+                    greedy.push(n);
+                    if n == '}' {
+                        break;
+                    }
+                }
+                quantified = Some(atom);
+            }
+            '*' | '+' | '?' => quantified = Some(atom),
+            _ => {}
+        }
+    }
+    (greedy, never_ends)
 }
 
 /// Refuse to run a back-reference pattern on an input it could backtrack on for too long (XPDY0130): one that repeats a group holding

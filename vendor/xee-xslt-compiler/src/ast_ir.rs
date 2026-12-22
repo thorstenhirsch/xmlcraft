@@ -344,8 +344,10 @@ fn xpath_parse_error(text: &str, e: &xee_xpath_ast::ParserError) -> error::Spann
         IllegalFunctionInPattern { name, .. } => format!("the function '{}' is not allowed in a pattern", name.local_name()),
         NestingTooDeep { limit, .. } => format!("the expression nests more than {limit} levels"),
         TooLong { limit, .. } => format!("the expression has more than {limit} tokens"),
+        SchemaTest { .. } => "schema-element() and schema-attribute() need a schema, and there is none".to_string(),
     };
-    static_error("XPST0003", format!("an XPath expression on line {line} cannot be read: {what}"))
+    let code = if matches!(e, SchemaTest { .. }) { "XPST0008" } else { "XPST0003" };
+    static_error(code, format!("an XPath expression on line {line} cannot be read: {what}"))
 }
 
 fn value_template_error(text: &str, e: &xee_xslt_ast::error::ValueTemplateError) -> error::SpannedError {
