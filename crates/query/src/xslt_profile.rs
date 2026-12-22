@@ -19,8 +19,9 @@ use xot::Xot;
 use crate::calls::{CallProfiler, Cost};
 use crate::probe::{Nodes, excerpt};
 use crate::profile::{Profiler, clock};
-use crate::xslt::{Param, compile_with, execute, read_source, written};
-use crate::xslt_map::{Activations, Instructions, Sheet, TemplateInfo};
+use crate::xslt::{Compiled, Param, execute, read_source, written};
+use crate::xslt_files::{Sources, run_files};
+use crate::xslt_map::{Activations, Instructions, TemplateInfo, prepare};
 use crate::{Limits, Options, Phase, Profile, QueryError, SourceMap};
 
 /// The most characters of a part's text.
@@ -129,8 +130,14 @@ pub(crate) fn line_of(starts: &[usize], offset: usize) -> usize {
 /// Apply the stylesheet `xslt` to the document `xml` with the profiler, with values for its global parameters (see
 /// [`crate::transform_with`]).
 pub fn xslt_profile(xml: &str, xslt: &str, params: &[Param], limits: &Limits) -> XsltProfile {
+    xslt_profile_from(xml, xslt, params, &Sources::default(), limits)
+}
+
+/// [`xslt_profile`] for a stylesheet and a document that have locations, reading the files they name through `sources`. The
+/// instructions of included and imported modules are not profiled one by one.
+pub fn xslt_profile_from(xml: &str, xslt: &str, params: &[Param], sources: &Sources, limits: &Limits) -> XsltProfile {
     // (The engine is early: it can panic on input it does not expect, so a panic is an error here, not a crash.)
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(xml, xslt, params, limits))) {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(xml, xslt, params, sources, limits))) {
         Ok(done) => done,
         Err(_) => {
             failed(Phase::Run, "the XSLT engine stopped on this input (it does not implement everything of XSLT); nothing was produced".to_owned())
@@ -138,18 +145,15 @@ pub fn xslt_profile(xml: &str, xslt: &str, params: &[Param], limits: &Limits) ->
     }
 }
 
-fn run(xml: &str, xslt: &str, params: &[Param], limits: &Limits) -> XsltProfile {
+fn run(xml: &str, xslt: &str, params: &[Param], sources: &Sources, limits: &Limits) -> XsltProfile {
     let started = clock::Clock::start();
-    let sheet = match Sheet::new(xslt, params) {
-        Ok(sheet) => sheet,
+    let (sheet, compiled) = match prepare(xslt, params, sources) {
+        Ok(prepared) => prepared,
         Err(e) => return failed(Phase::Compile, e.message),
     };
-    let program = match compile_with(&sheet.engine, true) {
-        Ok(program) => program,
-        Err(e) => return failed(Phase::Compile, e.message),
-    };
+    let Compiled { program, declared, .. } = compiled;
     let mut xot = Xot::new();
-    let root = match read_source(&mut xot, xml, &sheet.original) {
+    let root = match read_source(&mut xot, xml, &declared) {
         Ok(root) => root,
         Err(e) => return failed(Phase::Document, e.message),
     };
@@ -158,7 +162,7 @@ fn run(xml: &str, xslt: &str, params: &[Param], limits: &Limits) -> XsltProfile 
     let nodes = Nodes::of_within(&program, &sheet.virtual_source, |s| sheet.is_mapped(s));
     let mut hook = CallProfiler::new(Profiler::new(nodes, limits), Activations::new(rules), infos.len())
         .with_instructions(Instructions::new(sheet.engine_names()), sheet.element_count());
-    let outcome = execute(&mut xot, root, &program, &sheet.given, Some(&mut hook));
+    let outcome = execute(&mut xot, root, &program, run_files(sources, root, &declared), &sheet.given, Some(&mut hook));
     let nanos = started.nanos();
     hook.end();
     hook.inner.finish(outcome.as_ref().map_or(0, |s| s.len()));
@@ -170,7 +174,7 @@ fn run(xml: &str, xslt: &str, params: &[Param], limits: &Limits) -> XsltProfile 
             Ok(sequence) => {
                 let map = SourceMap::of(xml);
                 let items = crate::describe_items(&sequence, &program, &xot, Some((&map, xml, root)), &Options::default());
-                let done = written(&sequence, &mut xot, &sheet.original).ok();
+                let done = written(&sequence, &mut xot, &declared).ok();
                 method = done.as_ref().map_or_else(Default::default, |t| t.method);
                 let mut text = done.map(|t| t.text);
                 if let Some(t) = text.as_mut()

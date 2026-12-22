@@ -31,13 +31,20 @@ impl<V: Clone> ModeLookup<V> {
         }
     }
 
+    // XmlCraft patch: the first rule of the mode at or after place `start` that `matches`, with its place.
     pub(crate) fn lookup(
         &self,
         mode: ModeId,
-        mut matches: impl FnMut(&Pattern<function::InlineFunctionId>) -> bool,
-    ) -> Option<&V> {
+        start: usize,
+        mut matches: impl FnMut(&Pattern<function::InlineFunctionId>, &V) -> bool,
+    ) -> Option<(usize, &V)> {
         let pattern_lookup = self.modes.get(&mode)?;
-        pattern_lookup.lookup(&mut matches)
+        pattern_lookup.lookup(start, &mut matches)
+    }
+
+    /// The rule at place `index` of the mode.
+    pub(crate) fn get(&self, mode: ModeId, index: usize) -> Option<&V> {
+        self.modes.get(&mode)?.get(index)
     }
 
     pub fn add_rules(

@@ -112,8 +112,12 @@ impl<'a> Attributes<'a> {
     pub(crate) fn unseen_attributes(&self) -> Vec<NameId> {
         let mut result = Vec::new();
         let seen = self.seen.borrow();
-        for name in self.content.state.xot.attributes(self.content.node).keys() {
-            if !seen.contains(&name) {
+        let xot = &self.content.state.xot;
+        for name in xot.attributes(self.content.node).keys() {
+            // XmlCraft patch: an XSLT element may have any attribute of another namespace (XSLT 3.0 §3.3.1): `xml:space`, …
+            let namespace = xot.name_ns_str(name).1;
+            let other = !namespace.is_empty() && namespace != "http://www.w3.org/1999/XSL/Transform";
+            if !other && !seen.contains(&name) {
                 result.push(name);
             }
         }

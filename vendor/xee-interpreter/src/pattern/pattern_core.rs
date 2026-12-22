@@ -221,6 +221,14 @@ pub(crate) trait PredicateMatcher {
         {
             return (false, step.forward);
         }
+        // XmlCraft patch: a child step never matches a document node (XSLT 3.0 §5.5.3: `node()` is not the root), so of the kind
+        // tests only `document-node()` does.
+        if step.forward == pattern::ForwardAxis::Child
+            && self.xot().is_document(node)
+            && !matches!(step.node_test, pattern::NodeTest::KindTest(KindTest::Document(_)))
+        {
+            return (false, step.forward);
+        }
         if !Self::matches_node_test(&step.node_test, node, self.xot()) {
             return (false, step.forward);
         }

@@ -12,6 +12,8 @@ workspace = true
 
 [dependencies]
 xmlcraft-syntax = { workspace = true }
+# A stylesheet's modules and documents are read in the encoding they say (`xslt_files`).
+xmlcraft-text = { workspace = true }
 # The expressions of XML Schema 1.1 (assertions, type alternatives) are evaluated here, for the validator (`schema_xpath`).
 xmlcraft-xsd = { workspace = true }
 xee-xpath = "0.1.5"

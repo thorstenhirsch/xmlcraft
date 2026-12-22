@@ -39,12 +39,28 @@ pub(crate) struct XsltRuntime {
     pub(super) stage2: crate::library::xslt_tables::Tables,
     /// Whether a stylesheet is running (its functions have been installed).
     running: bool,
+    pub(crate) stylesheet: crate::library::xslt_stylesheet::Stylesheet,
+    /// The template rules being run, innermost last: (mode, place in the mode's rules).
+    rules: Vec<(crate::pattern::ModeId, usize)>,
 }
 
 impl XsltRuntime {
     /// Whether this run is a transformation: its content rules differ from XQuery's (XSLT 3.0 §5.7.1).
     pub(crate) fn is_running(&self) -> bool {
         self.running
+    }
+
+    pub(crate) fn enter_rule(&mut self, mode: crate::pattern::ModeId, place: usize) {
+        self.rules.push((mode, place));
+    }
+
+    pub(crate) fn leave_rule(&mut self) {
+        self.rules.pop();
+    }
+
+    /// The current template rule, for `xsl:next-match` and `xsl:apply-imports`.
+    pub(crate) fn current_rule(&self) -> Option<(crate::pattern::ModeId, usize)> {
+        self.rules.last().copied()
     }
 }
 
@@ -588,5 +604,6 @@ pub(crate) fn static_function_descriptions() -> Vec<StaticFunctionDescription> {
     ]
     .into_iter()
     .chain(crate::library::xslt_tables::static_function_descriptions())
+    .chain(crate::library::xslt_stylesheet::static_function_descriptions())
     .collect()
 }

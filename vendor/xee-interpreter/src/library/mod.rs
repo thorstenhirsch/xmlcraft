@@ -24,6 +24,8 @@ mod hidden_xslt;
 pub(crate) mod xslt_runtime;
 // XmlCraft patch: keys, grouping and numbering of XmlCraft's XSLT compiler.
 mod xslt_tables;
+// XmlCraft patch: what the XSLT compiler asks about the stylesheet itself.
+pub(crate) mod xslt_stylesheet;
 mod hof;
 mod id;
 mod json;

@@ -329,6 +329,10 @@ pub struct Rule {
     // XmlCraft patch: more patterns that run the same function, each with its priority (the alternatives of a union pattern,
     // XSLT 3.0 §6.5: each is a rule of its own with its own default priority).
     pub alternatives: Vec<(Decimal, Pattern<FunctionDefinition>)>,
+    // XmlCraft patch: the import precedence of the rule's module, and the lowest of the modules its level imports (0 and 0 for a
+    // built-in rule).
+    pub precedence: u32,
+    pub lowest: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

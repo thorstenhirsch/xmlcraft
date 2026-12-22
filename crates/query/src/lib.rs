@@ -24,6 +24,7 @@ mod source_map;
 mod stack;
 mod trace;
 mod xslt;
+mod xslt_files;
 mod xslt_map;
 mod xslt_output;
 mod xslt_profile;
@@ -43,11 +44,12 @@ pub use source_map::SourceMap;
 pub use trace::{Step, Trace, trace};
 pub use xslt::{
     DeclaredParam, MAX_OUTPUT_BYTES, MAX_PARAMS, MAX_STYLESHEET_DEPTH, Param, ParamValue, TransformError, Transformed, declared_params,
-    literal_default, transform, transform_for_conformance, transform_with,
+    declared_params_from, literal_default, transform, transform_for_conformance, transform_from, transform_with,
 };
+pub use xslt_files::{Sources, XsltFile, XsltFiles};
 pub use xslt_map::TemplateInfo;
 pub use xslt_output::Method as OutputMethod;
-pub use xslt_profile::{InstructionProfile, TemplateProfile, XsltProfile, xslt_profile};
+pub use xslt_profile::{InstructionProfile, TemplateProfile, XsltProfile, xslt_profile, xslt_profile_from};
 
 /// What to evaluate with.
 #[derive(Clone, Debug)]

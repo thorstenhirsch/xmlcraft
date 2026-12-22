@@ -41,8 +41,6 @@ fn a_result_of_text_only_is_written_not_a_crash() {
 fn what_is_not_implemented_is_named_with_its_line() {
     for (body, named) in [
         ("\n<xsl:character-map name=\"c\"/>", "xsl:character-map (line 2)"),
-        ("\n<xsl:import href=\"x.xsl\"/>", "xsl:import (line 2)"),
-        ("\n<xsl:include href=\"x.xsl\"/>", "xsl:include (line 2)"),
         ("<xsl:template match=\"/\">\n\n<xsl:iterate select=\"//item\"/></xsl:template>", "xsl:iterate (line 3)"),
         (
             "<xsl:template match=\"/\">\n<xsl:analyze-string select=\"'a'\" regex=\"a\"><xsl:matching-substring/></xsl:analyze-string></xsl:template>",

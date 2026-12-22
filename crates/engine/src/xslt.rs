@@ -1,7 +1,12 @@
 //! The XSLT stylesheet a document names: `<?xml-stylesheet type="text/xsl" href="style.xsl"?>` before its root element (what F10 uses when
-//! no stylesheet is chosen).
+//! no stylesheet is chosen); transformations on a worker thread; and what a stylesheet's `xsl:include`, `xsl:import` and `document()`
+//! read through ([`ResolverFiles`]).
 
-use xmlcraft_query::{TransformError, Transformed};
+use std::path::Path;
+use std::sync::Arc;
+
+use xmlcraft_query::{Sources, TransformError, Transformed, XsltFile, XsltFiles};
+use xmlcraft_resolve::{Budget, Request, Resolver};
 use xmlcraft_syntax::{SyntaxKind, SyntaxNode, parse};
 
 use crate::worker::Worker;
@@ -61,6 +66,38 @@ pub fn stylesheet_of(text: &str) -> Option<String> {
     stylesheet_named(&parsed.syntax(), text)
 }
 
+/// Reads the files a stylesheet names through a [`Resolver`]: the open documents (as they are being edited), the catalogs and
+/// files, never the web ([`Request::local_only`]). One [`Budget`] for all the files of one [`sources`].
+pub struct ResolverFiles {
+    resolver: Resolver,
+    budget: std::sync::Mutex<Budget>,
+}
+
+impl XsltFiles for ResolverFiles {
+    fn read(&self, href: &str, base: &str) -> Result<XsltFile, String> {
+        if base.is_empty() && !(Path::new(href).is_absolute() || href.contains("://")) {
+            return Err("there is no place to look from: save the stylesheet, or give it as a file".to_owned());
+        }
+        // (A poisoned lock still holds a budget: what was spent stays spent.)
+        let mut budget = self.budget.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.resolver
+            .resolve(&Request::uri(href, base).local_only(), &mut budget)
+            .map(|r| XsltFile { location: r.location, bytes: r.bytes })
+            .map_err(|f| f.message)
+    }
+}
+
+/// Where a stylesheet and its document are (their paths, when they are files), reading what the stylesheet names through
+/// `resolver`.
+pub fn sources(resolver: Resolver, stylesheet: Option<&Path>, document: Option<&Path>) -> Sources {
+    let location = |path: Option<&Path>| path.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    Sources {
+        stylesheet: location(stylesheet),
+        document: location(document),
+        files: Some(Arc::new(ResolverFiles { resolver, budget: std::sync::Mutex::new(Budget::default()) })),
+    }
+}
+
 /// One request: a stylesheet applied to a document.
 #[derive(Clone, Debug)]
 pub struct XsltJob {
@@ -70,6 +107,8 @@ pub struct XsltJob {
     pub xslt: String,
     /// Values for the global parameters of the stylesheet.
     pub params: Vec<xmlcraft_query::Param>,
+    /// Where the stylesheet and the document are, and what reads the files the stylesheet names.
+    pub sources: Sources,
     /// Profile the transformation (`xmlcraft_query::xslt_profile`) instead of only running it.
     pub profile: bool,
 }
@@ -95,7 +134,7 @@ fn run(job: XsltJob) -> XsltOutcome {
     let serial = job.serial;
     if job.profile {
         let limits = xmlcraft_query::Limits { max_millis: Some(PROFILE_MS), ..xmlcraft_query::Limits::default() };
-        return match crate::guard(|| xmlcraft_query::xslt_profile(&job.xml, &job.xslt, &job.params, &limits)) {
+        return match crate::guard(|| xmlcraft_query::xslt_profile_from(&job.xml, &job.xslt, &job.params, &job.sources, &limits)) {
             Ok(p) => {
                 let result = match (&p.profile.result, &p.output) {
                     (Ok(_), Some(text)) => Ok(Transformed {
@@ -120,7 +159,7 @@ fn run(job: XsltJob) -> XsltOutcome {
             }
         };
     }
-    let result = match crate::guard(|| xmlcraft_query::transform_with(&job.xml, &job.xslt, &job.params)) {
+    let result = match crate::guard(|| xmlcraft_query::transform_from(&job.xml, &job.xslt, &job.params, &job.sources)) {
         Ok(done) => done,
         Err(panic) => {
             log::error!("a transformation failed: {panic}");
@@ -167,8 +206,22 @@ mod tests {
     fn a_stylesheet_is_applied_on_a_worker_and_the_outcome_says_which_request_it_is_for() {
         let runner = XsltRunner::inline();
         let xsl = "<xsl:stylesheet version=\"3.0\" xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\"><xsl:template match=\"/\"><n><xsl:value-of select=\"count(//i)\"/></n></xsl:template></xsl:stylesheet>";
-        runner.submit(XsltJob { serial: 4, xml: "<r><i/><i/></r>".to_owned(), xslt: xsl.to_owned(), params: Vec::new(), profile: false });
-        runner.submit(XsltJob { serial: 5, xml: "<r>".to_owned(), xslt: xsl.to_owned(), params: Vec::new(), profile: false });
+        runner.submit(XsltJob {
+            serial: 4,
+            xml: "<r><i/><i/></r>".to_owned(),
+            xslt: xsl.to_owned(),
+            params: Vec::new(),
+            sources: Sources::default(),
+            profile: false,
+        });
+        runner.submit(XsltJob {
+            serial: 5,
+            xml: "<r>".to_owned(),
+            xslt: xsl.to_owned(),
+            params: Vec::new(),
+            sources: Sources::default(),
+            profile: false,
+        });
         let outcomes = runner.poll();
         assert_eq!(outcomes.iter().map(|o| o.serial).collect::<Vec<_>>(), [4, 5]);
         assert_eq!(outcomes[0].result.as_ref().expect("transforms").text, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<n>2</n>");
@@ -180,8 +233,22 @@ mod tests {
     fn a_profile_is_made_when_asked_for_and_its_output_is_the_result() {
         let runner = XsltRunner::inline();
         let xsl = "<xsl:stylesheet version=\"3.0\" xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\"><xsl:template match=\"/\"><n><xsl:value-of select=\"count(//i)\"/></n></xsl:template></xsl:stylesheet>";
-        runner.submit(XsltJob { serial: 6, xml: "<r><i/><i/></r>".to_owned(), xslt: xsl.to_owned(), params: Vec::new(), profile: true });
-        runner.submit(XsltJob { serial: 7, xml: "<r>".to_owned(), xslt: xsl.to_owned(), params: Vec::new(), profile: true });
+        runner.submit(XsltJob {
+            serial: 6,
+            xml: "<r><i/><i/></r>".to_owned(),
+            xslt: xsl.to_owned(),
+            params: Vec::new(),
+            sources: Sources::default(),
+            profile: true,
+        });
+        runner.submit(XsltJob {
+            serial: 7,
+            xml: "<r>".to_owned(),
+            xslt: xsl.to_owned(),
+            params: Vec::new(),
+            sources: Sources::default(),
+            profile: true,
+        });
         let outcomes = runner.poll();
         assert_eq!(outcomes[0].result.as_ref().expect("transforms").text, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<n>2</n>");
         let profile = outcomes[0].profile.as_ref().expect("profiled");

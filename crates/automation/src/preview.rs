@@ -55,14 +55,18 @@ pub(crate) fn tools() -> Vec<ToolDef> {
     }]
 }
 
+/// A stylesheet's text, and its path when it is a file.
+type Sheet = Option<(String, Option<PathBuf>)>;
+
 /// The stylesheet for an XML document: the one given, else the one it names (`None` when it names none; a warning when that cannot be
 /// read).
-fn stylesheet_text(a: &Automation, args: &Value, doc_text: &str, doc_path: Option<&Path>, warnings: &mut Vec<String>) -> Result<Option<String>> {
+fn stylesheet_text(a: &Automation, args: &Value, doc_text: &str, doc_path: Option<&Path>, warnings: &mut Vec<String>) -> Result<Sheet> {
     if let Some(sheet) = args.get("stylesheet") {
         if !sheet.is_object() {
             return Err(ToolError::InvalidArgs("stylesheet is an object with an id, a path or text".into()));
         }
-        return Ok(Some(source(a, sheet)?.text));
+        let found = source(a, sheet)?;
+        return Ok(Some((found.text, found.path)));
     }
     let Some(href) = stylesheet_of(doc_text) else { return Ok(None) };
     let wanted = match doc_path.and_then(Path::parent) {
@@ -70,7 +74,7 @@ fn stylesheet_text(a: &Automation, args: &Value, doc_text: &str, doc_path: Optio
         None => PathBuf::from(&href),
     };
     match source(a, &json!({ "path": wanted.to_string_lossy() })) {
-        Ok(sheet) => Ok(Some(sheet.text)),
+        Ok(sheet) => Ok(Some((sheet.text, sheet.path))),
         Err(e) => {
             warnings.push(format!("The stylesheet the document names ({href}) could not be read: {e}"));
             Ok(None)
@@ -94,9 +98,12 @@ fn html_preview(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
         language if language.is_xml() => stylesheet_text(a, args, &document.text, document.path.as_deref(), &mut warnings)?,
         _ => return fail("html_preview shows HTML and XML documents"),
     };
+    let sources = sheet
+        .as_ref()
+        .map(|(_, path)| xmlcraft_engine::xslt::sources(crate::validate::schema_resolver(a), path.as_deref(), document.path.as_deref()));
     let input = match document.language {
         Language::Html => Input::Html(&document.text),
-        _ => Input::Xml { text: &document.text, stylesheet: sheet.as_deref() },
+        _ => Input::Xml { text: &document.text, stylesheet: sheet.as_ref().map(|(text, _)| text.as_str()), sources: sources.as_ref() },
     };
     let page = match xmlcraft_engine::guard(|| prepare(input)) {
         Ok(Ok(page)) => page,

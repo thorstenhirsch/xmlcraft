@@ -28,8 +28,6 @@ const MAX_KEY_ENTRIES: usize = 8_000_000;
 #[derive(Default)]
 pub(crate) struct Tables {
     keys: Vec<KeyDecl>,
-    /// (prefix, namespace) of the stylesheet, for a key name with a prefix.
-    namespaces: Vec<(String, String)>,
     compat: bool,
     indexes: HashMap<(String, xot::Node), Rc<KeyIndex>>,
     building: HashSet<(String, xot::Node)>,
@@ -97,12 +95,11 @@ fn map_keys(xot: &Xot, value: &sequence::Sequence, composite: bool, compat: bool
 }
 
 // The `xsl:key` declarations: `$specs` gives name (`{namespace}local` or `local`), pattern number, function number and composite
-// (`yes` or `no`) for each; `$namespaces` prefix and namespace pairs.
-#[xpath_fn("fn:xmlcraft-xslt-keys($specs as item()*, $namespaces as item()*, $compat as xs:boolean) as item()*")]
+// (`yes` or `no`) for each.
+#[xpath_fn("fn:xmlcraft-xslt-keys($specs as item()*, $compat as xs:boolean) as item()*")]
 fn xmlcraft_xslt_keys(
     interpreter: &mut Interpreter,
     specs: &sequence::Sequence,
-    namespaces: &sequence::Sequence,
     compat: bool,
 ) -> error::Result<sequence::Sequence> {
     let mut keys = Vec::new();
@@ -115,16 +112,14 @@ fn xmlcraft_xslt_keys(
             composite: composite == "yes",
         });
     }
-    let namespaces = strings(namespaces)?.chunks(2).filter_map(|c| Some((c.first()?.clone(), c.get(1)?.clone()))).collect();
     let tables = &mut interpreter.xslt.stage2;
     tables.keys = keys;
-    tables.namespaces = namespaces;
     tables.compat = compat;
     Ok(sequence::Sequence::default())
 }
 
 /// A key name as written, as the declarations have it.
-fn key_name(tables: &Tables, lexical: &str) -> error::Result<String> {
+fn key_name(namespaces: &[(String, String)], lexical: &str) -> error::Result<String> {
     let lexical = lexical.trim();
     if let Some(rest) = lexical.strip_prefix("Q{") {
         let (namespace, local) = rest.split_once('}').ok_or_else(|| raise("XTDE1260", format!("'{lexical}' is not a key name")))?;
@@ -132,8 +127,7 @@ fn key_name(tables: &Tables, lexical: &str) -> error::Result<String> {
     }
     match lexical.split_once(':') {
         None => Ok(lexical.to_string()),
-        Some((prefix, local)) => tables
-            .namespaces
+        Some((prefix, local)) => namespaces
             .iter()
             .find(|(p, _)| p == prefix)
             .map(|(_, namespace)| format!("{{{namespace}}}{local}"))
@@ -214,7 +208,7 @@ fn xmlcraft_xslt_key(
     value: &sequence::Sequence,
     top: xot::Node,
 ) -> error::Result<sequence::Sequence> {
-    let name = key_name(&interpreter.xslt.stage2, name)?;
+    let name = key_name(&interpreter.xslt.stylesheet.namespaces, name)?;
     let root = interpreter.xot().root(top);
     let index = key_index(interpreter, &name, root)?;
     let tables = &interpreter.xslt.stage2;

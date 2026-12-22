@@ -425,8 +425,6 @@ prod-AxisStep.preceding/preceding-1
 prod-AxisStep/Axes041-1
 prod-AxisStep/Axes084-5
 prod-AxisStep/Axes089
-prod-AxisStep/Axes102
-prod-AxisStep/Axes111
 prod-AxisStep/Axes117
 prod-AxisStep/K2-Axes-38
 prod-AxisStep/K2-Axes-39
@@ -584,7 +582,6 @@ prod-CompElemConstructor/Constr-compelem-name-20
 prod-CompElemConstructor/Constr-compelem-name-21
 prod-CompElemConstructor/Constr-compelem-name-22
 prod-CompElemConstructor/Constr-compelem-name-23
-prod-CompElemConstructor/K2-ComputeConElem-10
 prod-CompElemConstructor/K2-ComputeConElem-14
 prod-CompElemConstructor/K2-ComputeConElem-15
 prod-CompElemConstructor/comp-elem-bad-name-2
@@ -625,15 +622,6 @@ prod-CompPIConstructor/Constr-comppi-compname-7
 prod-CompPIConstructor/K2-ComputeConPI-11
 prod-ConstructionDecl/K-ConstructionProlog-4
 prod-ConstructionDecl/constprolog-1
-prod-ConstructionDecl/constprolog-12
-prod-ConstructionDecl/constprolog-14
-prod-ConstructionDecl/constprolog-15
-prod-ConstructionDecl/constprolog-18
-prod-ConstructionDecl/constprolog-19
-prod-ConstructionDecl/constprolog-2
-prod-ConstructionDecl/constprolog-3
-prod-ConstructionDecl/constprolog-8
-prod-ConstructionDecl/constprolog-9
 prod-ContextItemDecl/contextDecl-015
 prod-ContextItemDecl/contextDecl-016
 prod-ContextItemDecl/contextDecl-017
@@ -778,8 +766,6 @@ prod-DirElemContent/K2-DirectConElemContent-12
 prod-DirElemContent/K2-DirectConElemContent-14
 prod-DirElemContent/K2-DirectConElemContent-15
 prod-DirElemContent/K2-DirectConElemContent-17
-prod-DirElemContent/K2-DirectConElemContent-35b
-prod-DirElemContent/K2-DirectConElemContent-36
 prod-DirElemContent/K2-DirectConElemContent-48
 prod-DirElemContent/K2-DirectConElemContent-8
 prod-DirElemContent/K2-DirectConElemContent-9
@@ -815,7 +801,6 @@ prod-ExtensionExpr/K2-ExtensionExpression-8
 prod-ExtensionExpr/K2-ExtensionExpression-9
 prod-ForClause/ForExpr013
 prod-ForClause/ForExpr025
-prod-ForClause/ForExprType001
 prod-ForClause/ForExprType012
 prod-FunctionCall/FunctionCall-009
 prod-FunctionCall/function-call-reserved-function-names-001
@@ -1034,7 +1019,6 @@ prod-TryCatchExpr/try-catch-fn-error-11
 prod-UnaryLookup/UnaryLookup-021
 prod-ValueComp/value-comparison-7
 prod-VarDecl.external/K2-ExternalVariablesWith-10
-prod-VarDecl.external/K2-ExternalVariablesWith-22a
 prod-VarDecl.external/K2-ExternalVariablesWith-24
 prod-VarDecl.external/K2-ExternalVariablesWith-25
 prod-VarDecl.external/K2-ExternalVariablesWith-26

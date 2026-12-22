@@ -57,7 +57,8 @@ use crate::probe::{Event, Nodes, Op, Tracker, excerpt};
 use crate::profile::stopped_error;
 use crate::program::ProgramInfo;
 use crate::xslt::{Param, ParamValue};
-use crate::xslt_map::{Activation, Activations, Instructions, Seen, Sheet, Target, TemplateInfo};
+use crate::xslt_files::Sources;
+use crate::xslt_map::{Activation, Activations, Instructions, Seen, Sheet, Target, TemplateInfo, prepare};
 use crate::{Evaluated, Limits, Options, Owner, Phase, Prepared, QueryError, ResultItem, SourceMap};
 
 /// The most events kept (the most recent).
@@ -313,12 +314,15 @@ impl Debugger {
     /// [`crate::transform_with`]). A stylesheet that cannot be read or compiled (or a parameter it does not declare) is an error at
     /// once; anything else ends the session with that result. The breakpoints are places in the stylesheet's text.
     pub fn start_xslt(xml: &str, xslt: &str, params: &[Param], settings: Settings) -> Result<Session, QueryError> {
+        Self::start_xslt_from(xml, xslt, params, &Sources::default(), settings)
+    }
+
+    /// [`Debugger::start_xslt`] for a stylesheet and a document that have locations, reading the files they name through
+    /// `sources`. The instructions of included and imported modules are not stepped through.
+    pub fn start_xslt_from(xml: &str, xslt: &str, params: &[Param], sources: &Sources, settings: Settings) -> Result<Session, QueryError> {
         let compile_error = |message: String| QueryError { phase: Phase::Compile, code: String::new(), message, span: None };
         // (The engine can panic on input it does not expect: that is an error, not a crash.)
-        let checked = std::panic::catch_unwind(|| {
-            let sheet = Sheet::new(xslt, params)?;
-            crate::xslt::compile(&sheet.engine).map(|_| ())
-        });
+        let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| prepare(xslt, params, sources).map(|_| ())));
         match checked {
             Ok(Ok(())) => {}
             Ok(Err(e)) => return Err(compile_error(e.message)),
@@ -338,12 +342,12 @@ impl Debugger {
         {
             let shared = Arc::new(Shared::default());
             let worker = shared.clone();
-            let (xml, xslt, params) = (xml.to_owned(), xslt.to_owned(), params.to_vec());
+            let (xml, xslt, params, sources) = (xml.to_owned(), xslt.to_owned(), params.to_vec(), sources.clone());
             let handle = std::thread::Builder::new()
                 .name("xslt debugger".into())
                 // (A rule that applies itself runs the engine's loop inside itself on this stack, up to the engine's bound.)
                 .stack_size(16 * 1024 * 1024)
-                .spawn(move || work_with(&worker, || run_xslt(&worker, &xml, &xslt, &params, &settings)))
+                .spawn(move || work_with(&worker, || run_xslt(&worker, &xml, &xslt, &params, &sources, &settings)))
                 .map_err(|e| QueryError {
                     phase: Phase::Run,
                     code: String::new(),
@@ -564,18 +568,15 @@ fn run(shared: &Arc<Shared>, xml: &str, expression: &str, options: &Options, set
 }
 
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-fn run_xslt(shared: &Arc<Shared>, xml: &str, xslt: &str, params: &[Param], settings: &Settings) {
+fn run_xslt(shared: &Arc<Shared>, xml: &str, xslt: &str, params: &[Param], sources: &Sources, settings: &Settings) {
     let fail = |phase: Phase, message: String| finish(shared, settings, Err(QueryError { phase, code: String::new(), message, span: None }), None);
-    let sheet = match Sheet::new(xslt, params) {
-        Ok(sheet) => sheet,
+    let (sheet, compiled) = match prepare(xslt, params, sources) {
+        Ok(prepared) => prepared,
         Err(e) => return fail(Phase::Compile, e.message),
     };
-    let program = match crate::xslt::compile_with(&sheet.engine, true) {
-        Ok(program) => program,
-        Err(e) => return fail(Phase::Compile, e.message),
-    };
+    let crate::xslt::Compiled { program, declared, .. } = compiled;
     let mut xot = xot::Xot::new();
-    let root = match crate::xslt::read_source(&mut xot, xml, &sheet.original) {
+    let root = match crate::xslt::read_source(&mut xot, xml, &declared) {
         Ok(root) => root,
         Err(e) => return fail(Phase::Document, e.message),
     };
@@ -614,7 +615,8 @@ fn run_xslt(shared: &Arc<Shared>, xml: &str, xslt: &str, params: &[Param], setti
         owner: Owner::Tree(root),
     };
     stepper.set_breakpoints(&settings.breakpoints);
-    let outcome = crate::xslt::execute(&mut xot, root, &program, &sheet.given, Some(&mut stepper));
+    let files = crate::xslt_files::run_files(sources, root, &declared);
+    let outcome = crate::xslt::execute(&mut xot, root, &program, files, &sheet.given, Some(&mut stepper));
     let result = match outcome {
         Ok(sequence) => Ok(crate::describe_items(&sequence, &program, &xot, Some((&map, xml, root)), &Options::default())),
         Err(e) => Err(QueryError { phase: Phase::Run, code: String::new(), message: e.message, span: None }),
