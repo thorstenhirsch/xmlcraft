@@ -469,3 +469,16 @@ fn blank_lines_added_by_their_side_stay_and_blocks_of_ignored_differences_are_no
     assert_eq!(text.matches("@@ -").count(), 1, "one block, for the difference that counts: {text}");
     assert!(counts_agree(&text));
 }
+
+#[test]
+fn lines_that_are_the_same_may_end_differently_and_it_is_said() {
+    let differ = |old: &str, new: &str| {
+        let d = diff_lines(old, new, &LineOptions::default());
+        (d.is_identical(), d.breaks_differ(old, new))
+    };
+    assert_eq!(differ("a\r\nb\r\n", "a\nb\n"), (true, true));
+    assert_eq!(differ("a\nb", "a\nb\n"), (true, true), "a final line break that one text lacks");
+    assert_eq!(differ("a\r\nb\n", "a\r\nb\n"), (true, false), "the same mixed endings");
+    assert_eq!(differ("a\nx\n", "a\r\ny\n"), (false, true));
+    assert_eq!(differ("", ""), (true, false));
+}

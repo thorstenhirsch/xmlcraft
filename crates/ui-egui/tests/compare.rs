@@ -261,3 +261,12 @@ fn a_file_on_disk_is_compared_read_only() {
     assert!(to_right.accesskit_node().is_disabled(), "a file is not changed");
     assert!(!h.query_all_by_label("Copy to the left").next().expect("a button").accesskit_node().is_disabled());
 }
+
+#[test]
+fn texts_that_differ_only_in_their_line_breaks_are_not_called_the_same_documents() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut h = shell();
+    // Not well-formed, so the lines are compared.
+    compared(&mut h, dir.path(), "<a>\r\nx\r\n", "<a>\nx\n", "Only the line breaks differ");
+    assert!(h.query_by_label_contains("The documents are the same").is_none());
+}

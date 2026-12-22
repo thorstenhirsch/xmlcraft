@@ -83,7 +83,8 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             name: "diff_compare",
             title: "Compare two documents",
             description: "Compare two documents (open, files or text). In lines mode the answer lists the hunks (lines of each document, 1-based, the kind added, \
-                          removed or changed, and for a change the words that differ) and a unified diff; in tree mode it lists the differences of the trees \
+                          removed or changed, and for a change the words that differ) and a unified diff (line breaks are not compared: \
+                          `line_breaks_differ` says that lines which are the same end differently); in tree mode it lists the differences of the trees \
                           (added, removed or changed, with a path - an XPath-like path for XML, a JSON Pointer for JSON and YAML - the line and column in \
                           each document and the values). Options say what counts as the same. Nothing is written.",
             input_schema: json!({ "type": "object", "properties": compare, "required": ["old", "new"], "additionalProperties": false }),
@@ -289,6 +290,7 @@ fn diff_compare(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
     json_result(json!({
         "mode": "lines",
         "identical": diff.is_identical(),
+        "line_breaks_differ": diff.breaks_differ(&old.text, &new.text),
         "count": diff.hunks.len(),
         "truncated": diff.hunks.len() > MAX_LISTED,
         "hunks": hunks,
@@ -427,6 +429,7 @@ fn diff_hunks(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
     json_result(json!({
         "mode": used,
         "identical": aligned.significant_count() == 0,
+        "line_breaks_differ": aligned.breaks_differ,
         "count": aligned.significant_count(),
         "hunk_count": aligned.hunks.len(),
         "row_count": aligned.rows.len(),

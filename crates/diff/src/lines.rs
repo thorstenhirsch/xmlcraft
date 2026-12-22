@@ -121,6 +121,12 @@ impl LineDiff {
         self.hunks.is_empty()
     }
 
+    /// Whether lines that are the same end differently (`\n`, `\r\n`, `\r`, or nothing at the end of a text). A comparison of lines does
+    /// not count this, so two texts can be identical by their lines and not by their bytes. `old` and `new` are the texts compared.
+    pub fn breaks_differ(&self, old: &str, new: &str) -> bool {
+        self.same.iter().any(|&(a, b)| break_after(old, &self.old_lines, a) != break_after(new, &self.new_lines, b))
+    }
+
     /// Every place where the lines are not the same, with whether it is a difference (those the options make none are not in
     /// [`LineDiff::hunks`]).
     pub(crate) fn gaps(&self) -> &[(Hunk, bool)] {
@@ -137,6 +143,13 @@ impl LineDiff {
     pub fn new_span(&self, hunk: &Hunk) -> Range<usize> {
         span_of(&self.new_lines, &hunk.new, self.new_len)
     }
+}
+
+/// The line break after line `i`, empty when the text ends with the line.
+fn break_after<'a>(text: &'a str, lines: &[Range<usize>], i: usize) -> Option<&'a str> {
+    let start = lines.get(i)?.end;
+    let end = lines.get(i.saturating_add(1)).map_or(text.len(), |next| next.start);
+    text.get(start..end)
 }
 
 fn span_of(lines: &[Range<usize>], wanted: &Range<usize>, end: usize) -> Range<usize> {

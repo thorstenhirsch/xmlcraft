@@ -883,7 +883,9 @@ fn compare_results(ui: &mut egui::Ui, tool: &mut CompareTool, shown: u64, fresh:
     };
     let side_by_side = wide && tool.view == View::SideBySide && !done.aligned.too_large;
     let count = done.count.to_string();
-    let summary = if done.count == 0 {
+    let summary = if done.only_line_breaks {
+        tl!("Only the line breaks differ.").to_owned()
+    } else if done.count == 0 {
         tl!("The documents are the same.").to_owned()
     } else if side_by_side {
         fmt(tl!("{count} differences. A click on a row selects it in that document, a right click in the second."), &[("count", &count)])

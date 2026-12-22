@@ -184,3 +184,14 @@ fn a_merge_settles_each_conflict_as_resolve_says() {
         assert!(matches!(call(&mut a, "diff_merge", wrong), Err(ToolError::InvalidArgs(_))));
     }
 }
+
+#[test]
+fn a_line_comparison_says_when_only_the_line_breaks_differ() {
+    let mut a = Automation::new();
+    for tool in ["diff_compare", "diff_hunks"] {
+        let r = call(&mut a, tool, json!({ "old": { "text": "a\r\nb\r\n" }, "new": { "text": "a\nb\n" }, "mode": "lines" })).expect("runs");
+        assert_eq!((r["identical"].as_bool(), r["line_breaks_differ"].as_bool()), (Some(true), Some(true)), "{tool}: {r}");
+        let r = call(&mut a, tool, json!({ "old": { "text": "a\nb\n" }, "new": { "text": "a\nb\n" }, "mode": "lines" })).expect("runs");
+        assert_eq!(r["line_breaks_differ"].as_bool(), Some(false), "{tool}: {r}");
+    }
+}
