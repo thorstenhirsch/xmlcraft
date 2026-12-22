@@ -19,7 +19,7 @@ use xot::Xot;
 use crate::calls::{CallProfiler, Cost};
 use crate::probe::{Nodes, excerpt};
 use crate::profile::{Profiler, clock};
-use crate::xslt::{Compiled, Param, execute, read_source, written};
+use crate::xslt::{Compiled, Messages, Param, execute_with, finish, read_source};
 use crate::xslt_files::{Sources, run_files};
 use crate::xslt_map::{Activations, Instructions, TemplateInfo, prepare};
 use crate::{Limits, Options, Phase, Profile, QueryError, SourceMap};
@@ -162,7 +162,9 @@ fn run(xml: &str, xslt: &str, params: &[Param], sources: &Sources, limits: &Limi
     let nodes = Nodes::of_within(&program, &sheet.virtual_source, |s| sheet.is_mapped(s));
     let mut hook = CallProfiler::new(Profiler::new(nodes, limits), Activations::new(rules), infos.len())
         .with_instructions(Instructions::new(sheet.engine_names()), sheet.element_count());
-    let outcome = execute(&mut xot, root, &program, run_files(sources, root, &declared), &sheet.given, Some(&mut hook));
+    let mut said = Messages::default();
+    let files = run_files(sources, root, &declared);
+    let outcome = execute_with(&mut xot, root, &program, files, &sheet.given, Some(&mut hook), &mut said);
     let nanos = started.nanos();
     hook.end();
     hook.inner.finish(outcome.as_ref().map_or(0, |s| s.len()));
@@ -174,21 +176,24 @@ fn run(xml: &str, xslt: &str, params: &[Param], sources: &Sources, limits: &Limi
             Ok(sequence) => {
                 let map = SourceMap::of(xml);
                 let items = crate::describe_items(&sequence, &program, &xot, Some((&map, xml, root)), &Options::default());
-                let done = written(&sequence, &mut xot, &declared).ok();
-                method = done.as_ref().map_or_else(Default::default, |t| t.method);
-                let mut text = done.map(|t| t.text);
-                if let Some(t) = text.as_mut()
-                    && t.len() > MAX_OUTPUT
-                {
-                    let mut end = MAX_OUTPUT;
-                    while !t.is_char_boundary(end) {
-                        end -= 1;
+                // (Written as a plain run writes it: what cannot be written fails here as it does there.)
+                match finish(&sequence, &mut xot, &declared, said) {
+                    Ok(done) => {
+                        method = done.method;
+                        let mut text = done.text;
+                        if text.len() > MAX_OUTPUT {
+                            let mut end = MAX_OUTPUT;
+                            while !text.is_char_boundary(end) {
+                                end -= 1;
+                            }
+                            text.truncate(end);
+                        }
+                        (Ok(items), Some(text))
                     }
-                    t.truncate(end);
+                    Err(e) => (Err(QueryError { phase: Phase::Run, code: String::new(), message: e.message, span: None }), None),
                 }
-                (Ok(items), text)
             }
-            Err(e) => (Err(QueryError { phase: Phase::Run, code: String::new(), message: e.message, span: None }), None),
+            Err(e) => (Err(QueryError { phase: Phase::Run, code: String::new(), message: said.told_with(e.message), span: None }), None),
         }
     };
     let mut profile = hook.inner.profile(result, nanos, &sheet.virtual_source);

@@ -1,6 +1,9 @@
 //! What `cargo xtask fuzz --as xpath|xquery|xslt` found, kept small.
 
-use xmlcraft_query::{Options, evaluate};
+use std::time::Duration;
+
+use xmlcraft_query::debug::{Debugger, Settings};
+use xmlcraft_query::{Limits, Options, evaluate, transform, xslt_profile};
 
 const DOC: &str = "<a/>";
 
@@ -30,4 +33,40 @@ fn the_place_of_an_error_runs_forwards() {
             assert!(expression.get(span.clone()).is_some(), "{expression:?}: {span:?}");
         }
     }
+}
+
+fn sheet(body: &str) -> String {
+    format!(r#"<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">{body}</xsl:stylesheet>"#)
+}
+
+/// Stylesheets whose result cannot be written as they ask.
+const UNWRITABLE: &[&str] = &[
+    r#"<xsl:template match="/"><xsl:result-document href="r" method="json"><o/></xsl:result-document></xsl:template>"#,
+    r#"<xsl:template match="/"><xsl:result-document href="r" format="none"><o/></xsl:result-document></xsl:template>"#,
+    r#"<xsl:template match="/"><xsl:result-document href="r" indent="NO"><o/></xsl:result-document></xsl:template>"#,
+    r#"<xsl:template match="/"><xsl:result-document encoding="UTF-9"><o/></xsl:result-document></xsl:template>"#,
+];
+
+#[test]
+fn a_profiled_or_debugged_run_fails_where_the_plain_one_does() {
+    for body in UNWRITABLE {
+        let sheet = sheet(body);
+        let plain = transform(DOC, &sheet).expect_err(body).to_string();
+        let profiled = xslt_profile(DOC, &sheet, &[], &Limits::default());
+        assert_eq!(profiled.profile.result.map(|_| ()).map_err(|e| e.message), Err(plain.clone()), "{body}");
+        assert_eq!(profiled.output, None, "{body}");
+        let session = Debugger::start_xslt(DOC, &sheet, &[], Settings { stop_at_start: false, ..Settings::default() }).expect("compiles");
+        let end = session.wait(Duration::from_secs(10));
+        let debugged = end.result.expect("ended").map(|_| ()).map_err(|e| e.message);
+        assert_eq!(debugged, Err(plain), "{body}");
+    }
+}
+
+#[test]
+fn a_profiled_run_writes_its_result_as_the_plain_one_does() {
+    // A result document with no `href` says how the principal result is written.
+    let sheet = sheet(r#"<xsl:template match="/"><xsl:result-document method="text"><o>x</o></xsl:result-document></xsl:template>"#);
+    let plain = transform(DOC, &sheet).expect("runs").text;
+    assert_eq!(plain, "x");
+    assert_eq!(xslt_profile(DOC, &sheet, &[], &Limits::default()).output, Some(plain));
 }

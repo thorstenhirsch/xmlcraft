@@ -271,7 +271,7 @@ pub struct Messages {
 
 impl Messages {
     /// The messages appended to an error's message, so that a failed run still says them.
-    fn told_with(&self, message: String) -> String {
+    pub(crate) fn told_with(&self, message: String) -> String {
         if self.kept.is_empty() {
             return message;
         }
@@ -335,7 +335,12 @@ fn run_counted(xml: &str, xslt: &str, max_steps: u64, sources: &Sources) -> Resu
 }
 
 /// The results of a run written out: the principal one and each `xsl:result-document`, within one size limit together.
-fn finish(sequence: &xee_interpreter::sequence::Sequence, xot: &mut Xot, declared: &Declared, said: Messages) -> Result<Transformed, TransformError> {
+pub(crate) fn finish(
+    sequence: &xee_interpreter::sequence::Sequence,
+    xot: &mut Xot,
+    declared: &Declared,
+    said: Messages,
+) -> Result<Transformed, TransformError> {
     let told = |e: TransformError| TransformError { message: said.told_with(e.message) };
     // (An `xsl:result-document` without `href` says how the principal result is written.)
     let principal = match said.results.iter().rev().find(|r| r.href.is_empty()) {
@@ -707,6 +712,7 @@ pub(crate) fn read_source(xot: &mut Xot, xml: &str, declared: &Declared) -> Resu
 
 /// Run a compiled stylesheet with the document `root` as the context node (what the engine's own `evaluate` does after it has
 /// parsed), telling `hook` about each instruction when there is one.
+#[cfg(test)]
 pub(crate) fn execute(
     xot: &mut Xot,
     root: xot::Node,
@@ -757,6 +763,7 @@ pub(crate) fn execute_with(
 }
 
 /// The result written as the stylesheet's `xsl:output` asks (see [`crate::xslt_output`]).
+#[cfg(test)]
 pub(crate) fn written(sequence: &xee_interpreter::sequence::Sequence, xot: &mut Xot, declared: &Declared) -> Result<Transformed, TransformError> {
     let (text, method) = crate::xslt_output::serialize(sequence, xot, &declared.output, MAX_OUTPUT_BYTES)?;
     Ok(Transformed { text, method, items: sequence.len(), messages: Vec::new(), messages_dropped: 0, documents: Vec::new() })
