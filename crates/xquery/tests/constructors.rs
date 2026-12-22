@@ -103,3 +103,20 @@ fn an_element_in_no_namespace_inside_a_default_namespace_says_so() {
     let computed = r#"<a xmlns="urn:x">{ element {fn:QName("", "b")} {} }</a>"#;
     assert_eq!(run(computed), r#"<a xmlns="urn:x"><b xmlns=""/></a>"#);
 }
+
+#[test]
+fn made_up_prefixes_are_numbered_in_the_order_they_are_used() {
+    let query = "declare namespace a = 'urn:a'; declare namespace b = 'urn:b'; declare namespace c = 'urn:c'; \
+                 let $from := <r a:x='1' b:y='2' c:z='3'/> return <out>{$from/@*}</out>";
+    let first = run(query);
+    for _ in 0..20 {
+        assert_eq!(run(query), first);
+    }
+    let (a, b, c) = (first.find("urn:a"), first.find("urn:b"), first.find("urn:c"));
+    assert!(a.is_some() && a < b && b < c, "{first}");
+}
+
+#[test]
+fn the_xml_namespace_gets_no_prefix_of_its_own() {
+    assert_eq!(run("<a xml:lang='de'><b xml:space='preserve'/></a>"), r#"<a xml:lang="de"><b xml:space="preserve"/></a>"#);
+}

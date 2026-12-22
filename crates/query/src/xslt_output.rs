@@ -433,17 +433,7 @@ pub fn serialize(sequence: &Sequence, xot: &mut Xot, output: &Output, max: usize
     // The constructed elements get prefixes for namespaces nothing declared, and no declaration twice.
     for child in xot.children(document).collect::<Vec<_>>() {
         if xot.is_element(child) {
-            let _ = xot.create_missing_prefixes(child);
-            // (The xml namespace needs no declaration, and the writers know its prefix: a prefix made up for it goes.)
-            let xml = xot.xml_namespace();
-            let elements: Vec<xot::Node> = xot.descendants(child).filter(|d| xot.is_element(*d)).collect();
-            for element in elements {
-                let made_up: Vec<xot::PrefixId> =
-                    xot.namespaces(element).iter().filter(|(p, ns)| **ns == xml && xot.prefix_str(*p) != "xml").map(|(p, _)| p).collect();
-                for prefix in made_up {
-                    xot.namespaces_mut(element).remove(prefix);
-                }
-            }
+            crate::declare_missing_prefixes(xot, child);
             xot.deduplicate_namespaces(child);
         }
     }

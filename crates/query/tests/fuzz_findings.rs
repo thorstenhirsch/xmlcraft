@@ -98,3 +98,27 @@ fn sorting_keeps_equal_keys_in_their_order_at_every_length() {
         assert_eq!(found.items.first().map(|i| i.text.as_str()), Some("true()"), "{len}");
     }
 }
+
+/// Attributes in three namespaces copied where nothing declares them: the writer makes up the prefixes.
+const NAMESPACED: &str = r#"<r xmlns:a="urn:a" xmlns:b="urn:b" xmlns:c="urn:c" a:x="1" b:y="2" c:z="3"/>"#;
+
+#[test]
+fn made_up_prefixes_are_numbered_in_the_order_they_are_used() {
+    let sheet = sheet(r#"<xsl:output omit-xml-declaration="yes"/><xsl:template match="/"><out><xsl:copy-of select="/*/@*"/></out></xsl:template>"#);
+    // (The same result every time: they used to be numbered in the order of a hash set.)
+    for _ in 0..20 {
+        let written = transform(NAMESPACED, &sheet).expect("runs").text;
+        assert_eq!(written, r#"<out xmlns:n0="urn:a" xmlns:n1="urn:b" xmlns:n2="urn:c" n0:x="1" n1:y="2" n2:z="3"/>"#);
+    }
+}
+
+#[test]
+fn a_made_up_prefix_does_not_take_one_the_result_declares() {
+    let sheet = sheet(
+        r#"<xsl:output omit-xml-declaration="yes"/><xsl:template match="/"><out xmlns:n0="urn:mine"><xsl:copy-of select="/*/@*"/><n0:kept/></out></xsl:template>"#,
+    );
+    let written = transform(NAMESPACED, &sheet).expect("runs").text;
+    for part in [r#"xmlns:n0="urn:mine""#, "<n0:kept/>", r#"xmlns:n1="urn:a""#, r#"n1:x="1""#, r#"n3:z="3""#] {
+        assert!(written.contains(part), "{part} in {written}");
+    }
+}
