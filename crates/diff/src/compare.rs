@@ -215,71 +215,11 @@ impl Ctx<'_> {
     fn ordered(&mut self, old: &Node, new: &Node, olds: &[&Node], news: &[&Node], old_path: &str, new_path: &str) {
         let old_labels = self.labels(old, olds);
         let new_labels = self.labels(new, news);
-        let unordered = self.options.ignore_child_order;
-        let mut stands: Vec<Option<usize>> = vec![None; olds.len()];
+        let stands = stand_for(olds, news, self.options.ignore_child_order, self.options.budget);
         let mut taken = vec![false; news.len()];
-        let pairs: Vec<(usize, usize)> = if unordered {
-            // The first unused equal one of the second list.
-            let mut by_hash: HashMap<u128, VecDeque<usize>> = HashMap::new();
-            for (j, n) in news.iter().enumerate() {
-                by_hash.entry(n.hash).or_default().push_back(j);
-            }
-            olds.iter().enumerate().filter_map(|(i, o)| by_hash.get_mut(&o.hash).and_then(VecDeque::pop_front).map(|j| (i, j))).collect()
-        } else {
-            let a: Vec<u128> = olds.iter().map(|n| n.hash).collect();
-            let b: Vec<u128> = news.iter().map(|n| n.hash).collect();
-            matches(&a, &b, self.options.budget)
-        };
-        for (i, j) in pairs {
-            if let (Some(s), Some(t)) = (stands.get_mut(i), taken.get_mut(j)) {
-                *s = Some(j);
-                *t = true;
-            }
-        }
-        // Between the equal ones, those of the same sort stand for each other: in one pass, with the unused ones of the second list in a
-        // queue for each sort.
-        let mut queues: HashMap<(NodeKind, &str), VecDeque<usize>> = HashMap::new();
-        for (j, n) in news.iter().enumerate() {
-            if taken.get(j) == Some(&false) {
-                queues.entry((n.kind, n.key.as_str())).or_default().push_back(j);
-            }
-        }
-        // Where the next equal one of the second list is, after each of the first.
-        let mut limit = vec![news.len(); olds.len()];
-        let mut upcoming = news.len();
-        for i in (0..olds.len()).rev() {
-            if let Some(slot) = limit.get_mut(i) {
-                *slot = upcoming;
-            }
-            if let Some(Some(j)) = stands.get(i) {
-                upcoming = *j;
-            }
-        }
-        let mut floor = 0;
-        for (i, o) in olds.iter().enumerate() {
-            if let Some(Some(j)) = stands.get(i) {
-                floor = j + 1;
-                continue;
-            }
-            let Some(queue) = queues.get_mut(&(o.kind, o.key.as_str())) else { continue };
-            let ceiling = limit.get(i).copied().unwrap_or(news.len());
-            let chosen = if unordered {
-                queue.pop_front()
-            } else {
-                while queue.front().is_some_and(|&j| j < floor) {
-                    queue.pop_front();
-                }
-                match queue.front() {
-                    Some(&j) if j < ceiling => queue.pop_front(),
-                    _ => None,
-                }
-            };
-            if let Some(j) = chosen {
-                if let (Some(s), Some(t)) = (stands.get_mut(i), taken.get_mut(j)) {
-                    *s = Some(j);
-                    *t = true;
-                }
-                floor = j + 1;
+        for j in stands.iter().flatten() {
+            if let Some(slot) = taken.get_mut(*j) {
+                *slot = true;
             }
         }
         // Report in the order of the first document, with the additions where they stand in the second.
@@ -315,6 +255,78 @@ impl Ctx<'_> {
             }
         }
     }
+}
+
+/// Which of `news` each of `olds` stands for, in a list of children: the longest run of equal ones is kept (or, when the order does not
+/// matter, equal ones are found wherever they are), and between those the ones of the same sort stand for each other.
+pub(crate) fn stand_for(olds: &[&Node], news: &[&Node], unordered: bool, budget: usize) -> Vec<Option<usize>> {
+    let mut stands: Vec<Option<usize>> = vec![None; olds.len()];
+    let mut taken = vec![false; news.len()];
+    let pairs: Vec<(usize, usize)> = if unordered {
+        // The first unused equal one of the second list.
+        let mut by_hash: HashMap<u128, VecDeque<usize>> = HashMap::new();
+        for (j, n) in news.iter().enumerate() {
+            by_hash.entry(n.hash).or_default().push_back(j);
+        }
+        olds.iter().enumerate().filter_map(|(i, o)| by_hash.get_mut(&o.hash).and_then(VecDeque::pop_front).map(|j| (i, j))).collect()
+    } else {
+        let a: Vec<u128> = olds.iter().map(|n| n.hash).collect();
+        let b: Vec<u128> = news.iter().map(|n| n.hash).collect();
+        matches(&a, &b, budget)
+    };
+    for (i, j) in pairs {
+        if let (Some(s), Some(t)) = (stands.get_mut(i), taken.get_mut(j)) {
+            *s = Some(j);
+            *t = true;
+        }
+    }
+    // Between the equal ones, those of the same sort stand for each other: in one pass, with the unused ones of the second list in a
+    // queue for each sort.
+    let mut queues: HashMap<(NodeKind, &str), VecDeque<usize>> = HashMap::new();
+    for (j, n) in news.iter().enumerate() {
+        if taken.get(j) == Some(&false) {
+            queues.entry((n.kind, n.key.as_str())).or_default().push_back(j);
+        }
+    }
+    // Where the next equal one of the second list is, after each of the first.
+    let mut limit = vec![news.len(); olds.len()];
+    let mut upcoming = news.len();
+    for i in (0..olds.len()).rev() {
+        if let Some(slot) = limit.get_mut(i) {
+            *slot = upcoming;
+        }
+        if let Some(Some(j)) = stands.get(i) {
+            upcoming = *j;
+        }
+    }
+    let mut floor = 0;
+    for (i, o) in olds.iter().enumerate() {
+        if let Some(Some(j)) = stands.get(i) {
+            floor = j + 1;
+            continue;
+        }
+        let Some(queue) = queues.get_mut(&(o.kind, o.key.as_str())) else { continue };
+        let ceiling = limit.get(i).copied().unwrap_or(news.len());
+        let chosen = if unordered {
+            queue.pop_front()
+        } else {
+            while queue.front().is_some_and(|&j| j < floor) {
+                queue.pop_front();
+            }
+            match queue.front() {
+                Some(&j) if j < ceiling => queue.pop_front(),
+                _ => None,
+            }
+        };
+        if let Some(j) = chosen {
+            if let (Some(s), Some(t)) = (stands.get_mut(i), taken.get_mut(j)) {
+                *s = Some(j);
+                *t = true;
+            }
+            floor = j + 1;
+        }
+    }
+    stands
 }
 
 /// What a text is written in.

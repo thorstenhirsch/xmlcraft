@@ -11,7 +11,8 @@
 //! line (`xmlcraft_diff::merge3`) into a new document. What both changed in the same place is a conflict, settled as asked: taken
 //! from ours, theirs, both or the base, or kept as markers (`<<<<<<<`, `|||||||`, `=======`, `>>>>>>>`). The conflicts marked in the
 //! result (found in its text again whenever it changes, `xmlcraft_diff::conflicts_in`) are listed with their parts and settled one
-//! by one: Take ours, theirs, both or base replaces that conflict's marked lines, as one undoable edit.
+//! by one: Take ours, theirs, both or base replaces that conflict's marked lines, as one undoable edit. Or by elements and members
+//! ([`super::merge_tree`]).
 //!
 //! **Folders**: two folders compared file by file ([`super::compare_folders`]); a file of both opens as a comparison of the two.
 //!
@@ -21,11 +22,12 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use xmlcraft_diff::{ChangeKind, Choice, Family, LineOptions, MarkedConflict, Side, Whitespace, conflicts_in, merge3};
+use xmlcraft_diff::{ChangeKind, Choice, Family, LineOptions, MarkedConflict, Side, Take, Whitespace, conflicts_in, merge3};
 use xmlcraft_engine::compare::{CompareJob, Compared, Ignore, Mode, family_of};
 use xmlcraft_engine::language::Language;
 
 use super::compare_folders::{self, FolderClick, FoldersForm};
+use super::merge_tree::{self, TreeClick, TreeResult};
 use super::side_by_side::{self, Action, Permits, Texts, ViewState};
 use crate::editor_view::Colouring;
 use crate::i18n::{fmt, tl};
@@ -111,6 +113,14 @@ struct MergeForm {
     scanned: Option<(u64, u64)>,
     /// The conflict Next conflict went to.
     current: Option<usize>,
+    /// Merge by elements and members rather than by lines.
+    by_tree: bool,
+    /// The result of a merge by tree.
+    tree: Option<TreeResult>,
+    /// A merge by lines left conflicts that a merge by tree would not: how many it would leave.
+    offer: Option<usize>,
+    /// The documents of the last merge: ours, the base and theirs.
+    last: Option<(Bound, u64, u64)>,
 }
 
 impl Default for MergeForm {
@@ -125,6 +135,10 @@ impl Default for MergeForm {
             marked: Vec::new(),
             scanned: None,
             current: None,
+            by_tree: false,
+            tree: None,
+            offer: None,
+            last: None,
         }
     }
 }
@@ -143,6 +157,9 @@ enum MergeClick {
     Next,
     Go(usize),
     Save,
+    /// Merge by elements and members instead.
+    ByTree,
+    Take(usize, Take),
 }
 
 /// The most conflicts the list shows (the counter counts them all).
@@ -185,6 +202,10 @@ impl CompareTool {
 
     pub(super) fn show_folders(&mut self) {
         self.tab = Tab::Folders;
+    }
+
+    pub(super) fn tree_result_mut(&mut self) -> Option<&mut TreeResult> {
+        self.merge.tree.as_mut()
     }
 
     pub(super) fn folders_mut(&mut self) -> &mut FoldersForm {
@@ -466,22 +487,51 @@ impl XmlCraftApp {
             self.compare.merge.error = Some(fmt(tl!("A document is larger than {limit} MB."), &[("limit", &limit)]));
             return;
         }
+        let name = merged_name(&ours.name);
+        let language = |id: u64| self.text_and_version(id).map_or(Language::Xml, |(.., l)| l);
+        let family = merge_tree::family([language(base_id), language(ours.id), language(theirs_id)]);
+        let sources = [base_text, ours_text, theirs_text];
+        let form = &mut self.compare.merge;
+        (form.error, form.tree, form.offer) = (None, None, None);
+        form.last = Some((ours.clone(), base_id, theirs_id));
+        if form.by_tree {
+            let merged = family
+                .ok_or_else(|| tl!("The documents are not of one kind: merge them by lines.").to_owned())
+                .and_then(|family| Ok((family, merge_tree::merge(&sources, family, &[])?)));
+            match merged {
+                Err(why) => self.compare.merge.error = Some(why),
+                Ok((family, merged)) => {
+                    let (count, changes) = (merged.conflict_count, merged.from_theirs);
+                    self.show_merged(&name, &merged.text);
+                    self.compare.merge.tree = Some(TreeResult::new(sources, family, merged));
+                    self.status = if count == 0 {
+                        fmt(tl!("Merged into {name} with no conflicts"), &[("name", &name)])
+                    } else {
+                        let (count, changes) = (count.to_string(), changes.to_string());
+                        fmt(
+                            tl!("Merged into {name}. Changes of theirs: {changes}. Conflicts, kept as ours: {count}"),
+                            &[("name", &name), ("changes", &changes), ("count", &count)],
+                        )
+                    };
+                }
+            }
+            return;
+        }
+        let [base_text, ours_text, theirs_text] = &sources;
         let ignore = self.compare.merge.ignore_whitespace;
         let options = LineOptions {
             whitespace: if ignore { Whitespace::Collapse } else { Whitespace::Exact },
             ignore_blank_lines: ignore,
             ..LineOptions::default()
         };
-        let merged = merge3(&base_text, &ours_text, &theirs_text, &options);
+        let merged = merge3(base_text, ours_text, theirs_text, &options);
         let conflicts = self.compare.merge.conflicts;
         let (text, count) = (merged.render(conflicts), merged.conflict_count());
-        let name = merged_name(&ours.name);
-        self.compare.merge.error = None;
-        self.open_generated(&name, &text);
-        let merge = &mut self.compare.merge;
-        merge.result = self.session.active_document().map(|d| d.id());
-        (merge.scanned, merge.current) = (None, None);
-        merge.marked.clear();
+        self.show_merged(&name, &text);
+        if count > 0 {
+            let by_tree = family.and_then(|family| merge_tree::merge(&sources, family, &[]).ok());
+            self.compare.merge.offer = by_tree.map(|m| m.conflict_count).filter(|n| *n < count);
+        }
         self.status = match (count, conflicts) {
             (0, _) => fmt(tl!("Merged into {name} with no conflicts"), &[("name", &name)]),
             (n, Choice::Markers) => {
@@ -489,6 +539,15 @@ impl XmlCraftApp {
             }
             (n, _) => fmt(tl!("Merged into {name}; {count} conflicts were settled as chosen"), &[("name", &name), ("count", &n.to_string())]),
         };
+    }
+
+    /// Open the result of a merge as a new document and make it the one the list is about.
+    fn show_merged(&mut self, name: &str, text: &str) {
+        self.open_generated(name, text);
+        let merge = &mut self.compare.merge;
+        merge.result = self.session.active_document().map(|d| d.id());
+        (merge.scanned, merge.current) = (None, None);
+        merge.marked.clear();
     }
 
     /// Find the conflicts marked in the result of the last merge again when its text changed (and forget the result when it was closed).
@@ -499,6 +558,7 @@ impl XmlCraftApp {
             merge.result = None;
             merge.marked.clear();
             merge.scanned = None;
+            (merge.tree, merge.offer) = (None, None);
             return;
         };
         let version = doc.editor().version();
@@ -506,6 +566,9 @@ impl XmlCraftApp {
             return;
         }
         let text = doc.editor().text();
+        if let Some(tree) = &mut merge.tree {
+            tree.follow(&text);
+        }
         let mut line = 0usize;
         let mut at = 0usize;
         merge.marked = conflicts_in(&text)
@@ -675,6 +738,18 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
                 app.save_document(ui.ctx(), id, None);
             }
         }
+        Some(MergeClick::Take(n, take)) => {
+            if let Some(id) = app.compare.merge.result {
+                app.settle_tree_conflict(id, n, take);
+            }
+        }
+        Some(MergeClick::ByTree) => {
+            app.compare.merge.by_tree = true;
+            // (The result is in front now: the merge is of the documents it was made from.)
+            if let Some((ours, base, theirs)) = app.compare.merge.last.clone() {
+                app.run_merge(&ours, Some(base), Some(theirs));
+            }
+        }
         None => {}
     }
     if run
@@ -806,6 +881,53 @@ fn caption(ui: &mut egui::Ui, text: &str) {
     ui.label(egui::RichText::new(text).font(crate::theme::medium(11.5)).color(t.text_muted));
 }
 
+fn mode_choice(ui: &mut egui::Ui, tool: &mut CompareTool) {
+    kit::segmented(ui, &mut tool.mode, &[(Mode::Auto, tl!("Automatic")), (Mode::Tree, tl!("Elements and members")), (Mode::Lines, tl!("Lines"))]);
+}
+
+/// The toolbar's Options of a comparison of two documents; `with_mode` when the toolbar has no room for how they are compared.
+fn compare_options(ui: &mut egui::Ui, tool: &mut CompareTool, with_mode: bool) {
+    let on = ignored(tool) + usize::from(with_mode && tool.mode != Mode::Auto);
+    options_button(ui, on, |ui| {
+        if with_mode {
+            caption(ui, tl!("Compare documents as"));
+            mode_choice(ui, tool);
+            ui.add_space(4.0);
+        }
+        caption(ui, tl!("Do not count as a difference"));
+        ignore_options(ui, tool);
+    });
+}
+
+/// The toolbar's Options of a merge.
+fn merge_options(ui: &mut egui::Ui, merge: &mut MergeForm) {
+    let lines = usize::from(merge.conflicts != Choice::Markers) + usize::from(merge.ignore_whitespace);
+    let on = if merge.by_tree { 1 } else { lines };
+    options_button(ui, on, |ui| {
+        caption(ui, tl!("Merge by"));
+        merge_by(ui, merge);
+        if merge.by_tree {
+            kit::help(ui, tl!("What both changed stays as ours; choose otherwise in the list."));
+            return;
+        }
+        ui.add_space(4.0);
+        caption(ui, tl!("Where both changed the same lines"));
+        kit::segmented(
+            ui,
+            &mut merge.conflicts,
+            &[
+                (Choice::Markers, tl!("Mark")),
+                (Choice::Ours, tl!("Ours")),
+                (Choice::Theirs, tl!("Theirs")),
+                (Choice::Both, tl!("Both")),
+                (Choice::Base, tl!("Base")),
+            ],
+        );
+        ui.add_space(4.0);
+        ui.add(widgets::checkbox(&mut merge.ignore_whitespace, tl!("White space does not count as a change")));
+    });
+}
+
 /// The narrow form. Returns whether "Choose file…" was clicked.
 fn compare_form(ui: &mut egui::Ui, tool: &mut CompareTool, others: &[(u64, String)], second: Option<Second>) -> bool {
     caption(ui, tl!("Compare with"));
@@ -814,11 +936,16 @@ fn compare_form(ui: &mut egui::Ui, tool: &mut CompareTool, others: &[(u64, Strin
     }
     let choose = second_combo(ui, tool, others, second, f32::INFINITY);
     ui.add_space(4.0);
-    kit::segmented(ui, &mut tool.mode, &[(Mode::Auto, tl!("Automatic")), (Mode::Tree, tl!("Elements and members")), (Mode::Lines, tl!("Lines"))]);
+    mode_choice(ui, tool);
     ui.add_space(kit::GAP);
     caption(ui, tl!("Do not count as a difference"));
     ignore_options(ui, tool);
     choose
+}
+
+/// Whether to merge line by line or by the trees.
+fn merge_by(ui: &mut egui::Ui, form: &mut MergeForm) {
+    kit::segmented(ui, &mut form.by_tree, &[(false, tl!("Lines")), (true, tl!("Elements and members"))]);
 }
 
 /// The things that do not count as a difference, as check boxes (stacked, or inline in a wrapping row).
@@ -836,6 +963,11 @@ fn ignore_options(ui: &mut egui::Ui, tool: &mut CompareTool) {
 /// The widest a document combo box is in the wide layout's toolbar, and how much of the row the rest of it takes.
 const COMBO_MAX: f32 = 260.0;
 const TOOLBAR_REST: f32 = 800.0;
+/// The width the merge's toolbar needs to be one row, and what its second row needs besides the two document boxes.
+const MERGE_ONE_ROW: f32 = 900.0;
+const MERGE_SECOND_ROW: f32 = 220.0;
+/// Below this width the toolbar keeps to the controls.
+const TIGHT: f32 = 500.0;
 /// A button in the toolbar that opens a small popup with options; it says how many are on (`Options (2)`).
 fn options_button(ui: &mut egui::Ui, on: usize, add: impl FnOnce(&mut egui::Ui)) {
     let label = if on == 0 { tl!("Options").to_owned() } else { fmt(tl!("Options ({count})"), &[("count", &on.to_string())]) };
@@ -893,50 +1025,49 @@ fn wide_body(
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
             ui.horizontal_wrapped(|ui| {
                 tabs(ui, &mut app.compare.tab);
-                ui.label(egui::RichText::new(format!("→ {}", bound.name)).font(crate::theme::medium(12.0)).color(t.text_muted));
+                // With very little room the name (the tab strip says it) goes, so the toolbar stays two rows.
+                let tight = width < TIGHT;
+                if !tight {
+                    ui.label(egui::RichText::new(format!("→ {}", bound.name)).font(crate::theme::medium(12.0)).color(t.text_muted));
+                }
                 match app.compare.tab {
                     Tab::Folders => {}
                     Tab::Compare => {
-                        caption(ui, tl!("with"));
+                        if tight {
+                            compare_options(ui, &mut app.compare, true);
+                            ui.end_row();
+                            caption(ui, tl!("Compare with"));
+                        } else {
+                            caption(ui, tl!("with"));
+                        }
                         if others.is_empty() && app.compare.file.is_none() {
                             kit::help(ui, tl!("Open a second document to compare this one with."));
                         }
                         choose = second_combo(ui, &mut app.compare, others, second, combo_max);
-                        let tool = &mut app.compare;
-                        kit::segmented(
-                            ui,
-                            &mut tool.mode,
-                            &[(Mode::Auto, tl!("Automatic")), (Mode::Tree, tl!("Elements and members")), (Mode::Lines, tl!("Lines"))],
-                        );
-                        let on = ignored(tool);
-                        options_button(ui, on, |ui| {
-                            caption(ui, tl!("Do not count as a difference"));
-                            ignore_options(ui, tool);
-                        });
+                        if !tight {
+                            mode_choice(ui, &mut app.compare);
+                            compare_options(ui, &mut app.compare, false);
+                        }
                     }
                     Tab::Merge if others.len() >= 2 => {
                         let merge = &mut app.compare.merge;
+                        // Short of one row, the two documents take the second one together.
+                        if tight {
+                            merge_options(ui, merge);
+                        }
+                        let combo_max = if width < MERGE_ONE_ROW {
+                            ui.end_row();
+                            ((width - MERGE_SECOND_ROW) / 2.0).clamp(140.0, COMBO_MAX)
+                        } else {
+                            combo_max
+                        };
                         caption(ui, tl!("Base"));
                         merge.base = document_combo(ui, "xmlcraft-merge-base", tl!("The base document"), others, base, combo_max);
                         caption(ui, tl!("Theirs"));
                         merge.theirs = document_combo(ui, "xmlcraft-merge-theirs", tl!("The other document"), others, theirs, combo_max);
-                        let on = usize::from(merge.conflicts != Choice::Markers) + usize::from(merge.ignore_whitespace);
-                        options_button(ui, on, |ui| {
-                            caption(ui, tl!("Where both changed the same lines"));
-                            kit::segmented(
-                                ui,
-                                &mut merge.conflicts,
-                                &[
-                                    (Choice::Markers, tl!("Mark")),
-                                    (Choice::Ours, tl!("Ours")),
-                                    (Choice::Theirs, tl!("Theirs")),
-                                    (Choice::Both, tl!("Both")),
-                                    (Choice::Base, tl!("Base")),
-                                ],
-                            );
-                            ui.add_space(4.0);
-                            ui.add(widgets::checkbox(&mut merge.ignore_whitespace, tl!("White space does not count as a change")));
-                        });
+                        if !tight {
+                            merge_options(ui, merge);
+                        }
                     }
                     Tab::Merge => {}
                 }
@@ -1144,6 +1275,12 @@ fn part_preview(text: &str, range: Option<&Range<usize>>) -> String {
 /// The conflicts of the last merge's result, each with its parts and the buttons that settle it, under a counter, Next conflict and
 /// Save result. Returns what was clicked.
 fn merge_results(ui: &mut egui::Ui, form: &MergeForm, name: &str) -> Option<MergeClick> {
+    if let Some(tree) = &form.tree {
+        return merge_tree::results(ui, tree, name).map(|click| match click {
+            TreeClick::Settle(n, take) => MergeClick::Take(n, take),
+            TreeClick::Save => MergeClick::Save,
+        });
+    }
     let mut click = None;
     let left = form.marked.len();
     ui.horizontal_wrapped(|ui| {
@@ -1158,6 +1295,19 @@ fn merge_results(ui: &mut egui::Ui, form: &MergeForm, name: &str) -> Option<Merg
         }
         kit::help(ui, &fmt(tl!("in {name}: each button replaces the marked lines of its conflict (Undo takes it back)."), &[("name", name)]));
     });
+    if let Some(count) = form.offer {
+        ui.horizontal_wrapped(|ui| {
+            let label = match count {
+                0 => tl!("Merge by elements and members (no conflicts)").to_owned(),
+                1 => tl!("Merge by elements and members (1 conflict)").to_owned(),
+                n => fmt(tl!("Merge by elements and members ({count} conflicts)"), &[("count", &n.to_string())]),
+            };
+            if kit::pill_sized(ui, kit::PillKind::Secondary, Some("git-compare"), &label, kit::TOOL_CONTROL).clicked() {
+                click = Some(MergeClick::ByTree);
+            }
+            kit::help(ui, tl!("Changes of different elements on one line do not meet there."));
+        });
+    }
     if left == 0 {
         return click;
     }
@@ -1221,6 +1371,17 @@ fn merge_form(ui: &mut egui::Ui, form: &mut MergeForm, others: &[(u64, String)],
     caption(ui, tl!("Theirs"));
     form.theirs = document_combo(ui, "xmlcraft-merge-theirs", tl!("The other document"), others, theirs, f32::INFINITY);
     ui.add_space(kit::GAP);
+    caption(ui, tl!("Merge by"));
+    merge_by(ui, form);
+    if form.by_tree {
+        kit::help(ui, tl!("What both changed stays as ours; choose otherwise in the list."));
+        if let Some(message) = &form.error {
+            ui.add_space(kit::GAP);
+            kit::banner(ui, Tone::Bad, message);
+        }
+        return;
+    }
+    ui.add_space(4.0);
     caption(ui, tl!("Where both changed the same lines"));
     kit::segmented(
         ui,

@@ -163,3 +163,49 @@ fn next_conflict_selects_the_marked_lines_and_both_and_base_take_what_they_say()
     assert_eq!(shown(&h).1, "<a>\n<b o=\"ours\"/>\n<b t=\"theirs\"/>\n<m/>\n<c/>\n</a>\n");
     assert!(h.query_by_label("Save result").is_some());
 }
+
+#[test]
+fn a_line_conflict_that_a_tree_does_not_have_is_offered_to_be_merged_by_elements() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut h = shell();
+    three(&mut h, dir.path(), "<a>\n<b x=\"1\" y=\"1\"/>\n</a>\n", "<a>\n<b x=\"1\" y=\"2\"/>\n</a>\n", "<a>\n<b x=\"2\" y=\"1\"/>\n</a>\n");
+    assert!(h.state_mut().execute("file.merge"));
+    h.run_steps(3);
+    h.get_by_label("Merge Documents").click();
+    h.run_steps(3);
+    assert!(shown(&h).1.contains("<<<<<<<"));
+    h.get_by_label("Merge by elements and members (no conflicts)").click();
+    h.run_steps(3);
+    assert_eq!(shown(&h), ("ours-merged.xml".to_owned(), "<a>\n<b x=\"2\" y=\"2\"/>\n</a>\n".to_owned()));
+    assert!(h.query_by_label("No conflicts").is_some());
+}
+
+#[test]
+fn a_conflict_of_a_merge_by_elements_is_taken_as_chosen_and_undo_is_followed() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut h = shell();
+    three(&mut h, dir.path(), "<a v=\"1\" w=\"1\"/>\n", "<a v=\"3\" w=\"9\"/>\n", "<a v=\"2\" w=\"1\"/>\n");
+    assert!(h.state_mut().execute("file.merge"));
+    h.run_steps(3);
+    h.get_by_label("Options").click();
+    h.run_steps(2);
+    h.get_by_label("Elements and members").click();
+    h.run_steps(2);
+    h.get_by_label("Merge Documents").click();
+    h.run_steps(3);
+    assert_eq!(shown(&h).1, "<a v=\"2\" w=\"9\"/>\n", "ours, with what only theirs changed");
+    assert!(h.query_by_label("Conflict 1 · /a[1]/@v").is_some());
+    h.get_by_label("Take theirs").click();
+    h.run_steps(3);
+    assert_eq!(shown(&h).1, "<a v=\"3\" w=\"9\"/>\n");
+    h.get_by_label("Take base").click();
+    h.run_steps(3);
+    assert_eq!(shown(&h).1, "<a v=\"1\" w=\"9\"/>\n");
+    assert!(h.state_mut().execute("edit.undo"));
+    h.run_steps(3);
+    assert_eq!(shown(&h).1, "<a v=\"3\" w=\"9\"/>\n", "one choice, one undo step");
+    // The list follows the undo: ours can be chosen again.
+    h.get_by_label("Keep ours").click();
+    h.run_steps(3);
+    assert_eq!(shown(&h).1, "<a v=\"2\" w=\"9\"/>\n");
+}
