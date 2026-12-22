@@ -652,11 +652,11 @@ title = "Graphical XSD editor (content model diagrams)"
 area = "B"
 tier = "P2"
 milestone = "M10"
-status = "planned"
-commands = []
-tools = []
-evidence = []
-notes = ""
+status = "partial"
+commands = ["view.tool.schema", "xml.schema_diagram", "xml.schema_export_svg"]
+tools = ["schema_diagram"]
+evidence = ["crates/schema-view/tests/diagram.rs::circular_definitions_do_not_run_away", "crates/schema-view/tests/render.rs::hostile_names_and_documentation_are_escaped", "crates/automation/tests/schema_view.rs::a_schema_is_drawn_from_its_root_element", "crates/automation/tests/schema_view.rs::a_document_uses_the_schema_it_names_and_the_element_at_a_place_is_selected", "crates/ui-egui/tests/schema_view.rs::a_schema_is_drawn_nodes_open_and_a_click_goes_to_the_declaration", "crates/ui-egui/tests/schema_view.rs::a_document_shows_its_schema_and_follows_the_caret_and_stays_while_the_schema_is_read", "crates/ui-egui/tests/schema_view.rs::the_keyboard_walks_the_tree"]
+notes = "A read-only content-model diagram (not a graphical editor). The Schema tool window (View > Schema, Schema > Schema Diagram) draws, from left to right, the elements, attributes, sequence/choice/all, group references, base types, wildcards and types of a component of the document's XML Schema, with occurrences, types, facet summaries and documentation; for an XML document it is the schema the document names, with the element at the caret selected. Branches open and close (lazily, recursive types marked), zoom, fit, pan, the keyboard walks the tree, a click selects the declaration in the schema file, any global can be picked, and the picture is saved as SVG. Headless: the tool `schema_diagram` (tree and SVG). Missing: every kind of editing in the diagram (adding, moving or renaming components), DTD diagrams, an overview of a whole schema as one picture, identity constraints and assertions drawn as such (they are in the details), a choice of layouts and of what a box shows, printing, and files of the schema changed outside the app are read again only when the document, the schema named or an open document changes."
 
 [[feature]]
 id = "view.browser-preview"
@@ -998,11 +998,11 @@ title = "Generate schema documentation (HTML)"
 area = "D"
 tier = "P2"
 milestone = "M10"
-status = "planned"
-commands = []
-tools = []
-evidence = []
-notes = ""
+status = "partial"
+commands = ["xml.schema_documentation"]
+tools = ["schema_document"]
+evidence = ["crates/schema-view/tests/render.rs::the_documentation_covers_every_component_and_links_them", "crates/automation/tests/schema_view.rs::documentation_is_written_under_the_root_and_never_over_a_file_unasked", "crates/ui-egui/tests/schema_view.rs::the_diagram_and_the_documentation_are_written_to_the_chosen_files"]
+notes = "One self-contained HTML file (inline SVG and CSS, no script, nothing referred to outside; light and dark as the reader prefers): an index of the global elements, complex and simple types, groups, attribute groups and attributes of every document of the schema, each with its diagram, facts, facets, content and attribute tables, annotation text and cross-links (also from the boxes) and where it is used. Bounded (2,000 components, 12 MiB; what is left out is said). Generate Schema Documentation in the Schema menu and the tool `schema_document` (under --root, atomic, never over a file unasked). Missing: other formats (Word, PDF, RTF, Markdown), one page per component, choosing what to include, a custom design or company header, source excerpts, identity constraints and assertions drawn, and documentation of DTDs."
 
 [[feature]]
 id = "xsd.flatten"
