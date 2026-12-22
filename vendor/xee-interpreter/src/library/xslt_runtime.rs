@@ -285,7 +285,7 @@ fn message_text(xot: &xot::Xot, content: &sequence::Sequence) -> String {
                 node_text(xot, child, out);
             }
         } else if xot.is_element(node) {
-            out.push_str(&xot.to_string(node).unwrap_or_else(|_| xot.string_value(node)));
+            out.push_str(&xot.to_string(node).map_or_else(|_| xot.string_value(node), crate::xml::keep_white_space));
         } else {
             out.push_str(&xot.string_value(node));
         }
@@ -361,6 +361,7 @@ fn xmlcraft_xslt_result_document(
 }
 
 /// A sort key value, ready to compare.
+#[derive(Clone)]
 enum Key {
     Empty,
     Number(f64),
@@ -521,7 +522,7 @@ fn xmlcraft_xslt_sort(
             _ => Ordering::Equal,
         }
     };
-    keyed.sort_by(|(a, _), (b, _)| {
+    crate::merge_sort::merge_sort_by(&mut keyed, |(a, _), (b, _)| {
         for ((x, y), spec) in a.iter().zip(b.iter()).zip(parsed.iter()) {
             let o = compare(x, y, spec);
             let o = if spec.descending { o.reverse() } else { o };

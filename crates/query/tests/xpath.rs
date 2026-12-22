@@ -355,3 +355,17 @@ fn a_map_keeps_the_order_of_its_entries() {
         assert_eq!(read(expression), expected, "{expression}");
     }
 }
+
+#[test]
+fn a_node_that_is_not_the_documents_has_no_place_in_it_and_is_shown_as_it_is() {
+    let doc = "<a>\n  <b>mine</b>\n</a>";
+    for expression in ["parse-xml('<a><b n=\"1\">other</b></a>')/a/b", "parse-xml-fragment('<a><b n=\"1\">other</b></a>')/a/b"] {
+        let found = xmlcraft_query::evaluate(doc, expression, &Default::default()).unwrap_or_else(|e| panic!("{expression}: {e}"));
+        let item = found.items.first().expect("one");
+        assert_eq!((item.text.as_str(), item.path.clone(), item.span.clone()), ("<b n=\"1\">other</b>", None, None), "{expression}");
+    }
+    let found = xmlcraft_query::evaluate(doc, "/a/b", &Default::default()).expect("runs");
+    let item = found.items.first().expect("one");
+    assert_eq!(item.text, "<b>mine</b>");
+    assert!(item.path.is_some() && item.span.is_some());
+}

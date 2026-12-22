@@ -64,7 +64,6 @@ attribute/attribute-0803
 attribute/attribute-0804
 attribute/attribute-0805
 attribute/attribute-0901
-attribute/attribute-1101
 attribute/attribute-1302
 avt/avt-0303
 avt/avt-0401
@@ -207,7 +206,6 @@ copy/copy-3601
 copy/copy-3602
 copy/copy-3603
 copy/copy-3701
-copy/copy-3801
 copy/copy-3803
 copy/copy-4307
 copy/copy-4309

@@ -229,7 +229,7 @@ where
     // sort by key. unfortunately sort_by requires the compare function
     // to be infallible. It's not in reality, so we make any failures
     // sort less, so they appear early on in the sequence.
-    keys_and_items.sort_by(|(a_key, _), (b_key, _)| {
+    crate::merge_sort::merge_sort_by(&mut keys_and_items, |(a_key, _), (b_key, _)| {
         a_key.compare(b_key, &collation, context.implicit_timezone())
     });
     // a pass to detect any errors; if sorting between two items is

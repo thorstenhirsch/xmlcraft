@@ -158,7 +158,6 @@ fn-json-to-xml/json-to-xml-024
 fn-json-to-xml/json-to-xml-039
 fn-json-to-xml/json-to-xml-041
 fn-json-to-xml/json-to-xml-043
-fn-json-to-xml/json-to-xml-048
 fn-namespace-uri-for-prefix/fn-namespace-uri-for-prefix-4
 fn-namespace-uri-from-QName/K2-NamespaceURIFromQNameFunc-1
 fn-namespace-uri-from-QName/K2-NamespaceURIFromQNameFunc-3
@@ -280,7 +279,6 @@ fn-serialize/serialize-xml-142b
 fn-sort/fn-sort-14
 fn-sort/fn-sort-15
 fn-sort/fn-sort-16
-fn-sort/fn-sort-23
 fn-sort/fn-sort-spec-4
 fn-sort/fn-sort-spec-5
 fn-sort/fn-sort-spec-6
@@ -685,9 +683,6 @@ prod-DirAttributeList/Constr-attr-id-1
 prod-DirAttributeList/Constr-attr-id-2
 prod-DirAttributeList/Constr-attr-nsprein-3
 prod-DirAttributeList/Constr-attr-nsprein-4
-prod-DirAttributeList/Constr-attr-ws-3
-prod-DirAttributeList/Constr-attr-ws-4
-prod-DirAttributeList/Constr-attr-ws-5
 prod-DirAttributeList/K2-DirectConElemAttr-44
 prod-DirAttributeList/K2-DirectConElemAttr-45
 prod-DirAttributeList/K2-DirectConElemAttr-70
@@ -748,7 +743,6 @@ prod-DirElemContent.whitespace/Constr-ws-enclexpr-21
 prod-DirElemContent.whitespace/Constr-ws-enclexpr-22
 prod-DirElemContent.whitespace/Constr-ws-enclexpr-23
 prod-DirElemContent.whitespace/Constr-ws-enclexpr-24
-prod-DirElemContent.whitespace/Constr-ws-genchref-3
 prod-DirElemContent.whitespace/Constr-ws-xmlspace-1
 prod-DirElemContent.whitespace/Constr-ws-xmlspace-2
 prod-DirElemContent.whitespace/K2-DirectConElemWhitespace-6

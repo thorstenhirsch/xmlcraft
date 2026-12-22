@@ -535,7 +535,7 @@ fn run(shared: &Arc<Shared>, xml: &str, expression: &str, options: &Options, set
         Err(e) => return finish(Err(e), None),
     };
     let debug_options = Options { max_text: MAX_TEXT, max_items: MAX_SHOWN, ..options.clone() };
-    let outcome = prepared.run_hooked(expression, options, |program, map, source| {
+    let outcome = prepared.run_hooked(expression, options, |program, map, source, root| {
         let nodes = Nodes::of(program, expression);
         let mut stepper = Stepper {
             tracker: Tracker::default(),
@@ -556,7 +556,7 @@ fn run(shared: &Arc<Shared>, xml: &str, expression: &str, options: &Options, set
             nodes,
             xslt: None,
             program: None,
-            owner: Owner::All,
+            owner: root.map_or(Owner::None, Owner::Tree),
         };
         stepper.set_breakpoints(&settings.breakpoints);
         stepper

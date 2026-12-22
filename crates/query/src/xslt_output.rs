@@ -485,6 +485,8 @@ pub fn serialize(sequence: &Sequence, xot: &mut Xot, output: &Output, max: usize
                 .then(|| xot::output::Indentation { suppress: Vec::new() });
             let parameters = xot::output::xml::Parameters { indentation, cdata_section_elements, declaration, doctype, ..Default::default() };
             let mut text = xot.serialize_xml_string(parameters, document).map_err(|e| fail(format!("the result cannot be serialized: {e}")))?;
+            // (Before the character maps' strings are put in: those are written as they are.)
+            text = xee_interpreter::xml::keep_white_space(text);
             if output.omit_xml_declaration != Some(true) && !text.starts_with("<?xml") {
                 text.insert_str(0, &format!("<?xml version=\"1.0\" encoding=\"{encoding}\"?>\n"));
             }

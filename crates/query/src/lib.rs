@@ -168,7 +168,13 @@ impl Prepared {
     pub fn evaluate(&mut self, expression: &str, options: &Options) -> Result<Evaluated, QueryError> {
         let query = compile_query(expression, options)?;
         let sequence = query.execute(&mut self.documents, self.document).map_err(|e| error_of(Phase::Run, &e))?;
-        Ok(collect(&sequence, query.program(), self.documents.xot(), &self.map, options, &self.source))
+        Ok(collect(&sequence, query.program(), self.documents.xot(), &self.map, options, &self.source, self.root()))
+    }
+
+    /// The document's node in the engine's tree. A node of a result has a place in the text only when it is under it: `parse-xml`,
+    /// `json-to-xml` and the like make others.
+    fn root(&self) -> Option<xot::Node> {
+        self.documents.document_node(self.document)
     }
 
     /// [`Prepared::evaluate`], with the compiled expression taken from `cache` when it is there (and put there when it is not): for
@@ -176,7 +182,7 @@ impl Prepared {
     pub fn evaluate_cached(&mut self, expression: &str, options: &Options, cache: &mut QueryCache) -> Result<Evaluated, QueryError> {
         let query = cache.get(expression, options)?;
         let sequence = query.execute(&mut self.documents, self.document).map_err(|e| error_of(Phase::Run, &e))?;
-        Ok(collect(&sequence, query.program(), self.documents.xot(), &self.map, options, &self.source))
+        Ok(collect(&sequence, query.program(), self.documents.xot(), &self.map, options, &self.source, self.root()))
     }
 
     /// Compile `expression`, then run it with the document as the context item and the hook `make` builds from the compiled program
@@ -186,12 +192,13 @@ impl Prepared {
         &'p mut self,
         expression: &str,
         options: &Options,
-        make: impl FnOnce(&Program, &'p SourceMap, &'p str) -> H,
+        make: impl FnOnce(&Program, &'p SourceMap, &'p str, Option<xot::Node>) -> H,
     ) -> Result<(Result<Evaluated, QueryError>, H), QueryError> {
+        let root = self.root();
         let Prepared { documents, document, map, source } = self;
         let query = compile_query(expression, options)?;
         let program = query.program();
-        let mut hook = make(program, map, source);
+        let mut hook = make(program, map, source, root);
         let item = document.to_item(documents).map_err(|e| error_of(Phase::Run, &e))?;
         let mut builder = query.dynamic_context_builder(documents);
         builder.context_item(item);
@@ -199,7 +206,7 @@ impl Prepared {
         let runnable = program.runnable(&context);
         let outcome = runnable.many_with_hook(documents.xot_mut(), &mut hook);
         let result = match outcome {
-            Ok(sequence) => Ok(collect(&sequence, program, documents.xot(), map, options, source)),
+            Ok(sequence) => Ok(collect(&sequence, program, documents.xot(), map, options, source, root)),
             Err(e) => Err(error_of(Phase::Run, &e)),
         };
         Ok((result, hook))
@@ -276,8 +283,16 @@ fn static_context(options: &Options) -> StaticContextBuilder<'_> {
 }
 
 /// The items of a result, described and cut as `options` says.
-fn collect(sequence: &xee_xpath::Sequence, program: &Program, xot: &Xot, map: &SourceMap, options: &Options, source: &str) -> Evaluated {
-    collect_in(sequence, program, xot, map, options, source, Owner::All)
+fn collect(
+    sequence: &xee_xpath::Sequence,
+    program: &Program,
+    xot: &Xot,
+    map: &SourceMap,
+    options: &Options,
+    source: &str,
+    root: Option<xot::Node>,
+) -> Evaluated {
+    collect_in(sequence, program, xot, map, options, source, root.map_or(Owner::None, Owner::Tree))
 }
 
 /// Describe the items of a result for XmlCraft's other query languages (XQuery). Nodes of the tree under `document` get their path and
@@ -300,8 +315,6 @@ pub fn describe_items(
 /// Which nodes of a result are from the document (have a path and a place in its text).
 #[derive(Clone, Copy)]
 enum Owner {
-    /// All of them (an XPath result).
-    All,
     /// Those of the tree with this root.
     Tree(xot::Node),
     /// None (there is no document).
@@ -378,7 +391,7 @@ fn describe(item: &Item, xot: &Xot, map: &SourceMap, options: &Options, source: 
             let text = match xot.value(*node) {
                 XotValue::Attribute(a) => format!("{}=\"{}\"", qualified(xot, a.name()), a.value()),
                 XotValue::Text(_) | XotValue::Namespace(_) => xot.string_value(*node),
-                _ => xot.to_string(*node).unwrap_or_else(|_| xot.string_value(*node)),
+                _ => xot.to_string(*node).map_or_else(|_| xot.string_value(*node), xee_interpreter::xml::keep_white_space),
             };
             (kind.to_owned(), name, None, None, text)
         }
@@ -400,7 +413,7 @@ fn describe(item: &Item, xot: &Xot, map: &SourceMap, options: &Options, source: 
             let text = written.unwrap_or_else(|| match xot.value(*node) {
                 XotValue::Attribute(a) => format!("{}=\"{}\"", qualified(xot, a.name()), a.value()),
                 XotValue::Text(_) | XotValue::Namespace(_) => xot.string_value(*node),
-                _ => xot.to_string(*node).unwrap_or_else(|_| xot.string_value(*node)),
+                _ => xot.to_string(*node).map_or_else(|_| xot.string_value(*node), xee_interpreter::xml::keep_white_space),
             });
             (kind.to_owned(), name, Some(path_of(xot, *node)), span, text)
         }
@@ -541,7 +554,6 @@ fn atomic_type(a: &xee_xpath::Atomic) -> &'static str {
 
 fn belongs(xot: &Xot, node: xot::Node, owner: Owner) -> bool {
     match owner {
-        Owner::All => true,
         Owner::Tree(root) => xot.root(node) == root,
         Owner::None => false,
     }

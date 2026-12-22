@@ -70,3 +70,31 @@ fn a_profiled_run_writes_its_result_as_the_plain_one_does() {
     assert_eq!(plain, "x");
     assert_eq!(xslt_profile(DOC, &sheet, &[], &Limits::default()).output, Some(plain));
 }
+
+/// Keys whose comparisons do not make a total order: a `float` or a `double` takes a `decimal` to its own type to compare. (The
+/// standard library's sort notices this for these 21 and panics.)
+const MIXED: &str =
+    "xs:float('1.0'), xs:decimal('1.00000000001'), xs:double('001'), xs:decimal('1.0'), xs:decimal('1.00'), xs:decimal('101'), xs:double('001')";
+
+#[test]
+fn sorting_values_that_have_no_total_order_does_not_panic() {
+    let input = format!("let $a := ({MIXED}), $more := ($a, reverse($a), $a)");
+    for sorted in ["sort($more)", "sort($more, (), function($x) { $x })", "array:sort(array { $more })?*"] {
+        let expression = format!("{input} return count({sorted})");
+        let found = evaluate(DOC, &expression, &Options::default()).unwrap_or_else(|e| panic!("{expression}: {e}"));
+        assert_eq!(found.items.first().map(|i| i.text.as_str()), Some("21"), "{expression}");
+    }
+}
+
+#[test]
+fn sorting_keeps_equal_keys_in_their_order_at_every_length() {
+    for len in [0, 1, 2, 3, 5, 16, 33, 100, 1000] {
+        // Keys 0 to 6 in no order; items of equal key stay as they came.
+        let expression = format!(
+            "let $in := (for $i in 1 to {len} return $i), $key := function($i) {{ $i * 7919 mod 7 }}, $out := sort($in, (), $key) \
+             return deep-equal($out, (for $k in 0 to 6 return $in[$key(.) eq $k]))"
+        );
+        let found = evaluate(DOC, &expression, &Options::default()).unwrap_or_else(|e| panic!("{len}: {e}"));
+        assert_eq!(found.items.first().map(|i| i.text.as_str()), Some("true()"), "{len}");
+    }
+}

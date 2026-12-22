@@ -597,7 +597,9 @@ fn serialize(
             let mut lines = Vec::new();
             for item in sequence.iter() {
                 let line = match &item {
-                    xee_interpreter::sequence::Item::Node(n) => xot.to_string(*n).unwrap_or_else(|_| xot.string_value(*n)),
+                    xee_interpreter::sequence::Item::Node(n) => {
+                        xot.to_string(*n).map_or_else(|_| xot.string_value(*n), xee_interpreter::xml::keep_white_space)
+                    }
                     _ => item.display_representation(xot, dynamic).unwrap_or_default(),
                 };
                 lines.push(line);
