@@ -111,6 +111,14 @@ fn grid_table_shows_columns_rows_and_cells_and_sorts_and_filters_as_views() {
     );
     let by_offset = call(&mut a, "grid_table", json!({ "text": xml, "at": 20 })).expect("a table");
     assert_eq!(by_offset["path"], json!([0]));
+    // Without `at` it is the root element's, after whatever stands before it.
+    let prefixed = format!("<?xml version=\"1.0\"?>\n<!-- c -->\n{xml}");
+    let root = call(&mut a, "grid_table", json!({ "text": prefixed })).expect("a table");
+    assert_eq!((root["item_name"].as_str(), root["count"].as_u64()), (Some("book"), Some(2)));
+    let edited = call(&mut a, "grid_table_edit", json!({ "text": xml, "op": "set_cell", "row": 0, "column": "t", "value": "Z" })).expect("edits");
+    assert!(edited["text"].as_str().is_some_and(|t| t.contains("<t>Z</t>")), "{edited}");
+    let flat = call(&mut a, "grid_table", json!({ "text": "<a><b><c/><c/></b></a>" })).expect_err("the root's children do not repeat");
+    assert!(flat.to_string().contains("holds no table"), "{flat}");
     // JSON Lines and YAML.
     let lines = call(&mut a, "grid_table", json!({ "text": "{\"a\": 1}\n{\"a\": 2}\n", "language": "jsonl" })).expect("a table");
     assert_eq!((lines["layout"].as_str(), lines["count"].as_u64()), (Some("json lines"), Some(2)));

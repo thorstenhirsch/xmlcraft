@@ -177,7 +177,7 @@ fn column_property() -> Value {
 fn table_properties(views: bool) -> Value {
     let mut p = language_source_properties();
     if let Some(map) = p.as_object_mut() {
-        map.insert("at".into(), json!({ "description": "The node whose children are the rows: a path of indexes (as grid_rows), a pointer (`/items`, `/library/book[2]`), or a byte offset in it", "oneOf": [path_property(), { "type": "string" }, { "type": "integer", "minimum": 0 }] }));
+        map.insert("at".into(), json!({ "description": "The node whose children are the rows: a path of indexes (as grid_rows), a pointer (`/items`, `/library/book[2]`), or a byte offset in it (default: the top of JSON and YAML, the root element of XML)", "oneOf": [path_property(), { "type": "string" }, { "type": "integer", "minimum": 0 }] }));
         map.insert("name".into(), json!({ "type": "string", "description": "XML: the name of the elements that are the rows (default: the name most children have, seen at least twice)" }));
         map.insert("sort".into(), json!({ "type": "object", "properties": { "column": column_property(), "descending": { "type": "boolean" } }, "required": ["column"], "additionalProperties": false, "description": "Sort by a column: numbers by value, text as text, empty cells last" }));
         if views {
@@ -219,8 +219,11 @@ fn usize_of(v: &Value, what: &str) -> Result<usize> {
     v.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| ToolError::InvalidArgs(format!("{what} is a whole number from 0")))
 }
 
-/// The table `at` names in `text`.
-fn table_of(grid: &Grid, text: &str, args: &Value) -> Result<Table> {
+/// How many nodes beside the root element (comments, processing instructions) are passed over to find it.
+const TOP_NODES: usize = 64;
+
+/// The table `at` names in `text`, which is XML if `xml`.
+fn table_of(grid: &Grid, text: &str, xml: bool, args: &Value) -> Result<Table> {
     let name = match args.get("name") {
         None => None,
         Some(Value::String(n)) => Some(n.as_str()),
@@ -236,7 +239,9 @@ fn table_of(grid: &Grid, text: &str, args: &Value) -> Result<Table> {
         }
         Some(_) => return Err(ToolError::InvalidArgs("at is a path of indexes, a pointer or a byte offset".into())),
     };
-    grid.table_named(text, &path, name).ok_or_else(|| {
+    // Without `at`, an XML document means its root element (the document node holds one element, so never a table).
+    let root_table = || args.get("at").is_none().then(|| (0..TOP_NODES).find_map(|i| grid.table_named(text, &[i], name))).flatten();
+    grid.table_named(text, &path, name).or_else(|| if xml { root_table() } else { None }).ok_or_else(|| {
         ToolError::Failed(format!(
             "the node at {path:?} holds no table: its children do not repeat (XML elements of one name, an array of objects or of values); name one with `at`"
         ))
@@ -293,7 +298,7 @@ fn layout_name(layout: Layout) -> &'static str {
 fn grid_table(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
     let s = source(a, args)?;
     let grid = read_grid(&s.text, s.language).map_err(|e| ToolError::Failed(e.to_string()))?;
-    let table = table_of(&grid, &s.text, args)?;
+    let table = table_of(&grid, &s.text, s.language.is_xml(), args)?;
     let listed = match args.get("max_rows") {
         None => 500,
         Some(v) => usize_of(v, "max_rows")
@@ -355,7 +360,7 @@ fn grid_table_edit(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
     let op = args.get("op").and_then(Value::as_str).ok_or_else(|| ToolError::InvalidArgs("`op` is required".into()))?;
     let s = source(a, args)?;
     let grid = read_grid(&s.text, s.language).map_err(|e| ToolError::Failed(e.to_string()))?;
-    let mut table = table_of(&grid, &s.text, args)?;
+    let mut table = table_of(&grid, &s.text, s.language.is_xml(), args)?;
     let text = s.text.as_str();
     let row = || usize_of(args.get("row").ok_or_else(|| ToolError::InvalidArgs(format!("{op} needs `row`")))?, "row");
     let optional_row = |key: &str| match args.get(key) {
