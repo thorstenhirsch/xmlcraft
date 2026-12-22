@@ -1490,7 +1490,7 @@ fn flatten_content(
 
 // XmlCraft patch: a deep copy in a stylesheet keeps the namespaces in scope on the element (XSLT 3.0 §11.9.1,
 // `copy-namespaces="yes"`), as `shallow_copy_node` does, so that it serializes with the prefixes it had.
-fn deep_copy(xot: &mut xot::Xot, node: xot::Node) -> xot::Node {
+pub(crate) fn deep_copy(xot: &mut xot::Xot, node: xot::Node) -> xot::Node {
     let copy = xot.clone_node(node);
     if xot.is_element(node) {
         let xml = xot.xml_prefix();
@@ -1505,7 +1505,7 @@ fn deep_copy(xot: &mut xot::Xot, node: xot::Node) -> xot::Node {
 }
 
 // XmlCraft patch: count the nodes and text of a deep copy of `node` against the build budget, when one is installed.
-fn copy_budget(xot: &xot::Xot, node: xot::Node) -> error::Result<()> {
+pub(crate) fn copy_budget(xot: &xot::Xot, node: xot::Node) -> error::Result<()> {
     if !crate::limits::build_budget() {
         return Ok(());
     }

@@ -95,6 +95,22 @@ impl AstVisitor for Rewriter<'_> {
         }
         visit::visit_primary_expr(self, expr);
         let span = expr.span;
+        // (These can also be named, as `system-property#1`: nothing is added to their arguments.)
+        if standard && reference {
+            let renamed = match (name.local_name(), arity) {
+                ("system-property", 1) => "xmlcraft-xslt-system-property",
+                ("element-available", 1) => "xmlcraft-xslt-element-available",
+                ("function-available", 1) => "xmlcraft-xslt-function-available",
+                ("function-available", 2) => "xmlcraft-xslt-function-available-arity",
+                ("copy-of", 1) => "xmlcraft-xslt-copy-of",
+                ("snapshot", 1) => "xmlcraft-xslt-snapshot",
+                _ => return,
+            };
+            if let ast::PrimaryExpr::NamedFunctionRef(named) = &mut expr.value {
+                named.name.value = helper(renamed);
+            }
+            return;
+        }
         if standard {
             let ast::PrimaryExpr::FunctionCall(call) = &mut expr.value else { return };
             let renamed = match (name.local_name(), arity) {
@@ -110,6 +126,8 @@ impl AstVisitor for Rewriter<'_> {
                 ("function-available", 1) => "xmlcraft-xslt-function-available",
                 ("function-available", 2) => "xmlcraft-xslt-function-available-arity",
                 ("regex-group", 1) => "xmlcraft-xslt-regex-group",
+                ("copy-of", 0 | 1) => "xmlcraft-xslt-copy-of",
+                ("snapshot", 0 | 1) => "xmlcraft-xslt-snapshot",
                 _ => return,
             };
             call.name.value = helper(renamed);
@@ -117,6 +135,10 @@ impl AstVisitor for Rewriter<'_> {
                 let module = ast::PrimaryExpr::Literal(ast::Literal::Integer(IBig::from(self.module)));
                 call.arguments.push(Spanned::new(expression!(module, span), span));
                 self.found.document = true;
+            }
+            if matches!(name.local_name(), "copy-of" | "snapshot") && arity == 0 {
+                let context = expression!(ast::PrimaryExpr::ContextItem, span);
+                call.arguments.push(Spanned::new(context, span));
             }
             // `key` with two arguments looks in the whole document of the context item: `root(.)`.
             if name.local_name() == "key" && arity == 2 {

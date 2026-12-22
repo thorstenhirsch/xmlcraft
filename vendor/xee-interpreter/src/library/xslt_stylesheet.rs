@@ -9,7 +9,7 @@ use xot::xmlname::OwnedName;
 
 use crate::error;
 use crate::function::StaticFunctionDescription;
-use crate::interpreter::Interpreter;
+use crate::interpreter::{copy_budget, deep_copy, Interpreter};
 use crate::library::xslt_runtime::{raise, strings};
 use crate::sequence;
 use crate::wrap_xpath_fn;
@@ -56,10 +56,12 @@ const XSLT_FUNCTIONS: &[(&str, &[u8])] = &[
     ("current", &[0]),
     ("current-group", &[0]),
     ("current-grouping-key", &[0]),
+    ("copy-of", &[0, 1]),
     ("document", &[1, 2]),
     ("element-available", &[1]),
     ("function-available", &[1, 2]),
     ("key", &[2, 3]),
+    ("snapshot", &[0, 1]),
     ("system-property", &[1]),
 ];
 
@@ -189,6 +191,82 @@ fn xmlcraft_xslt_function_available_arity(interpreter: &mut Interpreter, name: &
         Ok(arity) => function_exists(interpreter, name, Some(arity)),
         Err(_) => Ok(false),
     }
+}
+
+/// A copy of `node` without its parent.
+fn copy_node(xot: &mut xot::Xot, node: xot::Node) -> error::Result<xot::Node> {
+    copy_budget(xot, node)?;
+    Ok(deep_copy(xot, node))
+}
+
+/// `node` copied with a copy of each of its ancestors, each ancestor with its attributes and namespaces and nothing else beside.
+fn snapshot_node(xot: &mut xot::Xot, node: xot::Node) -> error::Result<xot::Node> {
+    let ancestors: Vec<xot::Node> = xot.ancestors(node).skip(1).collect();
+    if ancestors.is_empty() {
+        return copy_node(xot, node);
+    }
+    let attribute = xot.attribute_node(node).map(|a| a.name());
+    let mut parent: Option<xot::Node> = None;
+    for ancestor in ancestors.iter().rev().copied() {
+        let copy = if let Some(element) = xot.element(ancestor) {
+            let name = element.name();
+            let attributes: Vec<(xot::NameId, String)> = xot.attributes(ancestor).iter().map(|(n, v)| (n, v.clone())).collect();
+            let namespaces: Vec<(xot::PrefixId, xot::NamespaceId)> = xot.namespaces(ancestor).iter().map(|(p, n)| (p, *n)).collect();
+            crate::limits::built(1usize.saturating_add(attributes.len()), attributes.iter().map(|(_, v)| v.len()).sum())?;
+            let copy = xot.new_element(name);
+            for (prefix, namespace) in namespaces {
+                xot.namespaces_mut(copy).insert(prefix, namespace);
+            }
+            for (name, value) in attributes {
+                xot.set_attribute(copy, name, value);
+            }
+            copy
+        } else {
+            xot.new_document()
+        };
+        if let Some(parent) = parent {
+            xot.append(parent, copy).map_err(|_| error::Error::XPTY0004)?;
+        }
+        parent = Some(copy);
+    }
+    let Some(parent) = parent else { return copy_node(xot, node) };
+    if let Some(name) = attribute {
+        let found = xot.attribute_nodes(parent).find(|a| xot.attribute_node(*a).is_some_and(|a| a.name() == name));
+        return found.ok_or(error::Error::XPTY0004);
+    }
+    let copy = copy_node(xot, node)?;
+    // (A namespace node stays without its parent.)
+    if xot.namespace_node(node).is_none() {
+        xot.append(parent, copy).map_err(|_| error::Error::XPTY0004)?;
+    }
+    Ok(copy)
+}
+
+fn each_copied(
+    interpreter: &mut Interpreter,
+    items: &sequence::Sequence,
+    copy: fn(&mut xot::Xot, xot::Node) -> error::Result<xot::Node>,
+) -> error::Result<sequence::Sequence> {
+    let mut out = Vec::new();
+    for item in items.iter() {
+        out.push(match item {
+            sequence::Item::Node(node) => sequence::Item::Node(copy(interpreter.xot_mut(), node)?),
+            item => item,
+        });
+    }
+    Ok(out.into())
+}
+
+// `copy-of` (XSLT 3.0 §18.5.1): each node as a deep copy, anything else as it is.
+#[xpath_fn("fn:xmlcraft-xslt-copy-of($items as item()*) as item()*")]
+fn xmlcraft_xslt_copy_of(interpreter: &mut Interpreter, items: &sequence::Sequence) -> error::Result<sequence::Sequence> {
+    each_copied(interpreter, items, copy_node)
+}
+
+// `snapshot` (XSLT 3.0 §18.5.2).
+#[xpath_fn("fn:xmlcraft-xslt-snapshot($items as item()*) as item()*")]
+fn xmlcraft_xslt_snapshot(interpreter: &mut Interpreter, items: &sequence::Sequence) -> error::Result<sequence::Sequence> {
+    each_copied(interpreter, items, snapshot_node)
 }
 
 /// The document at `href`, read from the module or document at `base`, and kept: the same place gives the same nodes.
@@ -322,5 +400,7 @@ pub(crate) fn static_function_descriptions() -> Vec<StaticFunctionDescription> {
         wrap_xpath_fn!(xmlcraft_xslt_document_at),
         wrap_xpath_fn!(xmlcraft_xslt_doc),
         wrap_xpath_fn!(xmlcraft_xslt_doc_available),
+        wrap_xpath_fn!(xmlcraft_xslt_copy_of),
+        wrap_xpath_fn!(xmlcraft_xslt_snapshot),
     ]
 }

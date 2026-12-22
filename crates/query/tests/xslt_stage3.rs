@@ -279,3 +279,22 @@ fn a_result_document_without_an_address_is_the_principal_result_and_two_may_not_
     );
     assert_eq!(caught, "<o>c</o>");
 }
+
+#[test]
+fn copy_of_and_snapshot_copy_and_use_when_knows_the_processor() {
+    let xml = r#"<r a="1"><s b="2"><t>x</t></s><u/></r>"#;
+    let body = r#"<xsl:variable name="c" select="copy-of(r/s)"/>
+        <xsl:variable name="s" select="snapshot(r/s/t)"/>
+        <p parent="{exists($c/..)}" same="{$c is r/s}"><xsl:sequence select="$c"/></p>
+        <q in="{name($s/..)}" b="{$s/../@b}" root="{name($s/../..)}" a="{$s/../../@a}" beside="{count($s/../../u)}"><xsl:sequence select="$s"/></q>
+        <w a="{snapshot(r/@a)}" of="{name(snapshot(r/@a)/..)}"/>
+        <f xsl:use-when="function-available('snapshot') and system-property('xsl:version') = '3.0' and element-available('xsl:try')"/>
+        <g xsl:use-when="function-available('nothing')"/>
+        <h v="{for-each('xsl:version', system-property#1)}"/>"#;
+    let expected = concat!(
+        r#"<o><p parent="false" same="false"><s b="2"><t>x</t></s></p>"#,
+        r#"<q in="s" b="2" root="r" a="1" beside="0"><t>x</t></q>"#,
+        r#"<w a="1" of="r"/><f/><h v="3.0"/></o>"#
+    );
+    assert_eq!(run_on(xml, body).unwrap(), expected);
+}
