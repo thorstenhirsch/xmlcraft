@@ -5,7 +5,7 @@
 
 use xmlcraft_complete::{Choices, attribute_snippet, entity_snippet};
 use xmlcraft_engine::quickfix::QuickFix;
-use xmlcraft_engine::xml_complete::{DocumentChoices, Kind, context, document_choices};
+use xmlcraft_engine::xml_complete::{DocumentChoices, Kind, context_in, document_choices};
 use xmlcraft_text::Edit;
 
 use crate::XmlCraftApp;
@@ -14,8 +14,8 @@ use crate::theme::{self, Tokens};
 
 /// The height of the area under the list that says more of the chosen item.
 const INFO_HEIGHT: f32 = 64.0;
-/// The largest schema whose components are offered as values (finding them reads the whole text).
-const MAX_SCHEMA_BYTES: usize = 4 * 1024 * 1024;
+/// The largest document whose whole text is read for completion: for the names it uses, or for the components a schema declares.
+const MAX_READ_BYTES: usize = 4 * 1024 * 1024;
 /// How many rows the popup shows at most.
 const MAX_ROWS: usize = 8;
 
@@ -216,7 +216,7 @@ impl XmlCraftApp {
     /// The components that the value of `attribute`, which starts at `start`, may name, when the document is a schema and the attribute
     /// is one that names them. What it includes and imports is read from this computer only, never from the web.
     fn schema_references(&self, start: usize, attribute: &str, partial: &str) -> Option<Vec<Item>> {
-        let doc = self.session.active_document().filter(|d| d.language().is_xml() && d.editor().buffer().len() <= MAX_SCHEMA_BYTES)?;
+        let doc = self.session.active_document().filter(|d| d.language().is_xml() && d.editor().buffer().len() <= MAX_READ_BYTES)?;
         let text = doc.editor().text();
         let base = doc.path().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
         let mut resolver = None;
@@ -267,7 +267,11 @@ impl XmlCraftApp {
 
     /// The names the document being shown uses.
     fn document_choices(&self) -> DocumentChoices {
-        self.session.active_document().map(|doc| document_choices(&doc.editor().text())).unwrap_or_default()
+        self.session
+            .active_document()
+            .filter(|doc| doc.editor().buffer().len() <= MAX_READ_BYTES)
+            .map(|doc| document_choices(&doc.editor().text()))
+            .unwrap_or_default()
     }
 
     /// After typing in an HTML document: open the popup with the elements, attributes or values that fit where the caret is, or close it.
@@ -409,8 +413,7 @@ impl XmlCraftApp {
         }
         let head = caret.head();
         let explicit = self.completion_explicit;
-        let text = editor.text();
-        let Some(ctx) = context(&text, head, explicit) else {
+        let Some(ctx) = context_in(editor.buffer(), head, explicit) else {
             self.completion = None;
             return;
         };

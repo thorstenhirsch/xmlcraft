@@ -44,10 +44,14 @@ pub struct DocumentChoices {
 
 /// What to complete at `offset`, after the typing that put it there, or when completion was asked for (`explicit`).
 pub fn context(text: &str, offset: usize, explicit: bool) -> Option<Context> {
-    if offset > text.len() || !text.is_char_boundary(offset) {
+    context_in(&Buffer::from_text(text), offset, explicit)
+}
+
+/// [`context`] of a buffer: only what is near the offset is read, so it can be asked after every keystroke in a large document.
+pub fn context_in(buffer: &Buffer, offset: usize, explicit: bool) -> Option<Context> {
+    if offset > buffer.len() || (offset < buffer.len() && buffer.char_at(offset).is_none()) {
         return None;
     }
-    let buffer = Buffer::from_text(text);
     let head = offset;
     let before_caret = buffer.slice(buffer.line_start(buffer.line_of(head))?..head).ok()?;
     let word_len: usize = before_caret.chars().rev().take_while(|c| is_name_char(*c)).map(char::len_utf8).sum();
@@ -55,29 +59,30 @@ pub fn context(text: &str, offset: usize, explicit: bool) -> Option<Context> {
     let partial = buffer.slice(word_start..head).ok()?;
     let previous = if word_start > 0 { buffer.char_at(buffer.prev_char(word_start)) } else { None };
     let mut highlighter = Highlighter::new();
+    let highlighter = &mut highlighter;
     match previous {
         Some('/')
-            if word_start >= 2 && buffer.char_at(word_start - 2) == Some('<') && highlighter.mode_at(&buffer, word_start - 2) == Mode::Content =>
+            if word_start >= 2 && buffer.char_at(word_start - 2) == Some('<') && highlighter.mode_at(buffer, word_start - 2) == Mode::Content =>
         {
             Some(Context { kind: Kind::EndTag, start: word_start, partial })
         }
         Some('<') => {
             let at = word_start - 1;
-            (highlighter.mode_at(&buffer, at) == Mode::Content).then_some(Context { kind: Kind::Element, start: at, partial })
+            (highlighter.mode_at(buffer, at) == Mode::Content).then_some(Context { kind: Kind::Element, start: at, partial })
         }
         Some('&') => {
             let at = word_start - 1;
-            matches!(highlighter.mode_at(&buffer, at), Mode::Content | Mode::AttrValue(_)).then_some(Context {
+            matches!(highlighter.mode_at(buffer, at), Mode::Content | Mode::AttrValue(_)).then_some(Context {
                 kind: Kind::Entity,
                 start: at,
                 partial,
             })
         }
-        _ => match highlighter.mode_at(&buffer, word_start) {
-            Mode::AttrValue(quote) => value_context(&buffer, head, word_start, quote),
+        _ => match highlighter.mode_at(buffer, word_start) {
+            Mode::AttrValue(quote) => value_context(buffer, head, word_start, quote),
             Mode::Tag => {
                 let after_space = previous.is_some_and(char::is_whitespace);
-                let in_end_tag = tag_start(&buffer, word_start).is_some_and(|lt| buffer.char_at(lt + 1) == Some('/'));
+                let in_end_tag = tag_start(buffer, word_start).is_some_and(|lt| buffer.char_at(lt + 1) == Some('/'));
                 (after_space && (explicit || !partial.is_empty()) && !in_end_tag).then_some(Context {
                     kind: Kind::Attribute,
                     start: word_start,

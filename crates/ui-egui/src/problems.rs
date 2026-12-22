@@ -272,6 +272,7 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
             6.0,
             tl!("No problems"),
             match (analysis.language.says_well_formed(), valid) {
+                _ if analysis.large => tl!("The document is well-formed. A file this large is not checked against a DTD or a schema."),
                 (true, true) => tl!("The document is well-formed and valid."),
                 (true, false) => tl!("The document is well-formed."),
                 (false, true) => tl!("The document has no syntax errors and is valid."),

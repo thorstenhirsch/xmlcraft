@@ -200,9 +200,13 @@ fn range_of(node: &SyntaxNode, lines: &Lines<'_>, level: usize) -> Option<FoldRa
     }
     let start_tag = node.children().find(|n| n.kind() == SyntaxKind::StartTag)?;
     let end_tag = node.children().find(|n| n.kind() == SyntaxKind::EndTag)?;
-    let tag_end = usize::from(start_tag.text_range().end());
-    let end_start = usize::from(end_tag.text_range().start());
-    let end_end = usize::from(end_tag.text_range().end());
+    let end = end_tag.text_range();
+    element_fold(lines, usize::from(start_tag.text_range().end()), usize::from(end.start())..usize::from(end.end()), level)
+}
+
+/// The fold of an element whose start tag ends at `tag_end` and whose end tag is at `end_tag`, if it has lines to hide.
+pub(crate) fn element_fold(lines: &Lines<'_>, tag_end: usize, end_tag: std::ops::Range<usize>, level: usize) -> Option<FoldRange> {
+    let (end_start, end_end) = (end_tag.start, end_tag.end);
     let first = lines.line_of_last_char(tag_end);
     // The end tag is on the lines from where it starts to where it ends (nearly always one).
     let (end_starts, end_ends) = (lines.line_of(end_start), lines.line_of_last_char(end_end));
@@ -224,7 +228,7 @@ fn range_of(node: &SyntaxNode, lines: &Lines<'_>, level: usize) -> Option<FoldRa
     } else {
         return None; // an end tag over lines that does not start its first one: it cannot be hidden in part
     };
-    (last > first).then_some(FoldRange { first_line: first, last_line: last, end_line: end_ends, level, kind })
+    (last > first).then_some(FoldRange { first_line: first, last_line: last, end_line: end_ends, level, kind: FoldKind::Element })
 }
 
 /// What to do to the folds of a document.

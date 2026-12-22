@@ -6,6 +6,9 @@ use xmlcraft_engine::doc_kind::DocKind;
 
 use crate::XmlCraftApp;
 
+/// How much of a large XML document is read to see what it is.
+const START_BYTES: usize = 64 * 1024;
+
 /// What the command bar takes a document for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BarKind {
@@ -120,7 +123,14 @@ impl XmlCraftApp {
             match kind {
                 // (Only the start of the text is read for the XSLT namespace.)
                 DocKind::Xml => {
-                    let text = doc.editor().text();
+                    // (A large document is not copied after every edit: what is looked for stands at its start.)
+                    let buffer = doc.editor().buffer();
+                    let text = if small {
+                        doc.editor().text()
+                    } else {
+                        let end = (0..=START_BYTES.min(len)).rev().find(|&at| buffer.char_at(at).is_some()).unwrap_or(0);
+                        buffer.slice(0..end).unwrap_or_default()
+                    };
                     Traits {
                         stylesheet: xmlcraft_engine::xslt_complete::xslt_prefix(&text).is_some(),
                         invoice: small && xmlcraft_engine::einvoice::detect_einvoice(&text).is_some(),

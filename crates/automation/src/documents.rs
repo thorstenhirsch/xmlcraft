@@ -499,7 +499,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             name: "xml_wellformed",
             title: "Check well-formedness",
             description: "Check XML 1.0 well-formedness and Namespaces, of an open document (`id`), a file (`path`) or text; for JSON, JSON with comments, JSON5, JSON Lines and \
-                          YAML (by name, or `language` for text) the syntax of that language. Returns the counts and the problems with their position and message.",
+                          YAML (by name, or `language` for text) the syntax of that language. Returns the counts and the problems with their position and message. An XML text over 32 MiB (up to 256 MiB) is read in large-file mode: `large` is true, and only well-formedness is checked.",
             input_schema: object(language_source_properties(), &[]),
             read_only: true,
             destructive: false,
@@ -1545,6 +1545,8 @@ fn xml_wellformed(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
     json_result(json!({
         "well_formed": analysis.is_well_formed(),
         "language": source.language.name(),
+        // An XML text over 32 MiB is read without a syntax tree: nothing in it is checked against a DTD or a schema.
+        "large": analysis.large,
         "errors": analysis.error_count(),
         "warnings": analysis.warning_count(),
         "problems": problems,

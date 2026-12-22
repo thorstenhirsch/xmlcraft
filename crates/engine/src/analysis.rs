@@ -160,11 +160,14 @@ pub struct Analysis {
     pub root_namespace: Option<String>,
     /// The text was not analysed, and why.
     pub skipped: Option<Skipped>,
+    /// Large-file mode: an XML text over [`MAX_ANALYSED_BYTES`], read without a syntax tree. It has its well-formedness, outline and
+    /// folds, and nothing that needs the tree; it is not checked against a DTD or a schema.
+    pub large: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Skipped {
-    /// Larger than [`MAX_ANALYSED_BYTES`].
+    /// Larger than [`MAX_ANALYSED_BYTES`], and not an XML document that large-file mode reads (or larger than that reads).
     TooLarge,
     /// The analysis itself failed (a bug); the document is untouched.
     Failed,
@@ -227,6 +230,7 @@ impl Analysis {
             schema_hints: Vec::new(),
             root_namespace: None,
             skipped: Some(why),
+            large: false,
         }
     }
 }
@@ -284,7 +288,11 @@ pub fn analyze_as(language: Language, text: &str, version: u64) -> Analysis {
 /// The reading of [`analyze_as`], without the places of the folds.
 fn read_as(language: Language, text: &str, version: u64) -> Analysis {
     if text.len() > MAX_ANALYSED_BYTES {
-        return Analysis::skipped(version, language, Skipped::TooLarge);
+        return if reads_large(language, text.len()) {
+            crate::large_analysis::analyze_large(text, version, &Limits::default())
+        } else {
+            Analysis::skipped(version, language, Skipped::TooLarge)
+        };
     }
     if let Language::Json(flavor) = language {
         return crate::json_analysis::analyze_json(text, version, flavor);
@@ -331,7 +339,13 @@ fn read_as(language: Language, text: &str, version: u64) -> Analysis {
         schema_hints,
         root_namespace,
         skipped: None,
+        large: false,
     }
+}
+
+/// Whether large-file mode reads a text of this language and length.
+fn reads_large(language: Language, length: usize) -> bool {
+    language == Language::Xml && length <= Limits::default().max_bytes
 }
 
 fn outline_of(root: &xmlcraft_syntax::SyntaxNode, text: &str) -> (Vec<OutlineItem>, bool) {
@@ -428,18 +442,25 @@ fn content_of(node: &xmlcraft_syntax::SyntaxNode, text: &str) -> (OutlineKind, S
     if !has_text {
         return (OutlineKind::Empty, String::new());
     }
-    // The text as written (references and all), and what CDATA sections hold.
-    let pieces = node.children_with_tokens().filter_map(|child| match child {
-        NodeOrToken::Token(t) if matches!(t.kind(), SyntaxKind::Text | SyntaxKind::CharRef | SyntaxKind::EntityRef | SyntaxKind::Whitespace) => {
-            text.get(usize::from(t.text_range().start())..usize::from(t.text_range().end()))
-        }
-        NodeOrToken::Node(n) if n.kind() == SyntaxKind::CData => n
-            .children_with_tokens()
-            .filter_map(|c| c.into_token())
-            .find(|t| t.kind() == SyntaxKind::CdataText)
-            .and_then(|t| text.get(usize::from(t.text_range().start())..usize::from(t.text_range().end()))),
-        _ => None,
-    });
+    // The text as written (references and all), and what CDATA sections hold (a token for each of their lines).
+    let pieces = node
+        .children_with_tokens()
+        .flat_map(|child| {
+            let (token, section) = match child {
+                NodeOrToken::Token(t)
+                    if matches!(t.kind(), SyntaxKind::Text | SyntaxKind::CharRef | SyntaxKind::EntityRef | SyntaxKind::Whitespace) =>
+                {
+                    (Some(t), None)
+                }
+                NodeOrToken::Node(n) if n.kind() == SyntaxKind::CData => (None, Some(n)),
+                _ => (None, None),
+            };
+            let lines = section
+                .into_iter()
+                .flat_map(|n| n.children_with_tokens().filter_map(|c| c.into_token()).filter(|t| t.kind() == SyntaxKind::CdataText));
+            token.into_iter().chain(lines)
+        })
+        .filter_map(|t| text.get(usize::from(t.text_range().start())..usize::from(t.text_range().end())));
     let preview = preview_of(pieces);
     if preview.is_empty() { (OutlineKind::Empty, preview) } else { (OutlineKind::Leaf, preview) }
 }
@@ -464,7 +485,7 @@ impl Default for Analyzer {
 
 fn run((version, text, language): (u64, Buffer, Language)) -> Analysis {
     // A text too large is not even copied out of the buffer: this is asked after every edit.
-    if text.len() > MAX_ANALYSED_BYTES {
+    if text.len() > MAX_ANALYSED_BYTES && !reads_large(language, text.len()) {
         return Analysis::skipped(version, language, Skipped::TooLarge);
     }
     analyze_guarded_as(language, &text.text(), version)
@@ -773,6 +794,12 @@ mod tests {
     }
 
     #[test]
+    fn a_cdata_section_over_lines_is_previewed_with_all_of_them() {
+        let a = analyze("<c><![CDATA[\n  if a < b\n  then]]></c>", 1);
+        assert_eq!((a.outline[0].kind, a.outline[0].preview.as_str()), (OutlineKind::Leaf, "if a < b then"));
+    }
+
+    #[test]
     fn a_broken_document_still_has_an_outline() {
         let a = analyze("<a><b><c></b></a>", 1);
         assert_eq!(a.outline.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["a", "b", "c"]);
@@ -790,7 +817,7 @@ mod tests {
         assert_eq!((a.outline.len(), a.outline_truncated), (MAX_OUTLINE_ITEMS, true));
         assert!(a.outline.iter().all(|i| i.depth <= 1));
         let big = " ".repeat(MAX_ANALYSED_BYTES + 1);
-        assert_eq!(analyze(&big, 1).skipped, Some(Skipped::TooLarge));
+        assert_eq!(analyze_as(Language::Yaml, &big, 1).skipped, Some(Skipped::TooLarge));
     }
 
     proptest! {
