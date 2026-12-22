@@ -323,6 +323,8 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("view.focus_entry_helpers", "Go to Entry Helpers", VIEW, Some(Shortcut::cmd_shift("E")), Needs::Document, "braces"),
     c("view.messages", "Problems", VIEW, None, Nothing, "panel-bottom").toggle(),
     c("view.soft_wrap", "Soft Wrap", VIEW, Some(Shortcut::alt_or_mac_ctrl_alt("Z")), Nothing, "align-left").toggle(),
+    c("view.show_whitespace", "Show Whitespace", VIEW, None, Nothing, "type").toggle(),
+    c("view.indent_guides", "Indentation Guides", VIEW, None, Nothing, "list-tree").toggle(),
     c("view.zoom_in", "Zoom In", VIEW, Some(Shortcut::cmd("Equals")), Nothing, "plus").sep(),
     c("view.zoom_out", "Zoom Out", VIEW, Some(Shortcut::cmd("Minus")), Nothing, "minus"),
     c("view.zoom_reset", "Actual Size", VIEW, Some(Shortcut::cmd("0")), Nothing, "search"),

@@ -17,6 +17,8 @@
 //! - [`motion`] has the pure movement functions: by character cluster, by word, by line, by display column.
 //! - [`wrap`] cuts a line into rows that fit a width (soft wrap, a view of the text); [`Editor::move_carets_to`] lets the view move carets
 //!   by those rows, and [`Editor::changed_lines_since`] tells it which lines to cut again.
+//! - [`whitespace`] says which characters are blanks, how each line ends and where the indentation guides stand (what a view draws for
+//!   Show Whitespace and Indentation Guides); it reads only the lines it is asked about.
 //!
 //! The view (`xmlcraft-code-editor`) turns key presses and mouse gestures into calls on the editor and draws what it holds.
 
@@ -30,6 +32,7 @@ mod linked;
 pub mod motion;
 mod structure;
 mod typing;
+pub mod whitespace;
 pub mod wrap;
 
 pub use caret::Caret;

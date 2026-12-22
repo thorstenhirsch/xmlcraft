@@ -10,10 +10,14 @@
 //!   can be (`xmlcraft_editor::wrap`), with continuation rows indented like the line (when that indent is at most half the width) and
 //!   a wrap mark in the gutter. The text itself is unchanged. Up, Down, Page Up and Page Down go by rows, Home and End to the ends of the row first and of the line next. How many rows
 //!   each line takes is counted a few megabytes per frame, and after an edit only for the lines it changed.
+//! - **Whitespace and guides** ([`CodeEditor::show_whitespace`], [`CodeEditor::indent_guides`]): marks for spaces, tabs, other Unicode
+//!   spaces and line endings, and a line down each indentation level, the block of the caret's stronger. Drawn for the rows on screen
+//!   (`xmlcraft_editor::whitespace` works them out), right-to-left and wide text included: the marks sit where the glyphs are.
 //! - [`ViewState`] holds what the view keeps between frames (layouts, the composition being typed, scroll requests); the host keeps one
 //!   next to each [`xmlcraft_editor::Editor`].
 
 mod colors;
+mod guides;
 mod keys;
 mod layout;
 mod view;

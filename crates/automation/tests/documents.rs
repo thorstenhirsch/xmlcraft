@@ -1066,3 +1066,43 @@ fn quick_fixes_read_no_schema_outside_the_root() {
     assert_eq!(count(&mut Automation::new()), Some(1));
     assert_eq!(count(&mut Automation::with_root(root.path()).expect("root")), Some(0));
 }
+
+#[test]
+fn doc_whitespace_says_what_show_whitespace_and_the_guides_draw_and_changes_nothing() {
+    let dir = tempfile::tempdir().expect("dir");
+    let text = "<a>\r\n  <b>x\u{A0}y </b>\r\n\r\n\t <c/>  \n</a>";
+    let path = file(dir.path(), "w.xml", text.as_bytes());
+    let mut a = Automation::new();
+    let id = ok(&mut a, "doc_open", json!({ "path": path }))["id"].as_u64().expect("an id");
+    let got = ok(&mut a, "doc_whitespace", json!({ "id": id }));
+    assert_eq!(got["line_count"].as_u64(), Some(5));
+    assert_eq!(got["step"].as_u64(), Some(2), "{got}");
+    assert_eq!(got["summary"], json!({ "lf": 1, "crlf": 3, "lines_with_trailing_blanks": 1, "lines_with_mixed_indent": 1, "other_spaces": 1 }));
+    let lines = got["lines"].as_array().expect("lines");
+    assert_eq!(lines.len(), 5);
+    assert_eq!(
+        lines[1],
+        json!({ "line": 2, "end": "CRLF", "indent": 2, "level": 2, "blanks": [
+            { "column": 1, "count": 2, "kind": "space", "trailing": false },
+            { "column": 7, "count": 1, "kind": "other", "trailing": false, "codepoint": "U+00A0" },
+            { "column": 9, "count": 1, "kind": "space", "trailing": false },
+        ] })
+    );
+    // The blank line takes the depth between what is around it.
+    assert_eq!((&lines[2]["indent"], &lines[2]["level"], &lines[2]["end"]), (&json!(null), &json!(4), &json!("CRLF")));
+    // A tab then a space, and trailing blanks.
+    assert_eq!(
+        lines[3]["blanks"],
+        json!([
+            { "column": 1, "count": 1, "kind": "tab", "trailing": false },
+            { "column": 2, "count": 1, "kind": "space", "trailing": false },
+            { "column": 7, "count": 2, "kind": "space", "trailing": true },
+        ])
+    );
+    assert_eq!((&lines[4]["end"], &lines[4]["level"]), (&json!(null), &json!(0)), "the last line ends without a break");
+    let part = ok(&mut a, "doc_whitespace", json!({ "id": id, "from_line": 2, "to_line": 2 }));
+    assert_eq!(part["lines"].as_array().map(Vec::len), Some(1));
+    assert!(err(&mut a, "doc_whitespace", json!({ "id": id, "from_line": 4, "to_line": 2 })).contains("after"));
+    assert!(err(&mut a, "doc_whitespace", json!({ "id": 999 })).contains("no document"));
+    assert_eq!(ok(&mut a, "doc_text", json!({ "id": id }))["text"].as_str(), Some(text), "nothing changes");
+}

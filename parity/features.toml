@@ -251,11 +251,11 @@ title = "Show whitespace and indentation guides"
 area = "A"
 tier = "P2"
 milestone = "M1"
-status = "planned"
-commands = []
-tools = []
-evidence = []
-notes = ""
+status = "shipped"
+commands = ["view.show_whitespace", "view.indent_guides"]
+tools = ["doc_whitespace"]
+evidence = ["crates/code-editor/tests/widget.rs::whitespace_is_marked_only_when_asked_for_and_the_text_stays_as_it_is", "crates/code-editor/tests/widget.rs::guides_stand_at_each_indentation_level_and_the_carets_block_is_stronger", "crates/code-editor/tests/widget.rs::a_guide_does_not_run_through_the_tag_of_a_line_ending", "crates/code-editor/tests/widget.rs::folded_lines_have_no_marks_and_the_fold_mark_stays_after_the_line_ending_tag", "crates/code-editor/tests/widget.rs::marks_follow_soft_wrap_and_every_caret_and_only_what_is_on_screen_is_marked", "crates/code-editor/tests/widget.rs::right_to_left_text_has_its_marks_between_its_words", "crates/code-editor/src/layout.rs::the_blanks_of_right_to_left_text_are_where_their_glyphs_are", "crates/ui-egui/tests/whitespace.rs::the_view_menu_turns_the_marks_and_the_guides_on_and_off_and_the_text_stays", "crates/ui-egui/tests/whitespace.rs::preferences_have_the_switches_too", "crates/automation/tests/documents.rs::doc_whitespace_says_what_show_whitespace_and_the_guides_draw_and_changes_nothing"]
+notes = "M19.1. View ▸ Show Whitespace and View ▸ Indentation Guides (also checkboxes in Preferences; saved preferences, both off by default) draw a dot for a space, an arrow for a tab, a ring for any other Unicode space such as a no-break space, and a small LF or CRLF tag after each line's ending, so mixed line endings can be seen; the text is never changed. Guides stand at each indentation step (the indent size, or the tab width for tab-indented files), the one of the caret's block stronger; they stop where the line's own text begins and do not run through a line-ending tag; blank lines keep the depth between their neighbours. Only what is on screen is drawn, the mark positions come from the laid-out glyphs (tabs, wide characters and right-to-left text are placed where they are drawn), folded lines have none, and with soft wrap the rows leave room for the tag. `doc_whitespace` returns the same facts headlessly (line endings, blanks with their kind and whether they trail, indent and level), within bounds: at most 10000 lines per call and 50000 runs of blanks. Missing: no mark for zero-width characters (U+200B and the like); a lone CR is drawn as the control-character picture it already was; guides follow indentation only, not the syntax tree; no per-file-type setting; the trailing-blank marks are not highlighted differently from other marks."
 
 [[feature]]
 id = "editor.go-to-line"

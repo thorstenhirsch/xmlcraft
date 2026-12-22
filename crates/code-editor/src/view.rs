@@ -11,11 +11,13 @@ use egui::{
     WidgetInfo, pos2, vec2,
 };
 use xmlcraft_editor::motion::{display_column, smart_home, snap_to_cluster};
+use xmlcraft_editor::whitespace::{Indentation, guide_step, line_end};
 use xmlcraft_editor::wrap::{byte_at_column_in_row, column_in_row};
 use xmlcraft_editor::{Editor, Motion};
 use xmlcraft_text::{Buffer, Selection};
 
 use crate::colors::EditorColors;
+use crate::guides::{self, RowPlace};
 use crate::keys::{Command, command_for};
 use crate::layout::{LayoutParams, LineLayout, LineStyler, MAX_WINDOW, StyleSpan};
 use crate::wrapping::{MIN_WRAP_COLUMNS, WrapIndex};
@@ -28,6 +30,8 @@ const TEXT_MARGIN: f32 = 8.0;
 const BOTTOM_LINES: f32 = 3.0;
 /// The width of the strip at the right of the gutter that holds the fold marks, in points.
 const FOLD_STRIP: f32 = 16.0;
+/// The columns kept free at the right of a wrapped row while line endings are shown, so their tags are never cut off.
+const LINE_END_COLUMNS: usize = 4;
 
 #[derive(Clone, Copy, PartialEq)]
 struct CacheKey {
@@ -305,6 +309,8 @@ pub struct CodeEditor<'a> {
     gutter: bool,
     read_only: bool,
     soft_wrap: bool,
+    show_whitespace: bool,
+    indent_guides: bool,
     styler: Option<&'a mut dyn LineStyler>,
 }
 
@@ -321,6 +327,8 @@ impl<'a> CodeEditor<'a> {
             gutter: true,
             read_only: false,
             soft_wrap: false,
+            show_whitespace: false,
+            indent_guides: false,
             styler: None,
         }
     }
@@ -329,6 +337,19 @@ impl<'a> CodeEditor<'a> {
     /// no horizontal scrolling. Only the drawing changes, never the text. Off by default.
     pub fn soft_wrap(mut self, wrap: bool) -> Self {
         self.soft_wrap = wrap;
+        self
+    }
+
+    /// Mark the blanks and how each line ends: a dot for a space, an arrow for a tab, a ring for any other Unicode space, and a tag
+    /// (`LF`, `CRLF`) after a line. Only what is drawn changes, never the text. Off by default.
+    pub fn show_whitespace(mut self, show: bool) -> Self {
+        self.show_whitespace = show;
+        self
+    }
+
+    /// A line down each level of indentation, the one of the block the caret is in stronger. Off by default.
+    pub fn indent_guides(mut self, show: bool) -> Self {
+        self.indent_guides = show;
         self
     }
 
@@ -368,7 +389,21 @@ impl<'a> CodeEditor<'a> {
     }
 
     pub fn show(self, ui: &mut Ui) -> CodeEditorOutput {
-        let Self { editor, view, colors, id_salt, font, line_height, blink, gutter, read_only, soft_wrap, mut styler } = self;
+        let Self {
+            editor,
+            view,
+            colors,
+            id_salt,
+            font,
+            line_height,
+            blink,
+            gutter,
+            read_only,
+            soft_wrap,
+            show_whitespace,
+            indent_guides,
+            mut styler,
+        } = self;
         let id = ui.make_persistent_id(id_salt);
         let font = font.unwrap_or_else(|| egui::TextStyle::Monospace.resolve(ui.style()));
         let (column_w, glyph_row) = ui.ctx().fonts_mut(|f| (f.glyph_width(&font, '0').max(1.0), f.row_height(&font)));
@@ -462,6 +497,7 @@ impl<'a> CodeEditor<'a> {
             let wrap_columns = soft_wrap.then(|| {
                 let text_w = viewport.width() - gutter_w - TEXT_MARGIN - column_w;
                 let columns = if text_w.is_finite() && text_w > 0.0 { (text_w / column_w).floor() as usize } else { 0 };
+                let columns = if show_whitespace { columns.saturating_sub(LINE_END_COLUMNS) } else { columns };
                 columns.max(MIN_WRAP_COLUMNS)
             });
             if let (Some(columns), Some(index)) = (wrap_columns, view.wrap.as_mut()) {
@@ -579,6 +615,15 @@ impl<'a> CodeEditor<'a> {
             let text_painter = painter.with_clip_rect(text_clip);
             // The "…" of each fold on screen, to be clicked.
             let mut placeholders: Vec<(Rect, usize)> = Vec::new();
+            let settings = editor.settings();
+            let step = guide_step(settings.tab_width, settings.indent_size, settings.use_tabs);
+            let mut indentation = indent_guides.then(|| Indentation::new(editor.buffer(), settings.tab_width, step));
+            // The guide of the block the primary caret is in is the stronger one.
+            let active_guide = indentation.as_mut().and_then(|indentation| {
+                let first = row_views.first()?.line;
+                let end = row_views.last()?.line.saturating_add(1);
+                indentation.active_guide(editor.buffer().line_of(editor.primary().head()), first..end)
+            });
             for row in &row_views {
                 let (line, layout) = (row.line, &row.layout);
                 let y = rect.min.y + row.row as f32 * row_h;
@@ -588,6 +633,20 @@ impl<'a> CodeEditor<'a> {
                 // The row's part of the document: a row that is not the line's last ends where the next begins.
                 let row_start = line_start + row.bytes.start;
                 let row_end = if row.last { line_range.end } else { line_start + row.bytes.end };
+                let place = RowPlace { layout: &row.layout, base_x: row.base_x, y, row_height: row_h, column_width: column_w };
+                // How the line ends, if this row shows it. (A very long line is laid out in a window: the ending is shown when the
+                // window reaches the end of the line.)
+                let ending = (show_whitespace && row.last && layout.end_byte() >= text_end.saturating_sub(line_start))
+                    .then(|| line_end(editor.buffer(), line))
+                    .flatten();
+                // Under everything else on the row: the guides of the indentation.
+                if let Some(indentation) = indentation.as_mut() {
+                    let step = indentation.step();
+                    let columns = (0..indentation.level(line)).step_by(step);
+                    let active = active_guide.as_ref().filter(|(_, lines)| lines.contains(&line)).map(|(column, _)| *column);
+                    let tag = ending.map(|end| guides::line_end_span(place, end));
+                    guides::indent_guides(&text_painter, place, frame.text_x, columns, active, tag, &colors);
+                }
                 // Backgrounds the host asked for (search matches): under the selection and the text, and only where the line is laid out.
                 let highlights = frame.styler.borrow_mut().as_mut().map(|styler| styler.highlights(editor.buffer(), line)).unwrap_or_default();
                 for highlight in highlights {
@@ -617,6 +676,11 @@ impl<'a> CodeEditor<'a> {
                 let galley = layout.galley_for_painting(&text_painter);
                 let dy = ((row_h - layout.size().y) / 2.0).max(0.0);
                 text_painter.galley(pos2(row.base_x + layout.x_origin(), y + dy), galley, colors.text);
+                if show_whitespace {
+                    guides::blanks(&text_painter, place, font.size, &colors);
+                }
+                // Where the line's ending has a tag, what follows the line starts after it.
+                let line_tail = ending.map(|end| guides::line_end(&text_painter, place, end, &font, &colors));
                 let marks = frame.styler.borrow_mut().as_mut().map(|styler| styler.marks(editor.buffer(), line)).unwrap_or_default();
                 for mark in marks {
                     let Some(range) = layout.in_window(&mark.range) else { continue };
@@ -632,6 +696,7 @@ impl<'a> CodeEditor<'a> {
                 // A line that stands for a fold ends in a mark that says so (and opens it when clicked).
                 if row.last && editor.hidden_lines_after(line) > 0 {
                     let end = row.x_of(text_end.saturating_sub(line_start));
+                    let end = line_tail.map_or(end, |tail: f32| tail.max(end));
                     let mark = Rect::from_min_size(pos2(end + column_w * 0.6, y + 3.0), vec2(column_w * 3.0, (row_h - 6.0).max(1.0)));
                     text_painter.rect_filled(mark, 3.0, colors.fold_mark_background);
                     text_painter.text(mark.center(), Align2::CENTER_CENTER, "…", font.clone(), colors.fold_mark_text);

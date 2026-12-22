@@ -8,6 +8,7 @@ use std::path::PathBuf;
 
 use serde_json::{Value, json};
 use xmlcraft_editor::find::{MAX_MATCHES, Matcher, Query};
+use xmlcraft_editor::whitespace::{Blank, Indentation, guide_step, indent_columns, line_end};
 use xmlcraft_engine::analysis::{Analysis, Skipped, analyze, analyze_as, analyze_guarded_as};
 use xmlcraft_engine::folding::{FoldAction, FoldRange};
 use xmlcraft_engine::language::Language;
@@ -18,6 +19,7 @@ use xmlcraft_format::sort::KeyOrder;
 use xmlcraft_format::{BlankLines, FormatError, Indent, IndentSequences};
 use xmlcraft_syntax::{Diagnostic, Severity};
 use xmlcraft_text::encoding::{Encoding, decode, sniff};
+use xmlcraft_text::eol::Eol;
 use xmlcraft_text::{Buffer, Edit, Position};
 
 use crate::tools::ToolDef;
@@ -173,6 +175,20 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             read_only: true,
             destructive: false,
             handler: doc_wrap,
+        },
+        ToolDef {
+            name: "doc_whitespace",
+            title: "Show a document's whitespace",
+            description: "What View ▸ Show Whitespace and View ▸ Indentation Guides show, for the lines from `from_line` to `to_line` (counted from 1, both \
+                          included; at most 10000 lines and 4 MiB of text): each line's ending (LF, CRLF or none), its indent in display columns (null for \
+                          a blank line), the depth its guides reach (`level`: a blank line takes the depth of the lines around it; a guide stands at every \
+                          `step` columns below it), and its runs of spaces, tabs and other Unicode spaces (no-break, em, ideographic, ...: XML does not \
+                          count those as whitespace) with their column (in characters, from 1), length and whether they trail. A summary counts the line \
+                          endings, lines with trailing blanks, lines whose indent mixes tabs and spaces, and other spaces. The text is not changed.",
+            input_schema: object(json!({ "id": id.clone(), "from_line": position("The first line"), "to_line": position("The last line") }), &["id"]),
+            read_only: true,
+            destructive: false,
+            handler: doc_whitespace,
         },
         ToolDef {
             name: "doc_edit",
@@ -945,6 +961,107 @@ fn doc_wrap(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
         lines.push(json!({ "line": line + 1, "indent": wrapped.indent, "rows": rows }));
     }
     json_result(json!({ "id": doc.id(), "width": width, "tab_width": tab, "from_line": from, "to_line": to, "lines": lines }))
+}
+
+/// At most this many runs of blanks are listed at once (lines of alternating words would otherwise make millions of them).
+const MAX_BLANK_RUNS: usize = 50_000;
+
+fn doc_whitespace(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
+    let index = index_of(a, id_arg(args)?)?;
+    let Some(doc) = a.session.document(index) else { return fail("the document disappeared") };
+    let settings = doc.editor().settings();
+    let step = guide_step(settings.tab_width, settings.indent_size, settings.use_tabs);
+    let buffer = doc.editor().buffer();
+    let line_count = buffer.line_count();
+    let from = args.get("from_line").and_then(Value::as_u64).map_or(1, |v| usize::try_from(v).unwrap_or(usize::MAX)).max(1);
+    let to = args.get("to_line").and_then(Value::as_u64).map_or(line_count, |v| usize::try_from(v).unwrap_or(usize::MAX)).min(line_count);
+    if from > to {
+        return fail(format!("from_line {from} is after to_line {to} (the document has {line_count} lines)"));
+    }
+    if to - from >= MAX_WRAP_LINES {
+        return fail(format!("that is {} lines; at most {MAX_WRAP_LINES} are looked at once (ask for fewer lines)", to - from + 1));
+    }
+    let start = buffer.line_start(from - 1).unwrap_or(buffer.len());
+    let end = buffer.line_range(to - 1).map_or(buffer.len(), |r| r.end);
+    if end.saturating_sub(start) > MAX_TEXT_BYTES {
+        return fail(format!("that is {} bytes; at most {MAX_TEXT_BYTES} are looked at once (ask for fewer lines)", end - start));
+    }
+    let mut indentation = Indentation::new(buffer, settings.tab_width, step);
+    let (mut lf, mut crlf, mut trailing_lines, mut mixed_lines, mut other_spaces, mut run_total) = (0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
+    let mut lines = Vec::new();
+    for line in from - 1..to {
+        let text = buffer.line_text(line).unwrap_or_default();
+        // (start column, length, kind, character) of each run; a run is of one character.
+        let mut runs: Vec<(usize, usize, Blank, char)> = Vec::new();
+        let mut last_ink = 0usize;
+        for (i, c) in text.chars().enumerate() {
+            let column = i + 1;
+            let Some(kind) = Blank::of(c) else {
+                last_ink = column;
+                continue;
+            };
+            other_spaces += usize::from(kind == Blank::Other);
+            match runs.last_mut() {
+                Some(run) if run.3 == c && run.0 + run.1 == column => run.1 += 1,
+                _ => {
+                    run_total += 1;
+                    if run_total > MAX_BLANK_RUNS {
+                        return fail(format!("more than {MAX_BLANK_RUNS} runs of blanks by line {}; ask for fewer lines", line + 1));
+                    }
+                    runs.push((column, 1, kind, c));
+                }
+            }
+        }
+        let lead: Vec<char> = text.chars().take_while(|c| matches!(c, ' ' | '\t')).collect();
+        mixed_lines += usize::from(lead.contains(&' ') && lead.contains(&'\t'));
+        trailing_lines += usize::from(runs.iter().any(|run| run.0 > last_ink));
+        let ending = line_end(buffer, line);
+        match ending {
+            Some(Eol::Lf) => lf += 1,
+            Some(Eol::CrLf) => crlf += 1,
+            _ => {}
+        }
+        let blanks: Vec<Value> = runs
+            .iter()
+            .map(|&(column, count, kind, c)| {
+                let kind_name = match kind {
+                    Blank::Space => "space",
+                    Blank::Tab => "tab",
+                    Blank::Other => "other",
+                };
+                let mut run = json!({ "column": column, "count": count, "kind": kind_name, "trailing": column > last_ink });
+                if kind == Blank::Other
+                    && let Some(map) = run.as_object_mut()
+                {
+                    map.insert("codepoint".into(), json!(format!("U+{:04X}", u32::from(c))));
+                }
+                run
+            })
+            .collect();
+        lines.push(json!({
+            "line": line + 1,
+            "end": ending.map(Eol::label),
+            "indent": indent_columns(buffer, line, settings.tab_width),
+            "level": indentation.level(line),
+            "blanks": blanks,
+        }));
+    }
+    json_result(json!({
+        "id": doc.id(),
+        "from_line": from,
+        "to_line": to,
+        "line_count": line_count,
+        "tab_width": settings.tab_width,
+        "step": step,
+        "summary": {
+            "lf": lf,
+            "crlf": crlf,
+            "lines_with_trailing_blanks": trailing_lines,
+            "lines_with_mixed_indent": mixed_lines,
+            "other_spaces": other_spaces,
+        },
+        "lines": lines,
+    }))
 }
 
 fn doc_edit(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {

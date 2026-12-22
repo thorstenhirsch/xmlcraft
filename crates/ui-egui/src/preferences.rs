@@ -148,6 +148,10 @@ impl XmlCraftApp {
             kit::row(ui, tl!("Entry Helpers"), tl!("Inserting an element also writes what its declaration requires."), |ui| {
                 ui.add(widgets::checkbox(&mut self.entry_mandatory, tl!("Insert required content")));
             });
+            kit::row(ui, tl!("Whitespace"), tl!("What the editor shows. Also in the View menu."), |ui| {
+                ui.add(widgets::checkbox(&mut self.show_whitespace, tl!("Show whitespace and line endings")));
+                ui.add(widgets::checkbox(&mut self.indent_guides, tl!("Indentation guides")));
+            });
         });
         kit::section(ui, tl!("Schemas"), |ui| {
             let stats = self.network.cache_stats();

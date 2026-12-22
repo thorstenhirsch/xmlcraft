@@ -966,7 +966,7 @@ impl XmlCraftApp {
         let tokens = Tokens::get(ui.ctx());
         let colors = editor_colors(&tokens);
         let zoom = self.editor_zoom;
-        let soft_wrap = self.soft_wrap;
+        let (soft_wrap, show_whitespace, indent_guides) = (self.soft_wrap, self.show_whitespace, self.indent_guides);
         // A document shown as a grid has no editor: the grid is the view of its text.
         if self.views.get(&self.session.document(index).map_or(0, |d| d.id())).is_some_and(|v| v.grid.is_some()) {
             self.show_grid(ui, index);
@@ -1004,6 +1004,8 @@ impl XmlCraftApp {
         let output = CodeEditor::new(salt, doc.editor_mut(), &mut view.view, colors)
             .font(theme::mono(13.0 * zoom))
             .soft_wrap(soft_wrap)
+            .show_whitespace(show_whitespace)
+            .indent_guides(indent_guides)
             .styler(&mut view.styler)
             .show(ui);
         if output.response.clicked() || output.selection_changed {

@@ -76,6 +76,8 @@ impl XmlCraftApp {
             "view.search" => Some(self.panel_visible(Panel::Search)),
             "view.rail_labels" => Some(self.rail_labels),
             "view.soft_wrap" => Some(self.soft_wrap),
+            "view.show_whitespace" => Some(self.show_whitespace),
+            "view.indent_guides" => Some(self.indent_guides),
             _ if Panel::of_command(id).is_some() => Panel::of_command(id).map(|panel| self.panel_visible(panel)),
             "xml.validate_typing" => Some(self.validate_typing),
             "view.theme.system" => Some(self.theme_preference == ThemePreference::System),
@@ -293,6 +295,8 @@ impl XmlCraftApp {
             "view.search" => self.set_panel_visible(Panel::Search, !self.panel_visible(Panel::Search)),
             "view.rail_labels" => self.rail_labels = !self.rail_labels,
             "view.soft_wrap" => self.soft_wrap = !self.soft_wrap,
+            "view.show_whitespace" => self.show_whitespace = !self.show_whitespace,
+            "view.indent_guides" => self.indent_guides = !self.indent_guides,
             "view.reset_layout" => {
                 self.workbench.reset();
                 self.status = tl!("The panels are back in their default places").to_owned();
