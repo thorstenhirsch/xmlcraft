@@ -109,6 +109,8 @@ impl SequenceConstructorName {
                 ast::SourceDocument::parse_sequence_constructor_item(attributes)
             }
             SequenceConstructorName::Text => ast::Text::parse_sequence_constructor_item(attributes),
+            // XmlCraft patch: xsl:try had no parser.
+            SequenceConstructorName::Try => ast::Try::parse_sequence_constructor_item(attributes),
             SequenceConstructorName::ValueOf => {
                 ast::ValueOf::parse_sequence_constructor_item(attributes)
             }
@@ -215,6 +217,9 @@ pub(crate) struct Names {
     pub(crate) xsl_accumulator_rule: xot::NameId,
     pub(crate) xsl_attribute: xot::NameId,
     pub(crate) xsl_fallback: xot::NameId,
+    // XmlCraft patch: for xsl:try.
+    pub(crate) xsl_catch: xot::NameId,
+    pub(crate) rollback_output: xot::NameId,
     pub(crate) xsl_for_each: xot::NameId,
     pub(crate) xsl_for_each_group: xot::NameId,
     pub(crate) xsl_matching_substring: xot::NameId,
@@ -458,6 +463,8 @@ impl Names {
             xsl_accumulator_rule: xot.add_name_ns("accumulator-rule", xsl_ns),
             xsl_attribute: xot.add_name_ns("attribute", xsl_ns),
             xsl_fallback: xot.add_name_ns("fallback", xsl_ns),
+            xsl_catch: xot.add_name_ns("catch", xsl_ns),
+            rollback_output: xot.add_name("rollback-output"),
             xsl_for_each: xot.add_name_ns("for-each", xsl_ns),
             xsl_for_each_group: xot.add_name_ns("for-each-group", xsl_ns),
             xsl_matching_substring: xot.add_name_ns("matching-substring", xsl_ns),

@@ -22,6 +22,8 @@ const MAX_DOCUMENTS: usize = 1000;
 /// The instructions the compiler implements, for `element-available()`.
 const INSTRUCTIONS: &[&str] = &[
     "analyze-string",
+    "try",
+    "catch",
     "apply-imports",
     "apply-templates",
     "attribute",

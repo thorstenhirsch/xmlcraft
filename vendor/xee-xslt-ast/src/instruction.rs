@@ -431,12 +431,37 @@ impl InstructionParser for ast::Catch {
         let names = &content.state.names;
         Ok(ast::Catch {
             errors: attributes.optional(names.errors, attributes.tokens())?,
+            namespaces: attributes.content.context.all_namespaces(content.state),
             select: attributes.optional(names.select, attributes.xpath())?,
 
             span: content.span()?,
 
             sequence_constructor: content.sequence_constructor()?,
         })
+    }
+}
+
+static TRY_CONTENT: ContentParseLock<((ast::SequenceConstructor, ast::Catch), Vec<ast::TryCatchOrFallback>)> = OnceLock::new();
+
+// XmlCraft patch: `xsl:try` was not read. Its content ends at the first `xsl:catch`.
+impl InstructionParser for ast::Try {
+    fn parse(content: &Content, attributes: &Attributes) -> Result<Self> {
+        let names = &content.state.names;
+        let select = attributes.optional(names.select, attributes.xpath())?;
+        let rollback_output = attributes.optional(names.rollback_output, attributes.boolean())?;
+        let span = content.span()?;
+        let parse = TRY_CONTENT.get_or_init(|| {
+            children(
+                sequence_constructor().then(instruction(names.xsl_catch)).then(
+                    instruction(names.xsl_catch)
+                        .map(ast::TryCatchOrFallback::Catch)
+                        .or(instruction(names.xsl_fallback).map(ast::TryCatchOrFallback::Fallback))
+                        .many(),
+                ),
+            )
+        });
+        let ((sequence_constructor, catch), catches) = parse(content)?;
+        Ok(ast::Try { select, rollback_output, sequence_constructor, catch, catches, span })
     }
 }
 

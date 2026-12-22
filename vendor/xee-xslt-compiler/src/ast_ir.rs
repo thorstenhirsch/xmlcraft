@@ -212,6 +212,32 @@ impl<K: PartialEq + Copy, V> Winners<K, V> {
     }
 }
 
+/// The variable `$err:local` of an `xsl:catch`.
+fn error_variable(local: &str) -> Name {
+    Name::new(local.to_string(), ERR_NAMESPACE.to_string(), "err".to_string())
+}
+
+/// A name in `xsl:catch errors` as `{namespace}local`, either part possibly `*`.
+fn error_name(token: &str, namespaces: &[(String, String)]) -> Option<String> {
+    if token == "*" {
+        return Some("*".to_string());
+    }
+    if let Some(rest) = token.strip_prefix("Q{") {
+        let (namespace, local) = rest.split_once('}')?;
+        return Some(format!("{{{namespace}}}{local}"));
+    }
+    let (prefix, local) = token.split_once(':').unwrap_or(("", token));
+    if local.is_empty() {
+        return None;
+    }
+    let namespace = match prefix {
+        "*" => "*",
+        "" => "",
+        prefix => namespaces.iter().find(|(p, _)| p == prefix).map(|(_, ns)| ns.as_str())?,
+    };
+    Some(format!("{{{namespace}}}{local}"))
+}
+
 /// Where a module has an `xml:base` attribute, if an element of it has one.
 fn xml_base(text: &str) -> Option<usize> {
     let offset = text.find("xml:base")?;
@@ -1329,6 +1355,7 @@ impl<'a> IrConverter<'a> {
             Message(message) => self.message(message),
             ForEachGroup(for_each_group) => self.for_each_group(for_each_group),
             AnalyzeString(analyze_string) => self.analyze_string(analyze_string),
+            Try(try_) => self.try_(try_),
             Iterate(iterate) => self.iterate(iterate),
             NextIteration(next_iteration) => self.next_iteration(next_iteration),
             Break(break_) => self.break_(break_),
@@ -1892,6 +1919,85 @@ impl<'a> IrConverter<'a> {
         self.variables.pop_context();
         let return_bindings = return_bindings?;
         Ok(self.bind(bindings, ir::Expr::Map(ir::Map { context_names, var_atom, return_expr: Box::new(return_bindings.expr()) })))
+    }
+
+    /// `xsl:try` (XSLT 3.0 §8.3): the content is a function of no arguments that shares the context; a second function gets the
+    /// error and runs the first `xsl:catch` that names its code, raising it again when none does.
+    fn try_(&mut self, instruction: &ast::Try) -> error::SpannedResult<Bindings> {
+        let line = self.line(instruction.span.start);
+        if instruction.select.is_some() && !instruction.sequence_constructor.is_empty() {
+            return Err(static_error("XTSE3140", format!("xsl:try (line {line}) has both select and content before xsl:catch")));
+        }
+        let body = match &instruction.select {
+            Some(select) => self.expression(select)?,
+            None => self.sequence_constructor(&instruction.sequence_constructor)?,
+        };
+        let body = ir::FunctionDefinition { params: Vec::new(), return_type: None, body: Box::new(body.expr()) };
+
+        let saved = self.variables.locals();
+        let code = self.variables.bind_local(&error_variable("code"));
+        let description = self.variables.bind_local(&error_variable("description"));
+        let value = self.variables.bind_local(&error_variable("value"));
+        let params = vec![
+            ir::Param { name: code.clone(), type_: None },
+            ir::Param { name: description.clone(), type_: None },
+            ir::Param { name: value, type_: None },
+        ];
+        // (The engine keeps no place for an error: these are empty.)
+        let mut empty = Vec::new();
+        for name in ["module", "line-number", "column-number", "additional"] {
+            empty.push((self.variables.bind_local(&error_variable(name)), self.comma_or_empty(Vec::new())));
+        }
+        let code = sp(ir::Atom::Variable(code));
+        let description = sp(ir::Atom::Variable(description));
+        let catches: Vec<&ast::Catch> = std::iter::once(&instruction.catch)
+            .chain(instruction.catches.iter().filter_map(|c| match c {
+                ast::TryCatchOrFallback::Catch(c) => Some(c),
+                ast::TryCatchOrFallback::Fallback(_) => None,
+            }))
+            .collect();
+        let handler = self.catches(&catches, code, description);
+        self.variables.restore_locals(saved);
+        let mut handler = handler?;
+        for (name, nothing) in empty.into_iter().rev() {
+            let expr = ir::Expr::Let(ir::Let { name, var_expr: Box::new(nothing.expr()), return_expr: Box::new(handler.expr()) });
+            handler = Bindings::new(self.variables.new_binding(expr, (0..0).into()));
+        }
+        let handler = ir::FunctionDefinition { params, return_type: None, body: Box::new(handler.expr()) };
+
+        let (body, mut bindings) = self.value(ir::Expr::FunctionDefinition(body)).atom_bindings();
+        let (handler, b) = self.value(ir::Expr::FunctionDefinition(handler)).atom_bindings();
+        bindings = bindings.concat(b);
+        let call = self.call("xmlcraft-try", vec![body, handler])?;
+        Ok(bindings.concat(call))
+    }
+
+    /// The `xsl:catch` clauses as a chain of choices, the last raising the error again.
+    fn catches(&mut self, catches: &[&ast::Catch], code: ir::AtomS, description: ir::AtomS) -> error::SpannedResult<Bindings> {
+        let Some((catch, rest)) = catches.split_first() else {
+            return self.call("error", vec![code, description]);
+        };
+        let line = self.line(catch.span.start);
+        if catch.select.is_some() && !catch.sequence_constructor.is_empty() {
+            return Err(static_error("XTSE3150", format!("xsl:catch (line {line}) has both select and content")));
+        }
+        let taken = match &catch.select {
+            Some(select) => self.expression(select)?,
+            None => self.sequence_constructor(&catch.sequence_constructor)?,
+        };
+        let Some(errors) = &catch.errors else { return Ok(taken) };
+        let mut names = Vec::new();
+        for token in errors {
+            let name = error_name(token, &catch.namespaces)
+                .ok_or_else(|| static_error("XTSE0280", format!("xsl:catch (line {line}): '{token}' does not name an error")))?;
+            names.push(string_atom(&name));
+        }
+        let (names, b) = self.comma(names).atom_bindings();
+        let (matches, b2) = self.call("xmlcraft-xslt-error-matches", vec![code.clone(), names])?.atom_bindings();
+        let bindings = b.concat(b2);
+        let other = self.catches(rest, code, description)?;
+        let choice = ir::Expr::If(ir::If { condition: matches, then: Box::new(taken.expr()), else_: Box::new(other.expr()) });
+        Ok(self.bind(bindings, choice))
     }
 
     /// `xsl:iterate` (XSLT 3.0 §7): the parameters' first values, then the loop.

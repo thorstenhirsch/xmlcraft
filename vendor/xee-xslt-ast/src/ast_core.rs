@@ -435,6 +435,8 @@ impl From<CallTemplate> for SequenceConstructorItem {
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Catch {
     pub errors: Option<Vec<Token>>,
+    // XmlCraft patch: the namespaces the names in `errors` are written with.
+    pub namespaces: Vec<(String, String)>,
     pub select: Option<Expression>,
 
     pub sequence_constructor: SequenceConstructor,
@@ -825,7 +827,13 @@ pub struct Iterate {
     pub sequence_constructor: SequenceConstructor,
 }
 
-// XmlCraft patch: the conversion the parser needs.
+// XmlCraft patch: the conversions the parser needs.
+impl From<Try> for SequenceConstructorItem {
+    fn from(i: Try) -> Self {
+        SequenceConstructorInstruction::Try(Box::new(i)).into()
+    }
+}
+
 impl From<Iterate> for SequenceConstructorItem {
     fn from(i: Iterate) -> Self {
         SequenceConstructorInstruction::Iterate(Box::new(i)).into()

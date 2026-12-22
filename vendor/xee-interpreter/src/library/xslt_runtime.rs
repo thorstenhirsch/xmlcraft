@@ -62,6 +62,19 @@ impl XsltRuntime {
         self.rules.pop();
     }
 
+    /// How deep the run's stacks are, for `xsl:try` to put them back after an error.
+    pub(crate) fn checkpoint(&self) -> [usize; 5] {
+        [self.frames.len(), self.rules.len(), self.analyses.len(), self.iterations.len(), self.stage2.groupings()]
+    }
+
+    pub(crate) fn restore(&mut self, [frames, rules, analyses, iterations, groupings]: [usize; 5]) {
+        self.frames.truncate(frames);
+        self.rules.truncate(rules);
+        self.analyses.truncate(analyses);
+        self.iterations.truncate(iterations);
+        self.stage2.restore_groupings(groupings);
+    }
+
     /// The current template rule, for `xsl:next-match` and `xsl:apply-imports`.
     pub(crate) fn current_rule(&self) -> Option<(crate::pattern::ModeId, usize)> {
         self.rules.last().copied()
@@ -598,6 +611,17 @@ fn xmlcraft_xslt_declare(interpreter: &mut Interpreter, element: xot::Node, lexi
     element
 }
 
+// Whether the error `$code` is one of `$names`: `*`, or `{namespace}local` with `*` for either part.
+#[xpath_fn("fn:xmlcraft-xslt-error-matches($code as xs:QName, $names as item()*) as xs:boolean")]
+fn xmlcraft_xslt_error_matches(code: xot::xmlname::OwnedName, names: &sequence::Sequence) -> error::Result<bool> {
+    Ok(strings(names)?.iter().any(|name| {
+        name == "*"
+            || name.strip_prefix('{').and_then(|rest| rest.split_once('}')).is_some_and(|(namespace, local)| {
+                (namespace == "*" || namespace == code.namespace()) && (local == "*" || local == code.local_name())
+            })
+    }))
+}
+
 /// The compiled function number `k` of the stylesheet.
 pub(super) fn compiled(interpreter: &Interpreter, k: usize) -> error::Result<function::Function> {
     interpreter.xslt.templates.get(k).cloned().ok_or(error::Error::XPTY0004)
@@ -606,6 +630,7 @@ pub(super) fn compiled(interpreter: &Interpreter, k: usize) -> error::Result<fun
 pub(crate) fn static_function_descriptions() -> Vec<StaticFunctionDescription> {
     vec![
         wrap_xpath_fn!(xmlcraft_xslt_declare),
+        wrap_xpath_fn!(xmlcraft_xslt_error_matches),
         wrap_xpath_fn!(xmlcraft_xslt_install),
         wrap_xpath_fn!(xmlcraft_xslt_global),
         wrap_xpath_fn!(xmlcraft_xslt_template),

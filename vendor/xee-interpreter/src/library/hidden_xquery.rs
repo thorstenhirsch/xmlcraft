@@ -26,6 +26,8 @@ fn xmlcraft_try(
     let body = body.to_function()?;
     let handler = handler.to_function()?;
     let checkpoint = interpreter.checkpoint();
+    // (A stylesheet's own stacks, for `xsl:try`.)
+    let xslt = interpreter.xslt.checkpoint();
     let nested = interpreter.nested_calls;
     match interpreter.call_function_with_arguments(&body, &[]) {
         Ok(value) => Ok(value),
@@ -41,6 +43,7 @@ fn xmlcraft_try(
                 return Err(e);
             }
             interpreter.restore(checkpoint);
+            interpreter.xslt.restore(xslt);
             interpreter.nested_calls = nested;
             let description = e.message().to_string();
             let code: sequence::Sequence = atomic::Atomic::from(qname).into();

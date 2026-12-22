@@ -118,3 +118,72 @@ fn iterate_errors() {
         assert!(error.contains(code), "{body}: {error}");
     }
 }
+
+#[test]
+fn try_catches_dynamic_errors_by_code() {
+    let errors = r#"xmlns:err="http://www.w3.org/2005/xqt-errors""#;
+    // content, select, and the variables of the error
+    let body = format!(
+        r#"<xsl:try><a><xsl:value-of select="1 div 0"/></a>
+            <xsl:catch errors="err:FOAR0001" {errors}><caught code="{{local-name-from-QName($err:code)}}"/></xsl:catch>
+        </xsl:try>
+        <xsl:try select="'fine'"><xsl:catch select="'not used'"/></xsl:try>"#
+    );
+    assert_eq!(run(&body), r#"<o><caught xmlns:err="http://www.w3.org/2005/xqt-errors" code="FOAR0001"/>fine</o>"#);
+    // the first clause that names the code; `*:local`, `prefix:*`, `Q{}` and several names
+    let body = format!(
+        r#"<xsl:try select="xs:integer('x')" xmlns:xs="http://www.w3.org/2001/XMLSchema">
+            <xsl:catch errors="err:FOAR0001" {errors}>one</xsl:catch>
+            <xsl:catch errors="Q{{urn:x}}y *:FORG0001">two</xsl:catch>
+            <xsl:catch>three</xsl:catch>
+        </xsl:try>
+        <xsl:try select="1 div 0"><xsl:catch errors="err:*" {errors} select="' four'"/></xsl:try>"#
+    );
+    assert_eq!(run(&body), "<o>two four</o>");
+    // an error nothing names goes on, with its code
+    let error = run_on("<r/>", &format!(r#"<xsl:try select="1 div 0"><xsl:catch errors="err:FORG0001" {errors}/></xsl:try>"#)).unwrap_err();
+    assert!(error.contains("FOAR0001"), "{error}");
+}
+
+#[test]
+fn after_a_catch_the_run_is_as_it_was_before() {
+    // The error is three templates, a loop, a grouping and a match deep; all of that is left behind.
+    let main = sheet(
+        r#"<xsl:template match="/"><o>
+            <xsl:variable name="before" select="'kept'"/>
+            <xsl:try><xsl:call-template name="deep"><xsl:with-param name="p" select="1"/></xsl:call-template>
+                <xsl:catch><c v="{$before}" m="{$err:description ne ''}" xmlns:err="http://www.w3.org/2005/xqt-errors"/></xsl:catch>
+            </xsl:try>
+            <xsl:try select="$bad"><xsl:catch>g</xsl:catch></xsl:try>
+            <xsl:try select="$bad"><xsl:catch>h</xsl:catch></xsl:try>
+            <xsl:apply-templates select="r/a"/>
+            <g n="{regex-group(0)}" k="{count(current-group())}"/>
+        </o></xsl:template>
+        <xsl:variable name="bad" select="1 idiv 0"/>
+        <xsl:template name="deep"><xsl:param name="p"/>
+            <xsl:for-each-group select="1, 2" group-by=".">
+                <xsl:iterate select="1">
+                    <xsl:analyze-string select="'z'" regex="z"><xsl:matching-substring>
+                        <xsl:message terminate="yes">stop</xsl:message>
+                    </xsl:matching-substring></xsl:analyze-string>
+                </xsl:iterate>
+            </xsl:for-each-group>
+        </xsl:template>
+        <xsl:template match="a"><a/></xsl:template>"#,
+    );
+    assert_eq!(
+        transform("<r><a/></r>", &main).unwrap().text,
+        r#"<o><c xmlns:err="http://www.w3.org/2005/xqt-errors" v="kept" m="true"/>gh<a/><g n="" k="0"/></o>"#
+    );
+}
+
+#[test]
+fn what_try_does_not_catch() {
+    // A limit of the engine is not an error of the stylesheet, and runaway recursion ends the run.
+    let main = sheet(
+        r#"<xsl:template match="/"><o><xsl:try><xsl:call-template name="again"/><xsl:catch>caught</xsl:catch></xsl:try></o></xsl:template>
+        <xsl:template name="again"><e><xsl:call-template name="again"/></e></xsl:template>"#,
+    );
+    let error = transform("<r/>", &main).unwrap_err().message;
+    assert!(error.contains("deep"), "{error}");
+}
