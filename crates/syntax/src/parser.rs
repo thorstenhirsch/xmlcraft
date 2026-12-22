@@ -9,13 +9,14 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
+use std::sync::Arc;
 
 use rowan::{GreenNode, GreenNodeBuilder};
 
 use crate::chars::{is_name_start_char, is_xml_char, is_xml_space};
 use crate::diagnostic::{Code, Diagnostic, Severity};
 use crate::kinds::{SyntaxKind, SyntaxNode};
-use crate::lexer::{Lexer, Token, TokenKind};
+use crate::lexer::{Lexer, Mode, Token, TokenKind};
 use crate::ns::{NsScope, XML_NAMESPACE, XMLNS_NAMESPACE, is_ncname, split_qname};
 
 /// Caps that keep a hostile or huge document from costing more than it is worth.
@@ -90,7 +91,114 @@ pub fn read_events(text: &str, limits: &Limits, events: &mut dyn Events) -> Vec<
     let mut parser = Parser::new(text, limits, Tree::reporting(events));
     parser.run();
     parser.tree.close();
-    parser.diags
+    parser.c.diags
+}
+
+/// A construct of a text read in pieces (a comment, a tag, a CDATA section, a DOCTYPE, a line of text) is longer than the reader keeps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PieceTooLong {
+    /// The most bytes kept.
+    pub max: usize,
+}
+
+impl std::fmt::Display for PieceTooLong {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "a single piece of markup or text is longer than {} bytes", self.max)
+    }
+}
+
+impl std::error::Error for PieceTooLong {}
+
+/// Reads a text given in pieces, of any size and cut anywhere (a file read in chunks), as [`read_events`] reads a whole one: the same
+/// events (a text token may be told in more parts) and the same diagnostics, with offsets of the whole text. What is kept between the
+/// pieces is what is open (the names, the namespaces) and the unread end of the last piece, so the memory is bounded by the nesting and
+/// by [`PieceReader::new`]'s `max_pending`, not by the length of the text; [`Limits::max_bytes`] does not apply.
+pub struct PieceReader {
+    limits: Limits,
+    carried: Carried,
+    /// What has been given and not read yet: from the last place reading could stop.
+    pending: String,
+    /// The length `pending` has to reach before another place to stop is looked for, so that a construct longer than many pieces is not
+    /// read over for each of them.
+    retry_at: usize,
+    begun: bool,
+    max_pending: usize,
+}
+
+impl PieceReader {
+    /// A reader that keeps at most `max_pending` bytes unread (the longest construct it can read).
+    pub fn new(limits: &Limits, max_pending: usize) -> Self {
+        Self { limits: limits.clone(), carried: Carried::default(), pending: String::new(), retry_at: 0, begun: false, max_pending }
+    }
+
+    /// Give the next piece of the text, which is read as far as it can be told where each construct ends.
+    pub fn push(&mut self, piece: &str, events: &mut dyn Events) -> Result<(), PieceTooLong> {
+        self.pending.push_str(piece);
+        if self.pending.len() >= self.retry_at {
+            if let Some(cut) = last_cut(&self.pending) {
+                self.read(cut, events, false);
+            }
+            self.retry_at = self.pending.len().saturating_mul(2);
+        }
+        if self.pending.len() > self.max_pending {
+            return Err(PieceTooLong { max: self.max_pending });
+        }
+        Ok(())
+    }
+
+    /// The end of the text: read the rest, and say what only the whole text can tell. The diagnostics of the whole text.
+    pub fn finish(mut self, events: &mut dyn Events) -> Vec<Diagnostic> {
+        self.read(self.pending.len(), events, true);
+        self.carried.diags
+    }
+
+    /// The problems found so far.
+    pub fn diagnostics(&self) -> &[Diagnostic] {
+        &self.carried.diags
+    }
+
+    /// How many elements are open where reading has come to.
+    pub fn open_elements(&self) -> usize {
+        self.carried.open.len()
+    }
+
+    /// Read the first `length` bytes of what is pending.
+    fn read(&mut self, length: usize, events: &mut dyn Events, last: bool) {
+        let carried = std::mem::take(&mut self.carried);
+        let Some(src) = self.pending.get(..length) else {
+            self.carried = carried;
+            return;
+        };
+        let mut parser = Parser::resume(src, &self.limits, Tree::reporting(events), carried);
+        if !std::mem::replace(&mut self.begun, true) {
+            parser.begin();
+        }
+        parser.body();
+        if last {
+            parser.epilogue();
+            parser.tree.close();
+        }
+        self.carried = parser.into_carried();
+        self.pending.drain(..length);
+    }
+}
+
+/// The end of the last token of `text` after which reading can start anew: one that ends with `>` or a line feed (so it is not the start of
+/// a longer one), after which the lexer is in content, where a new construct begins.
+fn last_cut(text: &str) -> Option<usize> {
+    let mut lexer = Lexer::new(text);
+    let mut cut = None;
+    while let Some(token) = lexer.next() {
+        if lexer.mode() != Mode::Content {
+            continue;
+        }
+        let last = token.end.checked_sub(1).and_then(|at| text.as_bytes().get(at)).copied();
+        // (A run of text that ends with `>` may go on in the next piece; one that ends with a line feed does not.)
+        if last == Some(b'\n') || (last == Some(b'>') && token.kind != TokenKind::Text) {
+            cut = Some(token.end);
+        }
+    }
+    cut
 }
 
 /// Where the parser puts what it reads. `GreenNodeBuilder` panics on unbalanced calls; this keeps count so that cannot happen.
@@ -158,7 +266,9 @@ struct DoctypeItem {
 /// An element whose end tag has not come yet.
 struct Open {
     /// The name in its start tag (or, if it has none, the `<`).
-    name: Range<usize>,
+    name: Arc<str>,
+    /// Where that name is, as an offset of the whole text.
+    span: Range<usize>,
     /// Whether the tree has an `Element` node open for it.
     nested: bool,
 }
@@ -177,21 +287,37 @@ enum TagEnd {
     Unterminated,
 }
 
-struct Parser<'a, 'e> {
-    src: &'a str,
-    lexer: Lexer<'a>,
-    ahead: VecDeque<Token>,
-    tree: Tree<'e>,
+/// What the parser knows that outlives the text it is reading: a whole text is read at once, and one given in pieces
+/// ([`PieceReader`]) is read a piece at a time, with this carried from one piece to the next.
+#[derive(Default)]
+struct Carried {
+    /// Where the piece being read starts in the whole text: what the diagnostics and the names are offsets of.
+    base: usize,
     diags: Vec<Diagnostic>,
-    limits: &'a Limits,
+    /// The open elements, innermost last.
     open: Vec<Open>,
     /// How many open elements have each name, so an end tag that matches none is rejected without searching the stack.
-    open_names: HashMap<&'a str, usize>,
+    open_names: HashMap<Arc<str>, usize>,
     ns: NsScope,
     seen_root: bool,
     seen_doctype: bool,
     reported_deep: bool,
     overflowed: bool,
+    /// How many nodes of the tree are open.
+    depth: usize,
+}
+
+/// How many distinct names are kept, with no element open, so that the next element of the name costs no allocation.
+const KEPT_NAMES: usize = 1024;
+
+struct Parser<'a, 'e> {
+    /// The piece of the text being read.
+    src: &'a str,
+    lexer: Lexer<'a>,
+    ahead: VecDeque<Token>,
+    tree: Tree<'e>,
+    limits: &'a Limits,
+    c: Carried,
     /// Tokens consumed so far, to notice a step that made no progress.
     consumed: usize,
     /// Where the last consumed token ends.
@@ -200,23 +326,20 @@ struct Parser<'a, 'e> {
 
 impl<'a, 'e> Parser<'a, 'e> {
     fn new(src: &'a str, limits: &'a Limits, tree: Tree<'e>) -> Self {
-        Self {
-            src,
-            lexer: Lexer::new(src),
-            ahead: VecDeque::new(),
-            tree,
-            diags: Vec::new(),
-            limits,
-            open: Vec::new(),
-            open_names: HashMap::new(),
-            ns: NsScope::new(),
-            seen_root: false,
-            seen_doctype: false,
-            reported_deep: false,
-            overflowed: false,
-            consumed: 0,
-            last_end: 0,
-        }
+        Self::resume(src, limits, tree, Carried::default())
+    }
+
+    /// A parser for the next piece of a text, after what `carried` says of the pieces before.
+    fn resume(src: &'a str, limits: &'a Limits, mut tree: Tree<'e>, carried: Carried) -> Self {
+        tree.depth = carried.depth;
+        Self { src, lexer: Lexer::new(src), ahead: VecDeque::new(), tree, limits, c: carried, consumed: 0, last_end: 0 }
+    }
+
+    /// What the next piece needs of this one.
+    fn into_carried(mut self) -> Carried {
+        self.c.depth = self.tree.depth;
+        self.c.base = self.c.base.saturating_add(self.src.len());
+        self.c
     }
 
     // --- the token stream ----------------------------------------------------------------------------------------------------
@@ -272,25 +395,38 @@ impl<'a, 'e> Parser<'a, 'e> {
 
     // --- diagnostics ---------------------------------------------------------------------------------------------------------
 
+    /// Report a problem of the piece being read (`span` is within it).
     fn diag(&mut self, code: Code, span: Range<usize>, args: Vec<String>) {
-        if self.diags.len() < self.limits.max_diagnostics {
-            self.diags.push(Diagnostic::new(code, span, args));
-        } else if !self.overflowed {
-            self.overflowed = true;
-            self.diags.push(Diagnostic::new(Code::TooManyDiagnostics, span, Vec::new()));
+        let span = self.in_the_text(span);
+        self.diag_at(code, span, args);
+    }
+
+    /// Where `span` of the piece being read is in the whole text.
+    fn in_the_text(&self, span: Range<usize>) -> Range<usize> {
+        self.c.base.saturating_add(span.start)..self.c.base.saturating_add(span.end)
+    }
+
+    /// Report a problem at `span` of the whole text.
+    fn diag_at(&mut self, code: Code, span: Range<usize>, args: Vec<String>) {
+        if self.c.diags.len() < self.limits.max_diagnostics {
+            self.c.diags.push(Diagnostic::new(code, span, args));
+        } else if !self.c.overflowed {
+            self.c.overflowed = true;
+            self.c.diags.push(Diagnostic::new(Code::TooManyDiagnostics, span, Vec::new()));
         }
     }
 
     /// Text outside the root element is one problem however many tokens it spans.
     fn outside_root(&mut self, span: Range<usize>) {
-        if let Some(last) = self.diags.last_mut()
+        let span = self.in_the_text(span);
+        if let Some(last) = self.c.diags.last_mut()
             && last.code == Code::ContentOutsideRoot
             && last.span.end == span.start
         {
             last.span.end = span.end;
             return;
         }
-        self.diag(Code::ContentOutsideRoot, span, Vec::new());
+        self.diag_at(Code::ContentOutsideRoot, span, Vec::new());
     }
 
     /// Report the first character in `range` that XML does not allow.
@@ -305,7 +441,18 @@ impl<'a, 'e> Parser<'a, 'e> {
     // --- the document --------------------------------------------------------------------------------------------------------
 
     fn run(&mut self) {
+        self.begin();
+        self.body();
+        self.epilogue();
+    }
+
+    /// What comes before the first piece of a text.
+    fn begin(&mut self) {
         self.tree.start(SyntaxKind::Document);
+    }
+
+    /// Read the piece of the text.
+    fn body(&mut self) {
         while let Some(token) = self.peek() {
             let before = self.consumed;
             match token.kind {
@@ -336,25 +483,29 @@ impl<'a, 'e> Parser<'a, 'e> {
                 self.bump();
             }
         }
-        while !self.open.is_empty() {
+    }
+
+    /// What the end of the whole text says: the elements still open, and whether there was a root element at all.
+    fn epilogue(&mut self) {
+        while !self.c.open.is_empty() {
             self.close_unclosed();
         }
-        if !self.seen_root {
-            self.diag(Code::NoRootElement, 0..0, Vec::new());
+        if !self.c.seen_root {
+            self.diag_at(Code::NoRootElement, 0..0, Vec::new());
         }
     }
 
     fn finish(self) -> Parse {
-        Parse { green: self.tree.into_green(), diagnostics: self.diags }
+        Parse { green: self.tree.into_green(), diagnostics: self.c.diags }
     }
 
     // --- character data ------------------------------------------------------------------------------------------------------
 
     fn text(&mut self, token: Token) {
         let text = self.slice(&token.range());
-        if self.open.is_empty() {
+        if self.c.open.is_empty() {
             // A byte-order mark that survived decoding is allowed in front of the whitespace before the root.
-            let text = if token.start == 0 { text.strip_prefix('\u{FEFF}').unwrap_or(text) } else { text };
+            let text = if self.c.base == 0 && token.start == 0 { text.strip_prefix('\u{FEFF}').unwrap_or(text) } else { text };
             if !text.chars().all(is_xml_space) {
                 self.outside_root(token.range());
             }
@@ -367,7 +518,7 @@ impl<'a, 'e> Parser<'a, 'e> {
     }
 
     fn content_reference(&mut self, token: Token) {
-        if self.open.is_empty() {
+        if self.c.open.is_empty() {
             self.outside_root(token.range());
         }
         self.check_reference(token);
@@ -386,7 +537,7 @@ impl<'a, 'e> Parser<'a, 'e> {
             TokenKind::EntityRef => {
                 let name = text.trim_start_matches('&').trim_end_matches(';');
                 // With a DOCTYPE the entity may be declared there or in a DTD this checker has not read yet; that is the DTD's job.
-                if !self.seen_doctype && !matches!(name, "lt" | "gt" | "amp" | "quot" | "apos") {
+                if !self.c.seen_doctype && !matches!(name, "lt" | "gt" | "amp" | "quot" | "apos") {
                     self.diag(Code::UndeclaredEntity, token.range(), vec![name.to_owned()]);
                 }
             }
@@ -398,15 +549,15 @@ impl<'a, 'e> Parser<'a, 'e> {
 
     fn start_tag(&mut self) {
         let Some(lt) = self.peek() else { return };
-        if self.open.is_empty() {
-            if self.seen_root {
+        if self.c.open.is_empty() {
+            if self.c.seen_root {
                 self.diag(Code::MultipleRoots, lt.range(), Vec::new());
             }
-            self.seen_root = true;
+            self.c.seen_root = true;
         }
-        let nested = self.open.len() < self.limits.max_depth;
-        if !nested && !self.reported_deep {
-            self.reported_deep = true;
+        let nested = self.c.open.len() < self.limits.max_depth;
+        if !nested && !self.c.reported_deep {
+            self.c.reported_deep = true;
             self.diag(Code::NestingTooDeep, lt.range(), vec![self.limits.max_depth.to_string()]);
         }
         if nested {
@@ -466,14 +617,18 @@ impl<'a, 'e> Parser<'a, 'e> {
         self.tree.finish();
         self.names_and_namespaces(name.as_ref(), &attrs);
         if end == TagEnd::SelfClosed {
-            self.ns.pop_scope();
+            self.c.ns.pop_scope();
             if nested {
                 self.tree.finish();
             }
         } else {
             let name = name.unwrap_or_else(|| lt.range());
-            *self.open_names.entry(self.slice(&name)).or_insert(0) += 1;
-            self.open.push(Open { name, nested });
+            let text = self.slice(&name);
+            let key: Arc<str> = self.c.open_names.get_key_value(text).map_or_else(|| Arc::from(text), |(key, _)| key.clone());
+            let count = self.c.open_names.entry(key.clone()).or_insert(0);
+            *count = count.saturating_add(1);
+            let span = self.in_the_text(name);
+            self.c.open.push(Open { name: key, span, nested });
         }
     }
 
@@ -555,10 +710,10 @@ impl<'a, 'e> Parser<'a, 'e> {
         let name = name_token.map(|t| self.slice(&t.range()));
         // The end tag closes the nearest open element with its name; if none has it, it is taken as the end tag of the innermost
         // one (a typo), which reads better than leaving everything open.
-        let top = self.open.len().checked_sub(1);
+        let top = self.c.open.len().checked_sub(1);
         let target = match name {
             // The search only runs when the name is open somewhere, and what it passes over is then closed: the cost is shared out.
-            Some(n) if self.open_names.contains_key(n) => self.open.iter().rposition(|o| self.slice(&o.name) == n).or(top),
+            Some(n) if self.c.open_names.get(n).is_some_and(|count| *count > 0) => self.c.open.iter().rposition(|o| &*o.name == n).or(top),
             Some(_) => top,
             None => top,
         };
@@ -567,14 +722,14 @@ impl<'a, 'e> Parser<'a, 'e> {
             (None, _) => self.diag(Code::MissingEndTagName, lt.range(), Vec::new()),
             (Some(n), None) => self.diag(Code::UnmatchedEndTag, name_span, vec![n.to_owned()]),
             (Some(n), Some(j)) => {
-                let expected = self.open.get(j).map(|o| self.slice(&o.name)).unwrap_or_default();
-                if expected != n {
-                    self.diag(Code::MismatchedEndTag, name_span, vec![expected.to_owned(), n.to_owned()]);
+                let expected = self.c.open.get(j).map(|o| o.name.clone()).unwrap_or_default();
+                if &*expected != n {
+                    self.diag(Code::MismatchedEndTag, name_span, vec![expected.to_string(), n.to_owned()]);
                 }
             }
         }
         if let Some(j) = target {
-            while self.open.len() > j + 1 {
+            while self.c.open.len() > j + 1 {
                 self.close_unclosed();
             }
         }
@@ -624,27 +779,26 @@ impl<'a, 'e> Parser<'a, 'e> {
 
     /// Close the innermost open element without an end tag of its own.
     fn close_unclosed(&mut self) {
-        if let Some(open) = self.open.last() {
-            let name = self.slice(&open.name).to_owned();
-            let span = open.name.clone();
-            self.diag(Code::UnclosedElement, span, vec![name]);
+        if let Some(open) = self.c.open.last() {
+            let name = open.name.to_string();
+            let span = open.span.clone();
+            self.diag_at(Code::UnclosedElement, span, vec![name]);
         }
         self.pop_open();
     }
 
     fn pop_open(&mut self) {
-        if let Some(open) = self.open.pop() {
-            let name = self.slice(&open.name);
-            if let Some(count) = self.open_names.get_mut(name) {
-                *count -= 1; // at least 1: every open element was counted when it opened
-                if *count == 0 {
-                    self.open_names.remove(name);
+        if let Some(open) = self.c.open.pop() {
+            if let Some(count) = self.c.open_names.get_mut(&*open.name) {
+                *count = count.saturating_sub(1); // at least 1: every open element was counted when it opened
+                if *count == 0 && self.c.open_names.len() > KEPT_NAMES {
+                    self.c.open_names.remove(&*open.name);
                 }
             }
             if open.nested {
                 self.tree.finish();
             }
-            self.ns.pop_scope();
+            self.c.ns.pop_scope();
         }
     }
 
@@ -652,7 +806,7 @@ impl<'a, 'e> Parser<'a, 'e> {
 
     /// Check the names of a start tag and open its namespace scope (which closes with the element).
     fn names_and_namespaces(&mut self, element: Option<&Range<usize>>, attrs: &[Attr]) {
-        self.ns.push_scope();
+        self.c.ns.push_scope();
         self.find_duplicate_attributes(attrs);
         // Declarations first: they apply to the element's own name and attributes.
         for attr in attrs {
@@ -709,7 +863,7 @@ impl<'a, 'e> Parser<'a, 'e> {
 
     /// Look the prefix of the name at `range` up; report it if it is not declared.
     fn check_prefix(&mut self, prefix: &str, range: &Range<usize>) -> Option<String> {
-        let uri = self.ns.lookup(Some(prefix)).map(str::to_owned);
+        let uri = self.c.ns.lookup(Some(prefix)).map(str::to_owned);
         if uri.is_none() {
             self.diag(Code::UnboundPrefix, range.start..range.start + prefix.len(), vec![prefix.to_owned()]);
         }
@@ -755,7 +909,7 @@ impl<'a, 'e> Parser<'a, 'e> {
 
     fn cdata(&mut self) {
         let Some(start) = self.peek() else { return };
-        if self.open.is_empty() {
+        if self.c.open.is_empty() {
             self.outside_root(start.range());
         }
         self.tree.start(SyntaxKind::CData);
@@ -836,7 +990,7 @@ impl<'a, 'e> Parser<'a, 'e> {
 
     /// `<?xml version="1.0" encoding="UTF-8"?>`; `start` is its `<?`.
     fn xml_decl(&mut self, start: Token) {
-        let misplaced = !(start.start == 0 || (start.start == '\u{FEFF}'.len_utf8() && self.src.starts_with('\u{FEFF}')));
+        let misplaced = !(self.c.base == 0 && (start.start == 0 || (start.start == '\u{FEFF}'.len_utf8() && self.src.starts_with('\u{FEFF}'))));
         self.tree.start(if misplaced { SyntaxKind::ProcessingInstruction } else { SyntaxKind::XmlDecl });
         self.bump(); // <?
         let target = self.bump().map_or(start.range(), |t| t.range()); // xml
@@ -984,12 +1138,12 @@ impl<'a, 'e> Parser<'a, 'e> {
 
     fn doctype(&mut self) {
         let Some(start) = self.peek() else { return };
-        if !self.open.is_empty() || self.seen_root {
+        if !self.c.open.is_empty() || self.c.seen_root {
             self.diag(Code::MisplacedDoctype, start.range(), Vec::new());
-        } else if self.seen_doctype {
+        } else if self.c.seen_doctype {
             self.diag(Code::MultipleDoctype, start.range(), Vec::new());
         }
-        self.seen_doctype = true;
+        self.c.seen_doctype = true;
         self.tree.start(SyntaxKind::Doctype);
         self.bump();
         // What the head of the declaration is made of, in order: a word or a quoted string, and whether white space came before it.
@@ -1295,7 +1449,7 @@ impl<'a, 'e> Parser<'a, 'e> {
                 self.diag(Code::ReservedNamespace, span, vec![uri, prefix.unwrap_or_default().to_owned()]);
             }
             _ => {
-                self.ns.declare(prefix, &uri);
+                self.c.ns.declare(prefix, &uri);
             }
         }
     }
