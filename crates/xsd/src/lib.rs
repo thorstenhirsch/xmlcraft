@@ -33,4 +33,4 @@ pub use loader::{
 pub use reader::{Read, XSD_NAMESPACE, read, read_with};
 pub use resolving::ResolvingLoader;
 pub use versioning::{VC_NAMESPACE, asked_for};
-pub use xmlcraft_datatypes::XsdVersion;
+pub use xmlcraft_datatypes::{SimpleType, XsdVersion};

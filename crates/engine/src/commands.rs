@@ -341,6 +341,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("view.tool.preview", "Preview", VIEW, None, Nothing, "globe").toggle(),
     c("view.tool.xbrl", "XBRL", VIEW, None, Nothing, "rows-3").toggle(),
     c("view.tool.schema", "Schema", VIEW, None, Nothing, "book-open").toggle(),
+    c("view.tool.info", "Info", VIEW, None, Nothing, "info").toggle(),
     c("app.about", "About XmlCraft", HELP, None, Nothing, "circle-help"),
 ];
 

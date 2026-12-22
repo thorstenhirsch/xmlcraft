@@ -1,12 +1,14 @@
-//! The schema tools: the content-model diagram of a component (`schema_diagram`) and the documentation of a whole schema as one HTML
-//! file (`schema_document`). Both take an XML Schema, or a document that names one.
+//! The schema tools: the content-model diagram of a component (`schema_diagram`), the documentation of a whole schema as one HTML
+//! file (`schema_document`) and what the schema says about a place of a document (`info_at`). All take an XML Schema, or a document
+//! that names one.
 
 use std::path::Path;
 
 use serde_json::{Value, json};
+use xmlcraft_engine::schema_info::{SchemaInfo, info_at};
 use xmlcraft_engine::schema_view::{SchemaModel, component_at, element_path, load_model, reveal_path, root_element_name, starting_component};
 use xmlcraft_schema_view::svg::{SvgOptions, Theme, to_svg};
-use xmlcraft_schema_view::{ComponentId, ComponentKind, Diagram, DocOptions, Expansion, Node, ViewState, build, documentation};
+use xmlcraft_schema_view::{ComponentId, ComponentKind, Diagram, DocOptions, Expansion, Node, Place, ViewState, build, documentation};
 use xmlcraft_syntax::parse;
 use xmlcraft_text::Buffer;
 
@@ -58,6 +60,19 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             read_only: true,
             destructive: false,
             handler: schema_diagram,
+        },
+        ToolDef {
+            name: "info_at",
+            title: "Schema information at a position",
+            description: "What the XML Schema says about the element or attribute at `line`/`column` (or `offset`) of a document, or, in a \
+                          schema document, about the declaration written there: name and namespace, type and what it is derived from, \
+                          occurrences, facets and allowed values, default and fixed values, content, attributes, documentation, and where \
+                          each is declared. `found` is false, with a `reason`, where the schema says nothing: nothing is guessed. Give a \
+                          document (`id`, `path` or `text`); `schema` overrides the schema it names.",
+            input_schema: object(with(source_and_position_properties(), json!({ "schema": schema })), &[]),
+            read_only: true,
+            destructive: false,
+            handler: info_at_position,
         },
         ToolDef {
             name: "schema_document",
@@ -294,4 +309,128 @@ fn schema_document(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
         "problems": model.problems,
         "warnings": warnings,
     }))
+}
+
+fn info_at_position(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
+    if !["line", "column", "offset"].iter().any(|k| args.get(*k).is_some_and(|v| !v.is_null())) {
+        return Err(ToolError::InvalidArgs("give the place: `line` and `column`, or `offset`".into()));
+    }
+    let (source, model) = model(a, args)?;
+    let buffer = Buffer::from_text(&source.text);
+    let offset = position_arg(&source.text, &buffer, args)?;
+    let buffers = Buffers::of(&model);
+    let mut value = match info_at(&model, &source.text, offset, model.own.then_some(0)) {
+        Ok(found) => facts_json(&found, &buffers, &model),
+        Err(why) => json!({ "found": false, "reason": why.to_string() }),
+    };
+    if let Some(map) = value.as_object_mut() {
+        map.insert("schema_documents".into(), json!(model.locations));
+        map.insert("problems".into(), json!(model.problems));
+        map.insert("lossy".into(), json!(source.lossy));
+    }
+    json_result(value)
+}
+
+/// `{file, line, column}` of a place of a schema document; the file is null for a schema that was given as text.
+fn place_json(place: Option<&Place>, buffers: &Buffers, model: &SchemaModel) -> Option<Value> {
+    let place = place?;
+    let (line, column) = position_json(buffers.0.get(place.document)?, place.start);
+    let file = model.locations.get(place.document).filter(|l| !l.is_empty());
+    Some(json!({ "file": file, "line": line, "column": column }))
+}
+
+/// Put what there is into an object: nothing for what is empty or not known.
+fn with_known(mut value: Value, fields: Vec<(&str, Value)>) -> Value {
+    if let Some(map) = value.as_object_mut() {
+        for (key, v) in fields {
+            let empty = match &v {
+                Value::Null | Value::Bool(false) => true,
+                Value::Array(a) => a.is_empty(),
+                _ => false,
+            };
+            if !empty {
+                map.insert(key.to_owned(), v);
+            }
+        }
+    }
+    value
+}
+
+fn facts_json(found: &SchemaInfo, buffers: &Buffers, model: &SchemaModel) -> Value {
+    let info = &found.info;
+    let place = |p: &Option<Place>| place_json(p.as_ref(), buffers, model).unwrap_or(Value::Null);
+    let bases: Vec<Value> = info
+        .bases
+        .iter()
+        .map(|b| {
+            with_known(
+                json!({ "name": b.name }),
+                vec![
+                    ("derivation", json!(b.derivation)),
+                    ("builtin", json!(b.builtin)),
+                    ("missing", json!(b.missing)),
+                    ("declaration", place(&b.declaration)),
+                ],
+            )
+        })
+        .collect();
+    let facets: Vec<Value> = info
+        .facets
+        .iter()
+        .map(|f| {
+            with_known(
+                json!({ "name": f.name, "value": f.value, "from": f.from }),
+                vec![("fixed", json!(f.fixed)), ("declaration", place(&f.declaration))],
+            )
+        })
+        .collect();
+    let attributes: Vec<Value> = info
+        .attributes
+        .iter()
+        .map(|a| {
+            let mut value = with_known(
+                json!({ "name": a.name, "type": a.type_label, "required": a.required }),
+                vec![("namespace", json!(a.namespace)), ("declaration", place(&a.declaration))],
+            );
+            if let (Some((key, v)), Some(map)) = (&a.value, value.as_object_mut()) {
+                map.insert((*key).to_owned(), json!(v));
+            }
+            value
+        })
+        .collect();
+    let notes: Vec<Value> = info.notes.iter().map(|(name, value)| json!({ "name": name, "value": value })).collect();
+    let component = model.set.component(found.component);
+    with_known(
+        json!({
+            "found": true,
+            "kind": info.kind.name(),
+            "name": info.name,
+            "diagram": {
+                "component": component.map(|c| json!({ "kind": c.kind.name(), "name": c.name.local, "namespace": c.name.namespace })),
+                "selected": found.key,
+            },
+        }),
+        vec![
+            ("namespace", json!(info.namespace)),
+            ("element", json!(found.element)),
+            ("type", json!(info.type_label)),
+            ("bases", json!(bases)),
+            ("occurs", json!(info.occurs)),
+            ("within", json!(info.within)),
+            ("facets", json!(facets)),
+            ("values", json!(info.values)),
+            ("more_values", json!(info.more_values)),
+            ("default", json!(info.default)),
+            ("fixed", json!(info.fixed)),
+            ("content", json!(info.content)),
+            ("any_element", json!(info.any_element)),
+            ("attributes", json!(attributes)),
+            ("any_attribute", json!(info.any_attribute)),
+            ("documentation", json!(info.documentation)),
+            ("type_documentation", json!(info.type_documentation)),
+            ("notes", json!(notes)),
+            ("how", json!(found.how.iter().map(ToString::to_string).collect::<Vec<_>>())),
+            ("declaration", place(&info.declaration)),
+        ],
+    )
 }

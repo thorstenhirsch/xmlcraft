@@ -69,6 +69,8 @@ pub enum Panel {
     Xbrl,
     /// The content-model diagram of the schema of the document (`tools/schema.rs`).
     Schema,
+    /// What the schema says about what the caret is on (`tools/info.rs`).
+    Info,
 }
 
 /// Which part of the rail a tool window belongs to.
@@ -134,7 +136,7 @@ impl Place {
 
 impl Panel {
     /// Every panel, in the order the rail, the default layout and `ui.state` list them.
-    pub const ALL: [Panel; 15] = [
+    pub const ALL: [Panel; 16] = [
         Panel::Editor,
         Panel::Outline,
         Panel::EntryHelpers,
@@ -150,6 +152,7 @@ impl Panel {
         Panel::Preview,
         Panel::Xbrl,
         Panel::Schema,
+        Panel::Info,
     ];
 
     /// The panel table: the one place a panel is described.
@@ -193,6 +196,7 @@ impl Panel {
             Self::Xbrl => tool("xbrl", tl!("XBRL"), "rows-3", Zone::Workspace, DefaultPlace::Bottom, false, "view.tool.xbrl"),
             // (A diagram wants width: below the editor.)
             Self::Schema => tool("schema", tl!("Schema"), "book-open", Zone::Workspace, DefaultPlace::Bottom, false, "view.tool.schema"),
+            Self::Info => tool("info", tl!("Info"), "info", Zone::Workspace, DefaultPlace::Right, false, "view.tool.info"),
         }
     }
 
@@ -250,7 +254,7 @@ impl Panel {
             // An XBRL 2.1 instance or an Inline XBRL document.
             _ if self == Panel::Xbrl => bar == Some(BarKind::Xbrl),
             // A schema, or an XML document that may name one.
-            _ if self == Panel::Schema => matches!(kind, Some(DocKind::Xml | DocKind::Xsd)),
+            _ if matches!(self, Panel::Schema | Panel::Info) => matches!(kind, Some(DocKind::Xml | DocKind::Xsd)),
             _ => true,
         }
     }
@@ -888,6 +892,7 @@ impl Content<'_> {
             Panel::Preview => crate::tools::preview::body(ui, self.app),
             Panel::Xbrl => crate::tools::xbrl::body(ui, self.app),
             Panel::Schema => crate::tools::schema::body(ui, self.app),
+            Panel::Info => crate::tools::info::body(ui, self.app),
             // The tab strip names the panel: the bodies start a little below it (they drew their own title above them before).
             // (The Outline's toolbar sits right under the tab strip.)
             Panel::Outline => crate::outline::body(ui, self.app),
@@ -1218,6 +1223,7 @@ mod tests {
                 Panel::Preview => 12,
                 Panel::Xbrl => 13,
                 Panel::Schema => 14,
+                Panel::Info => 15,
             }
         }
         assert_eq!(Panel::ALL.iter().map(|p| place(*p)).collect::<Vec<_>>(), (0..Panel::ALL.len()).collect::<Vec<_>>());

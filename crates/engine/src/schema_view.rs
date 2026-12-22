@@ -142,13 +142,21 @@ pub fn element_path(text: &str, offset: usize) -> Vec<QName> {
         return Vec::new();
     }
     let tree = dom::build(&parse(text).syntax());
+    let mut path = path_to(&tree, offset);
+    if path.is_empty() {
+        path.extend(tree.root());
+    }
+    path.into_iter().filter_map(|i| tree.elements.get(i)).map(|e| QName { namespace: e.namespace.clone(), local: e.local.clone() }).collect()
+}
+
+/// The elements from the root to the innermost one at `offset`: empty when the offset is in none.
+pub(crate) fn path_to(tree: &dom::Dom, offset: usize) -> Vec<usize> {
     // The innermost element at the offset: the last one, in document order, whose range holds it.
-    let innermost = tree.elements.iter().enumerate().rfind(|(_, e)| e.range.start <= offset && offset < e.range.end).map(|(i, _)| i);
+    let mut at = tree.elements.iter().enumerate().rfind(|(_, e)| e.range.start <= offset && offset < e.range.end).map(|(i, _)| i);
     let mut path = Vec::new();
-    let mut at = innermost.or_else(|| tree.root());
-    while let Some(element) = at.and_then(|i| tree.elements.get(i)) {
-        path.push(QName { namespace: element.namespace.clone(), local: element.local.clone() });
-        at = element.parent;
+    while let Some(index) = at {
+        path.push(index);
+        at = tree.elements.get(index).and_then(|e| e.parent);
     }
     path.reverse();
     path

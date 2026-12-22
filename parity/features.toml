@@ -544,11 +544,11 @@ title = "Info pane: declaration, type, facets and documentation of the node at t
 area = "B"
 tier = "P1"
 milestone = "M2"
-status = "planned"
-commands = []
-tools = []
-evidence = []
-notes = ""
+status = "shipped"
+commands = ["view.tool.info"]
+tools = ["info_at"]
+evidence = ["crates/schema-view/tests/info.rs::an_element_says_its_type_what_it_is_derived_from_and_where", "crates/schema-view/tests/info.rs::an_element_says_what_it_holds_and_carries", "crates/schema-view/tests/info.rs::an_attribute_says_its_type_values_and_default", "crates/engine/src/schema_info.rs::elements_and_attributes_of_a_document_are_looked_up_where_they_are", "crates/engine/src/schema_info.rs::a_substitute_a_wildcard_and_an_xsi_type_are_followed", "crates/engine/src/schema_info.rs::in_a_schema_document_the_declaration_written_there_is_described", "crates/automation/tests/schema_view.rs::info_at_says_what_the_schema_says_about_the_place", "crates/ui-egui/tests/info.rs::it_says_what_the_element_at_the_caret_is_and_follows_it", "crates/ui-egui/tests/info.rs::a_rule_leads_to_its_declaration_and_the_schema_is_described_too", "crates/ui-egui/tests/info.rs::the_diagram_opens_with_the_element_selected"]
+notes = "View > Info (a tool window, right column) follows the caret: for the element or attribute there, or the declaration written there in a schema document, the name and namespace, the type and its base chain, occurrences and the choice it is in, facets (with the type each comes from) and allowed values, default and fixed, the content model in DTD notation, the attributes, documentation, identity constraints and other notes, links to each declaration and Diagram to show it in the content model diagram. It follows substitution groups, xsi:type and wildcards, and says why when the schema says nothing. `info_at` returns the same facts. Missing: XML Schema only (a document with a DTD, a JSON document or a RELAX NG schema has no information); XSD 1.1 type alternatives and conditional assignment are not applied (the declared type is shown); the members of a union and the item type of a list are named, their facets not listed; no list of the elements allowed to be inserted (that is completion's job)."
 
 [[feature]]
 id = "view.messages"

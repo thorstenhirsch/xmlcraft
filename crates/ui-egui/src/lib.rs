@@ -229,6 +229,8 @@ pub struct XmlCraftApp {
     schema_tool: tools::schema::SchemaTool,
     /// The Project tool window: the open folder, its tree, the problems of its check and its schema index.
     project: tools::project::ProjectTool,
+    /// The Info tool window: what the schema says about what the caret is on.
+    info_tool: tools::info::InfoTool,
     /// Counts the requests the Generate dialogs make, so that an answer says which it is for.
     generate_serial: u64,
     /// Fetches the schema a document names (Load Schema, Schema Resolution), and the request being waited for.
@@ -479,6 +481,7 @@ impl XmlCraftApp {
             xbrl: tools::xbrl::XbrlTool::default(),
             schema_tool: tools::schema::SchemaTool::new(resolvers()),
             project: tools::project::ProjectTool::with_root(prefs.project_folder.as_ref().map(std::path::PathBuf::from)),
+            info_tool: tools::info::InfoTool::default(),
             generate_serial: 0,
             schema_fetcher: xmlcraft_engine::schema_fetch::SchemaFetcher::new(resolvers()),
             loading_schema: None,
