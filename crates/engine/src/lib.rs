@@ -56,6 +56,7 @@ pub mod xquery;
 mod xquery_analysis;
 pub mod xquery_assist;
 mod xquery_functions;
+pub mod xsd_complete;
 pub mod xsd_definition;
 pub mod xsd_schemas;
 pub mod xslt;

@@ -368,3 +368,29 @@ fn edit_complete_asks_for_the_popup_in_content_and_after_a_space_in_a_start_tag(
     h.run_steps(4);
     assert!(h.query_by_label("Complete id").is_some(), "the attributes the element already has elsewhere");
 }
+
+#[test]
+fn in_a_schema_the_value_of_a_type_is_offered_from_the_schema_and_what_it_includes() {
+    let dir = tempfile::tempdir().expect("dir");
+    std::fs::write(
+        dir.path().join("part.xsd"),
+        "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\"><xs:simpleType name=\"Currency\"/></xs:schema>",
+    )
+    .expect("writes");
+    let mut h = shell();
+    open_plain_at(
+        &mut h,
+        dir.path(),
+        "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\"><xs:include schemaLocation=\"part.xsd\"/><xs:complexType name=\"Order\"/>\
+         <xs:element name=\"o\" type=\"¦\"/></xs:schema>",
+    );
+    type_text(&mut h, "r");
+    // The schema's own and the included types that fit what was typed, then the built-in ones.
+    assert!(h.query_by_label("Complete Order").is_some() && h.query_by_label("Complete Currency").is_some(), "{}", text(&h));
+    assert!(h.query_by_label("Complete xs:string").is_some());
+    assert!(h.query_by_label("Complete xs:int").is_none(), "what was typed narrows the list");
+    type_text(&mut h, "de");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!(text(&h).contains("type=\"Order\""), "{}", text(&h));
+}
