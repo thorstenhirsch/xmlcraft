@@ -22,8 +22,7 @@ pub const MAX_DEPTH: usize = 32;
 pub const MAX_FOLDERS: usize = 20_000;
 
 /// Folder names (besides those that start with a dot) that are not entered.
-#[cfg(not(target_arch = "wasm32"))]
-const SKIPPED: &[&str] = &["node_modules", "target"];
+pub(crate) const SKIPPED: &[&str] = &["node_modules", "target"];
 
 /// The files under `root` for which `include` (given the file's name) says yes, at most `max_files`.
 #[cfg(not(target_arch = "wasm32"))]

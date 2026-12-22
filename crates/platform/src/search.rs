@@ -30,6 +30,11 @@ impl OpenText {
         let real = real_path(&path);
         Self { path, real, text, eol, version }
     }
+
+    /// The real path of the file ([`real_path`]).
+    pub(crate) fn real(&self) -> &Path {
+        &self.real
+    }
 }
 
 /// The real path of `path`: absolute, with `.`, `..` and links resolved, so that two spellings of one file compare equal. A path that

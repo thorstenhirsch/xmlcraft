@@ -34,6 +34,7 @@ mod load_schema;
 mod openapi;
 mod pdf;
 mod preview;
+mod project;
 mod resolution;
 mod sample;
 mod schema;

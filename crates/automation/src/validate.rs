@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 use xmlcraft_dtd::DtdDiagnostic;
-use xmlcraft_engine::validation::ValidationOptions;
+use xmlcraft_engine::validation::{ResolverFactory, ValidationOptions};
 use xmlcraft_resolve::{Buffers, FileAccess, Resolver, normalized};
 use xmlcraft_syntax::{Diagnostic, Severity, SyntaxKind, SyntaxNode, parse};
 use xmlcraft_text::Buffer;
@@ -327,6 +327,14 @@ fn describe_problem(kind: &str, diagnostic: &Diagnostic, file: Option<String>, b
 pub(crate) fn schema_resolver(a: &Automation) -> Resolver {
     let (buffers, files) = resolver_inputs(a);
     a.network().resolver_with_files(buffers, files)
+}
+
+/// [`schema_resolver`] as a factory, for a check of many files that makes one for each (the documents that are open are given to it
+/// by the check): files through the root confinement, downloads as the session's network does them.
+pub(crate) fn resolver_factory(a: &Automation) -> ResolverFactory {
+    let network = a.network().clone();
+    let files: Arc<dyn FileAccess> = Arc::new(ConfinedFiles { confinement: a.confinement.clone() });
+    Arc::new(move |buffers| network.resolver_with_files(buffers, files.clone()))
 }
 
 /// [`schema_resolver`] that never downloads (the cache is still read): for what a person is shown while typing (XQuery completion,

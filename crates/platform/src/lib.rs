@@ -16,6 +16,8 @@
 //! - [`folder_compare`]: two folders compared, file by file, as the Compare tool compares documents.
 //! - [`search`] and [`replace`]: Find and Replace in Files (the folder walked by [`walk`]); a file open in the editor is searched as it is
 //!   there, and its replacements come back as edits for its buffer instead of being written.
+//! - [`project`]: a folder worked with as a whole: its files listed one folder at a time, every file the engine checks validated, and
+//!   the declarations of its schemas found by name.
 
 pub mod client;
 #[cfg(not(target_arch = "wasm32"))]
@@ -26,6 +28,7 @@ pub mod folder_compare;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod http;
 pub mod network;
+pub mod project;
 pub mod proxy;
 pub mod recovery;
 pub mod replace;
