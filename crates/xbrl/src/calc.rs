@@ -199,12 +199,19 @@ pub fn check_calculations(instance: &Instance, taxonomy: &Taxonomy) -> Vec<Findi
 
 /// One calculation for one summation item; a finding when it binds and is not consistent.
 fn check_one(calculation: &Calculation, sum: &Fact, group: &HashMap<&str, Vec<&Fact>>) -> Option<Finding> {
+    // (With a value that was not read, the calculation does not bind.)
+    if sum.value_problem.is_some() {
+        return None;
+    }
     let sum_value = Dec::parse(&sum.value)?;
     let mut contributing: Vec<(&Fact, Dec, crate::taxonomy::Contribution)> = Vec::new();
     for item in &calculation.items {
         let Some(facts) = group.get(item.concept.as_str()) else { continue };
         // A contributing concept twice (duplicates): the calculation does not bind.
         let [fact] = facts.as_slice() else { return None };
+        if fact.value_problem.is_some() {
+            return None;
+        }
         if contributing.iter().any(|(f, _, _)| f.concept == fact.concept) {
             continue;
         }

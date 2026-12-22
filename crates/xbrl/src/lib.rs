@@ -5,6 +5,7 @@
 //!
 //! - **Layer:** L4, no UI and no I/O, so it compiles for the web.
 //! - [`read`] reads either kind of document into an [`Instance`]; every context, unit and fact keeps its place in the text.
+//! - [`transform`] applies the Inline XBRL Transformation Rules Registry: what a `format` makes of a fact's text.
 //! - [`check`] reports what is wrong with the instance on its own: a fact whose `contextRef` or `unitRef` names nothing, contexts and
 //!   units that are defined twice or never used, a period that is no date or that ends before it starts, `decimals` and `precision`
 //!   together, a nil fact with a value, a number that is not a number, facts that say two things about the same concept, context and
@@ -18,6 +19,7 @@ mod calc;
 pub mod dims;
 pub mod present;
 pub mod taxonomy;
+pub mod transform;
 
 use xmlcraft_syntax::{Severity, parse};
 use xmlcraft_xsd::dom::{self, Dom, El};
@@ -34,6 +36,9 @@ pub const IX: &str = "http://www.xbrl.org/2013/inlineXBRL";
 pub const XBRLDI: &str = "http://xbrl.org/2006/xbrldi";
 const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
 const ISO4217: &str = "http://www.xbrl.org/2003/iso4217";
+
+/// Why a fraction's value is not judged.
+const FRACTION: &str = "a fraction is not read";
 
 /// The most facts, contexts and units read.
 const MAX_ITEMS: usize = 5_000_000;
@@ -108,6 +113,15 @@ pub struct Unit {
     pub span: Range<usize>,
 }
 
+/// Why a fact's value is not what the document means by it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ValueProblem {
+    /// The text is not a number, or not what its format takes.
+    Wrong(String),
+    /// Nothing here reads it (a format of another registry, a fraction): the value is the text as written, and is not judged.
+    NotApplied(String),
+}
+
 /// One fact.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Fact {
@@ -124,7 +138,7 @@ pub struct Fact {
     /// The element (or, for Inline XBRL, the tag) in the text.
     pub span: Range<usize>,
     /// A problem with the value the reader found (an Inline number that is not one).
-    pub value_problem: Option<String>,
+    pub value_problem: Option<ValueProblem>,
 }
 
 /// An instance read.
@@ -201,7 +215,8 @@ fn expand_qname(tree: &Dom, at: usize, value: &str) -> String {
 }
 
 fn index_of(tree: &Dom, el: &El) -> usize {
-    tree.elements.iter().position(|e| std::ptr::eq(e, el)).unwrap_or(0)
+    // (The elements are in document order.)
+    tree.elements.partition_point(|e| e.range.start < el.range.start)
 }
 
 /// Read an XBRL 2.1 instance or an Inline XBRL document.
@@ -332,7 +347,7 @@ fn read_instance(tree: &Dom, root: &El) -> Instance {
                     nil,
                     id: attr(el, "id").map(str::to_owned),
                     span: el.range.clone(),
-                    value_problem: None,
+                    value_problem: (!nil && child(tree, el, XBRLI, "numerator").is_some()).then(|| ValueProblem::NotApplied(FRACTION.to_owned())),
                 });
             }
         }
@@ -340,25 +355,34 @@ fn read_instance(tree: &Dom, root: &El) -> Instance {
     instance
 }
 
-/// A number as Inline XBRL writes it in the default format: digits with `,` or spaces between thousands and `.` before the fraction.
-fn inline_number(raw: &str, scale: i32, negative: bool) -> Result<String, String> {
+/// The most text one fact of Inline XBRL collects through its continuations.
+const MAX_CONTENT: usize = 1024 * 1024;
+
+/// A number written without a format: digits, perhaps with `,` or spaces between thousands, and `.` before the fraction.
+fn plain_number(raw: &str) -> Result<(String, String), String> {
     let digits: String = raw.chars().filter(|c| !matches!(c, ',' | ' ' | '\u{a0}')).collect();
     let (int, frac) = digits.split_once('.').unwrap_or((digits.as_str(), ""));
     if int.is_empty() && frac.is_empty() || !int.chars().all(|c| c.is_ascii_digit()) || !frac.chars().all(|c| c.is_ascii_digit()) {
-        return Err(format!("\"{raw}\" is not a number in the default format (use ixt transformation formats for others)"));
+        return Err(format!("\"{}\" is not a number, and no format says how to read it", shortened(raw)));
     }
+    Ok((int.to_owned(), frac.to_owned()))
+}
+
+/// `int.frac` times ten to the `scale`, without surplus zeros and with its sign.
+fn scaled(int: &str, frac: &str, scale: i32, negative: bool) -> String {
     // Move the decimal point by the scale.
     let mut all: Vec<char> = format!("{int}{frac}").chars().collect();
-    let mut point = i64::try_from(int.len()).unwrap_or(0) + i64::from(scale);
+    let mut point = i64::try_from(int.len()).unwrap_or(0).saturating_add(i64::from(scale));
     if point < 0 {
-        let pad = usize::try_from(-point).unwrap_or(0).min(400);
+        let pad = usize::try_from(point.saturating_neg()).unwrap_or(0).min(400);
         let mut zeros = vec!['0'; pad];
         zeros.append(&mut all);
         all = zeros;
         point = 0;
     }
     let point = usize::try_from(point).unwrap_or(0);
-    while all.len() < point && all.len() < 400 {
+    // (The point is at most the scale, which is bounded, past the digits.)
+    while all.len() < point {
         all.push('0');
     }
     let (a, b) = all.split_at(point.min(all.len()));
@@ -369,12 +393,94 @@ fn inline_number(raw: &str, scale: i32, negative: bool) -> Result<String, String
         out.push('.');
         out.push_str(&frac_part);
     }
-    Ok(if negative && out != "0" { format!("-{out}") } else { out })
+    if negative && out != "0" { format!("-{out}") } else { out }
+}
+
+/// A text as a message quotes it.
+fn shortened(text: &str) -> String {
+    match text.char_indices().nth(60) {
+        Some((end, _)) => format!("{}…", text.get(..end).unwrap_or_default()),
+        None => text.to_owned(),
+    }
+}
+
+/// The value an `ix:nonFraction` or `ix:nonNumeric` states: its text read through its format, and for a number its scale and sign.
+/// A text that cannot be read is given as written, with why.
+fn inline_value(tree: &Dom, at: usize, el: &El, raw: String) -> (String, Option<ValueProblem>) {
+    let number = el.local == "nonFraction";
+    let scale = attr(el, "scale").and_then(|s| s.trim().parse::<i32>().ok()).unwrap_or(0).clamp(-100, 100);
+    let negative = attr(el, "sign") == Some("-");
+    let Some(format) = attr(el, "format") else {
+        if !number {
+            return (raw, None);
+        }
+        return match plain_number(&raw) {
+            Ok((int, frac)) => (scaled(&int, &frac, scale, negative), None),
+            Err(why) => (raw, Some(ValueProblem::Wrong(why))),
+        };
+    };
+    let name = expand(tree, at, format);
+    let applied = match name.strip_prefix('{').and_then(|n| n.split_once('}')) {
+        Some((namespace, local)) => transform::apply(namespace, local, &raw),
+        None => Err(transform::Refused::Unknown),
+    };
+    let wrong = |raw: String| {
+        let why = format!("\"{}\" is not what the format {format} takes", shortened(&raw));
+        (raw, Some(ValueProblem::Wrong(why)))
+    };
+    match applied {
+        Ok(value) if number => match plain_number(&value) {
+            // (A format of dates or of true and false does not make a number.)
+            Ok((int, frac)) if !value.contains([',', ' ']) => (scaled(&int, &frac, scale, negative), None),
+            _ => wrong(raw),
+        },
+        Ok(value) => (value, None),
+        Err(transform::Refused::Invalid) => wrong(raw),
+        Err(transform::Refused::Unknown) => (raw, Some(ValueProblem::NotApplied(format!("the format {format} is not one that is read")))),
+    }
+}
+
+/// The text of an element of Inline XBRL without what its `ix:exclude` descendants hold.
+fn relevant(tree: &Dom, at: usize, out: &mut String) {
+    let Some(el) = tree.elements.get(at) else { return };
+    let mut from = el.deep.start;
+    // (The elements within it follow it, in document order.)
+    for inner in tree.elements.iter().skip(at.saturating_add(1)).take_while(|e| e.range.start < el.range.end) {
+        if inner.local == "exclude" && inner.namespace.as_deref() == Some(IX) && inner.deep.start >= from {
+            out.push_str(tree.all_text.get(from..inner.deep.start).unwrap_or_default());
+            from = inner.deep.end;
+        }
+    }
+    out.push_str(tree.all_text.get(from..el.deep.end).unwrap_or_default());
+}
+
+/// The content of an `ix:nonNumeric`: its own text and that of the `ix:continuation`s it runs on into. A continuation belongs to
+/// one fact (`used`), so a chain that loops or is shared stops.
+fn content<'t>(tree: &'t Dom, at: usize, continuations: &HashMap<&'t str, usize>, used: &mut HashSet<usize>) -> String {
+    let mut out = String::new();
+    let mut here = at;
+    loop {
+        relevant(tree, here, &mut out);
+        let next = tree.elements.get(here).and_then(|e| attr(e, "continuedAt")).and_then(|id| continuations.get(id).copied());
+        match next {
+            Some(next) if out.len() < MAX_CONTENT && used.insert(next) => here = next,
+            _ => break,
+        }
+    }
+    out.trim().to_owned()
 }
 
 fn read_inline(tree: &Dom) -> Instance {
     let mut instance = Instance { kind: Kind::Inline, schema_refs: Vec::new(), contexts: Vec::new(), units: Vec::new(), facts: Vec::new() };
-    for el in &tree.elements {
+    let continuations: HashMap<&str, usize> = tree
+        .elements
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.local == "continuation" && e.namespace.as_deref() == Some(IX))
+        .filter_map(|(n, e)| attr(e, "id").map(|id| (id, n)))
+        .collect();
+    let mut used = HashSet::new();
+    for (at, el) in tree.elements.iter().enumerate() {
         if instance.contexts.len() + instance.units.len() + instance.facts.len() > MAX_ITEMS {
             break;
         }
@@ -383,21 +489,15 @@ fn read_inline(tree: &Dom) -> Instance {
             (Some(XBRLI), "context") => instance.contexts.extend(read_context(tree, el)),
             (Some(XBRLI), "unit") => instance.units.extend(read_unit(tree, el)),
             (Some(IX), "nonNumeric" | "nonFraction" | "fraction") => {
-                let at = index_of(tree, el);
                 let name = attr(el, "name").unwrap_or_default();
                 let nil = attr_ns(el, XSI, "nil").is_some_and(|v| v == "true" || v == "1");
-                let raw = text(tree, el);
-                let (value, value_problem) = if el.local == "nonFraction" && !nil {
-                    let scale = attr(el, "scale").and_then(|s| s.trim().parse::<i32>().ok()).unwrap_or(0).clamp(-100, 100);
-                    match inline_number(&raw, scale, attr(el, "sign") == Some("-")) {
-                        Ok(v) => (v, None),
-                        Err(why) if attr(el, "format").is_some() => {
-                            (raw.clone(), Some(format!("{why} (the format {} is not applied)", attr(el, "format").unwrap_or_default())))
-                        }
-                        Err(why) => (raw.clone(), Some(why)),
-                    }
-                } else {
+                let raw = if el.local == "nonNumeric" { content(tree, at, &continuations, &mut used) } else { text(tree, el) };
+                let (value, value_problem) = if el.local == "fraction" {
+                    (raw, (!nil).then(|| ValueProblem::NotApplied(FRACTION.to_owned())))
+                } else if nil {
                     (raw, None)
+                } else {
+                    inline_value(tree, at, el, raw)
                 };
                 instance.facts.push(Fact {
                     concept: expand(tree, at, name),
@@ -552,10 +652,18 @@ pub fn check(instance: &Instance) -> Vec<Finding> {
         if f.nil && !f.value.is_empty() {
             add("xbrl.nil-with-value", Level::Error, format!("The fact {} is nil but has a value.", f.name), f.span.clone());
         }
-        if let Some(why) = &f.value_problem {
-            add("xbrl.bad-number", Level::Error, format!("The fact {}: {why}.", f.name), f.span.clone());
+        match &f.value_problem {
+            Some(ValueProblem::Wrong(why)) => {
+                let code = if f.unit_ref.is_some() { "xbrl.bad-number" } else { "xbrl.bad-value" };
+                add(code, Level::Error, format!("The fact {}: {why}.", f.name), f.span.clone());
+            }
+            Some(ValueProblem::NotApplied(why)) => {
+                add("xbrl.value-not-read", Level::Warning, format!("The fact {}: {why}; its value is not checked.", f.name), f.span.clone());
+            }
+            None => {}
         }
-        if let (Some(c), false) = (f.context_ref.as_deref(), f.nil) {
+        // (A value that was not read cannot be compared with another.)
+        if let (Some(c), false, None) = (f.context_ref.as_deref(), f.nil, &f.value_problem) {
             let key = (f.concept.clone(), c.to_owned(), f.unit_ref.clone().unwrap_or_default());
             match seen.get(&key) {
                 Some(value) if *value == f.value => {

@@ -276,3 +276,4 @@ XmlCraft is a clean-room, open-source XML editor built to match the feature set 
 - 2026-10-27: M0.3 xtask gates: `version`, `layers` (layer table, sideways edges, standalone rules, with tests), `wasm`, `test`, `deny` and `ci` (fmt, clippy, test, layers, wasm, deny; green). `datatypes` moved to L1 because it builds on the L0 `pattern` crate.
 - 2026-10-27: M0.1 repository skeleton (licences, lint and format configs, NOTICE, README, stub xtask). M0.2 policies (`CLAUDE.md`, `AGENTS.md`, PR template, progress docs).
 - 2026-12-22: XBRL label and presentation linkbases are read: facts have their labels, and a Presentation tab lays them out by the taxonomy's trees and by period (also in `xbrl_facts`).
+- 2026-12-22: Inline XBRL formats are applied (Transformation Rules Registry versions 2 to 5). Before, a comma-decimal number could be read as another number (`1.234,5` as 1.2345); a format that is not known is now said, not guessed at.
