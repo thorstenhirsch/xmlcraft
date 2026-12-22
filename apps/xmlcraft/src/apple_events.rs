@@ -4,7 +4,8 @@
 //! LaunchServices sends the running (or just launched) app an "open documents" event. winit handles no Apple events, so AppKit said
 //! the app cannot open the format; and it answered a "quit" event by ending the process, without asking about unsaved changes.
 //! Handling events needs Objective-C classes, which takes `unsafe`, so the small `fmv-macos-events` crate does it (PdfCraft uses it
-//! too): it registers the two handlers with `NSAppleEventManager`, queues what arrives, and leaves winit's application delegate alone.
+//! too): it registers its handlers with `NSAppleEventManager`, queues what arrives, and leaves winit's application delegate alone. It
+//! also takes the links the system hands to an app; XmlCraft declares no URL scheme and drops them.
 
 use fmv_macos_events::{Event, Inbox, Registration};
 use xmlcraft_ui_egui::{OsRequest, XmlCraftApp};
@@ -28,14 +29,17 @@ impl AppleEvents {
         let wake = ctx.clone();
         self.inbox.set_wake(move || wake.request_repaint());
         let inbox = self.inbox.clone();
-        app.set_os_requests(move || inbox.drain().into_iter().map(request).collect());
+        app.set_os_requests(move || inbox.drain().into_iter().filter_map(request).collect());
     }
 }
 
-fn request(event: Event) -> OsRequest {
+/// What `event` asks of the application, if anything.
+fn request(event: Event) -> Option<OsRequest> {
     match event {
-        Event::Open(paths) => OsRequest::Open(paths),
-        Event::Quit => OsRequest::Quit,
+        Event::Open(paths) => Some(OsRequest::Open(paths)),
+        Event::Quit => Some(OsRequest::Quit),
+        // A link, or a kind of event a later version of the crate adds: an address is only ever fetched when the person asks.
+        _ => None,
     }
 }
 
@@ -45,7 +49,8 @@ mod tests {
 
     #[test]
     fn every_event_becomes_its_request() {
-        assert_eq!(request(Event::Open(vec!["/x/a.xml".into()])), OsRequest::Open(vec!["/x/a.xml".into()]));
-        assert_eq!(request(Event::Quit), OsRequest::Quit);
+        assert_eq!(request(Event::Open(vec!["/x/a.xml".into()])), Some(OsRequest::Open(vec!["/x/a.xml".into()])));
+        assert_eq!(request(Event::Quit), Some(OsRequest::Quit));
+        assert_eq!(request(Event::Url("https://example.org/a.xml".to_owned())), None);
     }
 }
