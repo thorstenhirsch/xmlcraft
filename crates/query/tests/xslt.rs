@@ -36,8 +36,8 @@ fn what_the_engine_does_not_implement_is_an_error_that_says_so_and_a_bad_stylesh
     let e = transform("<doc>", &sheet(r#"<xsl:template match="/"/>"#)).expect_err("not well-formed");
     assert!(e.message.contains("document cannot be read"), "{e}");
     // What is not implemented is named, with its line.
-    let e = transform(DOC, &sheet("\n<xsl:character-map name=\"c\"/>")).expect_err("xsl:character-map");
-    assert!(e.message.contains("xsl:character-map (line 2) is not implemented"), "{e}");
+    let e = transform(DOC, &sheet("\n<xsl:import-schema/>")).expect_err("xsl:import-schema");
+    assert!(e.message.contains("xsl:import-schema (line 2) is not implemented"), "{e}");
 }
 
 proptest::proptest! {

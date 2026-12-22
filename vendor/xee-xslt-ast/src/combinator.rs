@@ -7,6 +7,18 @@ use crate::state::State;
 
 type Result<V> = std::result::Result<V, ElementError>;
 
+/// XmlCraft patch: what is wrong inside `node` stays an error. `ManyParser` and `OptionParser` take `Unexpected` and
+/// `UnexpectedEnd` to mean "the list ends before this node"; raised by the node's own content they would end the list there, and
+/// the rest of a template was silently left out.
+fn inside(error: ElementError, node: Node, state: &State) -> ElementError {
+    let Some(own) = state.span(node) else { return error };
+    match error {
+        ElementError::UnexpectedEnd => ElementError::Incomplete { span: own },
+        ElementError::Unexpected { span } if span != own => ElementError::Misplaced { span },
+        error => error,
+    }
+}
+
 pub(crate) trait NodeParser<V> {
     fn parse(&self, node: Option<Node>, state: &State, context: &Context) -> Result<V> {
         let (item, next) = self.parse_next(node, state, context)?;
@@ -162,7 +174,7 @@ where
     ) -> Result<(V, Option<Node>)> {
         if let Some(node) = node {
             let content = Content::new(node, state, context.clone());
-            let item = (self.parse_value)(content)?;
+            let item = (self.parse_value)(content).map_err(|e| inside(e, node, state))?;
             Ok((item, state.next(node)))
         } else {
             Err(ElementError::UnexpectedEnd)
@@ -197,7 +209,7 @@ where
     ) -> Result<(Vec<V>, Option<Node>)> {
         if let Some(node) = node {
             let content = Content::new(node, state, context.clone());
-            let items = (self.parse_value)(content)?;
+            let items = (self.parse_value)(content).map_err(|e| inside(e, node, state))?;
             Ok((items, state.next(node)))
         } else {
             Err(ElementError::UnexpectedEnd)

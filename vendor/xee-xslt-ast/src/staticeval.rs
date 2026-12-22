@@ -227,6 +227,10 @@ impl StaticEvaluator {
     ) -> Result<Sequence, xee_xpath_compiler::error::SpannedError> {
         let parser_context = content.parser_context();
         let static_context = parser_context.into();
+        // XmlCraft patch: `function-available`, `system-property` and the like are XSLT's own here too.
+        let mut xpath = xpath;
+        let current = xpath_ast::Name::name("xmlcraft-current");
+        xpath_ast::rewrite_for_xslt(&mut xpath, &current, &Default::default(), 0);
         let program = compile(static_context, xpath)?;
         let mut dynamic_context_builder = program.dynamic_context_builder();
         // TODO doing the clone here of the global variables isn't ideal

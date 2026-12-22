@@ -431,12 +431,91 @@ impl InstructionParser for ast::Catch {
         let names = &content.state.names;
         Ok(ast::Catch {
             errors: attributes.optional(names.errors, attributes.tokens())?,
+            namespaces: attributes.content.context.all_namespaces(content.state),
             select: attributes.optional(names.select, attributes.xpath())?,
 
             span: content.span()?,
 
             sequence_constructor: content.sequence_constructor()?,
         })
+    }
+}
+
+// XmlCraft patch: `xsl:result-document` was not read. (Every serialization attribute is a value template.)
+impl InstructionParser for ast::ResultDocument {
+    fn parse(content: &Content, attributes: &Attributes) -> Result<Self> {
+        let names = &content.state.names;
+        Ok(ast::ResultDocument {
+            format: attributes.optional(names.format, attributes.template())?,
+            href: attributes.optional(names.href, attributes.template())?,
+            validation: attributes.optional(names.validation, attributes.validation())?,
+            type_: attributes.optional(names.type_, attributes.eqname())?,
+            namespaces: attributes.content.context.all_namespaces(content.state),
+            method: attributes.optional(names.method, attributes.template())?,
+            allow_duplicate_names: attributes.optional(names.allow_duplicate_names, attributes.template())?,
+            build_tree: attributes.optional(names.build_tree, attributes.template())?,
+            bye_order_mark: attributes.optional(names.byte_order_mark, attributes.template())?,
+            cdata_section_elements: attributes.optional(names.cdata_section_elements, attributes.template())?,
+            doctype_public: attributes.optional(names.doctype_public, attributes.template())?,
+            doctype_system: attributes.optional(names.doctype_system, attributes.template())?,
+            encoding: attributes.optional(names.encoding, attributes.template())?,
+            escape_uri_attributes: attributes.optional(names.escape_uri_attributes, attributes.template())?,
+            html_version: attributes.optional(names.html_version, attributes.template())?,
+            include_content_type: attributes.optional(names.include_content_type, attributes.template())?,
+            indent: attributes.optional(names.indent, attributes.template())?,
+            item_separator: attributes.optional(names.item_separator, attributes.template())?,
+            json_node_output_method: attributes.optional(names.json_node_output_method, attributes.template())?,
+            media_type: attributes.optional(names.media_type, attributes.template())?,
+            normalization_form: attributes.optional(names.normalization_form, attributes.template())?,
+            omit_xml_declaration: attributes.optional(names.omit_xml_declaration, attributes.template())?,
+            parameter_document: attributes.optional(names.parameter_document, attributes.template())?,
+            standalone: attributes.optional(names.standalone, attributes.template())?,
+            suppress_indentation: attributes.optional(names.suppress_indentation, attributes.template())?,
+            undeclare_prefixes: attributes.optional(names.undeclare_prefixes, attributes.template())?,
+            use_character_maps: attributes.optional(names.use_character_maps, attributes.eqnames())?,
+            version: attributes.optional(names.version, attributes.template())?,
+            span: content.span()?,
+            sequence_constructor: content.sequence_constructor()?,
+        })
+    }
+}
+
+static PERFORM_SORT_CONTENT: ContentParseLock<(Vec<ast::Sort>, ast::SequenceConstructor)> = OnceLock::new();
+
+// XmlCraft patch: `xsl:perform-sort` was not read.
+impl InstructionParser for ast::PerformSort {
+    fn parse(content: &Content, attributes: &Attributes) -> Result<Self> {
+        let names = &content.state.names;
+        let select = attributes.optional(names.select, attributes.xpath())?;
+        let span = content.span()?;
+        let parse = PERFORM_SORT_CONTENT
+            .get_or_init(|| children(instruction(names.xsl_sort).one_or_more().then(sequence_constructor())));
+        let (sorts, sequence_constructor) = parse(content)?;
+        Ok(ast::PerformSort { select, sorts, sequence_constructor, span })
+    }
+}
+
+static TRY_CONTENT: ContentParseLock<((ast::SequenceConstructor, ast::Catch), Vec<ast::TryCatchOrFallback>)> = OnceLock::new();
+
+// XmlCraft patch: `xsl:try` was not read. Its content ends at the first `xsl:catch`.
+impl InstructionParser for ast::Try {
+    fn parse(content: &Content, attributes: &Attributes) -> Result<Self> {
+        let names = &content.state.names;
+        let select = attributes.optional(names.select, attributes.xpath())?;
+        let rollback_output = attributes.optional(names.rollback_output, attributes.boolean())?;
+        let span = content.span()?;
+        let parse = TRY_CONTENT.get_or_init(|| {
+            children(
+                sequence_constructor().then(instruction(names.xsl_catch)).then(
+                    instruction(names.xsl_catch)
+                        .map(ast::TryCatchOrFallback::Catch)
+                        .or(instruction(names.xsl_fallback).map(ast::TryCatchOrFallback::Fallback))
+                        .many(),
+                ),
+            )
+        });
+        let ((sequence_constructor, catch), catches) = parse(content)?;
+        Ok(ast::Try { select, rollback_output, sequence_constructor, catch, catches, span })
     }
 }
 

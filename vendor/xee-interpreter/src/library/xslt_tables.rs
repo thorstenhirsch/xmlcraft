@@ -24,6 +24,16 @@ const MAX_GROUPINGS: usize = 100_000;
 /// The most (value, node) pairs one key's index holds.
 const MAX_KEY_ENTRIES: usize = 8_000_000;
 
+impl Tables {
+    pub(crate) fn groupings(&self) -> usize {
+        self.groupings.len()
+    }
+
+    pub(crate) fn restore_groupings(&mut self, depth: usize) {
+        self.groupings.truncate(depth);
+    }
+}
+
 /// The tables of one run.
 #[derive(Default)]
 pub(crate) struct Tables {

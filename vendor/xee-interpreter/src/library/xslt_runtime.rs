@@ -40,6 +40,10 @@ pub(crate) struct XsltRuntime {
     /// Whether a stylesheet is running (its functions have been installed).
     running: bool,
     pub(crate) stylesheet: crate::library::xslt_stylesheet::Stylesheet,
+    /// The `xsl:analyze-string` instructions being run, innermost last.
+    pub(crate) analyses: Vec<crate::library::xslt_analyze::Analysis>,
+    /// The `xsl:iterate` loops being run, innermost last.
+    pub(crate) iterations: Vec<crate::library::xslt_iterate::Iteration>,
     /// The template rules being run, innermost last: (mode, place in the mode's rules).
     rules: Vec<(crate::pattern::ModeId, usize)>,
 }
@@ -56,6 +60,19 @@ impl XsltRuntime {
 
     pub(crate) fn leave_rule(&mut self) {
         self.rules.pop();
+    }
+
+    /// How deep the run's stacks are, for `xsl:try` to put them back after an error.
+    pub(crate) fn checkpoint(&self) -> [usize; 5] {
+        [self.frames.len(), self.rules.len(), self.analyses.len(), self.iterations.len(), self.stage2.groupings()]
+    }
+
+    pub(crate) fn restore(&mut self, [frames, rules, analyses, iterations, groupings]: [usize; 5]) {
+        self.frames.truncate(frames);
+        self.rules.truncate(rules);
+        self.analyses.truncate(analyses);
+        self.iterations.truncate(iterations);
+        self.stage2.restore_groupings(groupings);
     }
 
     /// The current template rule, for `xsl:next-match` and `xsl:apply-imports`.
@@ -317,6 +334,30 @@ fn xmlcraft_xslt_message(
     }
     interpreter.runnable().dynamic_context().add_message(text);
     Ok(sequence::Sequence::default())
+}
+
+// `xsl:result-document`: keep the content for the embedder to serialize. Without `href` it stays part of the principal result,
+// and what the instruction asks of the serialization is kept for it.
+#[xpath_fn("fn:xmlcraft-xslt-result-document($content as item()*, $href as xs:string, $format as xs:string, $params as item()*, $namespaces as item()*) as item()*")]
+fn xmlcraft_xslt_result_document(
+    interpreter: &mut Interpreter,
+    content: &sequence::Sequence,
+    href: &str,
+    format: &str,
+    params: &sequence::Sequence,
+    namespaces: &sequence::Sequence,
+) -> error::Result<sequence::Sequence> {
+    let pairs = |flat: &[String]| flat.chunks_exact(2).map(|p| (p.first().cloned().unwrap_or_default(), p.get(1).cloned().unwrap_or_default())).collect();
+    let principal = href.is_empty();
+    let result = crate::context::ResultDocument {
+        href: href.to_string(),
+        format: format.trim().to_string(),
+        params: pairs(&strings(params)?),
+        namespaces: pairs(&strings(namespaces)?),
+        items: if principal { sequence::Sequence::default() } else { content.clone() },
+    };
+    interpreter.runnable().dynamic_context().add_result(result).map_err(|(code, message)| raise(code, message))?;
+    Ok(if principal { content.clone() } else { sequence::Sequence::default() })
 }
 
 /// A sort key value, ready to compare.
@@ -594,6 +635,17 @@ fn xmlcraft_xslt_declare(interpreter: &mut Interpreter, element: xot::Node, lexi
     element
 }
 
+// Whether the error `$code` is one of `$names`: `*`, or `{namespace}local` with `*` for either part.
+#[xpath_fn("fn:xmlcraft-xslt-error-matches($code as xs:QName, $names as item()*) as xs:boolean")]
+fn xmlcraft_xslt_error_matches(code: xot::xmlname::OwnedName, names: &sequence::Sequence) -> error::Result<bool> {
+    Ok(strings(names)?.iter().any(|name| {
+        name == "*"
+            || name.strip_prefix('{').and_then(|rest| rest.split_once('}')).is_some_and(|(namespace, local)| {
+                (namespace == "*" || namespace == code.namespace()) && (local == "*" || local == code.local_name())
+            })
+    }))
+}
+
 /// The compiled function number `k` of the stylesheet.
 pub(super) fn compiled(interpreter: &Interpreter, k: usize) -> error::Result<function::Function> {
     interpreter.xslt.templates.get(k).cloned().ok_or(error::Error::XPTY0004)
@@ -602,6 +654,8 @@ pub(super) fn compiled(interpreter: &Interpreter, k: usize) -> error::Result<fun
 pub(crate) fn static_function_descriptions() -> Vec<StaticFunctionDescription> {
     vec![
         wrap_xpath_fn!(xmlcraft_xslt_declare),
+        wrap_xpath_fn!(xmlcraft_xslt_error_matches),
+        wrap_xpath_fn!(xmlcraft_xslt_result_document),
         wrap_xpath_fn!(xmlcraft_xslt_install),
         wrap_xpath_fn!(xmlcraft_xslt_global),
         wrap_xpath_fn!(xmlcraft_xslt_template),
@@ -621,5 +675,7 @@ pub(crate) fn static_function_descriptions() -> Vec<StaticFunctionDescription> {
     .into_iter()
     .chain(crate::library::xslt_tables::static_function_descriptions())
     .chain(crate::library::xslt_stylesheet::static_function_descriptions())
+    .chain(crate::library::xslt_analyze::static_function_descriptions())
+    .chain(crate::library::xslt_iterate::static_function_descriptions())
     .collect()
 }

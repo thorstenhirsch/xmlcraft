@@ -111,8 +111,7 @@ fn a_rule_that_applies_itself_too_deeply_is_an_error_not_a_crash() {
 #[test]
 fn what_cannot_be_read_or_compiled_says_so() {
     assert_eq!(xslt_profile("<r/>", "<nope", &[], &Limits::default()).profile.result.expect_err("x").phase, Phase::Compile);
-    let unsupported =
-        r#"<xsl:stylesheet xmlns:xsl="http://www.w3.org/1999/XSL/Transform" version="3.0"><xsl:character-map name="c"/></xsl:stylesheet>"#;
+    let unsupported = r#"<xsl:stylesheet xmlns:xsl="http://www.w3.org/1999/XSL/Transform" version="3.0"><xsl:import-schema/></xsl:stylesheet>"#;
     assert_eq!(xslt_profile("<r/>", unsupported, &[], &Limits::default()).profile.result.expect_err("x").phase, Phase::Compile);
     assert_eq!(xslt_profile("<r>", SHEET, &[], &Limits::default()).profile.result.expect_err("x").phase, Phase::Document);
 }
@@ -258,4 +257,24 @@ fn a_huge_loop_is_counted_without_a_list_that_grows_with_it() {
     assert_eq!(instruction(&p, "xsl:if test=\". mod 2 = 0\"").hits, 200_000);
     assert_eq!(instruction(&p, "<e>").hits, 100_000);
     assert_eq!(p.instructions.len(), 3);
+}
+
+#[test]
+fn the_instructions_of_3_0_are_profiled_and_a_caught_error_leaves_the_counts_whole() {
+    let sheet = r#"<xsl:stylesheet xmlns:xsl="http://www.w3.org/1999/XSL/Transform" version="3.0">
+  <xsl:template match="/"><out><xsl:apply-templates select="shop/item"/></out></xsl:template>
+  <xsl:template match="item">
+    <xsl:try><xsl:call-template name="risky"/><xsl:catch><caught/></xsl:catch></xsl:try>
+    <xsl:iterate select="1 to 3"><xsl:analyze-string select="'a1'" regex="[0-9]"><xsl:matching-substring><n/></xsl:matching-substring></xsl:analyze-string></xsl:iterate>
+  </xsl:template>
+  <xsl:template name="risky"><xsl:value-of select="1 idiv (price - 2)"/></xsl:template>
+</xsl:stylesheet>"#;
+    let p = xslt_profile(&shop(3), sheet, &[], &Limits::default());
+    p.profile.result.as_ref().expect("runs");
+    let output = p.output.clone().unwrap_or_default();
+    assert_eq!((output.matches("<caught/>").count(), output.matches("<n/>").count()), (1, 9), "{output}");
+    assert_eq!(template(&p, "match=\"item\"").hits, 3);
+    assert_eq!(template(&p, "name=\"risky\"").hits, 3);
+    let own: u64 = p.templates.iter().map(|t| t.self_instructions).sum::<u64>() + p.outside_instructions;
+    assert_eq!(own, p.profile.instructions, "every instruction is charged once");
 }

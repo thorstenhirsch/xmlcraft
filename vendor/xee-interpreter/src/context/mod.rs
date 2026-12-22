@@ -10,7 +10,7 @@ mod static_context_builder;
 mod text_resources;
 
 pub use decimal_format::{digit_family_zero, family_digit, DecimalFormat, DecimalFormatError};
-pub use dynamic_context::{DynamicContext, Variables, MAX_MESSAGES, MAX_MESSAGE_BYTES};
+pub use dynamic_context::{DynamicContext, ResultDocument, Variables, MAX_MESSAGES, MAX_MESSAGE_BYTES, MAX_RESULT_DOCUMENTS};
 pub use dynamic_context_builder::{DocumentsRef, DynamicContextBuilder};
 pub use static_context::StaticContext;
 pub use static_context_builder::StaticContextBuilder;

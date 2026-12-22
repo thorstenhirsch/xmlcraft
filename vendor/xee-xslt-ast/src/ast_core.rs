@@ -435,6 +435,8 @@ impl From<CallTemplate> for SequenceConstructorItem {
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Catch {
     pub errors: Option<Vec<Token>>,
+    // XmlCraft patch: the namespaces the names in `errors` are written with.
+    pub namespaces: Vec<(String, String)>,
     pub select: Option<Expression>,
 
     pub sequence_constructor: SequenceConstructor,
@@ -823,6 +825,31 @@ pub struct Iterate {
     pub params: Vec<Param>,
     pub on_completion: Option<OnCompletion>,
     pub sequence_constructor: SequenceConstructor,
+}
+
+// XmlCraft patch: the conversions the parser needs.
+impl From<PerformSort> for SequenceConstructorItem {
+    fn from(i: PerformSort) -> Self {
+        SequenceConstructorInstruction::PerformSort(Box::new(i)).into()
+    }
+}
+
+impl From<ResultDocument> for SequenceConstructorItem {
+    fn from(i: ResultDocument) -> Self {
+        SequenceConstructorInstruction::ResultDocument(Box::new(i)).into()
+    }
+}
+
+impl From<Try> for SequenceConstructorItem {
+    fn from(i: Try) -> Self {
+        SequenceConstructorInstruction::Try(Box::new(i)).into()
+    }
+}
+
+impl From<Iterate> for SequenceConstructorItem {
+    fn from(i: Iterate) -> Self {
+        SequenceConstructorInstruction::Iterate(Box::new(i)).into()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1399,7 +1426,9 @@ pub struct ResultDocument {
     pub format: Option<ValueTemplate<EqName>>,
     pub href: Option<ValueTemplate<Uri>>,
     pub validation: Option<Validation>,
-    pub type_: EqName,
+    // XmlCraft patch: optional, and the namespaces the attribute values are written with.
+    pub type_: Option<EqName>,
+    pub namespaces: Vec<(String, String)>,
     pub method: Option<ValueTemplate<OutputMethod>>,
     pub allow_duplicate_names: Option<ValueTemplate<bool>>,
     pub build_tree: Option<ValueTemplate<bool>>,

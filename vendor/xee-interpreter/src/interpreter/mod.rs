@@ -2,6 +2,8 @@
 /// are contained in functions, which together are composed into a program.
 // XmlCraft patch: the hook of the profiler and debugger.
 pub mod hook;
+// XmlCraft patch: for XSLT's `copy-of` and `snapshot`.
+pub(crate) use interpret::{copy_budget, deep_copy};
 pub mod instruction;
 mod interpret;
 mod program;

@@ -118,6 +118,17 @@ pub struct Transformed {
     pub messages: Vec<String>,
     /// How many more messages there were.
     pub messages_dropped: usize,
+    /// What `xsl:result-document` made besides the principal result, in order. Nothing was written: that is for whoever asked.
+    pub documents: Vec<SecondaryResult>,
+}
+
+/// One document an `xsl:result-document` made.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SecondaryResult {
+    /// Where the stylesheet wants it, as written (relative to the principal result).
+    pub href: String,
+    pub text: String,
+    pub method: OutputMethod,
 }
 
 /// Why a transformation did not run.
@@ -250,10 +261,12 @@ fn param_sequence(value: &ParamValue) -> Result<xee_interpreter::sequence::Seque
 }
 
 /// What a run of a stylesheet said with `xsl:message` (XSLT 3.0 §23.1): the messages kept, and how many more there were.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 pub struct Messages {
     pub kept: Vec<String>,
     pub dropped: usize,
+    /// What `xsl:result-document` recorded, not yet serialized.
+    pub results: Vec<xee_interpreter::context::ResultDocument>,
 }
 
 impl Messages {
@@ -316,8 +329,33 @@ fn run_counted(xml: &str, xslt: &str, max_steps: u64, sources: &Sources) -> Resu
     let items = sequence.len();
     let as_xml = crate::xslt_output::Output { method: Some(crate::xslt_output::Method::Xml), omit_xml_declaration: Some(true), ..Default::default() };
     let (tree, _) = crate::xslt_output::serialize(&sequence, &mut xot, &as_xml, MAX_OUTPUT_BYTES)?;
-    let (text, method) = crate::xslt_output::serialize(&sequence, &mut xot, &declared.output, MAX_OUTPUT_BYTES)?;
-    Ok((Transformed { text, method, items, messages: messages.kept, messages_dropped: messages.dropped }, tree))
+    let done = finish(&sequence, &mut xot, &declared, messages)?;
+    debug_assert_eq!(done.items, items);
+    Ok((done, tree))
+}
+
+/// The results of a run written out: the principal one and each `xsl:result-document`, within one size limit together.
+fn finish(sequence: &xee_interpreter::sequence::Sequence, xot: &mut Xot, declared: &Declared, said: Messages) -> Result<Transformed, TransformError> {
+    let told = |e: TransformError| TransformError { message: said.told_with(e.message) };
+    // (An `xsl:result-document` without `href` says how the principal result is written.)
+    let principal = match said.results.iter().rev().find(|r| r.href.is_empty()) {
+        Some(result) => declared.result_output(result).map_err(told)?,
+        None => declared.output.clone(),
+    };
+    let (mut text, method) = crate::xslt_output::serialize(sequence, xot, &principal, MAX_OUTPUT_BYTES).map_err(told)?;
+    let mut left = MAX_OUTPUT_BYTES.saturating_sub(text.len());
+    let mut documents = Vec::new();
+    for result in said.results.iter().filter(|r| !r.href.is_empty()) {
+        let output = declared.result_output(result).map_err(told)?;
+        let (text, method) = crate::xslt_output::serialize(&result.items, xot, &output, left).map_err(told)?;
+        left = left.saturating_sub(text.len());
+        documents.push(SecondaryResult { href: result.href.clone(), text, method });
+    }
+    // (A principal result nothing was written to is no document: XSLT 3.0 §2.3.6.)
+    if sequence.is_empty() && !documents.is_empty() {
+        text.clear();
+    }
+    Ok(Transformed { text, method, items: sequence.len(), messages: said.kept, messages_dropped: said.dropped, documents })
 }
 
 fn run(xml: &str, xslt: &str, params: &[Param], sources: &Sources) -> Result<Transformed, TransformError> {
@@ -330,10 +368,7 @@ fn run(xml: &str, xslt: &str, params: &[Param], sources: &Sources) -> Result<Tra
     let files = run_files(sources, root, &declared);
     let sequence = execute_with(&mut xot, root, &program, files, &given.values, None, &mut messages)
         .map_err(|e| TransformError { message: messages.told_with(e.message) })?;
-    let items = sequence.len();
-    let (text, method) = crate::xslt_output::serialize(&sequence, &mut xot, &declared.output, MAX_OUTPUT_BYTES)
-        .map_err(|e| TransformError { message: messages.told_with(e.message) })?;
-    Ok(Transformed { text, method, items, messages: messages.kept, messages_dropped: messages.dropped })
+    finish(&sequence, &mut xot, &declared, messages)
 }
 
 /// A stylesheet read with the modules it includes and imports, ready to be compiled.
@@ -707,13 +742,14 @@ pub(crate) fn execute_with(
     let (kept, dropped) = context.messages();
     messages.kept = kept;
     messages.dropped = dropped;
+    messages.results = context.result_documents();
     outcome.map_err(|e| TransformError { message: format!("the transformation failed: {}", describe(&e)) })
 }
 
 /// The result written as the stylesheet's `xsl:output` asks (see [`crate::xslt_output`]).
 pub(crate) fn written(sequence: &xee_interpreter::sequence::Sequence, xot: &mut Xot, declared: &Declared) -> Result<Transformed, TransformError> {
     let (text, method) = crate::xslt_output::serialize(sequence, xot, &declared.output, MAX_OUTPUT_BYTES)?;
-    Ok(Transformed { text, method, items: sequence.len(), messages: Vec::new(), messages_dropped: 0 })
+    Ok(Transformed { text, method, items: sequence.len(), messages: Vec::new(), messages_dropped: 0, documents: Vec::new() })
 }
 
 fn describe(e: &xee_interpreter::error::SpannedError) -> String {

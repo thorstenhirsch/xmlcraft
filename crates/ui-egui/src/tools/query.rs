@@ -92,6 +92,9 @@ enum ParamKind {
     Boolean,
 }
 
+/// The most `xsl:result-document` results opened as tabs.
+const MAX_RESULT_TABS: usize = 20;
+
 impl ParamKind {
     fn label(self) -> &'static str {
         match self {
@@ -628,8 +631,18 @@ impl XmlCraftApp {
             match done.result {
                 Ok(made) => {
                     let name = result_name(&self.query.xslt.result_for, result_extension(&made.text));
-                    self.open_generated(&name, &made.text);
-                    self.status = fmt(tl!("Transformed into {name}"), &[("name", &name)]);
+                    // (Each xsl:result-document opens unsaved, so no file is ever written over without being asked.)
+                    for document in made.documents.iter().take(MAX_RESULT_TABS) {
+                        let file = document.href.rsplit(['/', '\\']).find(|part| !part.is_empty()).unwrap_or("result");
+                        self.open_generated(file, &document.text);
+                    }
+                    if made.documents.is_empty() || !made.text.is_empty() {
+                        self.open_generated(&name, &made.text);
+                        self.status = fmt(tl!("Transformed into {name}"), &[("name", &name)]);
+                    } else {
+                        let count = made.documents.len().to_string();
+                        self.status = fmt(tl!("Result documents: {count}"), &[("count", &count)]);
+                    }
                     self.query.xslt.messages = messages_text(&made.messages, made.messages_dropped);
                     if self.query.xslt.messages.is_some() {
                         self.workbench.set_attention(Panel::Query);

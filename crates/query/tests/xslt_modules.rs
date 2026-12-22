@@ -174,7 +174,7 @@ fn what_the_processor_says_it_has() {
     let main = sheet(
         r#"<xsl:function name="f:g" xmlns:f="urn:f"><xsl:param name="x"/><xsl:sequence select="$x"/></xsl:function>
            <xsl:template match="/"><o v="{system-property('xsl:version')}" w="{system-property('xsl:vendor')}"
-             e="{element-available('xsl:next-match')},{element-available('xsl:iterate')}"
+             e="{element-available('xsl:next-match')},{element-available('xsl:merge')}"
              f="{function-available('current-group')},{function-available('concat', 3)},{function-available('nope')}"/></xsl:template>"#,
     );
     assert_eq!(ok("<r/>", &main, &[]), r#"<o v="3.0" w="XmlCraft" e="true,false" f="true,true,false"/>"#);

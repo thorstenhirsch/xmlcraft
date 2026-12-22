@@ -87,3 +87,14 @@ fn global_parameters_are_declared_given_by_type_defaulted_and_checked() {
     let r = call(&mut a, json!({ "text": DOC, "stylesheet": { "text": expr }, "params": { "n": 5 } })).expect("runs");
     assert_eq!(r["text"].as_str(), Some("<out>hello world6</out>"), "{r}");
 }
+
+#[test]
+fn result_documents_are_listed_and_no_file_is_written() {
+    let root = tempfile::tempdir().expect("dir");
+    let sheet = r#"<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:output omit-xml-declaration="yes"/><xsl:template match="/"><xsl:for-each select="//item"><xsl:result-document href="{.}.xml"><i><xsl:value-of select="."/></i></xsl:result-document></xsl:for-each></xsl:template></xsl:stylesheet>"#;
+    let mut a = Automation::with_root(root.path()).expect("root");
+    let r = call(&mut a, json!({ "text": DOC, "stylesheet": { "text": sheet } })).expect("runs");
+    assert_eq!(r["text"].as_str(), Some(""), "{r}");
+    assert_eq!(r["documents"][1], json!({ "href": "b.xml", "text": "<i>b</i>", "bytes": 8, "truncated": false }), "{r}");
+    assert_eq!(std::fs::read_dir(root.path()).expect("reads").count(), 0, "nothing was written");
+}
