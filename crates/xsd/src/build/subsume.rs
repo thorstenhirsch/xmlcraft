@@ -20,6 +20,9 @@ use crate::schema::{ContentType, ElementId, NamespaceSet, Schema, TypeId, TypeKi
 const ELSEWHERE: &str = "urn:xmlcraft:some-other-namespace";
 /// A local name no element has.
 const UNNAMED: &str = "\u{1}";
+/// How many pairs of places in the two models one comparison keeps, which bounds its memory (a large count has as many places as
+/// it counts).
+const MAX_STATES: usize = 20_000;
 /// How many global elements are told apart for a wildcard that leaves out the declared ones.
 const MAX_DECLARED: usize = 2_000;
 
@@ -183,6 +186,9 @@ impl Checker<'_> {
                 }
                 let pair = (r_next, b_next);
                 if !seen.contains(&pair) {
+                    if seen.len() >= MAX_STATES {
+                        return Err(Fail::Limit);
+                    }
                     seen.insert(pair.clone());
                     queue.push_back(pair);
                 }
