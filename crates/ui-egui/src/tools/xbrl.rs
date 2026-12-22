@@ -47,12 +47,36 @@ pub(crate) enum Tab {
     Contexts,
     Units,
     Findings,
+    Presentation,
+}
+
+/// A row of a presentation tree as the table shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct StatementRow {
+    /// The label (else the name), indented by its depth.
+    pub name: String,
+    /// The accessible name: the concept and its values.
+    pub spoken: String,
+    /// The value in each column, and where its fact is.
+    pub cells: Vec<String>,
+    pub spans: Vec<Option<Range<usize>>>,
+}
+
+/// The facts laid out by one presentation tree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Statement {
+    pub title: String,
+    pub columns: Vec<String>,
+    pub rows: Vec<StatementRow>,
+    pub left_out: usize,
 }
 
 /// A fact as the table shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct FactRow {
     pub concept: String,
+    /// What the taxonomy calls the concept (empty when it has no label for it).
+    pub label: String,
     pub value: String,
     pub context: String,
     pub unit: String,
@@ -102,6 +126,64 @@ pub(crate) struct Reading {
     /// How many findings of each code.
     pub codes: Vec<(&'static str, usize)>,
     pub taxonomy: Option<TaxonomySummary>,
+    pub statements: Vec<Statement>,
+}
+
+/// `1234567.5` as `1,234,567.5`; what is not a plain number stays as it is.
+fn grouped(value: &str) -> String {
+    let (sign, digits) = value.strip_prefix('-').map_or(("", value), |d| ("-", d));
+    let (whole, fraction) = digits.split_once('.').map_or((digits, None), |(w, f)| (w, Some(f)));
+    let plain = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
+    if !plain(whole) || fraction.is_some_and(|f| !plain(f)) {
+        return value.to_owned();
+    }
+    let mut out = String::from(sign);
+    for (i, c) in whole.chars().enumerate() {
+        if i > 0 && (whole.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    if let Some(f) = fraction {
+        out.push('.');
+        out.push_str(f);
+    }
+    out
+}
+
+fn statements(report: &xmlcraft_engine::xbrl::Report) -> Vec<Statement> {
+    let facts = &report.instance.facts;
+    report
+        .presentation
+        .iter()
+        .map(|table| {
+            let entities: std::collections::BTreeSet<&str> = table.columns.iter().map(|c| c.entity.as_str()).collect();
+            let columns: Vec<String> =
+                table.columns.iter().map(|c| if entities.len() > 1 { format!("{} · {}", c.entity, c.period) } else { c.period.clone() }).collect();
+            let rows = table
+                .rows
+                .iter()
+                .map(|r| {
+                    let name = r.label.as_deref().unwrap_or_else(|| local(&r.concept));
+                    let found: Vec<Option<&xmlcraft_xbrl::Fact>> = r.values.iter().map(|v| v.and_then(|i| facts.get(i))).collect();
+                    let cells: Vec<String> = found
+                        .iter()
+                        .map(|f| f.map_or_else(String::new, |f| if f.nil { "nil".to_owned() } else { grouped(&cut(&f.value)) }))
+                        .collect();
+                    let said: Vec<String> = cells.iter().zip(&columns).filter(|(v, _)| !v.is_empty()).map(|(v, c)| format!("{c}: {v}")).collect();
+                    let spoken = if said.is_empty() { name.to_owned() } else { format!("{name} · {}", said.join(" · ")) };
+                    StatementRow {
+                        name: format!("{}{name}", "\u{2003}".repeat(r.depth.min(12))),
+                        spoken,
+                        spans: found.iter().map(|f| f.map(|f| f.span.clone())).collect(),
+                        cells,
+                    }
+                })
+                .collect();
+            let title = table.title.clone().unwrap_or_else(|| table.role.rsplit('/').next().unwrap_or(&table.role).to_owned());
+            Statement { title, columns, rows, left_out: table.left_out }
+        })
+        .collect()
 }
 
 /// `{namespace}local` as `local` (a name the instance did not resolve stays as written).
@@ -164,9 +246,11 @@ pub(crate) fn reading(report: xmlcraft_engine::xbrl::Report) -> Reading {
             let dimensions = f.context_ref.as_deref().and_then(|id| contexts.get(id)).map(|c| dimensions_text(&c.dimensions)).unwrap_or_default();
             let value = if f.nil { "nil".to_owned() } else { cut(&f.value) };
             let decimals = f.decimals.clone().or_else(|| f.precision.as_ref().map(|p| format!("p{p}"))).unwrap_or_default();
-            let haystack = format!("{}\n{}\n{}\n{}", f.name, value, dimensions, f.concept).to_lowercase();
+            let label = report.labels.get(&f.concept).map(|l| cut(l)).unwrap_or_default();
+            let haystack = format!("{}\n{}\n{}\n{}\n{label}", f.name, value, dimensions, f.concept).to_lowercase();
             FactRow {
                 concept: f.name.clone(),
+                label,
                 value,
                 context: context.unwrap_or_default(),
                 unit: unit.unwrap_or_default(),
@@ -216,6 +300,7 @@ pub(crate) fn reading(report: xmlcraft_engine::xbrl::Report) -> Reading {
         units: unit_rows,
         findings,
         codes: codes.into_iter().collect(),
+        statements: statements(&report),
         taxonomy: report.taxonomy,
     }
 }
@@ -226,6 +311,7 @@ pub(crate) enum Column {
     #[default]
     Document,
     Concept,
+    Label,
     Value,
     Context,
     Unit,
@@ -262,6 +348,7 @@ pub(crate) fn listed(facts: &[FactRow], filter: &str, only_findings: bool, sort:
         let key = |f: &FactRow| -> String {
             match sort.column {
                 Column::Concept | Column::Document => f.concept.clone(),
+                Column::Label => f.label.to_lowercase(),
                 Column::Value => f.value.clone(),
                 Column::Context => f.context.clone(),
                 Column::Unit => f.unit.clone(),
@@ -309,6 +396,8 @@ pub(crate) struct XbrlTool {
     /// The text the findings are filtered by (a code, or words of the message).
     finding_filter: String,
     view: View,
+    /// The presentation tree shown.
+    statement: usize,
 }
 
 impl XbrlTool {
@@ -319,11 +408,12 @@ impl XbrlTool {
             Tab::Contexts => "contexts",
             Tab::Units => "units",
             Tab::Findings => "findings",
+            Tab::Presentation => "presentation",
         };
         let shown = self.shown.as_ref().map(|((doc, version), _, r)| match r {
             Ok(r) => serde_json::json!({
                 "document": doc, "version": version, "facts": r.facts.len(), "contexts": r.contexts.len(), "units": r.units.len(),
-                "findings": r.findings.len(), "listed": self.view.rows.len(),
+                "findings": r.findings.len(), "listed": self.view.rows.len(), "statements": r.statements.len(),
             }),
             Err(why) => serde_json::json!({ "document": doc, "version": version, "error": why }),
         });
@@ -354,7 +444,7 @@ impl XmlCraftApp {
         let started = self.spawn_http(move || {
             let result = xmlcraft_engine::guard(|| {
                 let resolver = network.resolver(Arc::new(xmlcraft_engine::validation::OpenDocuments::new(open)));
-                xmlcraft_engine::xbrl::report(&text, &location, &resolver).map(|r| Box::new(reading(r)))
+                xmlcraft_engine::xbrl::report(&text, &location, &resolver, "en").map(|r| Box::new(reading(r)))
             })
             .unwrap_or_else(|_| Err(tl!("Reading the document failed (a bug); nothing was changed.").to_owned()));
             Outcome::XbrlReading { serial, result }
@@ -373,6 +463,9 @@ impl XmlCraftApp {
         self.workbench.set_attention(Panel::Xbrl);
     }
 }
+
+/// A panel lower than this shows only what the tables need above them.
+const SHORT: f32 = 260.0;
 
 /// What a frame of the tool asked for.
 #[derive(Default)]
@@ -420,7 +513,11 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
     let mut asked = Asked::default();
     let tool = &mut app.xbrl;
     kit::tool_body(ui, false, |ui| {
-        tools::bound_line(ui, &bound.name);
+        // In a short panel the lines above the table give way to its rows.
+        let short = ui.available_height() < SHORT;
+        if !short {
+            tools::bound_line(ui, &bound.name);
+        }
         let updating = tool.waiting.is_some() || tool.due.is_some() || tool.shown.as_ref().is_none_or(|(k, _, _)| *k != key);
         // Another document's reading is not shown; one of an older text is, without its clicks.
         let shown = tool.shown.as_ref().filter(|(k, _, _)| k.0 == key.0).map(|(k, serial, r)| (*k, *serial, r.clone()));
@@ -442,19 +539,26 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
         if !live {
             kit::help(ui, tl!("The text changed since: what is shown is updated in a moment, and clicks select nothing until then."));
         }
-        summary(ui, &reading);
-        ui.add_space(kit::GAP);
-        kit::segmented(
-            ui,
-            &mut tool.tab,
-            &[(Tab::Facts, tl!("Facts")), (Tab::Contexts, tl!("Contexts")), (Tab::Units, tl!("Units")), (Tab::Findings, tl!("Findings"))],
-        );
-        ui.add_space(kit::GAP);
+        summary(ui, &reading, short);
+        ui.add_space(if short { 4.0 } else { kit::GAP });
+        let mut tabs =
+            vec![(Tab::Facts, tl!("Facts")), (Tab::Contexts, tl!("Contexts")), (Tab::Units, tl!("Units")), (Tab::Findings, tl!("Findings"))];
+        // (Only a taxonomy with presentation trees has something to lay out.)
+        if reading.statements.is_empty() {
+            if tool.tab == Tab::Presentation {
+                tool.tab = Tab::Facts;
+            }
+        } else {
+            tabs.insert(1, (Tab::Presentation, tl!("Presentation")));
+        }
+        kit::segmented(ui, &mut tool.tab, &tabs);
+        ui.add_space(if short { 4.0 } else { kit::GAP });
         let clicked = match tool.tab {
             Tab::Facts => facts(ui, tool, serial, &reading, live),
             Tab::Contexts => contexts(ui, &reading, live),
             Tab::Units => units(ui, &reading, live),
             Tab::Findings => findings(ui, &mut tool.finding_filter, &reading, live),
+            Tab::Presentation => presentation(ui, &mut tool.statement, &reading, live),
         };
         asked.jump = clicked;
     });
@@ -464,7 +568,7 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
 }
 
 /// The summary: what the document is, and what was read of its taxonomy.
-fn summary(ui: &mut egui::Ui, r: &Reading) {
+fn summary(ui: &mut egui::Ui, r: &Reading, short: bool) {
     let kind = match r.kind {
         Kind::Instance => tl!("XBRL 2.1 instance"),
         Kind::Inline => tl!("Inline XBRL"),
@@ -473,7 +577,11 @@ fn summary(ui: &mut egui::Ui, r: &Reading) {
     let warnings = r.findings.len() - errors;
     ui.horizontal_wrapped(|ui| {
         let t = Tokens::get(ui.ctx());
-        ui.label(egui::RichText::new(kind).font(theme::semibold(13.0)).color(t.text));
+        let named = ui.label(egui::RichText::new(kind).font(theme::semibold(13.0)).color(t.text));
+        if short {
+            // (The line under this one, on the pointer instead.)
+            named.on_hover_text(taxonomy_line(r));
+        }
         let line = [
             plural(r.facts.len(), tl!("{count} fact"), tl!("{count} facts")),
             plural(r.contexts.len(), tl!("{count} context"), tl!("{count} contexts")),
@@ -491,7 +599,14 @@ fn summary(ui: &mut egui::Ui, r: &Reading) {
             kit::chip(ui, Tone::Good, None, tl!("no findings"), false);
         }
     });
-    let taxonomy = match &r.taxonomy {
+    if !short {
+        kit::help(ui, &taxonomy_line(r));
+    }
+}
+
+/// What was read of the taxonomy.
+fn taxonomy_line(r: &Reading) -> String {
+    match &r.taxonomy {
         None => tl!("No taxonomy: the document has no schemaRef.").to_owned(),
         Some(t) => {
             let mut line = fmt(
@@ -521,14 +636,24 @@ fn summary(ui: &mut egui::Ui, r: &Reading) {
             }
             line
         }
-    };
-    kit::help(ui, &taxonomy);
+    }
 }
 
 /// A column of a table: its title and its share of the width.
 struct Col {
-    title: &'static str,
+    title: std::borrow::Cow<'static, str>,
+    /// Numbers: set against the right.
+    right: bool,
     share: f32,
+}
+
+/// Where the text of a cell goes.
+fn placed(cell: egui::Rect, right: bool) -> (egui::Pos2, egui::Align2) {
+    if right {
+        (egui::pos2(cell.right() - 6.0, cell.center().y), egui::Align2::RIGHT_CENTER)
+    } else {
+        (egui::pos2(cell.left() + 6.0, cell.center().y), egui::Align2::LEFT_CENTER)
+    }
 }
 
 /// One row as a table draws it.
@@ -551,7 +676,7 @@ fn table<'a>(
     count: usize,
     live: bool,
     row: impl Fn(usize) -> Option<RowView<'a>>,
-) -> (Option<usize>, Option<usize>) {
+) -> (Option<(usize, usize)>, Option<usize>) {
     let t = Tokens::get(ui.ctx());
     let syntax = crate::editor_view::SyntaxTokens::for_kind(t.kind);
     let width = ui.available_width().max(120.0);
@@ -568,10 +693,10 @@ fn table<'a>(
             Some((c, true)) if c == n => " ▼",
             _ => "",
         };
-        let title = format!("{}{arrow}", crate::i18n::t(col.title));
+        let title = format!("{}{arrow}", crate::i18n::t(&col.title));
         if sorted.is_some() {
             let response = ui.interact(cell, ui.scope_id().with((salt, "head", n)), egui::Sense::click());
-            let name = fmt(tl!("Sort by {column}"), &[("column", crate::i18n::t(col.title))]);
+            let name = fmt(tl!("Sort by {column}"), &[("column", crate::i18n::t(&col.title))]);
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name.clone()));
             if response.hovered() {
                 ui.painter().rect_filled(cell, 3.0, t.hover);
@@ -580,13 +705,8 @@ fn table<'a>(
                 header = Some(n);
             }
         }
-        ui.painter().with_clip_rect(cell.shrink2(egui::vec2(4.0, 0.0))).text(
-            egui::pos2(cell.left() + 6.0, cell.center().y),
-            egui::Align2::LEFT_CENTER,
-            title,
-            theme::medium(11.5),
-            t.text_muted,
-        );
+        let (at, align) = placed(cell, col.right);
+        ui.painter().with_clip_rect(cell.shrink2(egui::vec2(4.0, 0.0))).text(at, align, title, theme::medium(11.5), t.text_muted);
     }
     ui.painter().hline(rect.x_range(), rect.bottom(), egui::Stroke::new(1.0, t.divider));
     let mut clicked = None;
@@ -610,17 +730,20 @@ fn table<'a>(
                 } else {
                     t.text
                 };
-                ui.painter().with_clip_rect(cell.shrink2(egui::vec2(4.0, 0.0))).text(
-                    egui::pos2(cell.left() + 6.0, cell.center().y),
-                    egui::Align2::LEFT_CENTER,
-                    *text,
-                    theme::regular(12.0),
-                    color,
-                );
+                let (at, align) = placed(cell, cols.get(i).is_some_and(|c| c.right));
+                ui.painter().with_clip_rect(cell.shrink2(egui::vec2(4.0, 0.0))).text(at, align, *text, theme::regular(12.0), color);
             }
             let response = response.on_hover_text(view.label.clone());
-            if live && theme::hand(response).clicked() {
-                clicked = Some(n);
+            let response = theme::hand(response);
+            if live && response.clicked() {
+                // The column under the pointer (the first for a click by keyboard or a screen reader).
+                let at = response.interact_pointer_pos().map_or(0.0, |p| p.x - rect.left());
+                let mut right = 0.0;
+                let column = widths.iter().position(|w| {
+                    right += w;
+                    at < right
+                });
+                clicked = Some((n, column.unwrap_or(0)));
             }
         }
     });
@@ -647,16 +770,27 @@ fn facts(ui: &mut egui::Ui, tool: &mut XbrlTool, serial: u64, r: &Reading, live:
         fmt(tl!("{shown} of {count} facts."), &[("shown", &rows.len().to_string()), ("count", &r.facts.len().to_string())])
     };
     kit::help(ui, &count);
-    const COLUMNS: [Column; 6] = [Column::Concept, Column::Value, Column::Context, Column::Unit, Column::Decimals, Column::Dimensions];
-    let cols = [
-        Col { title: "Concept", share: 0.24 },
-        Col { title: "Value", share: 0.15 },
-        Col { title: "Context", share: 0.21 },
-        Col { title: "Unit", share: 0.08 },
-        Col { title: "Decimals", share: 0.07 },
-        Col { title: "Dimensions", share: 0.25 },
+    // (The labels have a column when the taxonomy has any.)
+    let labelled = r.facts.iter().any(|f| !f.label.is_empty());
+    let mut columns = vec![
+        (Column::Concept, "Concept", 0.24),
+        (Column::Value, "Value", 0.15),
+        (Column::Context, "Context", 0.21),
+        (Column::Unit, "Unit", 0.08),
+        (Column::Decimals, "Decimals", 0.07),
+        (Column::Dimensions, "Dimensions", 0.25),
     ];
-    let sorted = COLUMNS.iter().position(|c| *c == tool.sort.column).map(|n| (n, tool.sort.descending));
+    if labelled {
+        columns.insert(0, (Column::Label, "Label", 0.26));
+        // (The number columns keep their titles whole.)
+        for c in &mut columns {
+            if c.0 == Column::Decimals {
+                c.2 = 0.10;
+            }
+        }
+    }
+    let cols: Vec<Col> = columns.iter().map(|(_, title, share)| Col { title: (*title).into(), right: false, share: *share }).collect();
+    let sorted = columns.iter().position(|(c, ..)| *c == tool.sort.column).map(|n| (n, tool.sort.descending));
     let (clicked, header) = table(ui, "xmlcraft-xbrl-facts", &cols, Some(sorted.unwrap_or((usize::MAX, false))), rows.len(), live, |n| {
         let f = r.facts.get(*rows.get(n)?)?;
         let label = if f.dimensions.is_empty() {
@@ -664,22 +798,58 @@ fn facts(ui: &mut egui::Ui, tool: &mut XbrlTool, serial: u64, r: &Reading, live:
         } else {
             format!("{} = {} · {} · {}", f.concept, f.value, f.context, f.dimensions)
         };
-        Some(RowView {
-            cells: vec![f.concept.as_str(), f.value.as_str(), f.context.as_str(), f.unit.as_str(), f.decimals.as_str(), f.dimensions.as_str()],
-            label,
-            faint: false,
-            flagged: f.findings > 0,
-        })
+        let mut cells = vec![f.concept.as_str(), f.value.as_str(), f.context.as_str(), f.unit.as_str(), f.decimals.as_str(), f.dimensions.as_str()];
+        if labelled {
+            cells.insert(0, f.label.as_str());
+        }
+        Some(RowView { cells, label, faint: false, flagged: f.findings > 0 })
     });
     // A click on a header sorts by it; again, the other way; a third time, back to the document's order.
-    if let Some(column) = header.and_then(|n| COLUMNS.get(n).copied()) {
+    if let Some(column) = header.and_then(|n| columns.get(n).map(|c| c.0)) {
         tool.sort = match tool.sort {
             Sort { column: c, descending: false } if c == column => Sort { column, descending: true },
             Sort { column: c, descending: true } if c == column => Sort::default(),
             _ => Sort { column, descending: false },
         };
     }
-    clicked.and_then(|n| rows.get(n)).and_then(|i| r.facts.get(*i)).map(|f| f.span.clone())
+    clicked.and_then(|(n, _)| rows.get(n)).and_then(|i| r.facts.get(*i)).map(|f| f.span.clone())
+}
+
+/// The Presentation tab: the facts laid out by one tree of the taxonomy. Returns the range of the fact clicked.
+fn presentation(ui: &mut egui::Ui, chosen: &mut usize, r: &Reading, live: bool) -> Option<Range<usize>> {
+    *chosen = (*chosen).min(r.statements.len().saturating_sub(1));
+    let statement = r.statements.get(*chosen)?;
+    let combo = egui::ComboBox::from_id_salt("xmlcraft-xbrl-statement")
+        .width((ui.available_width() - 8.0).clamp(160.0, 460.0))
+        .selected_text(statement.title.as_str())
+        .show_ui(ui, |ui| {
+            for (n, s) in r.statements.iter().enumerate() {
+                ui.selectable_value(chosen, n, s.title.as_str());
+            }
+        });
+    widgets::name_for_assistive_technology(ui, &combo.response, tl!("The presentation tree shown"));
+    if statement.left_out > 0 {
+        let count = plural(
+            statement.left_out,
+            tl!("{count} fact of these concepts has dimensions or another period and is in the Facts tab only."),
+            tl!("{count} facts of these concepts have dimensions or other periods and are in the Facts tab only."),
+        );
+        kit::help(ui, &count);
+    }
+    let share = 0.55 / statement.columns.len().max(1) as f32;
+    let mut cols = vec![Col { title: "Concept".into(), right: false, share: 0.45 }];
+    cols.extend(statement.columns.iter().map(|c| Col { title: c.clone().into(), right: true, share }));
+    let (clicked, _) = table(ui, "xmlcraft-xbrl-statement-rows", &cols, None, statement.rows.len(), live, |n| {
+        let row = statement.rows.get(n)?;
+        let mut cells = vec![row.name.as_str()];
+        cells.extend(row.cells.iter().map(String::as_str));
+        Some(RowView { cells, label: row.spoken.clone(), faint: false, flagged: false })
+    });
+    let (row, column) = clicked?;
+    let row = statement.rows.get(row)?;
+    // The value clicked, else the row's first.
+    let value = column.checked_sub(1).and_then(|c| row.spans.get(c)).and_then(Clone::clone);
+    value.or_else(|| row.spans.iter().flatten().next().cloned())
 }
 
 fn uses_text(uses: usize) -> String {
@@ -697,11 +867,11 @@ fn contexts(ui: &mut egui::Ui, r: &Reading, live: bool) -> Option<Range<usize>> 
         ),
     );
     let cols = [
-        Col { title: "Context", share: 0.18 },
-        Col { title: "Period", share: 0.22 },
-        Col { title: "Entity", share: 0.16 },
-        Col { title: "Dimensions", share: 0.32 },
-        Col { title: "Used by", share: 0.12 },
+        Col { title: "Context".into(), right: false, share: 0.18 },
+        Col { title: "Period".into(), right: false, share: 0.22 },
+        Col { title: "Entity".into(), right: false, share: 0.16 },
+        Col { title: "Dimensions".into(), right: false, share: 0.32 },
+        Col { title: "Used by".into(), right: false, share: 0.12 },
     ];
     let uses: Vec<String> = r.contexts.iter().map(|c| uses_text(c.uses)).collect();
     let (clicked, _) = table(ui, "xmlcraft-xbrl-contexts", &cols, None, r.contexts.len(), live, |n| {
@@ -714,7 +884,7 @@ fn contexts(ui: &mut egui::Ui, r: &Reading, live: bool) -> Option<Range<usize>> 
             flagged: false,
         })
     });
-    clicked.and_then(|n| r.contexts.get(n)).map(|c| c.span.clone())
+    clicked.and_then(|(n, _)| r.contexts.get(n)).map(|c| c.span.clone())
 }
 
 /// The Units tab.
@@ -723,7 +893,11 @@ fn units(ui: &mut egui::Ui, r: &Reading, live: bool) -> Option<Range<usize>> {
         ui,
         &plural(r.units.len(), tl!("{count} unit. Click it to select it in the text."), tl!("{count} units. Click one to select it in the text.")),
     );
-    let cols = [Col { title: "Unit", share: 0.25 }, Col { title: "Measure", share: 0.5 }, Col { title: "Used by", share: 0.25 }];
+    let cols = [
+        Col { title: "Unit".into(), right: false, share: 0.25 },
+        Col { title: "Measure".into(), right: false, share: 0.5 },
+        Col { title: "Used by".into(), right: false, share: 0.25 },
+    ];
     let uses: Vec<String> = r.units.iter().map(|u| uses_text(u.uses)).collect();
     let (clicked, _) = table(ui, "xmlcraft-xbrl-units", &cols, None, r.units.len(), live, |n| {
         let u = r.units.get(n)?;
@@ -735,7 +909,7 @@ fn units(ui: &mut egui::Ui, r: &Reading, live: bool) -> Option<Range<usize>> {
             flagged: false,
         })
     });
-    clicked.and_then(|n| r.units.get(n)).map(|u| u.span.clone())
+    clicked.and_then(|(n, _)| r.units.get(n)).map(|u| u.span.clone())
 }
 
 /// A finding passes the filter when its code or its message has the text (any case).
@@ -811,6 +985,7 @@ mod tests {
     fn fact(concept: &str, value: &str, findings: usize) -> FactRow {
         FactRow {
             concept: concept.into(),
+            label: String::new(),
             value: value.into(),
             context: "c".into(),
             unit: String::new(),
@@ -833,6 +1008,15 @@ mod tests {
         assert_eq!(listed(&facts, "", false, Sort { column: Column::Value, descending: false }), [1, 0, 2], "9 < 10 < 100");
         assert_eq!(listed(&facts, "", false, Sort { column: Column::Value, descending: true }), [2, 0, 1]);
         assert!(listed(&facts, "nothing", false, Sort::default()).is_empty());
+    }
+
+    #[test]
+    fn numbers_are_grouped_by_thousands_and_other_text_is_left() {
+        for (value, shown) in
+            [("1234567.5", "1,234,567.5"), ("-1000", "-1,000"), ("999", "999"), ("2025-12-31", "2025-12-31"), ("1e5", "1e5"), ("", "")]
+        {
+            assert_eq!(grouped(value), shown, "{value}");
+        }
     }
 
     #[test]

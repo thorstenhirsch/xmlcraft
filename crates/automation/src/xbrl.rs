@@ -23,6 +23,11 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             "max_facts".into(),
             json!({ "type": "integer", "minimum": 1, "maximum": MAX_FACTS, "description": "The most facts listed (default 200)" }),
         );
+        map.insert("language".into(), json!({ "type": "string", "description": "The language of the labels, as xml:lang says it (default en)" }));
+        map.insert(
+            "presentation".into(),
+            json!({ "type": "boolean", "description": "Also the facts laid out by the trees of the presentation linkbases (default false)" }),
+        );
     }
     vec![ToolDef {
         name: "xbrl_facts",
@@ -34,7 +39,10 @@ pub(crate) fn tools() -> Vec<ToolDef> {
                       schemaRefs name (read through the catalogs, open documents and files inside the root), unknown and abstract concepts, units and period types, calculation \
                       inconsistencies, and XBRL Dimensions 1.0 (`xbrl.dimension-*`: a fact not dimensionally valid for its hypercubes, dimension values that name no dimension or \
                       member, a repeated dimension, a default written out, taxonomy rule violations). `findings_by_code` counts them; `taxonomy` says what was read (documents, \
-                      concepts, calculations, hypercubes, dimensions, members, primary items), null when there is no schemaRef. Nothing is changed.",
+                      concepts, calculations, hypercubes, dimensions, members, primary items), null when there is no schemaRef. A fact has the `label` its concept \
+                      has in the label linkbases, in `language`. With `presentation`, `presentation` lists for each role of the presentation linkbases that has facts its \
+                      `title`, the `columns` (entity and period) and the `rows` of the tree (depth, concept, label, the value in each column or null); facts with \
+                      dimensions are in no column and are counted in `left_out`. Nothing is changed.",
         input_schema: json!({ "type": "object", "properties": properties, "additionalProperties": false }),
         read_only: true,
         destructive: false,
@@ -46,6 +54,7 @@ fn summary(instance: &Instance) -> Value {
     json!({
         "kind": match instance.kind { Kind::Instance => "instance", Kind::Inline => "inline" },
         "schema_refs": instance.schema_refs,
+        "linkbase_refs": instance.linkbase_refs,
         "contexts": instance.contexts.iter().map(|c| json!({
             "id": c.id,
             "entity": { "scheme": c.entity_scheme, "id": c.entity },
@@ -54,6 +63,34 @@ fn summary(instance: &Instance) -> Value {
         })).collect::<Vec<_>>(),
         "units": instance.units.iter().map(|u| json!({ "id": u.id, "measure": u.measure })).collect::<Vec<_>>(),
     })
+}
+
+/// The laid-out reports, at most [`MAX_FACTS`] rows of them.
+fn presentation(report: &xmlcraft_engine::xbrl::Report) -> Value {
+    let value = |fact: &Option<usize>| fact.and_then(|i| report.instance.facts.get(i)).map(|f| f.value.as_str());
+    let mut left = MAX_FACTS;
+    let mut out = Vec::new();
+    for table in &report.presentation {
+        if left == 0 {
+            break;
+        }
+        let rows: Vec<Value> = table
+            .rows
+            .iter()
+            .take(left)
+            .map(|r| json!({ "depth": r.depth, "concept": r.concept, "label": r.label, "values": r.values.iter().map(value).collect::<Vec<_>>() }))
+            .collect();
+        left -= rows.len();
+        out.push(json!({
+            "role": table.role,
+            "title": table.title,
+            "columns": table.columns.iter().map(|c| json!({ "entity": c.entity, "period": c.period })).collect::<Vec<_>>(),
+            "truncated": rows.len() < table.rows.len(),
+            "rows": rows,
+            "left_out": table.left_out,
+        }));
+    }
+    Value::Array(out)
 }
 
 fn xbrl_facts(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
@@ -75,9 +112,19 @@ fn xbrl_facts(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
             .ok_or_else(|| ToolError::InvalidArgs(format!("max_facts is a whole number from 1 to {MAX_FACTS}")))?,
     };
     // The taxonomy the instance names is read as validation reads it (the open documents, files inside the root, the catalogs, the bundle).
+    let language = match args.get("language") {
+        None => "en",
+        Some(Value::String(l)) if !l.trim().is_empty() => l.trim(),
+        Some(_) => return Err(ToolError::InvalidArgs("language is a language tag such as en or de".into())),
+    };
+    let presented = match args.get("presentation") {
+        None => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(ToolError::InvalidArgs("presentation is true or false".into())),
+    };
     let location = s.path.as_deref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
     let resolver = crate::validate::schema_resolver(a);
-    let report = xmlcraft_engine::xbrl::report(&s.text, &location, &resolver).map_err(ToolError::Failed)?;
+    let report = xmlcraft_engine::xbrl::report(&s.text, &location, &resolver, language).map_err(ToolError::Failed)?;
     let instance = &report.instance;
     let buffer = Buffer::from_text(&s.text);
     let place = |offset: usize| {
@@ -92,7 +139,8 @@ fn xbrl_facts(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
         .map(|f| {
             let (line, column) = place(f.span.start);
             json!({
-                "concept": f.concept, "name": f.name, "value": f.value, "context": f.context_ref, "unit": f.unit_ref,
+                "concept": f.concept, "name": f.name, "label": report.labels.get(&f.concept), "value": f.value, "context": f.context_ref,
+                "unit": f.unit_ref,
                 "decimals": f.decimals, "precision": f.precision, "nil": f.nil, "id": f.id, "line": line, "column": column,
             })
         })
@@ -124,5 +172,8 @@ fn xbrl_facts(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
     out["findings"] = Value::Array(findings);
     out["findings_by_code"] = json!(by_code);
     out["taxonomy"] = taxonomy.unwrap_or(Value::Null);
+    if presented {
+        out["presentation"] = presentation(&report);
+    }
     json_result(out)
 }

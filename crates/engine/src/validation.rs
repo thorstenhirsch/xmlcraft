@@ -983,19 +983,19 @@ mod tests {
         };
         let open = vec![("/w/g.xsd".to_owned(), Buffer::from_text(schema)), ("/w/def.xml".to_owned(), Buffer::from_text(&def))];
         let resolver = no_resolvers()(Arc::new(OpenDocuments::new(open.clone())));
-        let good = crate::xbrl::report(&text("North"), "/w/i.xml", &resolver).expect("reads");
+        let good = crate::xbrl::report(&text("North"), "/w/i.xml", &resolver, "en").expect("reads");
         assert!(good.findings.is_empty(), "{:?}", good.findings);
         let summary = good.taxonomy.expect("a taxonomy was read");
         assert_eq!((summary.documents, summary.not_loaded, summary.hypercubes, summary.dimensions, summary.members), (2, 0, 1, 1, 1));
         assert_eq!(summary.primary_items, 1);
-        let bad = crate::xbrl::report(&text("South"), "/w/i.xml", &resolver).expect("reads");
+        let bad = crate::xbrl::report(&text("South"), "/w/i.xml", &resolver, "en").expect("reads");
         assert_eq!(bad.findings.iter().map(|f| f.code).collect::<Vec<_>>(), ["xbrl.dimension-invalid"]);
         // F8 says the same.
         let validator = Validator::inline(no_resolvers());
         validator.submit(1, 1, &Buffer::from_text(&text("South")), Some(Path::new("/w/i.xml")), open);
         let v = validator.poll().remove(0).1;
         assert!(v.problems.iter().any(|p| p.diagnostic.message().contains("not dimensionally valid")), "{:?}", v.problems);
-        assert!(crate::xbrl::report("<a/>", "", &resolver).is_err(), "not XBRL");
+        assert!(crate::xbrl::report("<a/>", "", &resolver, "en").is_err(), "not XBRL");
     }
 
     #[test]

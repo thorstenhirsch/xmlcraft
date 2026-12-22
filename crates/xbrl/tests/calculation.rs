@@ -166,3 +166,151 @@ fn nothing_the_linkbase_says_makes_it_panic() {
         let _ = run(files(broken, false), &facts);
     }
 }
+
+#[test]
+fn a_prohibition_takes_out_only_the_relationship_it_is_equivalent_to() {
+    let both = calc_link(&[("A", "1", ""), ("B", "1", "")]);
+    // Total is B alone when the arc to A (weight 1, order 1) is prohibited, and then 2 is right.
+    let facts = format!("{}{}{}", fact("A", "40", ""), fact("B", "2", ""), fact("Total", "2", ""));
+    let prohibiting = |attributes: &str| {
+        both.replace(
+            "</link:calculationLink>",
+            &format!(
+                r#"<link:calculationArc xlink:type="arc" xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:from="total" xlink:to="c0" priority="1" use="prohibited" {attributes}/></link:calculationLink>"#
+            ),
+        )
+    };
+    // The same weight and order, however written, and whatever XLink says about it.
+    for same in [r#"weight="1" order="1""#, r#"weight="1.0""#, r#"weight="+1" order="1.00" xlink:title="away""#] {
+        assert_eq!(run(files(&prohibiting(same), false), &facts), [], "{same}");
+    }
+    // Another weight or order, or an attribute of its own, makes it another relationship, which stays.
+    for other in [r#"weight="-1""#, r#"weight="1" order="7""#, r#"weight="1" eg:note="x" xmlns:eg="urn:eg""#] {
+        assert_eq!(run(files(&prohibiting(other), false), &facts).len(), 1, "{other}");
+    }
+}
+
+#[test]
+fn facts_in_the_tuples_beside_the_total_contribute_and_two_in_one_place_stop_the_calculation() {
+    let links = calc_link(&[("A", "1", ""), ("B", "1", "")]);
+    let tuple = |inside: String| format!("<eg:T>{inside}</eg:T>");
+    let found = |facts: String| run(files(&links, false), &facts).len();
+    // Contributing facts in tuples beside the total, however deep, are added up; the same concept in two tuples is no duplicate.
+    let deep = |total: &str| {
+        let inner = tuple(fact("A", "3", ""));
+        format!("{}{}{}{}", fact("Total", total, ""), fact("A", "1", ""), tuple(fact("A", "2", "")), tuple(tuple(inner.clone())))
+    };
+    assert_eq!(found(deep("6")), 0, "1 + 2 + 3");
+    assert_eq!(found(deep("7")), 1);
+    // A total inside a tuple has only what is in that tuple.
+    let apart = format!("{}{}", tuple(fact("Total", "9", "")), tuple(fact("A", "1", "")));
+    assert_eq!(found(apart), 0, "nothing contributes to it");
+    let inside = tuple(format!("{}{}", fact("Total", "9", ""), fact("A", "1", "")));
+    assert_eq!(found(inside), 1);
+    // Two facts of a concept in one tuple are duplicates, however deep: the calculation does not bind.
+    let twice = tuple(format!("{}{}", fact("A", "1", ""), fact("A", "1", "")));
+    assert_eq!(found(format!("{}{twice}", fact("Total", "9", ""))), 0);
+    // So is a nil fact beside one with a value, of an item or of the total.
+    let nil = |name: &str| format!(r#"<eg:{name} contextRef="c1" unitRef="u" decimals="0" xsi:nil="true"/>"#);
+    assert_eq!(found(format!("{}{}{}", fact("Total", "9", ""), fact("A", "1", ""), nil("A"))), 0);
+    assert_eq!(found(format!("{}{}{}", fact("Total", "9", ""), nil("Total"), fact("A", "1", ""))), 0);
+}
+
+#[test]
+fn contexts_are_the_same_when_their_dates_say_the_same_time() {
+    let links = calc_link(&[("A", "1", "")]);
+    let context = |id: &str, instant: &str| {
+        format!(
+            r#"<xbrli:context id="{id}"><xbrli:entity><xbrli:identifier scheme="s">x</xbrli:identifier></xbrli:entity><xbrli:period><xbrli:instant>{instant}</xbrli:instant></xbrli:period></xbrli:context>"#
+        )
+    };
+    let with =
+        |instant: &str| format!(r#"{}{}<eg:A contextRef="d" unitRef="u" decimals="0">1</eg:A>"#, context("d", instant), fact("Total", "9", ""));
+    // The total is at the end of 2025-12-31: the start of the next day, or 24:00 of that one.
+    for same in ["2025-12-31", "2026-01-01T00:00:00", "2025-12-31T24:00:00"] {
+        assert_eq!(run(files(&links, false), &with(same)).len(), 1, "{same}");
+    }
+    for other in ["2026-01-01", "2025-12-31T00:00:00", "2026-01-01T00:00:00Z"] {
+        assert_eq!(run(files(&links, false), &with(other)), [], "{other}");
+    }
+}
+
+#[test]
+fn the_decimals_a_schema_type_declares_count_for_a_fact_that_says_none() {
+    let links = calc_link(&[("A", "1", ""), ("B", "1", "")]);
+    let declared = || {
+        let mut taxonomy = files(&links, false);
+        let schema = taxonomy.0.get("eg.xsd").expect("the schema").clone();
+        let typed = schema
+            .replace(r#"targetNamespace="urn:eg""#, r#"targetNamespace="urn:eg" xmlns:eg="urn:eg""#)
+            .replace(r#"name="B" type="xbrli:monetaryItemType""#, r#"name="B" type="eg:whole""#)
+            .replace(
+                "</xs:schema>",
+                r#"<xs:complexType name="whole"><xs:simpleContent><xs:restriction base="xbrli:monetaryItemType"><xs:attribute name="decimals" default="0"/></xs:restriction></xs:simpleContent></xs:complexType></xs:schema>"#,
+            );
+        taxonomy.0.insert("eg.xsd", typed);
+        taxonomy
+    };
+    // B says no decimals: its type says 0, so 2.4 counts as 2.
+    let facts = |total: &str| format!(r#"{}<eg:B contextRef="c1" unitRef="u">2.4</eg:B>{}"#, fact("A", "40", ""), fact("Total", total, ""));
+    assert_eq!(run(declared(), &facts("42")), []);
+    assert_eq!(run(declared(), &facts("43")).len(), 1);
+    let inst = read(&instance(&facts("42"))).expect("reads");
+    let taxonomy = load(&inst.schema_refs, "", &mut declared());
+    let without: Vec<_> = check_taxonomy(&inst, &taxonomy).into_iter().filter(|f| f.code == "xbrl.numeric-needs-precision").collect();
+    assert_eq!(without, [], "the type gives B its decimals");
+}
+
+#[test]
+fn an_amount_of_money_is_in_one_currency_and_a_nil_fact_states_no_accuracy() {
+    let links = calc_link(&[("A", "1", "")]);
+    let units = r#"<xbrli:unit id="pure"><xbrli:measure>xbrli:pure</xbrli:measure></xbrli:unit><xbrli:unit id="other"><xbrli:measure xmlns:o="urn:o">o:EUR</xbrli:measure></xbrli:unit><xbrli:unit id="per"><xbrli:divide><xbrli:unitNumerator><xbrli:measure>iso4217:EUR</xbrli:measure></xbrli:unitNumerator><xbrli:unitDenominator><xbrli:measure>xbrli:shares</xbrli:measure></xbrli:unitDenominator></xbrli:divide></xbrli:unit>"#;
+    let codes = |facts: String| -> Vec<&'static str> {
+        let inst = read(&instance(&facts)).expect("reads");
+        let taxonomy = load(&inst.schema_refs, "", &mut files(&links, false));
+        check_taxonomy(&inst, &taxonomy).into_iter().chain(xmlcraft_xbrl::check(&inst)).map(|f| f.code).collect()
+    };
+    let in_unit = |unit: &str| codes(format!(r#"{units}<eg:A contextRef="c1" unitRef="{unit}" decimals="0">1</eg:A>"#));
+    assert!(!in_unit("u").contains(&"xbrl.unit-not-currency"), "EUR");
+    for unit in ["pure", "other", "per"] {
+        assert!(in_unit(unit).contains(&"xbrl.unit-not-currency"), "{unit}");
+    }
+    let nil = |attributes: &str| codes(format!(r#"<eg:A contextRef="c1" unitRef="u" {attributes} xsi:nil="true"/>"#));
+    assert!(!nil("").contains(&"xbrl.nil-with-accuracy"));
+    for attributes in [r#"decimals="0""#, r#"precision="3""#] {
+        assert!(nil(attributes).contains(&"xbrl.nil-with-accuracy"), "{attributes}");
+    }
+}
+
+#[test]
+fn contexts_that_differ_in_what_their_segments_hold_are_different_contexts() {
+    let links = calc_link(&[("A", "1", "")]);
+    let context = |id: &str, segment: &str| {
+        format!(
+            r#"<xbrli:context id="{id}"><xbrli:entity><xbrli:identifier scheme="s">x</xbrli:identifier><xbrli:segment xmlns:eg="urn:eg">{segment}</xbrli:segment></xbrli:entity><xbrli:period><xbrli:instant>2025-12-31</xbrli:instant></xbrli:period></xbrli:context>"#
+        )
+    };
+    let found = |a: &str, b: &str| {
+        let facts = format!(
+            r#"{}{}<eg:A contextRef="a" unitRef="u" decimals="0">1</eg:A><eg:Total contextRef="t" unitRef="u" decimals="0">9</eg:Total>"#,
+            context("a", a),
+            context("t", b)
+        );
+        run(files(&links, false), &facts).len()
+    };
+    let region = r#"<eg:region code="1" kind="x">north <eg:since>2020</eg:since></eg:region>"#;
+    // The same content, however written, is the same context.
+    assert_eq!(found(region, region), 1);
+    assert_eq!(found(region, r#"<e:region xmlns:e="urn:eg" kind="x" code="1.0">north<e:since>2020.0</e:since></e:region>"#), 1);
+    assert_eq!(found(r#"<eg:flag on="true">-0E0</eg:flag>"#, r#"<eg:flag on="1">+0.0</eg:flag>"#), 1);
+    // Another element, attribute, value or order makes another context: A is then not of the total's context.
+    for other in [
+        "",
+        r#"<eg:area code="1" kind="x">north <eg:since>2020</eg:since></eg:area>"#,
+        r#"<eg:region code="2" kind="x">north <eg:since>2020</eg:since></eg:region>"#,
+        r#"<eg:region code="1" kind="x">south <eg:since>2020</eg:since></eg:region>"#,
+        r#"<eg:region code="1" kind="x">north</eg:region><eg:since>2020</eg:since>"#,
+    ] {
+        assert_eq!(found(region, other), 0, "{other}");
+    }
+}

@@ -215,3 +215,47 @@ fn a_broken_instance_shows_its_finding_in_the_findings_tab_and_a_click_selects_t
     h.run_steps(3);
     assert_eq!(selected(&h), r#"<eg:Sales contextRef="c_east" unitRef="EUR" decimals="0">5</eg:Sales>"#);
 }
+
+/// Labels for Sales and Cost, and a tree with both under a head.
+const LINKS: &str = r#"<link:linkbase xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:xlink="http://www.w3.org/1999/xlink">
+<link:presentationLink xlink:type="extended" xlink:role="urn:eg/result">
+<link:loc xlink:type="locator" xlink:href="eg.xsd#eg_AllRegions" xlink:label="head"/><link:loc xlink:type="locator" xlink:href="eg.xsd#eg_Sales" xlink:label="s"/><link:loc xlink:type="locator" xlink:href="eg.xsd#eg_Cost" xlink:label="c"/>
+<link:presentationArc xlink:type="arc" xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:from="head" xlink:to="s" order="1"/>
+<link:presentationArc xlink:type="arc" xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:from="head" xlink:to="c" order="2"/>
+</link:presentationLink>
+<link:labelLink xlink:type="extended" xlink:role="http://www.xbrl.org/2003/role/link">
+<link:loc xlink:type="locator" xlink:href="eg.xsd#eg_Sales" xlink:label="s"/><link:loc xlink:type="locator" xlink:href="eg.xsd#eg_Cost" xlink:label="c"/>
+<link:label xlink:type="resource" xlink:label="sl" xml:lang="en">Net sales</link:label><link:label xlink:type="resource" xlink:label="cl" xml:lang="en">Cost of sales</link:label>
+<link:labelArc xlink:type="arc" xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-label" xlink:from="s" xlink:to="sl"/>
+<link:labelArc xlink:type="arc" xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-label" xlink:from="c" xlink:to="cl"/>
+</link:labelLink></link:linkbase>"#;
+
+#[test]
+fn a_taxonomy_with_labels_and_a_presentation_tree_shows_the_facts_by_name_and_laid_out() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut h = shell();
+    let path = files(dir.path(), false);
+    std::fs::write(dir.path().join("links.xml"), LINKS).expect("writes");
+    let named = SCHEMA.replacen(
+        "<xs:element",
+        r#"<xs:annotation><xs:appinfo><link:linkbaseRef xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:xlink="http://www.w3.org/1999/xlink" xlink:type="simple" xlink:href="links.xml"/></xs:appinfo></xs:annotation><xs:element"#,
+        1,
+    );
+    std::fs::write(dir.path().join("eg.xsd"), named).expect("writes");
+    open(&mut h, &path);
+    show_facts(&mut h);
+    h.get_by_label("Presentation").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Net sales · 2025-12-31: 180").is_some(), "the total, by its label, without the regions");
+    assert!(h.query_by_label("Cost of sales · 2025-12-31: 50").is_some());
+    assert!(h.query_by_label_contains("2 facts of these concepts have dimensions").is_some(), "the two regions are said to be elsewhere");
+    h.get_by_label("Cost of sales · 2025-12-31: 50").hover();
+    h.run_steps(2);
+    h.get_by_label("Cost of sales · 2025-12-31: 50").click();
+    h.run_steps(3);
+    assert_eq!(selected(&h), r#"<eg:Cost contextRef="c_total" unitRef="EUR" decimals="0">50</eg:Cost>"#);
+    // The facts have their labels too. (The command bar has a "Facts" button of its own; the tab is the later one.)
+    h.get_all_by_label("Facts").last().expect("the tab").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Sort by Label").is_some());
+}
