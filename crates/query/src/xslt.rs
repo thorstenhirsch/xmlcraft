@@ -341,13 +341,26 @@ pub(crate) fn finish(
     declared: &Declared,
     said: Messages,
 ) -> Result<Transformed, TransformError> {
+    finish_with(sequence, xot, declared, said, None).map(|(done, _)| done)
+}
+
+/// [`finish`], telling `hook` what is copied and merged while the principal result is made into a document, which is returned
+/// with whether a character map replaced characters in it.
+pub(crate) fn finish_with(
+    sequence: &xee_interpreter::sequence::Sequence,
+    xot: &mut Xot,
+    declared: &Declared,
+    said: Messages,
+    hook: Option<&mut dyn xee_interpreter::interpreter::hook::Hook>,
+) -> Result<(Transformed, (xot::Node, bool)), TransformError> {
     let told = |e: TransformError| TransformError { message: said.told_with(e.message) };
     // (An `xsl:result-document` without `href` says how the principal result is written.)
     let principal = match said.results.iter().rev().find(|r| r.href.is_empty()) {
         Some(result) => declared.result_output(result).map_err(told)?,
         None => declared.output.clone(),
     };
-    let (mut text, method) = crate::xslt_output::serialize(sequence, xot, &principal, MAX_OUTPUT_BYTES).map_err(told)?;
+    let written = crate::xslt_output::serialize_with(sequence, xot, &principal, MAX_OUTPUT_BYTES, hook).map_err(told)?;
+    let (mut text, method, tree) = (written.text, written.method, (written.document, written.mapped_characters));
     let mut left = MAX_OUTPUT_BYTES.saturating_sub(text.len());
     let mut documents = Vec::new();
     for result in said.results.iter().filter(|r| !r.href.is_empty()) {
@@ -360,7 +373,7 @@ pub(crate) fn finish(
     if sequence.is_empty() && !documents.is_empty() {
         text.clear();
     }
-    Ok(Transformed { text, method, items: sequence.len(), messages: said.kept, messages_dropped: said.dropped, documents })
+    Ok((Transformed { text, method, items: sequence.len(), messages: said.kept, messages_dropped: said.dropped, documents }, tree))
 }
 
 fn run(xml: &str, xslt: &str, params: &[Param], sources: &Sources) -> Result<Transformed, TransformError> {
@@ -452,6 +465,21 @@ pub(crate) fn compile(xslt: &str, sources: &Sources) -> Result<Compiled, Transfo
 /// Compile a stylesheet that was read; `marked`: with each instruction of its main module between the marks the XSLT debugger and
 /// profiler follow (`xee_xslt_compiler::markers`): the same results and errors, a few more engine instructions.
 pub(crate) fn compile_loaded(loaded: Loaded, marked: bool) -> Result<Compiled, TransformError> {
+    compile_with_marks(loaded, if marked { Marks::Main } else { Marks::None })
+}
+
+/// Which instructions a compilation marks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Marks {
+    None,
+    /// The main module's instructions (the debugger and the profiler).
+    Main,
+    /// Every module's, and what XSLT back-mapping follows (`xee_xslt_compiler::compile_stylesheet_mapped`).
+    Mapped,
+}
+
+/// [`compile_loaded`] with these marks.
+pub(crate) fn compile_with_marks(loaded: Loaded, marks: Marks) -> Result<Compiled, TransformError> {
     crate::transform_fn::register_transform();
     let Loaded { stylesheet, formats, units } = loaded;
     let declared = crate::xslt_output::declared(stylesheet.modules().into_iter().map(|(_, text, p)| (text, p)))?;
@@ -464,8 +492,13 @@ pub(crate) fn compile_loaded(loaded: Loaded, marked: bool) -> Result<Compiled, T
     let _limits = value_limits();
     // On a stack sized for the largest declaration (`stack`, #220): the engine compiles each template, function and the global
     // variables together into one chain of code as long as their instructions and expressions, and recurses through it.
-    let program = crate::stack::with_stack_for(units, || xee_xslt_compiler::compile_stylesheet(static_context, &stylesheet, marked))
-        .map_err(|e| cannot_be_used(&e))?;
+    let program = match marks {
+        Marks::Mapped => {
+            crate::stack::with_stack_for(units.saturating_mul(3), || xee_xslt_compiler::compile_stylesheet_mapped(static_context, &stylesheet))
+        }
+        _ => crate::stack::with_stack_for(units, || xee_xslt_compiler::compile_stylesheet(static_context, &stylesheet, marks == Marks::Main)),
+    }
+    .map_err(|e| cannot_be_used(&e))?;
     Ok(Compiled { program, declared, stylesheet })
 }
 

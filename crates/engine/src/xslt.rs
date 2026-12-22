@@ -111,6 +111,8 @@ pub struct XsltJob {
     pub sources: Sources,
     /// Profile the transformation (`xmlcraft_query::xslt_profile`) instead of only running it.
     pub profile: bool,
+    /// Also say where the places of the result came from (`xmlcraft_query::transform_mapped`); ignored when profiling.
+    pub map: bool,
 }
 
 /// What came of a request.
@@ -120,6 +122,8 @@ pub struct XsltOutcome {
     pub result: Result<Transformed, TransformError>,
     /// The profile, when one was asked for.
     pub profile: Option<Box<xmlcraft_query::XsltProfile>>,
+    /// Where the places of the result came from, when that was asked for.
+    pub mapping: Option<Arc<xmlcraft_query::BackMapping>>,
 }
 
 /// Applies stylesheets on a worker thread: what the Transform window waits for.
@@ -148,7 +152,7 @@ fn run(job: XsltJob) -> XsltOutcome {
                     (Err(e), _) => Err(TransformError { message: e.message.clone() }),
                     (Ok(_), None) => Err(TransformError { message: "the result has no text".to_owned() }),
                 };
-                XsltOutcome { serial, result, profile: Some(Box::new(p)) }
+                XsltOutcome { serial, result, profile: Some(Box::new(p)), mapping: None }
             }
             Err(panic) => {
                 log::error!("a profiled transformation failed: {panic}");
@@ -156,18 +160,25 @@ fn run(job: XsltJob) -> XsltOutcome {
                     serial,
                     result: Err(TransformError { message: "the profiler failed (a bug); nothing was changed".to_owned() }),
                     profile: None,
+                    mapping: None,
                 }
             }
         };
     }
-    let result = match crate::guard(|| xmlcraft_query::transform_from(&job.xml, &job.xslt, &job.params, &job.sources)) {
-        Ok(done) => done,
+    let transformed = crate::guard(|| match job.map {
+        true => xmlcraft_query::transform_mapped(&job.xml, &job.xslt, &job.params, &job.sources, xmlcraft_query::MAX_MAPPED_ENTRIES)
+            .map(|mapping| (mapping.result.clone(), Some(Arc::new(mapping)))),
+        false => xmlcraft_query::transform_from(&job.xml, &job.xslt, &job.params, &job.sources).map(|done| (done, None)),
+    });
+    let (result, mapping) = match transformed {
+        Ok(Ok((done, mapping))) => (Ok(done), mapping),
+        Ok(Err(e)) => (Err(e), None),
         Err(panic) => {
             log::error!("a transformation failed: {panic}");
-            Err(TransformError { message: "the transformation failed (a bug); nothing was changed".to_owned() })
+            (Err(TransformError { message: "the transformation failed (a bug); nothing was changed".to_owned() }), None)
         }
     };
-    XsltOutcome { serial, result, profile: None }
+    XsltOutcome { serial, result, profile: None, mapping }
 }
 
 impl XsltRunner {
@@ -214,6 +225,7 @@ mod tests {
             params: Vec::new(),
             sources: Sources::default(),
             profile: false,
+            map: false,
         });
         runner.submit(XsltJob {
             serial: 5,
@@ -222,12 +234,32 @@ mod tests {
             params: Vec::new(),
             sources: Sources::default(),
             profile: false,
+            map: false,
         });
         let outcomes = runner.poll();
         assert_eq!(outcomes.iter().map(|o| o.serial).collect::<Vec<_>>(), [4, 5]);
         assert_eq!(outcomes[0].result.as_ref().expect("transforms").text, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<n>2</n>");
         assert!(outcomes[1].result.is_err());
-        assert!(outcomes.iter().all(|o| o.profile.is_none()));
+        assert!(outcomes.iter().all(|o| o.profile.is_none() && o.mapping.is_none()));
+    }
+
+    #[test]
+    fn where_the_result_came_from_is_said_when_asked_for() {
+        let runner = XsltRunner::inline();
+        let xsl = "<xsl:stylesheet version=\"3.0\" xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\"><xsl:template match=\"/\"><n><xsl:value-of select=\"count(//i)\"/></n></xsl:template></xsl:stylesheet>";
+        runner.submit(XsltJob {
+            serial: 8,
+            xml: "<r><i/><i/></r>".to_owned(),
+            xslt: xsl.to_owned(),
+            params: Vec::new(),
+            sources: Sources::default(),
+            profile: false,
+            map: true,
+        });
+        let outcomes = runner.poll();
+        let mapping = outcomes[0].mapping.as_ref().expect("mapped");
+        assert_eq!(mapping.result, *outcomes[0].result.as_ref().expect("transforms"));
+        assert!(!mapping.entries.is_empty());
     }
 
     #[test]
@@ -241,6 +273,7 @@ mod tests {
             params: Vec::new(),
             sources: Sources::default(),
             profile: true,
+            map: false,
         });
         runner.submit(XsltJob {
             serial: 7,
@@ -249,6 +282,7 @@ mod tests {
             params: Vec::new(),
             sources: Sources::default(),
             profile: true,
+            map: false,
         });
         let outcomes = runner.poll();
         assert_eq!(outcomes[0].result.as_ref().expect("transforms").text, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<n>2</n>");

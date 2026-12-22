@@ -25,6 +25,7 @@ use crate::i18n::{fmt, tl};
 use crate::kit::{self, Tone};
 use crate::tools::query_assist::{FieldKind, QueryField};
 use crate::tools::xpath_lab::{self, DebugTool, Marks, Mode, ProfileAnswer, ProfileView, Running};
+use crate::tools::xslt_origins::{self, Origins, Role};
 use crate::tools::{self, Bound};
 use crate::{Panel, XmlCraftApp, widgets};
 
@@ -177,6 +178,21 @@ struct Xslt {
     error: Option<String>,
     /// What the stylesheet's xsl:message said in the last transformation that ran to its end.
     messages: Option<String>,
+    /// Ask a transformation to say where the places of its result came from.
+    map: bool,
+    /// What the request being waited for was run on, when it asked for that.
+    mapping_of: Option<MappingOf>,
+    /// The last mapped transformation.
+    origins: Option<Box<Origins>>,
+    /// What a button of its card asked for.
+    ask: Option<xslt_origins::Ask>,
+}
+
+/// The documents a mapped transformation was asked on: the source and the stylesheet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct MappingOf {
+    source: Role,
+    sheet: Role,
 }
 
 /// The form of the Query tool window and what it found last.
@@ -207,6 +223,46 @@ pub(crate) struct QueryTool {
     asked: String,
     /// The XQuery tab.
     pub(crate) xquery: crate::tools::xquery_tab::XQueryTab,
+}
+
+impl QueryTool {
+    /// What the last mapped transformation said (the XSLT tab).
+    pub(crate) fn origins(&self) -> Option<&Origins> {
+        self.xslt.origins.as_deref()
+    }
+
+    pub(crate) fn origins_mut(&mut self) -> Option<&mut Origins> {
+        self.xslt.origins.as_deref_mut()
+    }
+
+    pub(crate) fn forget_origins(&mut self) {
+        self.xslt.origins = None;
+    }
+}
+
+/// The places to mark in the document about to be drawn: what the last mapped transformation says of its caret, while the XSLT tab
+/// is what the Query panel shows (`panel`) and the document's text is the one mapped.
+pub(crate) fn origin_marks(query: &mut QueryTool, panel: bool, doc: &xmlcraft_engine::Document) -> Vec<Range<usize>> {
+    if !panel || query.tab != Tab::Xslt || query.xslt.mode != Mode::Evaluate {
+        return Vec::new();
+    }
+    let Some(origins) = query.xslt.origins.as_deref_mut() else { return Vec::new() };
+    let (id, version) = (doc.id(), doc.editor().version());
+    let Some(kind) = origins.kind_of(id, doc.path()) else { return Vec::new() };
+    if !origins.is_current(kind, id, version, || doc.editor().text()) {
+        return Vec::new();
+    }
+    if let Some(caret) = primary_caret(doc.editor()) {
+        origins.observe(kind, id, caret);
+    }
+    origins.marks(kind)
+}
+
+/// The text of document `id` was clicked (`clicked`) or its selection changed.
+pub(crate) fn origin_clicked(query: &mut QueryTool, id: u64, clicked: bool) {
+    if clicked && let Some(origins) = query.xslt.origins.as_deref_mut() {
+        origins.clicked = Some(id);
+    }
 }
 
 /// The one line that says what an error is.
@@ -511,10 +567,12 @@ impl XmlCraftApp {
         let Some((xml, xslt, source_name, params, sources)) = self.transform_inputs(sheet_shown) else { return };
         let (shown, version) = self.session.active_document().map_or((0, 0), |d| (d.id(), d.editor().version()));
         let profile = self.query.xslt.mode == Mode::Profile;
+        let map = !profile && self.query.xslt.map;
+        self.query.xslt.mapping_of = if map { self.mapping_of(sheet_shown, &xml, &xslt) } else { None };
         self.generate_serial += 1;
         let serial = self.generate_serial;
         self.query.xslt.asked_on = (sheet_shown, shown, version, if profile { xslt.clone() } else { String::new() });
-        self.xslt.submit(XsltJob { serial, xml, xslt, params, profile, sources });
+        self.xslt.submit(XsltJob { serial, xml, xslt, params, profile, map, sources });
         self.query.xslt.waiting = Some(serial);
         self.query.xslt.profiling = profile;
         self.query.xslt.result_for = source_name;
@@ -523,6 +581,56 @@ impl XmlCraftApp {
         if profile {
             self.query.xslt.selected = None;
         }
+    }
+
+    /// The source and the stylesheet of a transformation about to run, as documents: open ones by their id, files by their path.
+    fn mapping_of(&self, sheet_shown: bool, xml: &str, xslt: &str) -> Option<MappingOf> {
+        let shown = self.session.active_document()?;
+        let open = |d: &xmlcraft_engine::Document| (Some(d.id()), d.path().map(std::path::Path::to_path_buf), d.name().to_owned());
+        let at = |path: PathBuf| match self.session.documents().iter().find(|d| d.path() == Some(path.as_path())) {
+            Some(d) => open(d),
+            None => {
+                let name = path.file_name().map_or_else(|| path.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned());
+                (None, Some(path), name)
+            }
+        };
+        let other = match self.query.xslt.other.as_ref()? {
+            Other::Open(id) => open(self.session.documents().iter().find(|d| d.id() == *id)?),
+            Other::Named(href) => at(match shown.path().and_then(std::path::Path::parent) {
+                Some(dir) => dir.join(href),
+                None => PathBuf::from(href),
+            }),
+            Other::File(path) => at(path.clone()),
+        };
+        let role = |(id, path, name): (Option<u64>, Option<PathBuf>, String), text: &str| Role::new(id, path, name, text);
+        let (source, sheet) = if sheet_shown { (role(other, xml), role(open(shown), xslt)) } else { (role(open(shown), xml), role(other, xslt)) };
+        Some(MappingOf { source, sheet })
+    }
+
+    /// Keep what a mapped transformation said, its result the document `result`.
+    fn keep_origins(&mut self, mapping: std::sync::Arc<xmlcraft_query::BackMapping>, result: u64) {
+        let Some(of) = self.query.xslt.mapping_of.take() else { return };
+        let Some(doc) = self.session.documents().iter().find(|d| d.id() == result) else { return };
+        let result = Role::new(Some(result), None, doc.name().to_owned(), &mapping.result.text);
+        let modules = mapping
+            .modules
+            .iter()
+            .enumerate()
+            .map(|(k, module)| {
+                if k == 0 {
+                    return of.sheet.clone();
+                }
+                // (A module the stylesheet includes or imports: by where it was read from.)
+                let path = if module.location.starts_with("file:") {
+                    xmlcraft_platform::file_uri::path_of(&module.location).map(PathBuf::from)
+                } else {
+                    Some(PathBuf::from(&module.location))
+                };
+                let name = path.as_deref().and_then(std::path::Path::file_name).map(|n| n.to_string_lossy().into_owned());
+                Role::new(None, path, name.unwrap_or_else(|| module.location.clone()), &module.text)
+            })
+            .collect();
+        self.query.xslt.origins = Some(Box::new(Origins::new(mapping, result, of.source, modules)));
     }
 
     /// Start debugging the transformation (a session already going is ended first).
@@ -636,8 +744,15 @@ impl XmlCraftApp {
                         let file = document.href.rsplit(['/', '\\']).find(|part| !part.is_empty()).unwrap_or("result");
                         self.open_generated(file, &document.text);
                     }
+                    // (A new result replaces what was said of the last.)
+                    self.query.xslt.origins = None;
                     if made.documents.is_empty() || !made.text.is_empty() {
-                        self.open_generated(&name, &made.text);
+                        if let Some(result) = self.open_generated(&name, &made.text)
+                            && let Some(mapping) = done.mapping
+                        {
+                            self.keep_origins(mapping, result);
+                            self.workbench.set_attention(Panel::Query);
+                        }
                         self.status = fmt(tl!("Transformed into {name}"), &[("name", &name)]);
                     } else {
                         let count = made.documents.len().to_string();
@@ -809,6 +924,15 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
         };
         tools::bound_line(ui, &bound.name);
         if !bound.xml {
+            // (A result written as HTML or text is not XML, and its card is still wanted.)
+            let stale = app.origins_stale();
+            if app.query.tab == Tab::Xslt
+                && app.origins_include_shown()
+                && let Some(origins) = app.query.xslt.origins.as_deref()
+            {
+                app.query.xslt.ask = xslt_origins::card(ui, origins, stale);
+                return;
+            }
             tools::needs(ui, tl!("Query needs an XML document"), tl!("XPath and XSLT work on XML; this document is not XML."));
             return;
         }
@@ -835,24 +959,31 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
                 if app.query.xslt.mode == Mode::Debug && tools::had_keyboard(ui, Panel::Query) {
                     asked.debug = debug_keys(ui);
                 }
+                let stale = app.origins_stale();
                 let xslt = &mut app.query.xslt;
                 if let Some(len) = sheet_text_len {
                     xslt.debug.breakpoints.retain(|&b| b < len);
                 }
                 let (pick, (jump, debug)) = if xslt.mode == Mode::Evaluate {
-                    (xslt_form(ui, xslt, &choices, sheet_shown), (None, None))
+                    // (The card and the form can be taller than the panel.)
+                    let pick = egui::ScrollArea::vertical()
+                        .id_salt("xmlcraft-xslt-result")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| xslt_form(ui, xslt, &choices, sheet_shown, stale))
+                        .inner;
+                    (pick, (None, None))
                 } else if ui.available_width() < tools::TWO_COLUMNS {
                     // One column: the form and the results are taller than the panel, so they scroll (not under the footer).
                     egui::ScrollArea::vertical()
                         .id_salt("xmlcraft-xslt-body")
                         .auto_shrink([false, false])
-                        .show(ui, |ui| (xslt_form(ui, xslt, &choices, sheet_shown), xslt_results(ui, xslt, bound.id, version, sheet_shown)))
+                        .show(ui, |ui| (xslt_form(ui, xslt, &choices, sheet_shown, stale), xslt_results(ui, xslt, bound.id, version, sheet_shown)))
                         .inner
                 } else {
                     tools::columns(
                         ui,
                         xslt,
-                        |ui, x| xslt_form(ui, x, &choices, sheet_shown),
+                        |ui, x| xslt_form(ui, x, &choices, sheet_shown, stale),
                         |ui, x| xslt_results(ui, x, bound.id, version, sheet_shown),
                     )
                 };
@@ -918,6 +1049,9 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
         if x.apply {
             app.apply_xquery_update();
         }
+    }
+    if let Some(ask) = app.query.xslt.ask.take() {
+        app.origins_act(ask);
     }
     if app.query.tab == Tab::Xslt {
         app.xslt_debug_act(std::mem::take(&mut asked.debug), asked.xslt_caret);
@@ -1210,10 +1344,16 @@ fn steps(ui: &mut egui::Ui, trace: &xmlcraft_query::Trace) {
 }
 
 /// The XSLT tab: which document is the stylesheet and which the source. True when "File…" was clicked.
-fn xslt_form(ui: &mut egui::Ui, xslt: &mut Xslt, choices: &[(String, Other)], sheet_shown: bool) -> bool {
+fn xslt_form(ui: &mut egui::Ui, xslt: &mut Xslt, choices: &[(String, Other)], sheet_shown: bool, stale: bool) -> bool {
     let mut pick = false;
     kit::segmented(ui, &mut xslt.mode, &[(Mode::Evaluate, tl!("Result")), (Mode::Profile, tl!("Profile")), (Mode::Debug, tl!("Debug"))]);
     ui.add_space(kit::GAP);
+    if xslt.mode == Mode::Evaluate
+        && let Some(origins) = xslt.origins.as_deref()
+    {
+        xslt.ask = xslt_origins::card(ui, origins, stale);
+        ui.add_space(kit::GAP);
+    }
     let (role, what) = if sheet_shown {
         (tl!("This document is the stylesheet"), tl!("Transform this document"))
     } else {
@@ -1251,6 +1391,13 @@ fn xslt_form(ui: &mut egui::Ui, xslt: &mut Xslt, choices: &[(String, Other)], sh
         );
     }
     parameters(ui, xslt);
+    if xslt.mode == Mode::Evaluate {
+        ui.add_space(4.0);
+        let r = ui.add(widgets::checkbox(&mut xslt.map, tl!("Keep where the result came from")));
+        r.on_hover_text(tl!(
+            "Click in the result to see the instruction and the source node behind a place, and in the stylesheet or the source to see what was written from there."
+        ));
+    }
     // (While a session runs, the help gives its room to what the debugger shows.)
     if !xslt.debugging() {
         ui.add_space(4.0);

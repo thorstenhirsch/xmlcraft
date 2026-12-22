@@ -10,5 +10,7 @@ pub use ast_ir::parse;
 pub use ast_ir::parse_with_markers;
 // XmlCraft patch: a stylesheet of several modules.
 pub use ast_ir::compile_stylesheet;
+// XmlCraft patch: a compilation with the marks XSLT back-mapping follows.
+pub use ast_ir::compile_stylesheet_mapped;
 pub use modules::{Loader, ModuleText, Stylesheet};
 pub use run::evaluate;

@@ -3,13 +3,17 @@
 //!
 //! The document is an open document (`id`), a file (`path`, through the root confinement) or `text`. The stylesheet is `stylesheet` (an
 //! object with an `id`, a `path` or `text`); without it the one the document names with `<?xml-stylesheet href=…?>` is read, relative
-//! to the document. Nothing is changed: the result is returned (open it with `doc_new` and `doc_set_text`, or save it).
+//! to the document. Nothing is changed: the result is returned (open it with `doc_new` and `doc_set_text`, or save it). With
+//! `mapping`, `xslt_transform` also says which instruction wrote each place of the result and which source node it was working on.
 
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use xmlcraft_engine::xslt::stylesheet_of;
-use xmlcraft_query::{Limits, Param, ParamValue, XsltProfile, declared_params_from, transform_from, xslt_profile_from};
+use xmlcraft_query::{
+    BackMapping, Limits, MAX_MAPPED_ENTRIES, MappedKind, Param, ParamValue, XsltProfile, declared_params_from, transform_from, transform_mapped,
+    xslt_profile_from,
+};
 use xmlcraft_text::Buffer;
 
 use crate::documents::{fail, json_result, position_json, source, source_properties};
@@ -18,6 +22,9 @@ use crate::{Automation, Content, Result, ToolError};
 
 /// The most text one answer returns (the length is always the real one).
 const MAX_ANSWER_BYTES: usize = 4 * 1024 * 1024;
+
+/// The entries of a mapping listed when `max_mappings` is not given.
+const DEFAULT_MAPPINGS: u64 = 2_000;
 
 /// The most hot spots and parts a profile lists.
 pub(crate) const MAX_TOP: usize = 500;
@@ -54,7 +61,17 @@ pub(crate) fn xslt_properties() -> Value {
 }
 
 pub(crate) fn tools() -> Vec<ToolDef> {
-    let properties = xslt_properties();
+    let mut properties = xslt_properties();
+    if let Some(map) = properties.as_object_mut() {
+        map.insert(
+            "mapping".into(),
+            json!({ "type": "boolean", "description": "Also say where the places of the result came from (XSLT back-mapping), as `mapping`" }),
+        );
+        map.insert(
+            "max_mappings".into(),
+            json!({ "type": "integer", "minimum": 1, "maximum": MAX_MAPPED_ENTRIES, "description": "The most entries of `mapping` (default 2000)" }),
+        );
+    }
     let mut profiled = xslt_properties();
     if let Some(map) = profiled.as_object_mut() {
         map.insert(
@@ -90,7 +107,8 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             description: "Apply an XSLT stylesheet to an XML document and return the result as `text`, serialized as the stylesheet's xsl:output asks (method xml, html, xhtml or text; the length is `bytes`; `truncated` says if the answer was cut). \
                       The engine is `xee` (vendored and extended by XmlCraft), which implements much of XSLT 3.0: template rules and modes, named templates, xsl:param and xsl:with-param (tunnel too), global variables and parameters, \
                       xsl:sort, for-each, for-each-group, choose, value-of, copy, element/attribute constructors and attribute sets, stylesheet functions, keys, xsl:number, xsl:message, xsl:strip-space, literal result elements, simplified stylesheets, xsl:include, xsl:import with xsl:apply-imports and xsl:next-match, and document(). Modules and documents are read relative to the stylesheet (or, for a node, to its document) from the open documents, the catalogs and files under the root, never from the web; a stylesheet given as `text` has no place to read from. xsl:analyze-string, xsl:iterate, xsl:try, character maps and xsl:result-document (each result is returned in `documents` with its `href`; no file is written). What it does not implement (packages, streaming, xsl:merge, xsl:evaluate, …) \
-                      is an error that names it and its line, never a crash. `messages` lists what xsl:message said (`messages_dropped` counts those past the cap); `declared_params` lists the top-level `xsl:param`s with their `select`. Nothing is changed.",
+                      is an error that names it and its line, never a crash. `messages` lists what xsl:message said (`messages_dropped` counts those past the cap); `declared_params` lists the top-level `xsl:param`s with their `select`. \
+                      With `mapping: true`, `mapping` says where the result came from: `entries` (in the order of the text, at most `max_mappings`; `truncated` says if there are more), each with its `kind` (element, attribute, text, comment or processing-instruction), its `output` place (`span` in bytes of the whole result, `line` and `column`), the `instruction` that wrote it (an index into `instructions`, or null when not known), the `source` place in the document of the node the instruction was working on (its context node, or null when not known), `indirect` (the source was found through a temporary tree) and `from_values` (text made of atomic values: the instruction put them into the tree). `instructions` lists each instruction with its `label`, `module` (an index into `modules`, the stylesheet given first; null and `builtin` for a built-in template rule) and the place of its start tag. Only the principal result is mapped; `unmapped` says why places are missing (character maps, …), and an origin is never guessed. Nothing is changed.",
             input_schema: json!({ "type": "object", "properties": properties, "additionalProperties": false }),
             read_only: true,
             destructive: false,
@@ -128,14 +146,28 @@ fn xslt_transform(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
     let params = params_arg(args)?;
     let sources = xmlcraft_engine::xslt::sources(crate::validate::schema_resolver(a), sheet_path.as_deref(), document.path.as_deref());
     let declared: Vec<Value> = declared_params_from(&sheet, &sources).iter().map(|d| json!({ "name": d.name, "select": d.select })).collect();
-    match transform_from(&document.text, &sheet, &params, &sources) {
-        Ok(done) => {
+    let wanted = match args.get("mapping") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(ToolError::InvalidArgs("mapping is true or false".into())),
+    };
+    let outcome = if wanted {
+        let max = usize::try_from(whole(args, "max_mappings", DEFAULT_MAPPINGS, MAX_MAPPED_ENTRIES as u64)?).unwrap_or(MAX_MAPPED_ENTRIES);
+        transform_mapped(&document.text, &sheet, &params, &sources, max).map(|m| (m.result.clone(), Some(m)))
+    } else {
+        transform_from(&document.text, &sheet, &params, &sources).map(|done| (done, None))
+    };
+    match outcome {
+        Ok((done, mapping)) => {
             let truncated = done.text.len() > MAX_ANSWER_BYTES;
             let mut end = done.text.len().min(MAX_ANSWER_BYTES);
             while !done.text.is_char_boundary(end) {
                 end -= 1;
             }
             let mut answer = json!({ "text": done.text.get(..end).unwrap_or_default(), "bytes": done.text.len(), "items": done.items, "truncated": truncated, "declared_params": declared, "messages": done.messages, "messages_dropped": done.messages_dropped });
+            if let Some(mapping) = mapping {
+                answer["mapping"] = mapping_json(&mapping, &document.text);
+            }
             if !done.documents.is_empty() {
                 // (Within the same size together as the principal result.)
                 let mut left = MAX_ANSWER_BYTES;
@@ -157,6 +189,54 @@ fn xslt_transform(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
         }
         Err(e) => fail(e.to_string()),
     }
+}
+
+/// A mapping as the tool answers it: the places with their lines and columns.
+fn mapping_json(mapping: &BackMapping, document: &str) -> Value {
+    let result = Buffer::from_text(&mapping.result.text);
+    let source = Buffer::from_text(document);
+    let modules: Vec<Buffer> = mapping.modules.iter().map(|m| Buffer::from_text(&m.text)).collect();
+    let instructions: Vec<Value> = mapping
+        .instructions
+        .iter()
+        .map(|i| {
+            let mut v = match i.module.and_then(|m| modules.get(m)) {
+                Some(module) => place_json(&i.start_tag, module),
+                None => json!({}),
+            };
+            v["label"] = json!(i.label);
+            v["module"] = json!(i.module);
+            v["builtin"] = json!(i.builtin);
+            v
+        })
+        .collect();
+    let entries: Vec<Value> = mapping
+        .entries
+        .iter()
+        .map(|e| {
+            json!({
+                "kind": match e.kind {
+                    MappedKind::Element => "element",
+                    MappedKind::Attribute => "attribute",
+                    MappedKind::Text => "text",
+                    MappedKind::Comment => "comment",
+                    MappedKind::ProcessingInstruction => "processing-instruction",
+                },
+                "output": place_json(&e.output, &result),
+                "instruction": e.instruction,
+                "source": e.source.as_ref().map(|s| place_json(s, &source)),
+                "indirect": e.indirect,
+                "from_values": e.from_values,
+            })
+        })
+        .collect();
+    json!({
+        "modules": mapping.modules.iter().map(|m| m.location.clone()).collect::<Vec<_>>(),
+        "instructions": instructions,
+        "entries": entries,
+        "truncated": mapping.truncated,
+        "unmapped": mapping.unmapped,
+    })
 }
 
 pub(crate) fn millis(nanos: u64) -> f64 {

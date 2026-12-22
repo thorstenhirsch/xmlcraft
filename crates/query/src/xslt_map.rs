@@ -183,8 +183,27 @@ fn fail<T>(message: impl Into<String>) -> Result<T, TransformError> {
     Err(TransformError { message: message.into() })
 }
 
+/// What an element of a stylesheet is called: `xsl:for-each select="item"` (an XSLT element with the first of its attributes
+/// that says what it does), `<li>` for a literal result element; `written` is its name as written.
+pub(crate) fn element_label(xot: &Xot, node: xot::Node, written: &str, in_xslt: bool) -> String {
+    if !in_xslt {
+        return format!("<{written}>");
+    }
+    let local = xot.element(node).map_or("", |e| xot.local_name_str(e.name()));
+    // (A variable by the name it binds; what constructs a named node by the name.)
+    let order: &[&str] = match local {
+        "variable" => &["name"],
+        "attribute" | "element" | "processing-instruction" | "namespace" => &["name", "select"],
+        _ => LABEL_ATTRIBUTES,
+    };
+    match order.iter().find_map(|a| attribute(xot, node, a).map(|v| (a, v))) {
+        Some((a, v)) => format!("{written} {a}=\"{}\"", excerpt(&v, LABEL_CHARS)),
+        None => written.to_owned(),
+    }
+}
+
 /// The text from `at` up to the end of the start tag it is in (the `>` outside quotes).
-fn start_tag_end(text: &str, at: usize) -> usize {
+pub(crate) fn start_tag_end(text: &str, at: usize) -> usize {
     let mut quote: Option<u8> = None;
     for (i, b) in text.as_bytes().iter().enumerate().skip(at) {
         match (quote, *b) {
@@ -294,16 +313,7 @@ impl Sheet {
             let instruction = level > 0 && (!in_xslt || INSTRUCTIONS.contains(&local.as_str()));
             let written = xslt.get(name_span.clone()).unwrap_or_default();
             let start_tag = start..start_tag_end(xslt, name_span.end);
-            let label = if in_xslt {
-                // (A variable by the name it binds.)
-                let order: &[&str] = if local == "variable" { &["name"] } else { LABEL_ATTRIBUTES };
-                match order.iter().find_map(|a| attribute(&xot, node, a).map(|v| (a, v))) {
-                    Some((a, v)) => format!("{written} {a}=\"{}\"", excerpt(&v, LABEL_CHARS)),
-                    None => written.to_owned(),
-                }
-            } else {
-                format!("<{written}>")
-            };
+            let label = element_label(&xot, node, written, in_xslt);
             let variable = if in_xslt && local == "variable" { attribute(&xot, node, "name").map(|n| format!("${n}")) } else { None };
             let mut own = Vec::new();
             if in_xslt {
@@ -879,6 +889,8 @@ impl Instructions {
                 }
                 Some(Seen::Left(element))
             }
+            // (Only a compilation for back-mapping has these.)
+            Mark::Context => None,
         }
     }
 

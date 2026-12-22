@@ -82,6 +82,12 @@ struct IrConverter<'a> {
     // XmlCraft patch: compile instruction marks (see `markers`) in the stylesheet's own declarations.
     marked: bool,
     marking: bool,
+    // XmlCraft patch: compile the marks of XSLT back-mapping (every module; see `markers`), with each module's offset base, the
+    // offset of the built-in rules' marks and the place of the built-in rule being compiled.
+    mapped: bool,
+    bases: Vec<usize>,
+    built_in_base: usize,
+    built_in_place: usize,
     /// Backwards-compatible behaviour (XSLT 3.0 §3.9): the stylesheet's version is below 2.0.
     compat: bool,
     /// The name `current()` is rewritten to.
@@ -122,6 +128,18 @@ pub fn compile_stylesheet(
     marked: bool,
 ) -> error::SpannedResult<interpreter::Program> {
     let mut ir_converter = IrConverter::new(&static_context, &stylesheet.units, marked);
+    let declarations = ir_converter.transform(&stylesheet.order)?;
+    compile_xslt(declarations, static_context)
+}
+
+/// XmlCraft patch: [`compile_stylesheet`] with the marks XSLT back-mapping follows (see [`crate::markers`]): the same results and
+/// errors, more engine instructions.
+pub fn compile_stylesheet_mapped(static_context: StaticContext, stylesheet: &Stylesheet) -> error::SpannedResult<interpreter::Program> {
+    let mut ir_converter = IrConverter::new(&static_context, &stylesheet.units, true);
+    ir_converter.mapped = true;
+    ir_converter.bases = stylesheet.mark_bases();
+    ir_converter.built_in_base = stylesheet.built_in_base();
+    ir_converter.marking = true;
     let declarations = ir_converter.transform(&stylesheet.order)?;
     compile_xslt(declarations, static_context)
 }
@@ -405,6 +423,10 @@ impl<'a> IrConverter<'a> {
             uses_documents: false,
             marked,
             marking: false,
+            mapped: false,
+            bases: Vec::new(),
+            built_in_base: 0,
+            built_in_place: 0,
             compat: false,
             current_name: Name::new("current".to_string(), XMLCRAFT_NAMESPACE.to_string(), String::new()),
             named: HashMap::new(),
@@ -437,7 +459,7 @@ impl<'a> IrConverter<'a> {
 
     /// Whether what is compiled now is between instruction marks.
     fn mark_here(&self) -> bool {
-        self.marked && self.unit == 0
+        self.mapped || (self.marked && self.unit == 0)
     }
 
     /// `done`, its error saying which module it is in (but for the main one).
@@ -487,11 +509,48 @@ impl<'a> IrConverter<'a> {
     }
 
     fn bind(&mut self, bindings: Bindings, expr: ir::Expr) -> Bindings {
+        let bindings = match self.context_mark(&expr) {
+            Some(mark) => bindings.bind(mark),
+            None => bindings,
+        };
         bindings.bind_expr_no_span(&mut self.variables, expr)
     }
 
     fn value(&mut self, expr: ir::Expr) -> Bindings {
-        Bindings::empty().bind_expr_no_span(&mut self.variables, expr)
+        self.bind(Bindings::empty(), expr)
+    }
+
+    /// XmlCraft patch: the context mark (see [`crate::markers`]) before an expression that constructs a node, when mapping and
+    /// there is a context item.
+    fn context_mark(&mut self, expr: &ir::Expr) -> Option<Binding> {
+        use ir::Expr as E;
+        if !self.mapped
+            || !matches!(
+                expr,
+                E::XmlElement(_)
+                    | E::XmlAttribute(_)
+                    | E::XmlText(_)
+                    | E::XmlComment(_)
+                    | E::XmlProcessingInstruction(_)
+                    | E::CopyShallow(_)
+                    | E::CopyDeep(_)
+            )
+        {
+            return None;
+        }
+        let names = self.variables.current_context_names()?;
+        let code = encode(Mark::Context, 0)?;
+        let atom = Spanned::new(ir::Atom::Variable(names.item), (code..code).into());
+        Some(Binding::new(self.variables.new_name(), ir::Expr::Atom(atom), (code..code).into()))
+    }
+
+    /// XmlCraft patch: when mapping, `bindings` between the marks of the element whose name is at `offset` in the module.
+    fn mapped_mark(&mut self, offset: usize, bindings: Bindings) -> Bindings {
+        if self.mapped {
+            self.marked(offset, bindings)
+        } else {
+            bindings
+        }
     }
 
     /// `true()` or `false()`.
@@ -876,9 +935,12 @@ impl<'a> IrConverter<'a> {
             }
             params.push(ir::Param { name: self.variables.bind_local(&param.name), type_: param.as_.clone() });
         }
-        let body = self.without_rule(|c| c.sequence_constructor(&function.sequence_constructor)).map(|body| match &function.as_ {
-            Some(as_) => self.convert(body, as_),
-            None => body,
+        let body = self.without_rule(|c| c.sequence_constructor(&function.sequence_constructor)).map(|body| {
+            let body = self.mapped_mark(function.span.start, body);
+            match &function.as_ {
+                Some(as_) => self.convert(body, as_),
+                None => body,
+            }
         });
         self.variables.restore_locals(saved);
         self.variables.pop_context();
@@ -966,6 +1028,7 @@ impl<'a> IrConverter<'a> {
         let mut body = self.used_attribute_sets(&used, set.span.start)?;
         for attribute in &set.attributes {
             let next = self.attribute(attribute)?;
+            let next = self.mapped_mark(attribute.span.start, next);
             body = Some(match body {
                 Some(body) => self.then(body, next),
                 None => next,
@@ -1063,8 +1126,9 @@ impl<'a> IrConverter<'a> {
         let saved = (self.in_built_in, self.current_mode.take(), self.marking, self.text);
         self.in_built_in = true;
         self.marking = false;
-        for declaration in transform.declarations {
+        for (place, declaration) in transform.declarations.into_iter().enumerate() {
             if let ast::Declaration::Template(mut template) = declaration {
+                self.built_in_place = place;
                 template.mode = vec![mode_value.clone()];
                 self.current_mode = Some(apply_mode.clone());
                 self.rule(&template, rules)?;
@@ -1159,6 +1223,15 @@ impl<'a> IrConverter<'a> {
             prologue.push((name, value));
         }
         let body = self.sequence_constructor(&template.sequence_constructor)?;
+        // XmlCraft patch: when mapping, what the template itself writes (text in its content) is said to be its.
+        let body = match (self.mapped, self.in_built_in) {
+            (true, true) => {
+                let offset = self.built_in_base.saturating_add(self.built_in_place);
+                self.marked_at(offset, body)
+            }
+            (true, false) => self.marked(template.span.start, body),
+            _ => body,
+        };
         let mut expr = body.expr();
         for (name, value) in prologue.into_iter().rev() {
             expr = sp(ir::Expr::Let(ir::Let { name, var_expr: Box::new(value.expr()), return_expr: Box::new(expr) }));
@@ -1324,6 +1397,15 @@ impl<'a> IrConverter<'a> {
         if !self.marking || offset == 0 {
             return bindings;
         }
+        let offset = match self.mapped {
+            true => offset.saturating_add(self.bases.get(self.unit).copied().unwrap_or(0)),
+            false => offset,
+        };
+        self.marked_at(offset, bindings)
+    }
+
+    /// The marks around `bindings`, at an offset that is unique across the modules.
+    fn marked_at(&mut self, offset: usize, bindings: Bindings) -> Bindings {
         let (Some(enter), Some(exit)) = (encode(Mark::Enter, offset), encode(Mark::Exit, offset)) else {
             return bindings;
         };

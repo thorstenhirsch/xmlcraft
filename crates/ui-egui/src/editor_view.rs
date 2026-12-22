@@ -36,6 +36,8 @@ pub struct SyntaxTokens {
     pub search_match: Color32,
     /// The background of the names of the two tags of an element, when the caret is in or next to one of them.
     pub tag_match: Color32,
+    /// The background of the places an XSLT back-mapping marks: what was written, and what wrote it.
+    pub origin: Color32,
 }
 
 impl SyntaxTokens {
@@ -59,6 +61,7 @@ impl SyntaxTokens {
                 info: rgb(0x1B, 0x63, 0xE0),
                 search_match: Color32::from_rgba_unmultiplied(0xFF, 0xC8, 0x00, 0x50),
                 tag_match: Color32::from_rgba_unmultiplied(0x1B, 0x63, 0xE0, 0x18),
+                origin: Color32::from_rgba_unmultiplied(0x0E, 0x9F, 0x86, 0x34),
             },
             ThemeKind::Dark => Self {
                 punctuation: rgb(0x9A, 0x9A, 0xA3),
@@ -77,6 +80,7 @@ impl SyntaxTokens {
                 info: rgb(0x7A, 0xB0, 0xFF),
                 search_match: rgb(0x38, 0x2E, 0x08), // dark enough that the lightest text keeps 4.5:1 (a translucent amber would not)
                 tag_match: rgb(0x1C, 0x2C, 0x48),
+                origin: rgb(0x11, 0x49, 0x40),
             },
         }
     }
@@ -173,6 +177,8 @@ pub struct XmlStyler {
     matches: Option<Matches>,
     /// The names of the two tags of the element the caret is at (byte ranges of the whole text), highlighted.
     tag_match: Option<[Range<usize>; 2]>,
+    /// The places an XSLT back-mapping marks (byte ranges of the whole text, in order, not overlapping).
+    origins: Vec<Range<usize>>,
     /// What the last analysis says can be folded, in the order of the text, with a place on the first and on the last line of each
     /// (`Analysis::fold_anchors`).
     folds: Vec<FoldRange>,
@@ -220,6 +226,7 @@ impl XmlStyler {
             reach: Vec::new(),
             matches: None,
             tag_match: None,
+            origins: Vec::new(),
             folds: Vec::new(),
             fold_anchors: Vec::new(),
             analysed: None,
@@ -284,6 +291,16 @@ impl XmlStyler {
     /// Highlight these two tag names (ranges of the whole text); `None` for none.
     pub fn set_tag_match(&mut self, names: Option<[Range<usize>; 2]>) {
         self.tag_match = names;
+    }
+
+    /// Mark these places (in order, not overlapping): what an XSLT back-mapping shows.
+    pub fn set_origins(&mut self, places: Vec<Range<usize>>) {
+        self.origins = places;
+    }
+
+    /// The places marked by [`Self::set_origins`].
+    pub fn origins(&self) -> &[Range<usize>] {
+        &self.origins
     }
 
     /// What can be folded (replacing the last): the ranges of an analysis and their places.
@@ -484,6 +501,17 @@ impl LineStyler for XmlStyler {
         // The tag names come last, so they are painted over a match that has them inside.
         let color = self.tokens.tag_match;
         out.extend(self.tag_match.iter().flatten().filter_map(|name| on_line(name, &line_range).map(|range| Highlight { range, color })));
+        let color = self.tokens.origin;
+        let first = self.origins.partition_point(|m| m.end <= line_range.start);
+        out.extend(
+            self.origins
+                .get(first..)
+                .unwrap_or_default()
+                .iter()
+                .take_while(|m| m.start < line_range.end)
+                .take(MAX_LINE_MATCHES)
+                .filter_map(|m| on_line(m, &line_range).map(|range| Highlight { range, color })),
+        );
         out
     }
 
