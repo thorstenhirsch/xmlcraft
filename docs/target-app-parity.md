@@ -17,7 +17,7 @@ The authoritative assessment of how close XmlCraft is to the leading commercial 
 | W3C xsdtests (XSD 1.0) | **99.3%** (38,182 of 38,438 accepted tests: schemas 98.9%, instances 99.6%) | measured (`cargo xtask conformance xsdtests`, 2026-12-19) |
 | W3C xsdtests (XSD 1.1, w3c/xsdtests at 7bc3365) | **99.4%** (41,132 of 41,382 accepted and stable tests for a 1.1 processor: schemas 98.9%, instances 99.7%) | measured (`cargo xtask conformance xsdtests11`, 2026-12-19) |
 | W3C QT3 (XQuery 3.1, `prod/` and `fn/`, cases in scope) | **95.0%** (19,799 of 20,839; fn 96.13%, prod 94.00%; 2,503 skipped as out of scope) | measured (`cargo xtask conformance xquery`, 2026-12-21) |
-| W3C XSLT 3.0 (xslt30-test, cases in scope) | **71.7%** (3,265 of 4,552; 10,049 skipped as out of scope) | measured (`cargo xtask conformance xslt`, 2026-12-22) |
+| W3C XSLT 3.0 (xslt30-test, cases in scope) | **77.2%** (3,513 of 4,552; 10,049 skipped as out of scope) | measured (`cargo xtask conformance xslt`, 2026-12-22) |
 | YAML Test Suite (data-2022-01-17, 402 cases) | **100%** of each check: 308 of 308 valid cases read with no error, 94 of 94 invalid ones reported, 279 of 279 cases with `in.json` read to its data (256 one-document, 23 multi-document or empty), 402 of 402 with every place between characters; the event stream is not compared | measured (`cargo xtask conformance yaml`, 2026-12-06) |
 | KoSIT XRechnung tests (testsuite 2026-08-31, 86 valid invoices; XRechnung Schematron 2.6.0 unit tests, 1,108 xmute instructions) | testsuite **100%** valid (86 of 86: every stage passes, every rule evaluated, with KoSIT's rule levels per profile); unit tests: the rule an instruction says must fire is reported **99.8%** (952 of 954), the rule it says must stay quiet is quiet **100%** (839 of 839); 2 not evaluated | measured (`cargo xtask conformance einvoice`, 2026-12-11) |
 | Verdict agreement with `xmllint` | not measured | arrives with M2 (`cargo xtask oracle`) |
@@ -161,13 +161,13 @@ Pinned at `fddf1cf9`, fetched and ratcheted by `cargo xtask conformance xslt` (`
 | Group | Passed | In scope | Rate |
 |---|---|---|---|
 | expr | 504 | 569 | 88.6% |
-| fn | 514 | 660 | 77.9% |
-| type | 502 | 607 | 82.7% |
-| misc | 305 | 399 | 76.4% |
-| attr | 514 | 687 | 74.8% |
-| decl | 361 | 586 | 61.6% |
-| insn | 565 | 1,044 | 54.1% |
-| **all** | **3,265** | **4,552** | **71.7%** |
+| fn | 533 | 660 | 80.8% |
+| type | 503 | 607 | 82.9% |
+| misc | 315 | 399 | 78.9% |
+| attr | 547 | 687 | 79.6% |
+| decl | 382 | 586 | 65.2% |
+| insn | 729 | 1,044 | 69.8% |
+| **all** | **3,513** | **4,552** | **77.2%** |
 
 10,049 cases are out of scope and not counted: streaming (2,896), Unicode 9.0 numbering data (1,460), XSLT 2.0-only behaviour (1,097), schema awareness (667), packages and other features the engine does not declare. About 2,300 more are skipped by the runner, not the engine: they pass stylesheet parameters (1,207) or name an initial template (1,111), which the runner does not do yet. `insn` and `decl` are low mostly for what is not implemented (see gap 6 in [gaps.md](gaps.md)).
 
@@ -292,3 +292,4 @@ The baseline is empty. How the 359 not-well-formed tests that needed the DTD clo
 - 2026-12-22: built elements are written in their own namespaces (`xmlns=""` inside a default namespace, the prefix of `xsl:element`): W3C XSLT 3.0 70.8% → 71.7% (3,222 → 3,265), QT3 19,797 → 19,799; no test that passed fails.
 - 2026-12-22: M7.29, stylesheets in several modules (`xsl:include`, `xsl:import`, `xsl:apply-imports`, `xsl:next-match`), `document()`, `doc()`, `system-property()`, `element-available()`, `function-available()`; the runner loads the modules of a test, so tests with several stylesheets are in scope (4,476 → 4,552): W3C XSLT 3.0 64.1% → 70.8% (2,867 → 3,222), no test that passed fails. The fixes it needed (a `node()` pattern matched the document node, `element(*, xs:untyped)` matched nothing, deep copies lost namespace prefixes) moved QT3 94.92% → 95.00% (16 more).
 - 2026-12-22: M7.29 second stage (stylesheet functions, keys, grouping, numbering, attribute sets, simplified stylesheets; node-type tests in longer match patterns): XSLT 3.0 2,426 → 2,867 of 4,476 (64.1%); no status changed.
+- 2026-12-22: XSLT stage 3 (`analyze-string`, `iterate`, `try`, character maps, `result-document`, `perform-sort`, `xsl:document`, `copy-of()`, `snapshot()`): W3C XSLT 3.0 71.7% → 77.2% (3,265 → 3,513); no test that passed fails.
