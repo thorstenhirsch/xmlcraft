@@ -150,23 +150,24 @@ mod tests {
         let second = xot.children(top).nth(1).expect("second");
         add(&mut xot, second, "y", "urn:d", true);
         let text = written(&mut xot, top);
-        assert!(
-            text.starts_with(r#"<top xmlns:n0="urn:d" xmlns:n1="urn:p">"#) || text.starts_with(r#"<top xmlns:n1="urn:p" xmlns:n0="urn:d">"#),
-            "{text}"
-        );
+        assert!(text.starts_with(r#"<top xmlns:n0="urn:d" xmlns:n1="urn:p">"#), "{text}");
         assert!(text.contains("<n1:x/>") && text.contains("n0:y=\"v\""), "{text}");
     }
 
     #[test]
     fn a_redeclared_prefix_stands_for_its_new_namespace_only_while_it_is_open() {
-        let mut xot = Xot::new();
-        let document = xot.parse(r#"<top xmlns:p="urn:outer"><inner xmlns:p="urn:inner"/></top>"#).expect("parses");
-        let top = xot.document_element(document).expect("root");
-        let inner = xot.first_child(top).expect("inner");
-        add(&mut xot, inner, "a", "urn:outer", false);
-        add(&mut xot, top, "b", "urn:outer", false);
-        let text = written(&mut xot, top);
-        assert!(text.contains(r#"xmlns:n0="urn:outer""#) && text.contains("<p:b/>") || text.contains("<n0:b/>"), "{text}");
-        assert!(text.contains("<n0:a/>"), "shadowed inside `inner`: {text}");
+        let built = |inside: bool| {
+            let mut xot = Xot::new();
+            let document = xot.parse(r#"<top xmlns:p="urn:outer"><inner xmlns:p="urn:inner"/></top>"#).expect("parses");
+            let top = xot.document_element(document).expect("root");
+            let parent = if inside { xot.first_child(top).expect("inner") } else { top };
+            add(&mut xot, parent, "a", "urn:outer", false);
+            written(&mut xot, top)
+        };
+        // Shadowed inside `inner`, so a prefix is made; after it, `p` stands for the outer namespace again and none is.
+        let inside = built(true);
+        assert!(inside.contains(r#"xmlns:n0="urn:outer""#) && inside.contains("<n0:a/>"), "{inside}");
+        let after = built(false);
+        assert!(!after.contains("n0") && after.contains("<p:a/>"), "{after}");
     }
 }
