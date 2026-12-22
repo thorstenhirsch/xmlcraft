@@ -40,6 +40,7 @@ pub const TABLE: &[(&str, Class)] = &[
     ("html", Class::Standalone(1)),
     ("yaml-syntax", Class::Standalone(1)),
     ("bson", Class::Standalone(1)),
+    ("avro", Class::Standalone(1)),
     ("pdf", Class::Standalone(1)),
     // L2 core model
     ("grammar", Class::Layer(2)),
@@ -85,8 +86,8 @@ pub const TABLE: &[(&str, Class)] = &[
 ];
 
 /// Workspace crates a standalone crate may use: `datatypes` compiles XSD patterns, `syntax` sits on the text buffer, `json-syntax`
-/// reports its problems with the shared diagnostics of `syntax`, `yaml-syntax` builds the tree of `json-syntax`, and `bson` reads
-/// Extended JSON through `json-syntax`.
+/// reports its problems with the shared diagnostics of `syntax`, `yaml-syntax` builds the tree of `json-syntax`, and `bson` and `avro`
+/// read their text through `json-syntax`.
 pub const STANDALONE_DEPS: &[(&str, &[&str])] = &[
     ("datatypes", &["pattern"]),
     ("syntax", &["text"]),
@@ -94,6 +95,7 @@ pub const STANDALONE_DEPS: &[(&str, &[&str])] = &[
     ("html", &["syntax"]),
     ("yaml-syntax", &["syntax", "json-syntax"]),
     ("bson", &["json-syntax"]),
+    ("avro", &["json-syntax"]),
 ];
 
 /// Allowed same-layer edges.
@@ -107,6 +109,7 @@ pub const SIDEWAYS: &[(&str, &str)] = &[
     ("html", "syntax"),
     // The BSON projection reads and writes Extended JSON through the JSON reader.
     ("bson", "json-syntax"),
+    ("avro", "json-syntax"),
     // The YAML reader builds the value tree of the JSON reader (one tree for both) and reports with the shared diagnostics.
     ("yaml-syntax", "syntax"),
     ("yaml-syntax", "json-syntax"),

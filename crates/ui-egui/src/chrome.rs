@@ -939,7 +939,7 @@ mod tests {
 
     #[test]
     fn a_tab_has_the_icon_of_what_the_file_is() {
-        for name in ["a.json", "a.JSON", "a.jsonc", "a.jsonl", "a.bson", "a.yaml", "a.yml"] {
+        for name in ["a.json", "a.JSON", "a.jsonc", "a.jsonl", "a.bson", "a.avro", "a.avsc", "a.yaml", "a.yml"] {
             assert_eq!(file_icon(name), "braces", "{name}");
         }
         assert_eq!([file_icon("a.xml"), file_icon("a.xsd"), file_icon("a.dtd"), file_icon("a")], ["code-xml", "book-open", "file-code", "code-xml"]);

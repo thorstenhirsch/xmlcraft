@@ -73,10 +73,11 @@ impl Language {
             return Language::Json(JsonFlavor::Jsonc);
         }
         match file.rsplit_once('.').map(|(_, ext)| ext) {
-            Some("json" | "geojson" | "webmanifest" | "har" | "ipynb" | "jsonld" | "map") => Language::Json(JsonFlavor::Json),
+            Some("json" | "geojson" | "webmanifest" | "har" | "ipynb" | "jsonld" | "map" | "avsc") => Language::Json(JsonFlavor::Json),
             Some("jsonc") => Language::Json(JsonFlavor::Jsonc),
             Some("json5") => Language::Json(JsonFlavor::Json5),
-            Some("jsonl" | "ndjson") => Language::Json(JsonFlavor::Lines),
+            // (An Avro file is shown as JSON Lines: see `Document::from_bytes`.)
+            Some("jsonl" | "ndjson" | "avro") => Language::Json(JsonFlavor::Lines),
             Some("bson") => Language::Bson,
             Some("yaml" | "yml") => Language::Yaml,
             Some("html" | "htm") => Language::Html,

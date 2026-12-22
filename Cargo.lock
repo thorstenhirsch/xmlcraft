@@ -7191,6 +7191,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "xmlcraft-avro",
  "xmlcraft-bson",
  "xmlcraft-catalog",
  "xmlcraft-complete",
@@ -7220,6 +7221,15 @@ dependencies = [
  "xmlcraft-xbrl",
  "xmlcraft-xquery",
  "xmlcraft-xsd",
+]
+
+[[package]]
+name = "xmlcraft-avro"
+version = "0.5.0"
+dependencies = [
+ "miniz_oxide 0.9.1",
+ "proptest",
+ "xmlcraft-json-syntax",
 ]
 
 [[package]]
@@ -7363,6 +7373,7 @@ dependencies = [
  "proptest",
  "rowan",
  "serde_json",
+ "xmlcraft-avro",
  "xmlcraft-bson",
  "xmlcraft-catalog",
  "xmlcraft-complete",

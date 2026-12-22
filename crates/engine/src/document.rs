@@ -10,7 +10,7 @@ use std::time::SystemTime;
 
 use xmlcraft_editor::{Editor, Settings, Syntax};
 
-use crate::language::Language;
+use crate::language::{JsonFlavor, Language};
 use xmlcraft_format::{BlankLines, FormatError, FormatOptions, Indent};
 use xmlcraft_syntax::{Lexer, TokenKind};
 use xmlcraft_text::Edit;
@@ -124,6 +124,8 @@ pub struct Document {
     /// A BSON file: its documents as they were read (or last saved) with the bytes of each, so that a document that is not edited is
     /// written back as the exact bytes it came from.
     bson: Option<Vec<(xmlcraft_bson::Document, Vec<u8>)>>,
+    /// An Avro file as it was read, so that what nobody edited is written back as it was.
+    avro: Option<xmlcraft_avro::Container>,
     /// A PDF file: the document shows the XML embedded in it, and saving it writes the PDF back with that XML replaced.
     pdf: Option<PdfSource>,
 }
@@ -154,6 +156,10 @@ pub struct PdfEmbedded<'a> {
 }
 
 /// Whether a file name says PDF.
+fn is_avro_name(name: &str) -> bool {
+    name.rsplit(['/', '\\']).next().and_then(|file| file.rsplit_once('.')).is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("avro"))
+}
+
 fn is_pdf_name(name: &str) -> bool {
     name.rsplit(['/', '\\']).next().and_then(|file| file.rsplit_once('.')).is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("pdf"))
 }
@@ -188,6 +194,7 @@ impl Document {
             stamp: None,
             endings: Cell::new(None),
             bson: None,
+            avro: None,
             pdf: None,
         }
     }
@@ -200,6 +207,9 @@ impl Document {
         let name = path.as_deref().and_then(Path::file_name).map_or_else(|| "Untitled".to_owned(), |n| n.to_string_lossy().into_owned());
         if Language::of_name(&name) == Language::Bson && !bytes.is_empty() {
             return Self::from_bson(id, name, path, bytes, stamp);
+        }
+        if is_avro_name(&name) && !bytes.is_empty() {
+            return Self::from_avro(id, name, path, bytes, stamp);
         }
         if is_pdf_name(&name) {
             return Self::from_pdf(id, name, path, bytes, stamp);
@@ -223,8 +233,39 @@ impl Document {
             stamp,
             endings: Cell::new(None),
             bson: None,
+            avro: None,
             pdf: None,
         })
+    }
+
+    /// An Avro object container file: shown as JSON Lines, the schema and then a record to a line.
+    fn from_avro(id: u64, name: String, path: Option<PathBuf>, bytes: &[u8], stamp: Option<FileStamp>) -> Result<Self, OpenError> {
+        let container = xmlcraft_avro::read(bytes).map_err(|e| OpenError::Invalid(format!("this Avro file cannot be opened ({e})")))?;
+        let language = Language::Json(JsonFlavor::Lines);
+        let encoding = Detected::utf8();
+        let mut editor = Editor::with_settings("", settings_for(container.text(), language));
+        editor.load(container.text());
+        editor.set_syntax(syntax_of(language));
+        Ok(Self {
+            id,
+            name,
+            path,
+            saved_state: editor.state_id(),
+            saved_encoding: (encoding.encoding, encoding.bom),
+            editor,
+            encoding,
+            lossy: false,
+            stamp,
+            endings: Cell::new(None),
+            bson: None,
+            avro: Some(container),
+            pdf: None,
+        })
+    }
+
+    /// The bytes of an Avro file: the records the text stands for (a text that was not edited gives the bytes it came from).
+    fn avro_bytes(&self) -> Result<Vec<u8>, SaveError> {
+        xmlcraft_avro::write(&self.editor.text(), self.avro.as_ref()).map_err(|e| SaveError::Invalid(format!("the text is not an Avro file ({e})")))
     }
 
     /// A BSON file: shown as the Extended JSON text of its documents. A file that is not BSON is not opened as text (it would be saved
@@ -251,6 +292,7 @@ impl Document {
             stamp,
             endings: Cell::new(None),
             bson: Some(originals),
+            avro: None,
             pdf: None,
         })
     }
@@ -299,6 +341,7 @@ impl Document {
             stamp,
             endings: Cell::new(None),
             bson: None,
+            avro: None,
             pdf: Some(source),
         })
     }
@@ -627,6 +670,9 @@ impl Document {
     /// The bytes of the file: the text in the document's encoding. A character the encoding cannot hold is an error (see
     /// [`Self::apply_character_references`] and [`Self::set_encoding`]); nothing is ever replaced silently.
     pub fn to_bytes(&self) -> Result<Vec<u8>, SaveError> {
+        if is_avro_name(&self.name) {
+            return self.avro_bytes();
+        }
         self.to_bytes_as(self.language())
     }
 
@@ -644,6 +690,7 @@ impl Document {
             (None, true) => Err(SaveError::Invalid(
                 "this document is not a PDF, and XmlCraft does not make one: save it as .xml, or open the PDF it belongs to".to_owned(),
             )),
+            _ if file.as_deref().is_some_and(is_avro_name) => self.avro_bytes(),
             _ => self.to_bytes_as(file.map_or_else(|| self.language(), |n| Language::of_name(&n))),
         }
     }
@@ -755,6 +802,13 @@ impl Document {
         } else {
             self.bson = None;
         }
+        // And an Avro file of the blocks that were written, known by the text they were written from.
+        self.avro = if is_avro_name(&self.name) {
+            let bytes = written.map(<[u8]>::to_vec).or_else(|| self.avro_bytes().ok());
+            bytes.and_then(|bytes| xmlcraft_avro::read(&bytes).ok()).map(|c| c.with_text(self.editor.text()))
+        } else {
+            None
+        };
     }
 
     /// Replace the text with the contents of the file as they are now on disk (revert, or accepting a change made elsewhere). The undo
@@ -1518,5 +1572,28 @@ mod tests {
         let d = Document::from_bytes(2, None, smart, None).expect("opens");
         assert_eq!((d.encoding().encoding, d.declaration_mismatch()), (Encoding::WINDOWS_1252, Some("ISO-8859-1".to_owned())));
         assert_eq!(d.to_bytes().expect("unchanged"), smart);
+    }
+
+    #[test]
+    fn an_avro_file_is_shown_as_lines_and_saved_as_the_bytes_it_came_from_where_nobody_edited() {
+        let text = "{\"avro.schema\": {\"type\": \"record\", \"name\": \"R\", \"fields\": [{\"name\": \"n\", \"type\": \"int\"}]}, \"avro.codec\": \"deflate\"}\n{\"n\": 1}\n{\"n\": 2}\n";
+        let bytes = xmlcraft_avro::write(text, None).expect("writes");
+        let mut d = Document::from_bytes(1, Some(PathBuf::from("/d/a.avro")), &bytes, None).expect("opens");
+        assert_eq!((d.editor().text().as_str(), d.language()), (text, Language::Json(JsonFlavor::Lines)));
+        assert_eq!(d.to_bytes().expect("saves"), bytes);
+        assert_eq!(d.to_bytes_for(Path::new("/d/a.jsonl"), 0).expect("saves"), text.as_bytes(), "under another name it is the text");
+        // An edit is saved in the file's encoding, and saving again changes nothing.
+        let at = text.find("2}").expect("there");
+        assert!(d.editor_mut().apply_edits(&[Edit::replace(at..at + 1, "70".to_owned())]));
+        let saved = d.to_bytes().expect("saves");
+        assert_eq!(xmlcraft_avro::read(&saved).expect("reads").text(), text.replace("2}", "70}"));
+        d.mark_saved_bytes(PathBuf::from("/d/a.avro"), None, Some(&saved));
+        assert_eq!(d.to_bytes().expect("saves"), saved);
+        // A value the schema does not allow is refused with its line, and nothing that is not Avro is opened.
+        let end = d.editor().text().len();
+        assert!(d.editor_mut().apply_edits(&[Edit::insert(end, "{\"n\": true}\n".to_owned())]));
+        let Err(SaveError::Invalid(why)) = d.to_bytes() else { panic!("refused") };
+        assert!(why.contains("line 4"), "{why}");
+        assert!(matches!(Document::from_bytes(2, Some(PathBuf::from("/d/b.avro")), b"{}", None), Err(OpenError::Invalid(_))));
     }
 }

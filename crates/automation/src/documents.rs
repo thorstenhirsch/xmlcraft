@@ -58,7 +58,7 @@ fn add_language(properties: &mut Value) {
     if let Some(map) = properties.as_object_mut() {
         map.insert(
             "language".into(),
-            json!({ "type": "string", "enum": ["xml", "json", "jsonc", "json5", "jsonl", "yaml", "bson", "html", "dtd"], "description": "What `text` is written in (default xml). An open document or a file is read by its name: JSON for `.json` (also `.geojson`, `.webmanifest`, `.har`, `.ipynb`, `.jsonld`, `.map`), JSON with comments for `.jsonc` and editor configuration files such as `tsconfig.json` and `settings.json`, `.json5`, JSON Lines for `.jsonl` and `.ndjson`, YAML for `.yaml` and `.yml`, a BSON file (`.bson`) as the Extended JSON text of its documents (for `text`, `bson` means that text); `.html` and `.htm` for HTML5; a DTD (read as an external subset, not as a document) for `.dtd`, `.mod` and `.ent`; anything else is XML." }),
+            json!({ "type": "string", "enum": ["xml", "json", "jsonc", "json5", "jsonl", "yaml", "bson", "html", "dtd"], "description": "What `text` is written in (default xml). An open document or a file is read by its name: JSON for `.json` (also `.geojson`, `.webmanifest`, `.har`, `.ipynb`, `.jsonld`, `.map`), JSON with comments for `.jsonc` and editor configuration files such as `tsconfig.json` and `settings.json`, `.json5`, JSON Lines for `.jsonl` and `.ndjson`, YAML for `.yaml` and `.yml`, a BSON file (`.bson`) as the Extended JSON text of its documents (for `text`, `bson` means that text), an Avro object container file (`.avro`) as JSON Lines (the schema, then a record to a line); `.html` and `.htm` for HTML5; a DTD (read as an external subset, not as a document) for `.dtd`, `.mod` and `.ent`; anything else is XML." }),
         );
     }
 }
@@ -776,11 +776,11 @@ pub(crate) fn source(a: &Automation, args: &Value) -> Result<Source> {
                     xmlcraft_bson::to_text(&documents, true).map_err(|e| ToolError::Failed(format!("{}: {}", path.display(), e.message)))?;
                 return Ok(Source { text, language, id: None, lossy: false, path: Some(path) });
             }
-            // A PDF is read as the XML embedded in it, the text it is edited as in the window.
-            if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")) {
+            // A PDF is read as the XML embedded in it and an Avro file as its records, the text each is edited as in the window.
+            if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf") || e.eq_ignore_ascii_case("avro")) {
                 let doc = xmlcraft_engine::Document::from_bytes(0, Some(path.clone()), &loaded.bytes, None)
                     .map_err(|e| ToolError::Failed(format!("{}: {e}", path.display())))?;
-                return Ok(Source { text: doc.editor().text(), language: Language::Xml, id: None, lossy: doc.is_lossy(), path: Some(path) });
+                return Ok(Source { text: doc.editor().text(), language: doc.language(), id: None, lossy: doc.is_lossy(), path: Some(path) });
             }
             let decoded = decode(&loaded.bytes, &sniff(&loaded.bytes));
             Ok(Source { text: decoded.text, language, id: None, lossy: decoded.lossy, path: Some(path) })
