@@ -391,7 +391,10 @@ fn occurrence_section(ui: &mut egui::Ui, info: &Info) {
     kit::section(ui, tl!("Use"), |ui| {
         if let Some(occurs) = &info.occurs {
             ui.horizontal_wrapped(|ui| {
-                ui.label(muted(ui, tl!("occurs")));
+                // An attribute is "optional" or "required", which reads by itself; an element has a count.
+                if info.kind != NodeKind::Attribute {
+                    ui.label(muted(ui, tl!("occurs")));
+                }
                 ui.label(RichText::new(occurs).font(theme::medium(12.5)).color(t.text));
                 if let Some(within) = &info.within {
                     ui.label(muted(ui, within));
