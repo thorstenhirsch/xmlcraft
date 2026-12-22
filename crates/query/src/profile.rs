@@ -275,7 +275,7 @@ impl Prepared {
     pub fn profile(&mut self, expression: &str, options: &Options, limits: &Limits) -> Profile {
         let started = clock::Clock::start();
         // (The nodes are found from the compiled program, before the run.)
-        let outcome = self.run_hooked(expression, options, |program, _, _| Profiler::new(Nodes::of(program, expression), limits));
+        let outcome = self.run_hooked(expression, options, |program, _, _, _| Profiler::new(Nodes::of(program, expression), limits));
         let nanos = started.nanos();
         let (result, mut profiler) = match outcome {
             Ok(done) => done,

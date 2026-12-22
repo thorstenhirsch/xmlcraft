@@ -359,6 +359,8 @@ impl Sheet {
         }
         unmapped = unmapped.saturating_add(Self::count_over_cap(&xot, &skipped, top, expressions.len()));
         let engine = xot.to_string(root).map_err(|_| TransformError { message: "the stylesheet cannot be written".to_owned() })?;
+        // (As `xot` writes them, a line break or a tab in an attribute would be read as a space: `separator="&#xA;"`.)
+        let engine = xee_interpreter::xml::keep_white_space(engine);
         let (params, given) = (parameters.shown, parameters.values);
         let engine_names = Self::map_engine_names(&engine, &elements);
         Ok(Sheet { original: xslt.to_owned(), engine, virtual_source, base, expressions, templates, elements, engine_names, params, given, unmapped })

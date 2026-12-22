@@ -73,9 +73,9 @@ fn op_div_integer(a: Rc<IBig>, b: Rc<IBig>) -> error::Result<atomic::Atomic> {
     // xs:integer, then the return type is xs:decimal.
     let a: i128 = a.as_ref().try_into().map_err(|_| error::Error::FOCA0001)?;
     let b: i128 = b.as_ref().try_into().map_err(|_| error::Error::FOCA0001)?;
-    let a: Decimal = a.into();
-    let b: Decimal = b.into();
-    let v = op_div_decimal(a.into(), b.into())?;
+    // XmlCraft patch: a decimal holds 96 bits; `Decimal::from` panics past them.
+    let decimal = |v: i128| Decimal::try_from_i128_with_scale(v, 0).map_err(|_| error::Error::FOCA0001);
+    let v = op_div_decimal(decimal(a)?.into(), decimal(b)?.into())?;
     Ok(v.into())
 }
 

@@ -535,7 +535,7 @@ fn run(shared: &Arc<Shared>, xml: &str, expression: &str, options: &Options, set
         Err(e) => return finish(Err(e), None),
     };
     let debug_options = Options { max_text: MAX_TEXT, max_items: MAX_SHOWN, ..options.clone() };
-    let outcome = prepared.run_hooked(expression, options, |program, map, source| {
+    let outcome = prepared.run_hooked(expression, options, |program, map, source, root| {
         let nodes = Nodes::of(program, expression);
         let mut stepper = Stepper {
             tracker: Tracker::default(),
@@ -556,7 +556,7 @@ fn run(shared: &Arc<Shared>, xml: &str, expression: &str, options: &Options, set
             nodes,
             xslt: None,
             program: None,
-            owner: Owner::All,
+            owner: root.map_or(Owner::None, Owner::Tree),
         };
         stepper.set_breakpoints(&settings.breakpoints);
         stepper
@@ -616,10 +616,19 @@ fn run_xslt(shared: &Arc<Shared>, xml: &str, xslt: &str, params: &[Param], sourc
     };
     stepper.set_breakpoints(&settings.breakpoints);
     let files = crate::xslt_files::run_files(sources, root, &declared);
-    let outcome = crate::xslt::execute(&mut xot, root, &program, files, &sheet.given, Some(&mut stepper));
+    let mut said = crate::xslt::Messages::default();
+    let outcome = crate::xslt::execute_with(&mut xot, root, &program, files, &sheet.given, Some(&mut stepper), &mut said);
+    let failed = |message: String| Err(QueryError { phase: Phase::Run, code: String::new(), message, span: None });
     let result = match outcome {
-        Ok(sequence) => Ok(crate::describe_items(&sequence, &program, &xot, Some((&map, xml, root)), &Options::default())),
-        Err(e) => Err(QueryError { phase: Phase::Run, code: String::new(), message: e.message, span: None }),
+        Ok(sequence) => {
+            let items = crate::describe_items(&sequence, &program, &xot, Some((&map, xml, root)), &Options::default());
+            // (The result is written only to find out whether it can be, as a plain run would.)
+            match crate::xslt::finish(&sequence, &mut xot, &declared, said) {
+                Ok(_) => Ok(items),
+                Err(e) => failed(e.message),
+            }
+        }
+        Err(e) => failed(said.told_with(e.message)),
     };
     finish(shared, settings, result, Some(&stepper));
 }

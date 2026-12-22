@@ -25,6 +25,87 @@ use crate::folding::{FoldAction, apply};
 /// How many editing steps `edit` mode takes.
 const STEPS: usize = 160;
 
+/// What [`check_query`] takes the input to be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QueryKind {
+    XPath,
+    XQuery,
+    /// A stylesheet, applied to [`QUERY_DOCUMENT`].
+    Xslt,
+}
+
+impl QueryKind {
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "xpath" => Some(Self::XPath),
+            "xquery" => Some(Self::XQuery),
+            "xslt" => Some(Self::Xslt),
+            _ => None,
+        }
+    }
+}
+
+/// The document the fuzzer's expressions, queries and stylesheets run on.
+pub const QUERY_DOCUMENT: &str = "<shop xmlns:x=\"urn:x\"><item id=\"a\" n=\"1\" x:k=\"v\"><name>Tea</name><price>3.50</price></item>\n  <item id=\"b\" n=\"2\"><name>日本</name><price>-1</price><!-- c --><?pi d?></item>\n  <other xml:lang=\"de\">mixed <b>content</b> here</other></shop>";
+
+/// How many instructions a fuzzed run may take: a longer run is stopped, not a finding.
+const QUERY_STEPS: u64 = 300_000;
+
+/// Run `bytes` (read as text) as an expression, a query or a stylesheet over [`QUERY_DOCUMENT`], and hold the answer to what it
+/// promises: an error says what it is and points inside the text, and a profiled transformation gives what a plain one gives.
+pub fn check_query(kind: QueryKind, bytes: &[u8]) -> Result<(), String> {
+    let text = String::from_utf8_lossy(bytes);
+    let limits = xmlcraft_query::Limits { max_instructions: QUERY_STEPS, max_millis: Some(5_000) };
+    let placed = |what: &str, message: &str, span: Option<&Range<usize>>| {
+        if message.is_empty() {
+            return Err(format!("an error of the {what} says nothing"));
+        }
+        span.map_or(Ok(()), |span| in_text(&text, "the place of an error", span))
+    };
+    match kind {
+        QueryKind::XPath => {
+            let done = xmlcraft_query::profile(QUERY_DOCUMENT, &text, &xmlcraft_query::Options::default(), &limits);
+            match done.result {
+                Ok(_) => Ok(()),
+                Err(e) => placed("expression", &e.message, e.span.as_ref()),
+            }
+        }
+        QueryKind::XQuery => {
+            let options = xmlcraft_xquery::Options {
+                serialize: Some(xmlcraft_xquery::Serialization::Xml),
+                max_steps: QUERY_STEPS,
+                ..xmlcraft_xquery::Options::default()
+            };
+            match xmlcraft_xquery::evaluate(&text, Some(QUERY_DOCUMENT), &options) {
+                Ok(_) => Ok(()),
+                Err(e) => placed("query", &e.message, None),
+            }
+        }
+        QueryKind::Xslt => {
+            let done = xmlcraft_query::xslt_profile(QUERY_DOCUMENT, &text, &[], &limits);
+            if let Err(e) = &done.profile.result {
+                return placed("stylesheet", &e.message, None);
+            }
+            for node in &done.profile.nodes {
+                in_text(&text, "a part of an expression", &node.span)?;
+            }
+            // (The run ended within the budget, so a plain one ends too. What depends on the time, on chance or on the identity
+            // of nodes built may differ.)
+            let changing = ["current-", "random", "generate-id", "xsl:message", "document("];
+            if changing.iter().any(|c| text.contains(c)) {
+                return Ok(());
+            }
+            match (xmlcraft_query::transform(QUERY_DOCUMENT, &text), done.output) {
+                (Ok(plain), Some(output)) if plain.text.len() < 1_000_000 && plain.text != output => {
+                    Err("the profiled transformation gave another result than the plain one".to_owned())
+                }
+                (Err(e), Some(_)) => Err(format!("the plain transformation failed where the profiled one did not: {e}")),
+                _ => Ok(()),
+            }
+        }
+    }
+}
+
 /// Check `bytes`; with `edit`, edit the document too (up to 64 KiB of text). `Err` says which promise was broken; a document too large
 /// to open is one.
 pub fn check(bytes: &[u8], edit: bool) -> Result<(), String> {

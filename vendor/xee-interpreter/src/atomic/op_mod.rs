@@ -28,7 +28,9 @@ fn op_mod_decimal(a: Rc<Decimal>, b: Rc<Decimal>) -> error::Result<atomic::Atomi
     if b.is_zero() {
         return Err(error::Error::FOAR0001);
     }
-    Ok((a.as_ref() % b.as_ref()).into())
+    // XmlCraft patch: `%` panics where the remainder overflows.
+    let remainder = a.checked_rem(*b.as_ref()).ok_or(error::Error::FOAR0002)?;
+    Ok(remainder.into())
 }
 
 fn op_mod_integer(a: Rc<IBig>, b: Rc<IBig>) -> error::Result<atomic::Atomic> {

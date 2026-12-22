@@ -10,8 +10,12 @@
 //! `fuzz-out/findings/` with a JSON note. `fuzz-out/` is git-ignored; findings derived from corpus files must not be committed. Turn
 //! each real bug into a synthetic regression test instead.
 //!
+//! With `--as xpath|xquery|xslt` the inputs are expressions, queries or stylesheets run over a sample document
+//! (`check-one --as`): seeds are synthetic ones plus the queries of the QT3 suite and the stylesheets of the XSLT 3.0 suite when they
+//! are fetched. Nothing a mutated input says can read or write a file.
+//!
 //! ```text
-//! cargo xtask fuzz [--time 300] [--iterations N] [--seed 1] [--jobs 8] [--timeout 10]
+//! cargo xtask fuzz [--as xpath|xquery|xslt] [--time 300] [--iterations N] [--seed 1] [--jobs 8] [--timeout 10]
 //! ```
 //! It exits non-zero when it finds a crash (hangs are reported but do not fail the run).
 
@@ -34,6 +38,54 @@ struct Options {
     seed: u64,
     jobs: usize,
     timeout: Duration,
+    target: Target,
+}
+
+/// What the inputs are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Target {
+    Xml,
+    XPath,
+    XQuery,
+    Xslt,
+}
+
+impl Target {
+    /// The name `check-one --as` takes (a document takes none).
+    fn name(self) -> Option<&'static str> {
+        match self {
+            Self::Xml => None,
+            Self::XPath => Some("xpath"),
+            Self::XQuery => Some("xquery"),
+            Self::Xslt => Some("xslt"),
+        }
+    }
+
+    fn extension(self) -> &'static str {
+        match self {
+            Self::Xml => "xml",
+            Self::XPath => "xpath",
+            Self::XQuery => "xq",
+            Self::Xslt => "xsl",
+        }
+    }
+
+    /// The bytes that matter to the syntax.
+    fn syntax(self) -> &'static [u8] {
+        match self {
+            Self::Xml => SYNTAX,
+            _ => b"()[]{}<>/\\*+-=!|?.,;:$@'\"#&% \n0123456789eE",
+        }
+    }
+
+    /// Pieces worth splicing in.
+    fn tokens(self) -> &'static [&'static [u8]] {
+        match self {
+            Self::Xml => TOKENS,
+            Self::XPath | Self::XQuery => QUERY_TOKENS,
+            Self::Xslt => XSLT_TOKENS,
+        }
+    }
 }
 
 /// The most jobs: each is a process at a time, and a typo should not start thousands of threads.
@@ -45,8 +97,8 @@ impl Options {
         let mut rest = args.iter();
         while let Some(name) = rest.next() {
             let name = name.as_str();
-            if !matches!(name, "--time" | "--iterations" | "--seed" | "--jobs" | "--timeout") {
-                bail!("unknown option {name}: fuzz takes [--time S] [--iterations N] [--seed N] [--jobs N] [--timeout S]");
+            if !matches!(name, "--as" | "--time" | "--iterations" | "--seed" | "--jobs" | "--timeout") {
+                bail!("unknown option {name}: fuzz takes [--as xpath|xquery|xslt] [--time S] [--iterations N] [--seed N] [--jobs N] [--timeout S]");
             }
             let Some(value) = rest.next() else { bail!("{name} needs a value") };
             if given.insert(name, value).is_some() {
@@ -63,7 +115,15 @@ impl Options {
         };
         // Half the cores by default: a saturated machine turns slow inputs into false hangs.
         let default_jobs = std::thread::available_parallelism().map_or(2, |n| (n.get() / 2).max(1)).min(MAX_JOBS) as u64;
+        let target = match given.get("--as") {
+            None => Target::Xml,
+            Some(&"xpath") => Target::XPath,
+            Some(&"xquery") => Target::XQuery,
+            Some(&"xslt") => Target::Xslt,
+            Some(other) => bail!("--as is xpath, xquery or xslt, not {other:?}"),
+        };
         Ok(Self {
+            target,
             time: Duration::from_secs(number("--time", 300, 1, 7 * 24 * 3600)?),
             iterations: usize::try_from(number("--iterations", u64::MAX, 1, u64::MAX)?).unwrap_or(usize::MAX),
             seed: number("--seed", 1, 0, u64::MAX)?,
@@ -146,12 +206,213 @@ const TOKENS: &[&[u8]] = &[
     b"\0",
 ];
 
-fn mutate(rng: &mut Rng, seed: &[u8], other: &[u8]) -> Vec<u8> {
+/// Pieces of XPath and XQuery.
+const QUERY_TOKENS: &[&[u8]] = &[
+    b"(",
+    b")",
+    b"[",
+    b"]",
+    b"{",
+    b"}",
+    b",",
+    b"/",
+    b"//",
+    b"..",
+    b".",
+    b"@",
+    b"*",
+    b"$x",
+    b"$v",
+    b":=",
+    b"=>",
+    b"->",
+    b"!",
+    b"||",
+    b"?",
+    b"?*",
+    b"#1",
+    b"#2",
+    b" to ",
+    b" div ",
+    b" idiv ",
+    b" mod ",
+    b" eq ",
+    b" is ",
+    b" << ",
+    b" union ",
+    b" except ",
+    b" instance of ",
+    b" cast as ",
+    b" castable as ",
+    b" treat as ",
+    b"xs:integer",
+    b"xs:decimal",
+    b"xs:double",
+    b"xs:date",
+    b"xs:dateTime",
+    b"xs:duration",
+    b"xs:QName",
+    b"xs:string*",
+    b"item()*",
+    b"map{",
+    b"array{",
+    b"function($a){",
+    b"for $v in ",
+    b"let $v := ",
+    b" where ",
+    b" order by ",
+    b" group by ",
+    b" count $c ",
+    b" return ",
+    b"some $v in ",
+    b" satisfies ",
+    b"if (",
+    b") then ",
+    b" else ",
+    b"switch (",
+    b"typeswitch (",
+    b"try {",
+    b"} catch * {",
+    b"<a>{",
+    b"}</a>",
+    b"element e {",
+    b"attribute a {",
+    b"text{",
+    b"comment{",
+    b"namespace p {",
+    b"declare variable $v := 1; ",
+    b"declare function local:f($a){",
+    b"declare namespace p = 'urn:p'; ",
+    b"declare default element namespace 'urn:d'; ",
+    b"declare option output:indent 'yes'; ",
+    b"declare decimal-format p:f zero-digit='0'; ",
+    b"string(",
+    b"sum(",
+    b"count(",
+    b"subsequence(",
+    b"format-number(",
+    b"format-date(current-date(),",
+    b"format-integer(",
+    b"matches(",
+    b"replace(",
+    b"tokenize(",
+    b"analyze-string(",
+    b"translate(",
+    b"substring(",
+    b"string-join(",
+    b"codepoints-to-string(",
+    b"doc(",
+    b"parse-xml(",
+    b"parse-json(",
+    b"serialize(",
+    b"sort(",
+    b"fold-left(",
+    b"for-each-pair(",
+    b"random-number-generator(",
+    b"transform(",
+    b"error(",
+    b"'[Y9999]-[M]-[D]'",
+    b"'#,##0.00;(#)'",
+    b"'(a|b)*'",
+    b"'[a-z-[aeiou]]'",
+    b"'\\p{L}+'",
+    b"'i'",
+    b"0",
+    b"-1",
+    b"1e308",
+    b"-0e0",
+    b"9223372036854775808",
+    b"100000000000000000000000000000.5",
+    b"'\xf0\x9f\x98\x80'",
+    b"\"\"",
+    b"(:",
+    b":)",
+    b"Q{urn:x}",
+    b"&#x10FFFF;",
+    b"&amp;",
+];
+
+/// Pieces of a stylesheet.
+const XSLT_TOKENS: &[&[u8]] = &[
+    b"<xsl:template match=\"/\">",
+    b"</xsl:template>",
+    b"<xsl:template match=\"*\" mode=\"m\" priority=\"2\">",
+    b"<xsl:apply-templates/>",
+    b"<xsl:apply-templates select=\"//item\" mode=\"m\"/>",
+    b"<xsl:apply-imports/>",
+    b"<xsl:next-match/>",
+    b"<xsl:call-template name=\"t\"/>",
+    b"<xsl:with-param name=\"p\" select=\"1\"/>",
+    b"<xsl:param name=\"p\" tunnel=\"yes\"/>",
+    b"<xsl:variable name=\"v\" select=\"$v\"/>",
+    b"<xsl:value-of select=\".\"/>",
+    b"<xsl:copy-of select=\".\"/>",
+    b"<xsl:copy>",
+    b"</xsl:copy>",
+    b"<xsl:for-each select=\"//item\">",
+    b"</xsl:for-each>",
+    b"<xsl:for-each-group select=\"//item\" group-by=\"@n\">",
+    b"</xsl:for-each-group>",
+    b"<xsl:sort select=\"@n\"/>",
+    b"<xsl:number level=\"any\" format=\"i\"/>",
+    b"<xsl:key name=\"k\" match=\"item\" use=\"@id\"/>",
+    b"<xsl:function name=\"f:g\" xmlns:f=\"urn:f\">",
+    b"</xsl:function>",
+    b"<xsl:iterate select=\"1 to 9\">",
+    b"</xsl:iterate>",
+    b"<xsl:next-iteration/>",
+    b"<xsl:break/>",
+    b"<xsl:try>",
+    b"<xsl:catch/></xsl:try>",
+    b"<xsl:analyze-string select=\".\" regex=\"(.)\">",
+    b"<xsl:matching-substring/>",
+    b"</xsl:analyze-string>",
+    b"<xsl:result-document href=\"a\">",
+    b"</xsl:result-document>",
+    b"<xsl:element name=\"{name()}\">",
+    b"</xsl:element>",
+    b"<xsl:attribute name=\"a\" namespace=\"urn:x\">",
+    b"</xsl:attribute>",
+    b"<xsl:choose><xsl:when test=\"1\">",
+    b"</xsl:when></xsl:choose>",
+    b"<xsl:if test=\".\">",
+    b"</xsl:if>",
+    b"<xsl:message terminate=\"yes\"/>",
+    b"<xsl:output method=\"text\"/>",
+    b"<xsl:strip-space elements=\"*\"/>",
+    b"<xsl:attribute-set name=\"s\" use-attribute-sets=\"s\">",
+    b"</xsl:attribute-set>",
+    b" use-attribute-sets=\"s\"",
+    b"<xsl:decimal-format name=\"d\"/>",
+    b"<xsl:character-map name=\"c\" use-character-maps=\"c\">",
+    b"</xsl:character-map>",
+    b"<xsl:include href=\"a.xsl\"/>",
+    b"<xsl:import href=\"a.xsl\"/>",
+    b" expand-text=\"yes\"",
+    b" xsl:use-when=\"false()\"",
+    b" version=\"2.0\"",
+    b"{.}",
+    b"{",
+    b"}",
+    b"<",
+    b">",
+    b"/>",
+    b"\"",
+    b"match=\"a|b//c[1]\"",
+    b"key('k','a')",
+    b"current()",
+    b"current-group()",
+    b"regex-group(1)",
+    b"<o>",
+    b"</o>",
+];
+
+fn mutate(rng: &mut Rng, target: Target, seed: &[u8], other: &[u8]) -> Vec<u8> {
     let mut d = seed.to_vec();
     let rounds = 1 + rng.below(4);
     for _ in 0..rounds {
         if d.is_empty() {
-            d.extend_from_slice(b"<a/>");
+            d.extend_from_slice(if target == Target::Xml { b"<a/>" } else { b"1" });
         }
         let at = rng.below(d.len());
         match rng.below(8) {
@@ -162,7 +423,7 @@ fn mutate(rng: &mut Rng, seed: &[u8], other: &[u8]) -> Vec<u8> {
             }
             1 => {
                 if let Some(byte) = d.get_mut(at) {
-                    *byte = SYNTAX.get(rng.below(SYNTAX.len())).copied().unwrap_or(b'<');
+                    *byte = target.syntax().get(rng.below(target.syntax().len())).copied().unwrap_or(b'<');
                 }
             }
             2 => {
@@ -176,7 +437,7 @@ fn mutate(rng: &mut Rng, seed: &[u8], other: &[u8]) -> Vec<u8> {
                 d.splice(to..to, chunk);
             }
             4 => {
-                let token = TOKENS.get(rng.below(TOKENS.len())).copied().unwrap_or(b"<");
+                let token = target.tokens().get(rng.below(target.tokens().len())).copied().unwrap_or(b"<");
                 d.splice(at..at, token.iter().copied());
             }
             5 => d.truncate(at.max(1)),
@@ -226,11 +487,106 @@ fn synthetic_seeds() -> Vec<Vec<u8>> {
     out
 }
 
-fn seeds() -> Vec<(String, Vec<u8>)> {
+/// Synthetic expressions, queries and stylesheets.
+fn query_seeds(target: Target) -> Vec<Vec<u8>> {
+    const XPATH: &[&str] = &[
+        "count(//item)",
+        "//item[@n > 1]/name/string()",
+        "sum(//price) div count(//price)",
+        "for $i in //item return $i/@id || ':' || $i/price",
+        "string-join(tokenize('a b  c', '\\s+'), '|')",
+        "map { 'a': 1, 'b': [1, 2, (3, 4)] }?b?*",
+        "(1 to 20)[. mod 2 = 0] ! (. * .)",
+        "format-number(-1234.5, '#,##0.00;(#,##0.00)'), format-date(xs:date('2026-01-31'), '[D01] [MNn] [Y]')",
+        "sort(//item, (), function($i) { number($i/@n) }) ! name",
+        "replace('banana', '(a)(n)', '$2$1'), analyze-string('a1b2', '[0-9]')",
+        "xs:dateTime('2026-01-01T00:00:00Z') + xs:dayTimeDuration('P1DT2H')",
+        "deep-equal(parse-xml('<a/>'), //item[1]), serialize(//item[1], map { 'method': 'json' })",
+    ];
+    const XQUERY: &[&str] = &[
+        "for $i in //item order by number($i/price) descending return <p n='{$i/@n}'>{$i/name/text()}</p>",
+        "declare function local:f($n) { if ($n le 1) then 1 else $n * local:f($n - 1) }; local:f(20)",
+        "for $i in //item group by $k := $i/@n > 1 count $c return element g { attribute k {$k}, $c, $i/name }",
+        "declare namespace p = 'urn:p'; <p:a xmlns='urn:d' b='{1 to 3}'><c>{//item[1]}</c><!-- x --><?y z?></p:a>",
+        "declare variable $v as xs:integer* := (1, 2, 3); some $x in $v satisfies every $y in $v satisfies $x ge $y",
+        "try { error(xs:QName('err:X'), 'boom') } catch * { $err:code, $err:description }",
+        "for tumbling window $w in (1 to 9) start at $s when true() end at $e when $e - $s eq 2 return sum($w)",
+        "switch (name(/*)) case 'shop' return typeswitch (1.5) case xs:decimal return 'd' default return 'o' default return ()",
+        "declare namespace output = 'http://www.w3.org/2010/xslt-xquery-serialization'; declare option output:method 'json'; map { 'x': array { //item/name/string() } }",
+    ];
+    const SHEET: &str = "<xsl:stylesheet version=\"3.0\" xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\" xmlns:f=\"urn:f\">";
+    const XSLT: &[&str] = &[
+        "<xsl:template match=\"/\"><o><xsl:apply-templates select=\"//item\"><xsl:sort select=\"@n\" data-type=\"number\"/></xsl:apply-templates></o></xsl:template><xsl:template match=\"item\"><i n=\"{@n}\"><xsl:value-of select=\"name\"/></i></xsl:template>",
+        "<xsl:key name=\"k\" match=\"item\" use=\"@id\"/><xsl:variable name=\"v\" select=\"key('k','a')\"/><xsl:template match=\"/\"><xsl:for-each-group select=\"//item\" group-by=\"@n\"><g><xsl:number/><xsl:copy-of select=\"current-group(), $v\"/></g></xsl:for-each-group></xsl:template>",
+        "<xsl:function name=\"f:twice\"><xsl:param name=\"x\"/><xsl:sequence select=\"$x, $x\"/></xsl:function><xsl:template name=\"t\"><xsl:param name=\"p\" tunnel=\"yes\"/><xsl:value-of select=\"f:twice($p)\"/></xsl:template><xsl:template match=\"/\"><o><xsl:call-template name=\"t\"><xsl:with-param name=\"p\" select=\"1\" tunnel=\"yes\"/></xsl:call-template></o></xsl:template>",
+        "<xsl:template match=\"/\"><o><xsl:iterate select=\"1 to 5\"><xsl:param name=\"t\" select=\"0\"/><xsl:on-completion><xsl:value-of select=\"$t\"/></xsl:on-completion><xsl:next-iteration><xsl:with-param name=\"t\" select=\"$t + .\"/></xsl:next-iteration></xsl:iterate><xsl:try><xsl:value-of select=\"1 div 0\"/><xsl:catch select=\"'no'\"/></xsl:try></o></xsl:template>",
+        "<xsl:output method=\"html\" indent=\"yes\" use-character-maps=\"c\"/><xsl:character-map name=\"c\"><xsl:output-character character=\"-\" string=\"=\"/></xsl:character-map><xsl:template match=\"/\"><html><body><xsl:analyze-string select=\"'a-1'\" regex=\"([0-9])\"><xsl:matching-substring><b><xsl:value-of select=\"regex-group(1)\"/></b></xsl:matching-substring><xsl:non-matching-substring><xsl:value-of select=\".\"/></xsl:non-matching-substring></xsl:analyze-string></body></html><xsl:result-document href=\"r.xml\" method=\"text\">x</xsl:result-document></xsl:template>",
+        "<xsl:strip-space elements=\"*\"/><xsl:mode on-no-match=\"shallow-copy\"/><xsl:attribute-set name=\"s\"><xsl:attribute name=\"a\">1</xsl:attribute></xsl:attribute-set><xsl:template match=\"item[1]\" priority=\"2\"><w xsl:use-attribute-sets=\"s\"><xsl:next-match/></w></xsl:template>",
+    ];
+    match target {
+        Target::Xml => synthetic_seeds(),
+        Target::XPath => XPATH.iter().map(|s| s.as_bytes().to_vec()).collect(),
+        Target::XQuery => XQUERY.iter().chain(XPATH).map(|s| s.as_bytes().to_vec()).collect(),
+        Target::Xslt => XSLT.iter().map(|body| format!("{SHEET}{body}</xsl:stylesheet>").into_bytes()).collect(),
+    }
+}
+
+/// The folder of a fetched suite: the one in `conformance/` whose name starts with `prefix`.
+fn suite(prefix: &str) -> Option<PathBuf> {
+    std::fs::read_dir(root().join("conformance"))
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.is_dir() && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(prefix)))
+}
+
+/// The queries of the QT3 suite's test sets (the text of their `test` elements), up to 4 KB each.
+fn suite_queries(out: &mut Vec<(String, Vec<u8>)>) {
+    let Some(dir) = suite("qt3tests-") else { return };
+    let mut files = Vec::new();
+    collect(&dir, "xml", 0, &mut files);
+    files.sort();
+    for file in files {
+        let Ok(text) = std::fs::read_to_string(&file) else { continue };
+        let mut xot = xot::Xot::new();
+        let Ok(document) = xot.parse(&text) else { continue };
+        let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        for node in xot.descendants(document) {
+            if xot.element(node).is_some_and(|e| xot.local_name_str(e.name()) == "test") {
+                let query = xot.string_value(node);
+                if !query.is_empty() && query.len() <= 4 * 1024 && out.len() < 40_000 {
+                    out.push((format!("{name}-{}", out.len()), query.into_bytes()));
+                }
+            }
+        }
+    }
+}
+
+fn seeds(target: Target) -> Vec<(String, Vec<u8>)> {
+    if target != Target::Xml {
+        let mut out: Vec<(String, Vec<u8>)> = query_seeds(target).into_iter().enumerate().map(|(i, b)| (format!("synthetic-{i}"), b)).collect();
+        if target == Target::Xslt {
+            let mut files = Vec::new();
+            if let Some(dir) = suite("xslt30-test-") {
+                collect(&dir.join("tests"), "xsl", 0, &mut files);
+            }
+            files.sort();
+            for file in files {
+                if let Ok(bytes) = std::fs::read(&file)
+                    && bytes.len() <= 8 * 1024
+                {
+                    out.push((file.file_name().unwrap_or_default().to_string_lossy().into_owned(), bytes));
+                }
+            }
+        } else {
+            suite_queries(&mut out);
+        }
+        return out;
+    }
     let mut out: Vec<(String, Vec<u8>)> = synthetic_seeds().into_iter().enumerate().map(|(i, b)| (format!("synthetic-{i}"), b)).collect();
     // The W3C suite, if fetched: small files, in a fixed order so a seed number means the same file on every run.
     let mut files = Vec::new();
-    collect_xml(&root().join("conformance/xmlconf"), 0, &mut files);
+    collect(&root().join("conformance/xmlconf"), "xml", 0, &mut files);
     files.sort();
     for file in files {
         if let Ok(bytes) = std::fs::read(&file)
@@ -242,7 +598,8 @@ fn seeds() -> Vec<(String, Vec<u8>)> {
     out
 }
 
-fn collect_xml(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+/// The files under `dir` with `extension`, a bounded number of them.
+fn collect(dir: &Path, extension: &str, depth: usize, out: &mut Vec<PathBuf>) {
     if depth > 6 || out.len() > 5000 {
         return;
     }
@@ -250,8 +607,8 @@ fn collect_xml(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
-            collect_xml(&path, depth + 1, out);
-        } else if path.extension().is_some_and(|e| e == "xml") {
+            collect(&path, extension, depth + 1, out);
+        } else if path.extension().is_some_and(|e| e == extension) {
             out.push(path);
         }
     }
@@ -332,10 +689,11 @@ type Infrastructure = anyhow::Error;
 
 /// Run the child on `file` (its standard error goes to `stderr_file`, so that a child that writes much cannot block on a full pipe and
 /// look like a hang).
-fn run_one(exe: &Path, file: &Path, stderr_file: &Path, timeout: Duration) -> Result<(Outcome, String), Infrastructure> {
+fn run_one(exe: &Path, target: Target, file: &Path, stderr_file: &Path, timeout: Duration) -> Result<(Outcome, String), Infrastructure> {
     let stderr = std::fs::File::create(stderr_file).with_context(|| format!("creating {}", stderr_file.display()))?;
     let mut child = child_command(exe)
-        .args(["check-one", &file.to_string_lossy(), "--edit"])
+        .args(["check-one", &file.to_string_lossy()])
+        .args(target.name().map_or_else(|| vec!["--edit"], |name| vec!["--as", name]))
         .stdout(Stdio::null())
         .stderr(Stdio::from(stderr))
         .spawn()
@@ -367,12 +725,12 @@ fn run_one(exe: &Path, file: &Path, stderr_file: &Path, timeout: Duration) -> Re
 /// Remove chunks while the input still fails the same way (the same class of failure).
 fn minimize(
     exe: &Path,
+    options: &Options,
     probe: &Path,
     stderr_file: &Path,
     data: Vec<u8>,
     outcome: Outcome,
     what: &str,
-    timeout: Duration,
 ) -> Result<Vec<u8>, Infrastructure> {
     let wanted = class(what);
     let mut best = data;
@@ -386,7 +744,7 @@ fn minimize(
             candidate.drain(i..(i + chunk).min(candidate.len()));
             tries += 1;
             std::fs::write(probe, &candidate).with_context(|| format!("writing {}", probe.display()))?;
-            let (o, w) = run_one(exe, probe, stderr_file, timeout)?;
+            let (o, w) = run_one(exe, options.target, probe, stderr_file, options.timeout)?;
             if o == outcome && (outcome == Outcome::Hang || class(&w) == wanted) {
                 best = candidate;
                 progressed = true;
@@ -429,9 +787,11 @@ struct Job<'a> {
 
 impl Job<'_> {
     fn run(&self) -> Result<(), Infrastructure> {
-        let (file, stderr_file) = (self.work.join(format!("job{}.xml", self.index)), self.work.join(format!("job{}.err", self.index)));
+        let target = self.options.target;
+        let extension = target.extension();
+        let (file, stderr_file) = (self.work.join(format!("job{}.{extension}", self.index)), self.work.join(format!("job{}.err", self.index)));
         // Each job minimises in a file of its own: a shared one would mix up what two jobs are probing.
-        let probe = self.work.join(format!("probe{}.xml", self.index));
+        let probe = self.work.join(format!("probe{}.{extension}", self.index));
         let mut rng = Rng(self.options.seed.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(self.index as u64 + 1) | 1);
         while self.start.elapsed() < self.options.time && !self.stop.load(Ordering::Relaxed) {
             if self.done.fetch_add(1, Ordering::Relaxed) >= self.options.iterations {
@@ -439,9 +799,9 @@ impl Job<'_> {
             }
             let Some((name, base)) = self.seeds.get(rng.below(self.seeds.len())) else { break };
             let other = self.seeds.get(rng.below(self.seeds.len())).map(|s| s.1.as_slice()).unwrap_or_default();
-            let data = mutate(&mut rng, base, other);
+            let data = mutate(&mut rng, target, base, other);
             std::fs::write(&file, &data).with_context(|| format!("writing {}", file.display()))?;
-            let (outcome, what) = run_one(self.exe, &file, &stderr_file, self.options.timeout)?;
+            let (outcome, what) = run_one(self.exe, target, &file, &stderr_file, self.options.timeout)?;
             if outcome == Outcome::Ok || locked(self.found).iter().any(|(o, w, s)| finding_key(*o, w, s) == finding_key(outcome, &what, name)) {
                 continue;
             }
@@ -449,12 +809,12 @@ impl Job<'_> {
             // Hangs are not minimised (each probe costs a full timeout) and are kept as they are.
             let small = if outcome == Outcome::Hang {
                 let _guard = locked(self.solo);
-                if run_one(self.exe, &file, &stderr_file, self.options.timeout * 3)?.0 != Outcome::Hang {
+                if run_one(self.exe, target, &file, &stderr_file, self.options.timeout * 3)?.0 != Outcome::Hang {
                     continue;
                 }
                 data.clone()
             } else {
-                minimize(self.exe, &probe, &stderr_file, data.clone(), outcome, &what, self.options.timeout)?
+                minimize(self.exe, self.options, &probe, &stderr_file, data.clone(), outcome, &what)?
             };
             // Another job may have found the same while this one minimised.
             {
@@ -466,10 +826,11 @@ impl Job<'_> {
             }
             let id = format!("{:?}-{:016x}", outcome, fxhash(&small)).to_lowercase();
             let note = serde_json::json!({ "outcome": format!("{outcome:?}"), "detail": what, "seed_file": name, "bytes": small.len(), "original_bytes": data.len() });
-            std::fs::write(self.findings.join(format!("{id}.xml")), &small).with_context(|| format!("writing the finding {id}.xml"))?;
+            std::fs::write(self.findings.join(format!("{id}.{extension}")), &small)
+                .with_context(|| format!("writing the finding {id}.{extension}"))?;
             std::fs::write(self.findings.join(format!("{id}.json")), serde_json::to_string_pretty(&note)?)
                 .with_context(|| format!("writing the finding {id}.json"))?;
-            println!("  {outcome:?} from {name}: {what} → fuzz-out/findings/{id}.xml ({} bytes)", small.len());
+            println!("  {outcome:?} from {name}: {what} → fuzz-out/findings/{id}.{extension} ({} bytes)", small.len());
         }
         Ok(())
     }
@@ -494,7 +855,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let findings = out.join("findings");
     std::fs::create_dir_all(&work)?;
     std::fs::create_dir_all(&findings)?;
-    let seeds = seeds();
+    let seeds = seeds(options.target);
     println!(
         "fuzz: {} seeds, {} jobs, {} s, timeout {} s, seed {}",
         seeds.len(),
@@ -571,11 +932,13 @@ mod tests {
             for round in 0..200u64 {
                 let (mut a, mut b) = (Rng(round * 7 + i as u64 + 1), Rng(round * 7 + i as u64 + 1));
                 let other = seeds.get((round as usize) % seeds.len()).map(Vec::as_slice).unwrap_or_default();
-                assert_eq!(mutate(&mut a, seed, other), mutate(&mut b, seed, other));
+                for target in [Target::Xml, Target::XPath, Target::Xslt] {
+                    assert_eq!(mutate(&mut a, target, seed, other), mutate(&mut b, target, seed, other));
+                }
             }
         }
         // Nothing to mutate and nothing to take from: a document is made.
-        assert!(!mutate(&mut Rng(1), &[], &[]).is_empty());
+        assert!(!mutate(&mut Rng(1), Target::Xml, &[], &[]).is_empty());
     }
 
     #[test]
@@ -586,6 +949,25 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_query_seeds_are_kept_by_the_self_check_and_run() {
+        use xmlcraft_engine::selfcheck::{QUERY_DOCUMENT, QueryKind, check_query};
+        for target in [Target::XPath, Target::XQuery, Target::Xslt] {
+            let kind = target.name().and_then(QueryKind::from_name).expect("a kind the self-check knows");
+            for (i, seed) in query_seeds(target).iter().enumerate() {
+                check_query(kind, seed).unwrap_or_else(|e| panic!("{target:?} seed {i}: {e}"));
+                // And it is a working one: a seed that only fails to compile teaches the fuzzer nothing.
+                let text = String::from_utf8_lossy(seed);
+                let failed = match target {
+                    Target::XPath => xmlcraft_query::evaluate(QUERY_DOCUMENT, &text, &Default::default()).err().map(|e| e.message),
+                    Target::XQuery => xmlcraft_xquery::evaluate(&text, Some(QUERY_DOCUMENT), &Default::default()).err().map(|e| e.message),
+                    _ => xmlcraft_query::transform(QUERY_DOCUMENT, &text).err().map(|e| e.to_string()),
+                };
+                assert_eq!(failed, None, "{target:?} seed {i}");
+            }
+        }
+    }
+
     fn options(line: &str) -> Result<Options> {
         Options::parse(&line.split_whitespace().map(str::to_owned).collect::<Vec<_>>())
     }
@@ -593,7 +975,10 @@ mod tests {
     #[test]
     fn the_options_are_all_checked() {
         let parsed = options("--time 60 --iterations 5 --seed 9 --jobs 3 --timeout 20").expect("valid");
-        assert_eq!(parsed, Options { time: Duration::from_secs(60), iterations: 5, seed: 9, jobs: 3, timeout: Duration::from_secs(20) });
+        let wanted =
+            Options { time: Duration::from_secs(60), iterations: 5, seed: 9, jobs: 3, timeout: Duration::from_secs(20), target: Target::Xml };
+        assert_eq!(parsed, wanted);
+        assert_eq!(options("--as xslt").expect("valid").target, Target::Xslt);
         let defaults = options("").expect("defaults");
         assert_eq!(
             (defaults.time, defaults.seed, defaults.timeout, defaults.iterations),
@@ -611,6 +996,7 @@ mod tests {
             ("--what 3", "unknown option --what"),
             ("3", "unknown option 3"),
             ("--seed 1 --seed 2", "given twice"),
+            ("--as cobol", "--as is xpath"),
         ] {
             let err = options(line).expect_err(line).to_string();
             assert!(err.contains(needle), "{line:?}: {err}");
@@ -638,12 +1024,13 @@ mod tests {
         let file = dir.path().join("a.xml");
         std::fs::write(&file, b"<a/>").expect("writes");
         let missing = dir.path().join("no-such-program");
-        let err = run_one(&missing, &file, &dir.path().join("err"), Duration::from_secs(1)).expect_err("cannot start");
+        let err = run_one(&missing, Target::Xml, &file, &dir.path().join("err"), Duration::from_secs(1)).expect_err("cannot start");
         // Linux starts the child through `sh`, which fails with 127; elsewhere the program itself fails to start.
         let expected = if cfg!(target_os = "linux") { "could not be run" } else { "starting" };
         assert!(format!("{err:#}").contains(expected), "{err:#}");
         // A work file that cannot be written is an error too.
-        let err = run_one(&missing, &file, &dir.path().join("no-such-directory/err"), Duration::from_secs(1)).expect_err("cannot write");
+        let unwritable = dir.path().join("no-such-directory/err");
+        let err = run_one(&missing, Target::Xml, &file, &unwritable, Duration::from_secs(1)).expect_err("cannot write");
         assert!(format!("{err:#}").contains("creating"), "{err:#}");
     }
 
@@ -663,16 +1050,16 @@ mod tests {
         let err = dir.path().join("err");
         for code in [126, 127] {
             let failing = script(&format!("exit{code}"), &format!("echo 'sh: no such program' >&2; exit {code}"));
-            let message = run_one(&failing, &file, &err, Duration::from_secs(5)).expect_err("infrastructure").to_string();
+            let message = run_one(&failing, Target::Xml, &file, &err, Duration::from_secs(5)).expect_err("infrastructure").to_string();
             assert!(message.contains("could not be run") && message.contains("no such program"), "{message}");
         }
         // Any other failure of the child is the input's.
         let crash = script("exit1", "echo 'xmlcraft-cli: self-check failed: x' >&2; exit 1");
-        let (outcome, what) = run_one(&crash, &file, &err, Duration::from_secs(5)).expect("a finding");
+        let (outcome, what) = run_one(&crash, Target::Xml, &file, &err, Duration::from_secs(5)).expect("a finding");
         assert_eq!(outcome, Outcome::Crash);
         assert!(what.contains("self-check failed"), "{what}");
         let fine = script("exit0", "exit 0");
-        assert_eq!(run_one(&fine, &file, &err, Duration::from_secs(5)).expect("passes").0, Outcome::Ok);
+        assert_eq!(run_one(&fine, Target::Xml, &file, &err, Duration::from_secs(5)).expect("passes").0, Outcome::Ok);
     }
 
     #[test]

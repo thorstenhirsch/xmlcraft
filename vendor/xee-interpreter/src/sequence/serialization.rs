@@ -242,7 +242,8 @@ fn serialize_xml(
         ..Default::default()
     };
 
-    Ok(xot.serialize_xml_string(output_parameters, node)?)
+    // XmlCraft patch: what a reader would change is written as references.
+    Ok(crate::xml::keep_white_space(xot.serialize_xml_string(output_parameters, node)?))
 }
 
 fn serialize_html(
@@ -359,7 +360,8 @@ fn serialize_json_node(
             let s = serialize_sequence(&sequence, xml_parameters, xot)?;
             Ok(serialize_json_string(s, parameters))
         }
-        _ => todo!(),
+        // XmlCraft patch: the other methods are refused (this was a `todo!`).
+        _ => Err(error::Error::SEPM0016),
     }
 }
 

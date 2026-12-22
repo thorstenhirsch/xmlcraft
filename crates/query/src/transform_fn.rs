@@ -64,7 +64,7 @@ fn stylesheet(xot: &mut Xot, request: &TransformRequest, files: Option<&TextReso
         }
         TransformStylesheet::Node(node) => {
             let location = files.and_then(|f| f.0.location(*node)).unwrap_or_else(|| request.base.clone());
-            let text = xot.to_string(*node).map_err(|e| unreadable(e.to_string()))?;
+            let text = xee_interpreter::xml::keep_white_space(xot.to_string(*node).map_err(|e| unreadable(e.to_string()))?);
             Ok((text, location))
         }
     }

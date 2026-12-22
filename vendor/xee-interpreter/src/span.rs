@@ -24,12 +24,13 @@ impl SourceSpan {
 
 impl From<ast::Span> for SourceSpan {
     fn from(span: ast::Span) -> Self {
-        Self(span.start, span.end)
+        // XmlCraft patch: a rule that consumed nothing has a span that runs backwards (from the next token to the one before).
+        Self(span.start.min(span.end), span.start.max(span.end))
     }
 }
 
 impl From<std::ops::Range<usize>> for SourceSpan {
     fn from(range: std::ops::Range<usize>) -> Self {
-        Self(range.start, range.end)
+        Self(range.start.min(range.end), range.start.max(range.end))
     }
 }

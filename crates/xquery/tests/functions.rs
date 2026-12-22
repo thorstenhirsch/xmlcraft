@@ -109,3 +109,21 @@ fn a_query_transforms_with_a_stylesheet() {
     let done = xmlcraft_xquery::evaluate(query, None, &xmlcraft_xquery::Options::default()).expect("runs");
     assert_eq!(done.result.items.first().map(|i| i.text.as_str()), Some("\"a\""));
 }
+
+#[test]
+fn order_by_values_that_have_no_total_order_does_not_panic() {
+    // A `float` or a `double` takes a `decimal` to its own type to compare, so these keys do not make a total order.
+    let q = "let $a := (xs:float('1.0'), xs:decimal('1.00000000001'), xs:double('001'), xs:decimal('1.0'), xs:decimal('1.00'), \
+             xs:decimal('101'), xs:double('001'))
+             return count(for $x in ($a, reverse($a), $a) order by $x return $x)";
+    assert_eq!(run(q).as_deref(), Ok("21"));
+}
+
+#[test]
+fn tabs_and_line_breaks_that_a_reader_would_change_are_written_as_references() {
+    for method in [Serialization::Xml, Serialization::Adaptive] {
+        let options = Options { serialize: Some(method), ..Options::default() };
+        let out = evaluate(r#"<a x="1&#xA;2&#x9;">b&#xD;</a>"#, None, &options).expect("runs").serialized.unwrap_or_default();
+        assert_eq!(out, r#"<a x="1&#xA;2&#x9;">b&#xD;</a>"#, "{method:?}");
+    }
+}

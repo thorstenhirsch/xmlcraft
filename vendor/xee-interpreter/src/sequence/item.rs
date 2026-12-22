@@ -175,7 +175,8 @@ fn node_display_representation(node: xot::Node, xot: &Xot) -> error::Result<Stri
         }
         xot::Value::Text(text) => Ok(format!("Text \"{}\"", text.get())),
         // for everything else we can just serialize the node
-        _ => Ok(xot.serialize_xml_string(
+        // XmlCraft patch: what a reader would change is written as references.
+        _ => Ok(crate::xml::keep_white_space(xot.serialize_xml_string(
             {
                 xot::output::xml::Parameters {
                     indentation: Default::default(),
@@ -183,7 +184,7 @@ fn node_display_representation(node: xot::Node, xot: &Xot) -> error::Result<Stri
                 }
             },
             node,
-        )?),
+        )?)),
     }
 }
 

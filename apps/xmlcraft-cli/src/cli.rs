@@ -45,14 +45,15 @@ pub const USAGE: &str = "Usage:
                          [--location] [--out FILE [--force]] [--root DIR]
   xmlcraft-cli format FILE [--minify] [--indent N | --tabs] [--blank-lines keep|remove] [--check | --in-place] [--root DIR]
   xmlcraft-cli tools [--json]
-  xmlcraft-cli check-one FILE [--edit]
+  xmlcraft-cli check-one FILE [--edit] [--as xpath|xquery|xslt]
   xmlcraft-cli run <tool> [key=value ...] [--root DIR]
   xmlcraft-cli run --script FILE [--root DIR] [--keep-going]
   xmlcraft-cli mcp [--root DIR]
   xmlcraft-cli ui --control FILE <method> [key=value ...] [--out FILE.png]
   xmlcraft-cli --version | --help
 
-check-one holds the engine to its promises on one file (the fuzzer runs it); --edit also edits it every way and undoes it all.
+check-one holds the engine to its promises on one file (the fuzzer runs it); --edit also edits it every way and undoes it all; --as takes the file as an
+expression, a query or a stylesheet and runs it on a sample document.
 A key=value value is read as JSON when it is valid JSON (3, true, [\"a\"]), and as text otherwise.
 --root DIR confines every path a tool reads or writes to DIR.
 A schema or DTD that a document names and that is not found in the open documents, the catalogs, the schemas that ship with the app or
@@ -105,6 +106,8 @@ pub enum Command {
     CheckOne {
         file: PathBuf,
         edit: bool,
+        /// `--as`: the file is an expression, a query or a stylesheet.
+        query: Option<xmlcraft_engine::selfcheck::QueryKind>,
     },
     Run {
         tool: String,
@@ -238,8 +241,12 @@ pub fn parse(args: &[OsString]) -> Result<Command, String> {
         }
         "check-one" => {
             let edit = take_flag(&mut rest, "--edit");
+            let query = match take_text(&mut rest, "--as")? {
+                Some(name) => Some(xmlcraft_engine::selfcheck::QueryKind::from_name(&name).ok_or("--as is xpath, xquery or xslt")?),
+                None => None,
+            };
             no_unknown_option(&rest)?;
-            Ok(Command::CheckOne { file: one_file(rest, "check-one", "file")?, edit })
+            Ok(Command::CheckOne { file: one_file(rest, "check-one", "file")?, edit, query })
         }
         command @ ("check" | "validate") => {
             let root = take_path(&mut rest, "--root")?;
@@ -443,7 +450,7 @@ pub fn execute(command: Command, out: &mut impl Write, err: &mut impl Write) -> 
             }
             0
         }
-        Command::CheckOne { file, edit } => {
+        Command::CheckOne { file, edit, query } => {
             // The size first: the file is not read into memory only to be refused.
             let max = xmlcraft_engine::MAX_OPEN_BYTES;
             match std::fs::metadata(&file) {
@@ -455,7 +462,9 @@ pub fn execute(command: Command, out: &mut impl Write, err: &mut impl Write) -> 
             }
             match std::fs::read(&file) {
                 Err(e) => fail(err, &format!("{}: {e}", file.display())),
-                Ok(bytes) => match xmlcraft_engine::selfcheck::check(&bytes, edit) {
+                Ok(bytes) => match query
+                    .map_or_else(|| xmlcraft_engine::selfcheck::check(&bytes, edit), |kind| xmlcraft_engine::selfcheck::check_query(kind, &bytes))
+                {
                     Ok(()) => 0,
                     Err(why) => fail(err, &format!("self-check failed: {why}")),
                 },
@@ -985,19 +994,19 @@ mod tests {
 
     #[test]
     fn check_one_reads_a_file_and_says_nothing_when_all_is_well() {
-        assert_eq!(parse(&args("check-one a.xml --edit")), Ok(Command::CheckOne { file: "a.xml".into(), edit: true }));
+        assert_eq!(parse(&args("check-one a.xml --edit")), Ok(Command::CheckOne { file: "a.xml".into(), edit: true, query: None }));
         let dir = tempfile::tempdir().expect("dir");
         let path = dir.path().join("a.xml");
         std::fs::write(&path, "<a><b>x</b></a>").expect("writes");
-        assert_eq!(run(Command::CheckOne { file: path.clone(), edit: true }), (0, String::new(), String::new()));
-        let (code, _, err) = run(Command::CheckOne { file: dir.path().join("missing.xml"), edit: false });
+        assert_eq!(run(Command::CheckOne { file: path.clone(), edit: true, query: None }), (0, String::new(), String::new()));
+        let (code, _, err) = run(Command::CheckOne { file: dir.path().join("missing.xml"), edit: false, query: None });
         assert_eq!(code, 1);
         assert!(err.contains("missing.xml"), "{err}");
         // A file larger than the engine opens is refused by its size, without being read (a sparse file costs nothing here).
         let big = dir.path().join("big.xml");
         let file = std::fs::File::create(&big).expect("creates");
         file.set_len(xmlcraft_engine::MAX_OPEN_BYTES as u64 + 1).expect("sets the length");
-        let (code, _, err) = run(Command::CheckOne { file: big, edit: false });
+        let (code, _, err) = run(Command::CheckOne { file: big, edit: false, query: None });
         assert_eq!(code, 1);
         assert!(err.contains("more than the"), "{err}");
     }
@@ -1060,7 +1069,7 @@ mod tests {
         let odd = OsString::from_vec(b"bad-\xff".to_vec());
         let line = |words: &[&str]| words.iter().map(|w| if *w == "?" { odd.clone() } else { OsString::from(w) }).collect::<Vec<_>>();
         // A file stays a file, whatever its name.
-        assert_eq!(parse(&line(&["check-one", "?"])), Ok(Command::CheckOne { file: (&odd).into(), edit: false }));
+        assert_eq!(parse(&line(&["check-one", "?"])), Ok(Command::CheckOne { file: (&odd).into(), edit: false, query: None }));
         assert_eq!(
             parse(&line(&["check", "?", "--root", "?"])),
             Ok(Command::Check { files: vec![(&odd).into()], root: Some((&odd).into()), json: false })
