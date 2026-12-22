@@ -12,6 +12,7 @@ use crate::{Panel, XmlCraftApp, widgets};
 pub(crate) mod compare;
 pub(crate) mod compare_folders;
 pub(crate) mod einvoice;
+pub(crate) mod einvoice_pages;
 pub(crate) mod http;
 pub(crate) mod info;
 pub(crate) mod merge_tree;

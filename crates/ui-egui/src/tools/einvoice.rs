@@ -1,5 +1,5 @@
 //! E-Rechnung, the tool window of electronic invoices (XRechnung, ZUGFeRD / Factur-X, Peppol BIS, plain UBL and CII, FatturaPA). It
-//! follows the document being shown and has three tabs:
+//! follows the document being shown and has four tabs:
 //!
 //! - **Overview**: a summary card (syntax, standard and profile, number, dates, seller and buyer, currency, amount due, lines) and the
 //!   invoice as a person reads it (parties, lines, VAT breakdown, totals, payment, notes), from the neutral model of
@@ -8,12 +8,15 @@
 //! - **Validate**: the stages of the e-invoice validation (well-formedness, detection, XML Schema, EN 16931, the CIUS) and their rule
 //!   findings. It is the same result as F8's (`Validator::submit_with_invoice_rules`): the button here runs F8.
 //! - **PDF**: a hybrid PDF made from the invoice (`xmlcraft_invoice_pdf`, on a thread), and, for a PDF document, what is inside it.
+//! - **Pages**: the pages of that hybrid PDF, or of the PDF document being shown, drawn on a thread (`einvoice_pages`). Making a PDF
+//!   brings this tab up.
 //!
 //! Everything a result says belongs to the document and the version of its text it was made from: after an edit it is shown as out of
 //! date, and its clicks no longer select anything (the ranges would be wrong).
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use xmlcraft_einvoice::model::{Address, Field, Invoice, Party};
 use xmlcraft_einvoice::validate::{Report, Severity, Stage, Status};
@@ -24,6 +27,7 @@ use crate::i18n::{fmt, tl};
 use crate::kit::{self, Tone};
 use crate::theme::{self, Tokens};
 use crate::tools;
+use crate::tools::einvoice_pages::{self, Preview, Source};
 use crate::{Panel, XmlCraftApp, widgets};
 
 /// The most bytes of a document the tool reads.
@@ -47,6 +51,7 @@ pub(crate) enum Tab {
     Overview,
     Validate,
     Pdf,
+    Pages,
 }
 
 /// What the thread found the document to be.
@@ -92,6 +97,8 @@ pub(crate) struct Made {
     pub pdfa: bool,
     pub pdfa_reason: Option<String>,
     pub warnings: Vec<String>,
+    /// The PDF as written, for the Pages tab.
+    pub pdf: Arc<Vec<u8>>,
 }
 
 /// The form of the PDF tab.
@@ -106,8 +113,8 @@ struct PdfForm {
     open_result: bool,
     /// The file exists: the next click replaces it only after "Replace".
     confirm: Option<PathBuf>,
-    /// The rendering being waited for.
-    waiting: Option<u64>,
+    /// The rendering being waited for, and what it is made from.
+    waiting: Option<(u64, Key)>,
     /// The last rendering, and the document and version it was made from.
     result: Option<(Key, Result<Made, String>)>,
 }
@@ -124,6 +131,7 @@ pub(crate) struct EInvoiceTool {
     /// The text the findings are filtered by.
     filter: String,
     pdf: PdfForm,
+    pub(crate) preview: Preview,
 }
 
 impl EInvoiceTool {
@@ -143,8 +151,15 @@ impl EInvoiceTool {
             Tab::Overview => "overview",
             Tab::Validate => "validate",
             Tab::Pdf => "pdf",
+            Tab::Pages => "pages",
         };
-        serde_json::json!({ "tab": tab, "validating": self.waiting.is_some(), "report": report, "rendering": self.pdf.waiting.is_some() })
+        serde_json::json!({
+            "tab": tab,
+            "validating": self.waiting.is_some(),
+            "report": report,
+            "rendering": self.pdf.waiting.is_some(),
+            "pages": self.preview.state(),
+        })
     }
 }
 
@@ -435,7 +450,7 @@ impl XmlCraftApp {
         });
         match started {
             Ok(()) => {
-                self.einvoice.pdf.waiting = Some(serial);
+                self.einvoice.pdf.waiting = Some((serial, key));
                 self.einvoice.pdf.result = None;
             }
             Err(why) => self.einvoice.pdf.result = Some((key, Err(why))),
@@ -444,17 +459,18 @@ impl XmlCraftApp {
 
     /// The answer of a rendering thread, whatever is shown.
     pub(crate) fn invoice_pdf_made(&mut self, serial: u64, result: Result<Made, String>) {
-        if self.einvoice.pdf.waiting != Some(serial) {
-            return;
-        }
-        self.einvoice.pdf.waiting = None;
-        let key = self.session.active_document().map_or((0, 0), |d| (d.id(), d.editor().version()));
+        let Some((_, key)) = self.einvoice.pdf.waiting.take_if(|(s, _)| *s == serial) else { return };
         let open = match &result {
             Ok(made) if self.einvoice.pdf.open_result => Some(made.path.clone()),
             _ => None,
         };
         if let Ok(made) = &result {
             self.status = fmt(tl!("Wrote {path}"), &[("path", &made.path.display().to_string())]);
+            // The person asked for the PDF: its pages come up, if that invoice is still the one shown.
+            self.einvoice.preview.source = Source::Made;
+            if self.einvoice.tab == Tab::Pdf && self.session.active_document().is_some_and(|d| d.id() == key.0) {
+                self.einvoice.tab = Tab::Pages;
+            }
         }
         self.einvoice.pdf.result = Some((key, result));
         self.workbench.set_attention(Panel::EInvoice);
@@ -524,6 +540,7 @@ fn render(text: &str, bytes: &[u8], template: Template, template_file: Option<&P
         pdfa: rendered.pdfa,
         pdfa_reason: rendered.pdfa_reason,
         warnings,
+        pdf: Arc::new(rendered.bytes),
     })
 }
 
@@ -537,6 +554,10 @@ struct Asked {
     pick_out: bool,
     save_xml: bool,
     copy: Option<String>,
+    show_pages: bool,
+    /// Back to the PDF tab.
+    show_details: bool,
+    draw: Option<einvoice_pages::Draw>,
 }
 
 /// What the PDF tab knows of the document.
@@ -545,6 +566,10 @@ struct DocFacts {
     path: Option<PathBuf>,
     /// For a PDF document: the embedded file, its relationship, its size and the size of the PDF.
     pdf: Option<(String, Option<String>, usize, usize)>,
+    /// The PDF the document came from, whose pages the Pages tab shows.
+    file: Option<Arc<Vec<u8>>>,
+    /// The text differs from what was saved.
+    dirty: bool,
 }
 
 /// The body of the E-Rechnung panel.
@@ -555,6 +580,8 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
         name: d.name().to_owned(),
         path: d.path().map(Path::to_path_buf),
         pdf: d.pdf_embedded().map(|e| (e.name.to_owned(), e.relationship.map(str::to_owned), e.xml_bytes, e.pdf_bytes)),
+        file: d.pdf_file(),
+        dirty: d.is_dirty(),
     });
     let key = app.session.active_document().map(|d| (d.id(), d.editor().version()));
     let (Some(bound), Some(key), Some(facts)) = (bound, key, facts) else {
@@ -602,7 +629,7 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
     let mut asked = Asked::default();
     let tab = app.einvoice.tab;
     let footer = match tab {
-        Tab::Overview => None,
+        Tab::Overview | Tab::Pages => None,
         Tab::Validate => Some((tl!("Validate invoice"), "receipt-text", app.einvoice.waiting.is_none(), tl!("The invoice is being validated."))),
         Tab::Pdf => Some((tl!("Make hybrid PDF"), "file-text", app.einvoice.pdf.waiting.is_none(), tl!("The PDF is being made."))),
     };
@@ -618,12 +645,18 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
     kit::tool_body(ui, false, |ui| {
         tools::bound_line(ui, &bound.name);
         ui.add_space(kit::GAP);
-        kit::segmented(ui, &mut tool.tab, &[(Tab::Overview, tl!("Overview")), (Tab::Validate, tl!("Validate")), (Tab::Pdf, tl!("PDF"))]);
+        // Four tabs: closer together in a narrow window rather than cut off.
+        kit::segmented_fit(
+            ui,
+            &mut tool.tab,
+            &[(Tab::Overview, tl!("Overview")), (Tab::Validate, tl!("Validate")), (Tab::Pdf, tl!("PDF")), (Tab::Pages, tl!("Pages"))],
+        );
         ui.add_space(kit::GAP);
         match tool.tab {
             Tab::Overview => overview(ui, tool, key, &mut asked),
             Tab::Validate => validate(ui, tool, key, &facts.name, &mut asked),
             Tab::Pdf => pdf(ui, tool, key, &facts, &mut asked),
+            Tab::Pages => pages(ui, tool, key, &facts, &mut asked),
         }
     });
     if let Some(range) = asked.jump {
@@ -644,6 +677,15 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
     }
     if asked.save_xml {
         app.pick_invoice_xml(ui.ctx());
+    }
+    if asked.show_pages {
+        app.einvoice.tab = Tab::Pages;
+    }
+    if asked.show_details {
+        app.einvoice.tab = Tab::Pdf;
+    }
+    if let Some(draw) = asked.draw {
+        app.draw_pdf_page(draw);
     }
     if let Some(text) = asked.copy {
         ui.ctx().copy_text(text);
@@ -1113,15 +1155,81 @@ fn findings(ui: &mut egui::Ui, filter: &mut String, report: &Report, live: bool)
     jump
 }
 
+/// What the hybrid PDF just made is, above its pages.
+fn made_strip(ui: &mut egui::Ui, made: &Made, made_from: Key, key: Key, asked: &mut Asked) {
+    let name = made.path.file_name().map_or_else(|| made.path.display().to_string(), |n| n.to_string_lossy().into_owned());
+    kit::banner(ui, Tone::Good, &fmt(tl!("Wrote {name}"), &[("name", &name)]));
+    let profile = match (&made.profile, made.hybrid) {
+        (Some(p), true) => fmt(tl!("Factur-X {profile}"), &[("profile", p)]),
+        _ => fmt(tl!("{file} attached"), &[("file", &made.file_name)]),
+    };
+    let archive = if made.pdfa { tl!("says PDF/A-3b") } else { tl!("not PDF/A") };
+    ui.horizontal_wrapped(|ui| {
+        let t = Tokens::get(ui.ctx());
+        ui.label(egui::RichText::new(format!("{profile} · {archive}")).font(theme::regular(12.0)).color(t.text_muted));
+        if ui.button(tl!("Details")).on_hover_text(tl!("Everything about the PDF that was made, on the PDF tab")).clicked() {
+            asked.show_details = true;
+        }
+    });
+    for w in &made.warnings {
+        kit::help(ui, &fmt(tl!("Warning: {what}"), &[("what", w)]));
+    }
+    if made_from.1 != key.1 {
+        kit::help(ui, tl!("The document changed since: make it again to carry the new text."));
+    }
+}
+
+/// The Pages tab: of the hybrid PDF just made from the document, or of the PDF it was opened from.
+fn pages(ui: &mut egui::Ui, tool: &mut EInvoiceTool, key: Key, facts: &DocFacts, asked: &mut Asked) {
+    let made = match &tool.pdf.result {
+        Some((from, Ok(made))) if from.0 == key.0 => Some((*from, made.clone())),
+        _ => None,
+    };
+    if tool.pdf.waiting.is_some_and(|(_, from)| from.0 == key.0) {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(tl!("Making the PDF…"));
+        });
+    }
+    if made.is_some() && facts.file.is_some() {
+        kit::segmented(ui, &mut tool.preview.source, &[(Source::Made, tl!("Just made")), (Source::Opened, tl!("Opened PDF"))]);
+        ui.add_space(4.0);
+    }
+    let pdf = match (&made, &facts.file) {
+        (Some((from, made)), file) if file.is_none() || tool.preview.source == Source::Made => {
+            made_strip(ui, made, *from, key, asked);
+            made.pdf.clone()
+        }
+        (_, Some(file)) => {
+            if facts.dirty {
+                kit::help(ui, tl!("These are the pages of the PDF as saved. Editing the XML changes the data inside it, never what the pages show."));
+            }
+            file.clone()
+        }
+        _ => {
+            tools::needs(ui, tl!("No pages to show"), tl!("Make a hybrid PDF of this invoice on the PDF tab, or open a PDF that carries it."));
+            ui.vertical_centered(|ui| {
+                if ui.button(tl!("Go to the PDF tab")).clicked() {
+                    asked.show_details = true;
+                }
+            });
+            return;
+        }
+    };
+    ui.add_space(4.0);
+    asked.draw = einvoice_pages::show(ui, &mut tool.preview, &pdf);
+}
+
 /// The PDF tab.
 fn pdf(ui: &mut egui::Ui, tool: &mut EInvoiceTool, key: Key, facts: &DocFacts, asked: &mut Asked) {
     if ui.available_width() < tools::TWO_COLUMNS {
         egui::ScrollArea::vertical().id_salt("xmlcraft-einvoice-pdf").auto_shrink([false, false]).show(ui, |ui| {
             pdf_form(ui, tool, facts, asked);
-            pdf_result(ui, tool, key);
+            pdf_result(ui, tool, key, asked);
         });
         return;
     }
+    let asked = std::cell::RefCell::new(asked);
     tools::columns(
         ui,
         tool,
@@ -1129,10 +1237,13 @@ fn pdf(ui: &mut egui::Ui, tool: &mut EInvoiceTool, key: Key, facts: &DocFacts, a
             egui::ScrollArea::vertical()
                 .id_salt(("xmlcraft-einvoice-pdf", 0))
                 .auto_shrink([false, false])
-                .show(ui, |ui| pdf_form(ui, tool, facts, asked));
+                .show(ui, |ui| pdf_form(ui, tool, facts, &mut asked.borrow_mut()));
         },
         |ui, tool| {
-            egui::ScrollArea::vertical().id_salt(("xmlcraft-einvoice-pdf", 1)).auto_shrink([false, false]).show(ui, |ui| pdf_result(ui, tool, key));
+            egui::ScrollArea::vertical()
+                .id_salt(("xmlcraft-einvoice-pdf", 1))
+                .auto_shrink([false, false])
+                .show(ui, |ui| pdf_result(ui, tool, key, &mut asked.borrow_mut()));
         },
     );
 }
@@ -1203,15 +1314,20 @@ fn pdf_form(ui: &mut egui::Ui, tool: &mut EInvoiceTool, facts: &DocFacts, asked:
                 ui.end_row();
             });
             ui.add_space(4.0);
-            if ui.button(tl!("Save XML as…")).clicked() {
-                asked.save_xml = true;
-            }
-            kit::help(ui, tl!("Showing the PDF itself (in XmlCraft or in the system's viewer) is not available yet."));
+            ui.horizontal(|ui| {
+                if ui.button(tl!("Show pages")).clicked() {
+                    asked.show_pages = true;
+                }
+                if ui.button(tl!("Save XML as…")).clicked() {
+                    asked.save_xml = true;
+                }
+            });
+            kit::help(ui, tl!("Opening the PDF in the system's viewer is not available yet."));
         });
     }
 }
 
-fn pdf_result(ui: &mut egui::Ui, tool: &EInvoiceTool, key: Key) {
+fn pdf_result(ui: &mut egui::Ui, tool: &EInvoiceTool, key: Key, asked: &mut Asked) {
     let form = &tool.pdf;
     if form.waiting.is_some() {
         ui.horizontal(|ui| {
@@ -1230,6 +1346,9 @@ fn pdf_result(ui: &mut egui::Ui, tool: &EInvoiceTool, key: Key) {
             kit::help(ui, &made.path.display().to_string());
             if made_from.0 == key.0 && made_from.1 != key.1 {
                 kit::help(ui, tl!("The document changed since: make it again to carry the new text."));
+            }
+            if made_from.0 == key.0 && ui.button(tl!("Show pages")).clicked() {
+                asked.show_pages = true;
             }
             ui.add_space(kit::GAP);
             rows(ui, "xmlcraft-einvoice-made", |ui| {

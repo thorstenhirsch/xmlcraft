@@ -29,6 +29,7 @@ xmlcraft-xquery = { workspace = true }
 xmlcraft-einvoice = { workspace = true }
 xmlcraft-xbrl = { workspace = true }
 xmlcraft-invoice-pdf = { workspace = true }
+xmlcraft-pdf-render = { workspace = true }
 xmlcraft-diff = { workspace = true }
 xmlcraft-grid = { workspace = true }
 xmlcraft-infer = { workspace = true }

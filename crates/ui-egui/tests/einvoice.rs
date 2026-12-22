@@ -1,6 +1,6 @@
 //! The E-Rechnung tool window in the real shell: the rail and the command bar for an invoice, the overview of what it says, its
-//! validation (F8 and the tool's button feed the same result), and the hybrid PDF made from it. Asynchronous work is waited for by
-//! polling the state, never by counting frames.
+//! validation (F8 and the tool's button feed the same result), and the hybrid PDF made from it, with its pages. Asynchronous work is
+//! waited for by polling the state, never by counting frames.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -170,7 +170,11 @@ fn a_hybrid_pdf_carries_the_xml_byte_for_byte_and_an_existing_file_is_not_replac
     h.get_by_label("Choose where to save the PDF").click();
     h.run_steps(4);
     h.get_by_label("Make hybrid PDF").click();
-    wait_for(&mut h, 60, "the PDF", |h| h.query_all_by_label_contains("Not verified").next().is_some());
+    wait_for(&mut h, 60, "the pages of the PDF", |h| h.query_by_label("Page 1 of 1, picture").is_some());
+    assert!(h.query_by_label_contains("Wrote out.pdf").is_some(), "the Pages tab says what was made");
+    h.get_by_label("Details").click();
+    h.run_steps(3);
+    assert!(h.query_all_by_label_contains("Not verified").next().is_some(), "the whole result is on the PDF tab");
     let pdf = xmlcraft_pdf::Pdf::open(std::fs::read(&out).expect("the PDF was written")).expect("a PDF");
     let files = pdf.embedded_files();
     let embedded = files.first().expect("an embedded file");
@@ -308,4 +312,119 @@ fn a_pdf_document_validates_its_embedded_invoice_and_a_plain_xml_document_has_no
     wait_for(&mut h, 120, "the report", |h| h.query_by_label("Copy report").is_some());
     h.run_steps(3);
     assert!(h.query_all_by_label_contains("BR-CO-15: ").next().is_some(), "the finding of the embedded invoice");
+}
+
+/// The Pages tab's state, as `ui.state` reports it.
+fn pages_state(h: &Harness<'static, XmlCraftApp>) -> serde_json::Value {
+    h.state().pdf_pages_state()
+}
+
+fn wait_for_drawn(h: &mut Harness<'static, XmlCraftApp>, label: &str) {
+    wait_for(h, 60, label, |h| h.query_by_label(label).is_some() && pages_state(h)["drawing"] == false);
+    h.run_steps(2);
+}
+
+/// The UBL fixture with its line repeated, so that the PDF has several pages.
+fn long_invoice(lines: usize) -> String {
+    let start = UBL.find("  <cac:InvoiceLine>").expect("a line");
+    let end = UBL.find("  </cac:InvoiceLine>").expect("its end") + "  </cac:InvoiceLine>\n".len();
+    let line = &UBL[start..end];
+    format!("{}{}{}", &UBL[..start], line.repeat(lines), &UBL[end..])
+}
+
+#[test]
+fn a_pdf_document_shows_its_pages_and_the_buttons_and_keys_turn_and_zoom_them() {
+    let dir = tempfile::tempdir().expect("dir");
+    let pdf_path = hybrid(dir.path(), "lang.pdf", &long_invoice(90));
+    let mut h = shell();
+    open(&mut h, &pdf_path);
+    assert!(h.state_mut().execute("xml.einvoice"));
+    h.run_steps(2);
+    h.get_by_label("Pages").click();
+    h.run_steps(2);
+    wait_for(&mut h, 60, "the first page", |h| h.query_all_by_label_contains(", picture").next().is_some() && pages_state(h)["drawing"] == false);
+    let pages = pages_state(&h)["pages"].as_u64().expect("a page count");
+    assert!(pages >= 3, "{pages} pages");
+    assert!(h.query_by_label(&format!("Page 1 of {pages}")).is_some());
+    assert!(h.query_by_label("→ lang.pdf").is_some(), "it says which PDF, once");
+    assert_eq!(pages_state(&h)["zoom"], "fit");
+    let fit_width = pages_state(&h)["drawn"].as_u64().expect("drawn");
+
+    // Next and previous.
+    h.get_by_label("Next page").click();
+    wait_for_drawn(&mut h, &format!("Page 2 of {pages}, picture"));
+    h.get_by_label("Previous page").click();
+    wait_for_drawn(&mut h, &format!("Page 1 of {pages}, picture"));
+
+    // Zoom in draws the page finer, fit width goes back.
+    h.get_by_label("Zoom in").click();
+    wait_for(&mut h, 60, "the finer page", |h| pages_state(h)["drawn"].as_u64().is_some_and(|w| w > fit_width) && pages_state(h)["drawing"] == false);
+    assert!(pages_state(&h)["zoom"].is_number(), "{}", pages_state(&h));
+    h.get_by_label("Fit width").click();
+    wait_for(&mut h, 60, "fit width again", |h| pages_state(h)["drawn"].as_u64() == Some(fit_width) && pages_state(h)["drawing"] == false);
+    assert_eq!(pages_state(&h)["zoom"], "fit");
+
+    // The keyboard: the page takes it when clicked; arrows and Page Down turn, End and Home jump, + and 0 zoom.
+    h.get_by_label(&format!("Page 1 of {pages}, picture")).click();
+    h.run_steps(2);
+    h.key_press(egui::Key::ArrowRight);
+    wait_for_drawn(&mut h, &format!("Page 2 of {pages}, picture"));
+    h.key_press(egui::Key::End);
+    wait_for_drawn(&mut h, &format!("Page {pages} of {pages}, picture"));
+    h.key_press(egui::Key::PageDown);
+    h.run_steps(2);
+    assert_eq!(pages_state(&h)["page"].as_u64(), Some(pages), "there is no page after the last");
+    h.key_press(egui::Key::Home);
+    wait_for_drawn(&mut h, &format!("Page 1 of {pages}, picture"));
+    h.key_press(egui::Key::Plus);
+    h.run_steps(2);
+    assert!(pages_state(&h)["zoom"].is_number());
+    h.key_press(egui::Key::Num0);
+    h.run_steps(2);
+    assert_eq!(pages_state(&h)["zoom"], "fit");
+    // The document was never touched.
+    assert!(!h.state().session.active_document().expect("shown").is_dirty());
+}
+
+#[test]
+fn an_invoice_with_no_pdf_says_how_to_get_pages() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut h = shell();
+    open(&mut h, &file(dir.path(), "rechnung.xml", UBL));
+    assert!(h.state_mut().execute("xml.einvoice"));
+    h.run_steps(2);
+    h.get_by_label("Pages").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("No pages to show").is_some());
+    assert!(h.query_by_label_contains("Make a hybrid PDF of this invoice").is_some());
+    h.get_by_label("Go to the PDF tab").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Choose where to save the PDF").is_some(), "the PDF tab");
+}
+
+#[test]
+fn a_pdf_that_finishes_after_another_invoice_is_shown_stays_with_the_invoice_it_was_made_from() {
+    let dir = tempfile::tempdir().expect("dir");
+    let first = file(dir.path(), "erste.xml", UBL);
+    let second = file(dir.path(), "zweite.xml", CII);
+    let mut h = shell();
+    open(&mut h, &first);
+    assert!(h.state_mut().execute("xml.einvoice"));
+    h.run_steps(2);
+    h.get_by_label("PDF").click();
+    h.run_steps(3);
+    h.get_by_label("Make hybrid PDF").click();
+    // One frame for each event of the click: the rendering starts, and its answer is not picked up yet.
+    h.step();
+    open(&mut h, &second);
+    wait_for(&mut h, 60, "the PDF", |h| h.state().status.starts_with("Wrote "));
+    h.run_steps(3);
+    assert!(h.query_by_label("Choose where to save the PDF").is_some(), "the tool stays on its tab for the other invoice");
+    // (The PDF tab still shows the summary of the PDF made, which has a row named "Pages": the tab is the button.)
+    h.get_by_role_and_label(egui::Role::Button, "Pages").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("No pages to show").is_some(), "the other invoice has no PDF of its own");
+    open(&mut h, &first);
+    wait_for(&mut h, 60, "the pages of the first invoice", |h| h.query_by_label("Page 1 of 1, picture").is_some());
+    assert!(h.query_by_label_contains("Wrote erste.pdf").is_some());
 }
