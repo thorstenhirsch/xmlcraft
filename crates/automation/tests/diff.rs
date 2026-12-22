@@ -125,12 +125,10 @@ fn a_change_says_where_its_parents_are_and_the_merge_offers_only_what_it_reads()
     assert_eq!((r["changes"][0]["new_parent"]["column"].as_u64(), r["changes"][0]["old_parent"]["column"].as_u64()), (Some(7), Some(7)));
     let tool = xmlcraft_automation::find_tool("diff_merge").expect("the tool");
     let properties = tool.input_schema["properties"].as_object().expect("properties").keys().cloned().collect::<Vec<_>>();
-    for read in ["base", "ours", "theirs", "conflicts", "whitespace", "ignore_case", "ignore_blank_lines"] {
+    for read in ["base", "ours", "theirs", "conflicts", "whitespace", "ignore_case", "ignore_blank_lines", "mode", "format"] {
         assert!(properties.contains(&read.to_owned()), "{read}");
     }
-    for ignored in
-        ["format", "mode", "ignore_comments", "ignore_child_order", "numbers_by_value", "ignore_prefixes", "ignore_processing_instructions"]
-    {
+    for ignored in ["ignore_comments", "ignore_child_order", "numbers_by_value", "ignore_prefixes", "ignore_processing_instructions"] {
         assert!(!properties.contains(&ignored.to_owned()), "{ignored} is not read by a merge");
     }
 }
@@ -194,4 +192,34 @@ fn a_line_comparison_says_when_only_the_line_breaks_differ() {
         let r = call(&mut a, tool, json!({ "old": { "text": "a\nb\n" }, "new": { "text": "a\nb\n" }, "mode": "lines" })).expect("runs");
         assert_eq!(r["line_breaks_differ"].as_bool(), Some(false), "{tool}: {r}");
     }
+}
+
+#[test]
+fn a_merge_by_tree_lists_its_conflicts_and_takes_them_as_asked() {
+    let mut a = Automation::new();
+    let args = |extra: Value| {
+        let mut args = json!({
+            "base": { "text": "<r a=\"1\" b=\"1\" c=\"1\"/>" },
+            "ours": { "text": "<r a=\"2\" b=\"1\" c=\"2\"/>" },
+            "theirs": { "text": "<r a=\"1\" b=\"3\" c=\"3\"/>" },
+            "mode": "tree",
+        });
+        if let (Some(args), Some(extra)) = (args.as_object_mut(), extra.as_object()) {
+            args.extend(extra.clone());
+        }
+        args
+    };
+    let r = call(&mut a, "diff_merge", args(json!({}))).expect("runs");
+    assert_eq!(r["text"].as_str(), Some("<r a=\"2\" b=\"3\" c=\"2\"/>"), "{r}");
+    assert_eq!((r["conflicts"].as_u64(), r["from_theirs"].as_u64(), r["list"][0]["path"].as_str()), (Some(1), Some(1), Some("/r[1]/@c")));
+    assert_eq!((r["list"][0]["theirs"].as_str(), r["list"][0]["taken"].as_str()), (Some("c=\"3\""), Some("ours")));
+    let r = call(&mut a, "diff_merge", args(json!({ "resolve": ["theirs"] }))).expect("runs");
+    assert_eq!(r["text"].as_str(), Some("<r a=\"2\" b=\"3\" c=\"3\"/>"), "{r}");
+    let r = call(&mut a, "diff_merge", args(json!({ "conflicts": "base" }))).expect("runs");
+    assert_eq!(r["text"].as_str(), Some("<r a=\"2\" b=\"3\" c=\"1\"/>"), "{r}");
+    for wrong in [json!({ "conflicts": "both" }), json!({ "ignore_case": true }), json!({ "mode": "auto" })] {
+        assert!(call(&mut a, "diff_merge", args(wrong.clone())).is_err(), "{wrong}");
+    }
+    let e = call(&mut a, "diff_merge", args(json!({ "theirs": { "text": "<r" } }))).expect_err("not well-formed");
+    assert!(e.to_string().contains("theirs"), "{e}");
 }

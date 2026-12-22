@@ -6,7 +6,8 @@
 
 use serde_json::{Value, json};
 use xmlcraft_diff::{
-    Choice, Family, HunkKind, LineOptions, Row, TreeOptions, Whitespace, compare_mixed, diff_lines, diff_words, merge3, side_by_side,
+    Choice, Family, HunkKind, LineOptions, Row, Take, TreeOptions, Whitespace, compare_mixed, diff_lines, diff_words, merge_trees, merge3,
+    side_by_side,
 };
 use xmlcraft_engine::compare::{Ignore, Mode};
 use xmlcraft_engine::language::Language;
@@ -74,11 +75,13 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             "resolve".into(),
             json!({ "type": "array", "maxItems": 10000, "items": { "type": "string", "enum": ["markers", "ours", "theirs", "both", "base"] }, "description": "What to write for each conflict, in order (the first item for the first conflict); conflicts past the list are written as `conflicts` says" }),
         );
-        for key in
-            ["mode", "format", "ignore_comments", "ignore_processing_instructions", "ignore_child_order", "numbers_by_value", "ignore_prefixes"]
-        {
+        for key in ["ignore_comments", "ignore_processing_instructions", "ignore_child_order", "numbers_by_value", "ignore_prefixes"] {
             m.remove(key);
         }
+        m.insert(
+            "mode".into(),
+            json!({ "type": "string", "enum": ["lines", "tree"], "description": "lines (default): line by line, a conflict marked in the text; tree: node by node (XML elements and attributes, JSON and YAML members and items)" }),
+        );
     }
     vec![
         ToolDef {
@@ -144,7 +147,12 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             description: "Three-way merge: `base` and the two versions made from it, `ours` and `theirs`, line by line. Changes of only one version are taken; \
                           the same change in both is taken once; different changes to the same lines are conflicts, each written as `resolve` says for it (in \
                           order), else as `conflicts` says. Returns the merged `text`, the number of conflicts, how many are still marked (`unsettled`) and \
-                          the lines they start on. Nothing is written: open the text with doc_new or save it with doc_save.",
+                          the lines they start on. With `mode` tree the documents (XML, JSON or YAML, one kind) are merged node by node instead: \
+                          theirs' changes are made in ours as small edits, so changes of different nodes on one line do not meet and the result stays \
+                          a document; a conflict is a node both changed, taken as `conflicts`/`resolve` say (ours, the default, theirs or base) and \
+                          listed with its path and the three texts. `left_out` names what theirs changed that a tree does not hold (comments in JSON \
+                          and YAML, the XML declaration and DOCTYPE): ours stays there. Nothing is written: open the text with doc_new or save it \
+                          with doc_save.",
             input_schema: json!({ "type": "object", "properties": merge, "required": ["base", "ours", "theirs"], "additionalProperties": false }),
             read_only: true,
             destructive: false,
@@ -396,6 +404,12 @@ fn diff_merge(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
     if args.get("conflicts").is_some_and(|v| !v.is_string()) {
         return Err(ToolError::InvalidArgs("conflicts is markers, ours, theirs, both or base".into()));
     }
+    let tree = match args.get("mode") {
+        None => false,
+        Some(Value::String(m)) if m == "lines" => false,
+        Some(Value::String(m)) if m == "tree" => true,
+        Some(_) => return Err(ToolError::InvalidArgs("mode is lines or tree".into())),
+    };
     let choice = choice_of("conflicts", args.get("conflicts").and_then(Value::as_str))?;
     let resolve: Vec<Choice> = match args.get("resolve") {
         None => Vec::new(),
@@ -408,6 +422,9 @@ fn diff_merge(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
             .collect::<Result<_>>()?,
         Some(_) => return Err(ToolError::InvalidArgs(format!("resolve is a list of at most {} choices", xmlcraft_diff::MAX_MARKED))),
     };
+    if tree {
+        return tree_merge(args, [&base, &ours, &theirs], choice, &resolve);
+    }
     let merged = merge3(&base.text, &ours.text, &theirs.text, &line_options(args)?);
     let text = merged.render_with(&|n| resolve.get(n).copied().unwrap_or(choice));
     // The conflicts still marked in the text, by the line (1-based) they start on.
@@ -424,6 +441,51 @@ fn diff_merge(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
         .collect();
     let count = merged.conflict_count();
     json_result(json!({ "text": text, "conflicts": count, "clean": count == 0, "unsettled": marked.len(), "marked_lines": lines }))
+}
+
+/// `diff_merge` with `mode` tree.
+fn tree_merge(args: &Value, documents: [&crate::documents::Source; 3], choice: Choice, resolve: &[Choice]) -> Result<Vec<Content>> {
+    let take = |c: Choice| match c {
+        Choice::Markers | Choice::Ours => Ok(Take::Ours),
+        Choice::Theirs => Ok(Take::Theirs),
+        Choice::Base => Ok(Take::Base),
+        Choice::Both => Err(ToolError::InvalidArgs("a merge by tree takes ours, theirs or base for a conflict, not both".into())),
+    };
+    if args.get("whitespace").is_some() || args.get("ignore_case").is_some() || args.get("ignore_blank_lines").is_some() {
+        return Err(ToolError::InvalidArgs("a merge by tree has no line options".into()));
+    }
+    let taken = take(choice)?;
+    let resolve = resolve.iter().map(|c| take(*c)).collect::<Result<Vec<_>>>()?;
+    let [base, ours, theirs] = documents;
+    let by_name = |key: &str, d: &crate::documents::Source| args[key].get("text").is_none().then(|| family_of(d.language));
+    let named = [by_name("base", base), by_name("ours", ours), by_name("theirs", theirs)];
+    if args.get("format").is_none() && named.iter().flatten().collect::<Vec<_>>().windows(2).any(|w| w[0] != w[1]) {
+        return fail("the documents are not of one kind: they are merged by lines".to_owned());
+    }
+    let (family, _) = formats_of(args, [named[1], named[0].or(named[2])])?;
+    let merged = match merge_trees(&base.text, &ours.text, &theirs.text, family, &|n| resolve.get(n).copied().unwrap_or(taken)) {
+        Ok(merged) => merged,
+        Err(e) => return fail(format!("the documents cannot be merged by tree: {e}")),
+    };
+    let name = |t: Take| match t {
+        Take::Ours => "ours",
+        Take::Theirs => "theirs",
+        Take::Base => "base",
+    };
+    let conflicts: Vec<Value> = merged
+        .conflicts
+        .iter()
+        .map(|c| json!({ "path": c.path, "base": c.base, "ours": c.ours, "theirs": c.theirs, "taken": name(c.taken) }))
+        .collect();
+    json_result(json!({
+        "mode": "tree",
+        "text": merged.text,
+        "conflicts": merged.conflict_count,
+        "clean": merged.conflict_count == 0,
+        "from_theirs": merged.from_theirs,
+        "list": conflicts,
+        "left_out": merged.left_out,
+    }))
 }
 
 /// The most rows one `diff_hunks` answer lists (the hunks are listed up to [`MAX_LISTED`]).

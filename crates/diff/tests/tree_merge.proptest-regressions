@@ -1,0 +1,11 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc a2f3e2d18a3c4a5c0a60cd3516e12532b53e65193cf5dea83906000d74f27de5 # shrinks to base = "<r>\n<!--c-->\n</r>\n", ours = "<r>\n\n</r>\n", theirs = "<r>\n\n</r>\n"
+cc 7255449c970fd117be7d308b888ede65fec5dcf50f51f2aa6d3d6113ca68cbdf # shrinks to base = "d: 1\n", ours = "d: 1\n", theirs = "d:\n  a: 1\n"
+cc 7c26df3d580f27bee3a4f7c268f3fb449a34408dfce6b2036683653f83ae8a49 # shrinks to base = "<r>\n<a>\n  <l/>\n</a>\n</r>\n", ours = "<r>\n\n</r>\n", theirs = "<r>\n<a>text</a>\n</r>\n"
+cc 27fa20824aa380031e19590e0b2a16dd4b174d0c5ab2af54945c1c8c32371823 # shrinks to base = "<r>\n<a/>\n<a/>\n</r>\n", ours = "<r>\n\n</r>\n", theirs = "<r>\n<a>\n  <a>\n  text\n</a>\n</a>\n</r>\n"
+cc 2e0d3d8e9db17be80586c520a426af1858b136af328e2acaf1ba51becd113cf8 # shrinks to base = "e:\n  - 1\n", ours = "e: []\n", theirs = "d: 1\n"
