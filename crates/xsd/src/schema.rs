@@ -382,6 +382,32 @@ impl Schema {
         false
     }
 
+    /// May `xsi:type` name `from` on an element of the declared type `to` that blocks `blocked` (Element Locally Valid (Element) 4.3)?
+    /// What is blocked is what the element and the declared type say: a block of a type in between does not count here, as it does
+    /// for a substitution group ([`Self::derivation_allowed`]).
+    pub fn xsi_type_allowed(&self, from: TypeId, to: TypeId, blocked: DerivationSet) -> bool {
+        let extension = blocked.extension || self.type_blocks(to, DerivationMethod::Extension);
+        let restriction = blocked.restriction || self.type_blocks(to, DerivationMethod::Restriction);
+        let mut at = from;
+        for _ in 0..=self.types.len() {
+            if at == to {
+                return true;
+            }
+            let Some(entry) = self.types.get(at.0) else { break };
+            let stopped = match entry.derivation {
+                Some(DerivationMethod::Extension) => extension,
+                _ => restriction,
+            };
+            if stopped {
+                return false;
+            }
+            let Some(base) = entry.base else { break };
+            at = base;
+        }
+        // A type derived from a member of a union is derived from the union (Type Derivation OK (Simple) 2.2.4).
+        !restriction && self.substitutable(from, to)
+    }
+
     pub fn derivation_allowed(&self, from: TypeId, to: TypeId, blocked: DerivationSet) -> bool {
         let mut at = from;
         for _ in 0..=self.types.len() {

@@ -10,10 +10,10 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use xmlcraft_datatypes::{NamespaceContext, SimpleType, XsdVersion, collapse};
+use xmlcraft_datatypes::{NamespaceContext, SimpleType, Value, XsdVersion, collapse};
 use xmlcraft_grammar::Name;
 use xmlcraft_syntax::{Code, Diagnostic, is_xml_space};
-use xmlcraft_xsd::model::{ProcessContents, QName};
+use xmlcraft_xsd::model::{DerivationSet, ProcessContents, QName};
 use xmlcraft_xsd::schema::{
     AttributeDecl, AttributeUse, ConstraintId, ContentType, ElementDecl, ElementId, NamespaceSet, Schema, TypeId, TypeKind, ValueConstraint, Wildcard,
 };
@@ -82,6 +82,8 @@ pub(crate) struct Frame<'s> {
     pub(crate) nil: bool,
     /// The default or fixed value of the declaration.
     pub(crate) constraint: Option<&'s ValueConstraint>,
+    /// The type that governs the element is not the one its declaration names (`xsi:type`, or a type alternative).
+    retyped: bool,
     pub(crate) text: String,
     /// A reference to an entity was in the text, which is not known here, so the text is not checked.
     pub(crate) unknown_text: bool,
@@ -114,6 +116,10 @@ enum Selected {
     Declared(ElementId),
     /// A wildcard took it, and it has this global declaration.
     ByWildcard(ElementId),
+    /// Nothing declares it and it has an `xsi:type`, which is then its type.
+    ByType {
+        by_wildcard: bool,
+    },
     Lax,
     Skip,
 }
@@ -217,6 +223,7 @@ impl<'s> XsdValidator<'s> {
             tables: HashMap::new(),
             nil: false,
             constraint: None,
+            retyped: false,
             text: String::new(),
             unknown_text: false,
             reported: false,
@@ -249,9 +256,20 @@ impl<'s> XsdValidator<'s> {
             self.push(name, shown, &range, Content::Skip);
             return;
         }
-        let (id, by_wildcard) = match self.select(name, shown, &range) {
+        let xsi = |local: &str| attributes.iter().find(|a| a.name.namespace.as_deref() == Some(XSI_NAMESPACE) && a.name.local == local);
+        let (id, by_wildcard) = match self.select(name, shown, &range, xsi("type").is_some()) {
             Selected::Declared(id) => (id, false),
             Selected::ByWildcard(id) => (id, true),
+            Selected::ByType { by_wildcard } => {
+                // Nothing declares the element, so any type may be its own.
+                let Some(type_id) = xsi("type").and_then(|a| self.xsi_type(None, a, shown, ns)) else {
+                    return self.push(name, shown, &range, Content::Skip);
+                };
+                if by_wildcard {
+                    self.check_locally_declared_type(name, shown, &range, type_id);
+                }
+                return self.open_as(name, shown, &range, type_id, None, false, attributes, ns);
+            }
             Selected::Lax => return self.push(name, shown, &range, Content::Lax),
             Selected::Skip => return self.push(name, shown, &range, Content::Skip),
         };
@@ -260,7 +278,6 @@ impl<'s> XsdValidator<'s> {
         if decl.abstract_ {
             self.report(Code::CvcAbstractElement, range.clone(), &[shown]);
         }
-        let xsi = |local: &str| attributes.iter().find(|a| a.name.namespace.as_deref() == Some(XSI_NAMESPACE) && a.name.local == local);
         // XSD 1.1 conditional type assignment: the type table selects the type, which an `xsi:type` must then be derived from.
         let selected = match &decl.type_table {
             Some(table) => match self.select_type(table, decl.type_id, name, shown, &range, attributes, ns) {
@@ -274,7 +291,7 @@ impl<'s> XsdValidator<'s> {
             return self.push(name, shown, &range, Content::Skip);
         }
         let type_id = match xsi("type") {
-            Some(a) => match self.xsi_type(decl, selected, a, shown, ns) {
+            Some(a) => match self.xsi_type(Some((selected, decl.block)), a, shown, ns) {
                 Some(t) => t,
                 // The type it names cannot be used; nothing is known of what the element should be, so nothing more is said of it.
                 None => return self.push(name, shown, &range, Content::Skip),
@@ -288,6 +305,24 @@ impl<'s> XsdValidator<'s> {
         if by_wildcard {
             self.check_locally_declared_type(name, shown, &range, type_id);
         }
+        self.open_as(name, shown, &range, type_id, Some(decl), nil, attributes, ns);
+    }
+
+    /// Open an element of the type `type_id`; `decl` is its declaration, when it has one.
+    #[allow(clippy::too_many_arguments)]
+    fn open_as(
+        &mut self,
+        name: &QName,
+        shown: &str,
+        range: &Range<usize>,
+        type_id: TypeId,
+        decl: Option<&'s ElementDecl>,
+        nil: bool,
+        attributes: &[XsdAttribute<'_>],
+        ns: &dyn NamespaceContext,
+    ) {
+        let schema = self.schema;
+        let range = range.clone();
         let Some(entry) = schema.type_entry(type_id) else { return self.push(name, shown, &range, Content::Skip) };
         let content = match &entry.kind {
             TypeKind::Simple(t) => {
@@ -324,9 +359,10 @@ impl<'s> XsdValidator<'s> {
         };
         self.push(name, shown, &range, content);
         if let Some(frame) = self.stack.last_mut() {
+            frame.retyped = decl.is_some_and(|d| type_id != d.type_id);
             frame.nil = nil;
-            frame.constraint = decl.value_constraint.as_ref();
-            frame.constraints = &decl.identity_constraints;
+            frame.constraint = decl.and_then(|d| d.value_constraint.as_ref());
+            frame.constraints = decl.map_or(&[], |d| &d.identity_constraints);
             frame.type_id = Some(type_id);
             frame.uses = match &entry.kind {
                 TypeKind::Complex(c) => Some((&c.attributes, c.attribute_wildcard.as_ref())),
@@ -341,12 +377,13 @@ impl<'s> XsdValidator<'s> {
     }
 
     /// Match a child element to a declaration, as its parent's content model says.
-    fn select(&mut self, name: &QName, shown: &str, range: &Range<usize>) -> Selected {
+    fn select(&mut self, name: &QName, shown: &str, range: &Range<usize>, has_type: bool) -> Selected {
         let schema = self.schema;
         let Some(parent) = self.stack.last_mut() else {
-            // The root element has to be declared.
+            // The root element has to be declared, or to say its type.
             return match schema.element_by_name(name) {
                 Some(id) => Selected::Declared(id),
+                None if has_type => Selected::ByType { by_wildcard: false },
                 None => {
                     self.report(Code::CvcNotDeclared, range.clone(), &[shown]);
                     Selected::Skip
@@ -356,7 +393,10 @@ impl<'s> XsdValidator<'s> {
         let parent_shown = parent.shown.clone();
         match &mut parent.content {
             Content::Skip => Selected::Skip,
-            Content::Lax => schema.element_by_name(name).map_or(Selected::Lax, Selected::Declared),
+            Content::Lax => {
+                let undeclared = if has_type { Selected::ByType { by_wildcard: false } } else { Selected::Lax };
+                schema.element_by_name(name).map_or(undeclared, Selected::Declared)
+            }
             Content::Empty => {
                 let first = !std::mem::replace(&mut parent.reported, true);
                 let nil = parent.nil;
@@ -399,6 +439,8 @@ impl<'s> XsdValidator<'s> {
                             Symbol::Wildcard(w) => match (w.process_contents, schema.element_by_name(name)) {
                                 (ProcessContents::Skip, _) => Selected::Skip,
                                 (_, Some(id)) => Selected::ByWildcard(id),
+                                // A wildcard, strict or lax, takes an element that says its own type by that type.
+                                (_, None) if has_type => Selected::ByType { by_wildcard: true },
                                 (ProcessContents::Lax, None) => Selected::Lax,
                                 (ProcessContents::Strict, None) => {
                                     self.report(Code::CvcWildcardNotDeclared, range.clone(), &[shown]);
@@ -481,8 +523,7 @@ impl<'s> XsdValidator<'s> {
     /// `xsi:type`: the type it names, if the element may have it.
     fn xsi_type(
         &mut self,
-        decl: &ElementDecl,
-        selected: TypeId,
+        declared: Option<(TypeId, DerivationSet)>,
         attribute: &XsdAttribute<'_>,
         shown: &str,
         ns: &dyn NamespaceContext,
@@ -502,7 +543,7 @@ impl<'s> XsdValidator<'s> {
             self.report(Code::CvcXsiType, attribute.range.clone(), &[shown, &format!("there is no type '{name}'")]);
             return None;
         };
-        if !self.schema.derivation_allowed(type_id, selected, decl.block) {
+        if declared.is_some_and(|(selected, block)| !self.schema.xsi_type_allowed(type_id, selected, block)) {
             self.report(
                 Code::CvcXsiType,
                 attribute.range.clone(),
@@ -515,6 +556,11 @@ impl<'s> XsdValidator<'s> {
 
     /// `xsi:nil`: whether the element is nilled. The declaration has to allow it, and fix no value.
     fn xsi_nil(&mut self, decl: &ElementDecl, attribute: &XsdAttribute<'_>, shown: &str) -> bool {
+        // (Element Locally Valid (Element) 3.1: without {nillable} there is no `xsi:nil` at all, `false` either.)
+        if !decl.nillable {
+            self.report(Code::CvcNotNillable, attribute.range.clone(), &[shown]);
+            return false;
+        }
         let nil = match collapse(attribute.value).as_str() {
             "true" | "1" => true,
             "false" | "0" => false,
@@ -524,10 +570,6 @@ impl<'s> XsdValidator<'s> {
             }
         };
         if !nil {
-            return false;
-        }
-        if !decl.nillable {
-            self.report(Code::CvcNotNillable, attribute.range.clone(), &[shown]);
             return false;
         }
         if let Some(c) = decl.value_constraint.as_ref().filter(|c| c.fixed) {
@@ -736,7 +778,12 @@ impl<'s> XsdValidator<'s> {
                     self.report(Code::CvcTextNotAllowed, range, &[&shown, "it has element content only"]);
                 }
             }
-            Content::Elements { mixed: true, .. } => {}
+            // Kept when a fixed value has to be compared with it.
+            Content::Elements { mixed: true, .. } => {
+                if frame.constraint.is_some_and(|c| c.fixed) {
+                    frame.text.push_str(text);
+                }
+            }
         }
     }
 
@@ -765,6 +812,18 @@ impl<'s> XsdValidator<'s> {
                 if frame.unknown_text || frame.reported {
                     return Typed::Untyped;
                 }
+                // Element Locally Valid (Element) 5.1: an empty element takes the value of the declaration, which has to be valid for
+                // the type the instance names. (For the declared type the schema was checked; a QName's prefix is the schema's.)
+                if frame.retyped
+                    && frame.text.is_empty()
+                    && let Some(c) = frame.constraint
+                    && !matches!(c.value, Value::QName(_) | Value::Notation(_))
+                    && let Err(violation) = ty.validate_with(&c.lexical, ns, self.xpath.map(|x| x as &dyn xmlcraft_datatypes::AssertionHost))
+                {
+                    let what = format!("the value '{}' the element '{}' takes", c.lexical, frame.shown);
+                    self.report_violation(&what, frame.range.clone(), &violation);
+                    return Typed::Untyped;
+                }
                 match self.simple_content(&frame.shown, &frame.text, ty, frame.constraint, &frame.range, ns) {
                     Some(value) => Typed::Atomics(value),
                     None => Typed::Untyped,
@@ -777,6 +836,19 @@ impl<'s> XsdValidator<'s> {
                 {
                     let expected = self.describe_expected(model, state);
                     self.report(Code::CvcContentIncomplete, close.clone(), &[&frame.shown, &expected]);
+                }
+                // Element Locally Valid (Element) 5.2.2: with a fixed value there are no element children, and the text of mixed
+                // content is that value.
+                if *mixed
+                    && !frame.reported
+                    && !frame.unknown_text
+                    && let Some(c) = frame.constraint.filter(|c| c.fixed)
+                {
+                    let what = format!("the element '{}'", frame.shown);
+                    let has_children = self.started > frame.ordinal;
+                    if has_children || (!frame.text.is_empty() && frame.text != c.lexical) {
+                        self.report(Code::CvcFixedValue, frame.range.clone(), &[&what, &c.lexical]);
+                    }
                 }
                 if *mixed { Typed::Untyped } else { Typed::Absent }
             }

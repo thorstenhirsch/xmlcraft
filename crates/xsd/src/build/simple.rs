@@ -30,15 +30,20 @@ impl<'a> Builder<'a> {
         self.schema.types.get(id.0).map(|t| t.final_).unwrap_or_default()
     }
 
-    /// In a schema read as XSD 1.1, the name of `id` when it is one of the special types (`anySimpleType`, `anyAtomicType`), which no
-    /// type a schema defines restricts, lists or has as a member (Part 2 §2.4).
+    /// The name of `id` when it is one of the special types (`anySimpleType`, `anyAtomicType`), which no type a schema defines
+    /// restricts (Part 2 §2.4).
+    fn special(&self, id: TypeId) -> Option<String> {
+        let name = self.schema.types.get(id.0).and_then(|t| t.name.as_ref())?;
+        (name.namespace.as_deref() == Some(XSD_NAMESPACE) && matches!(name.local.as_str(), "anySimpleType" | "anyAtomicType"))
+            .then(|| format!("xs:{}", name.local))
+    }
+
+    /// [`Self::special`] in a schema read as XSD 1.1, which also keeps them from being the item type of a list or a member of a union.
     fn special_1_1(&self, id: TypeId) -> Option<String> {
         if self.schema.version != XsdVersion::V1_1 {
             return None;
         }
-        let name = self.schema.types.get(id.0).and_then(|t| t.name.as_ref())?;
-        (name.namespace.as_deref() == Some(XSD_NAMESPACE) && matches!(name.local.as_str(), "anySimpleType" | "anyAtomicType"))
-            .then(|| format!("xs:{}", name.local))
+        self.special(id)
     }
 
     fn type_name_of(&self, id: TypeId) -> String {
@@ -55,8 +60,8 @@ impl<'a> Builder<'a> {
         match &def.kind {
             SimpleTypeKind::Restriction { base, inline_base, facets, assertions } => {
                 let (base_id, base_arc) = self.simple_from(doc, base.as_ref(), inline_base.as_deref())?;
-                // XSD 1.1 (Part 2 §3.2.1.3 and §3.2.2.3): a type a schema defines does not restrict anySimpleType or anyAtomicType.
-                if let Some(special) = self.special_1_1(base_id) {
+                // A type a schema defines does not restrict anySimpleType or anyAtomicType (cos-st-restricts.1.1).
+                if let Some(special) = self.special(base_id) {
                     self.report(doc, Code::XsdDerivationNotAllowed, def.span.clone(), &[&shown, &format!("no type may restrict '{special}'")]);
                     return None;
                 }

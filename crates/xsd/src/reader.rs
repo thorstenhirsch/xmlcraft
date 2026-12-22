@@ -1085,8 +1085,8 @@ impl Reader<'_> {
         self.attrs(i, allowed);
         let found = self.sequence(i, &[ANNOTATION]);
         self.annotation_of(&found[0]);
-        // An empty `namespace` list allows no namespace at all; XSD 1.1 says so (the empty enumeration), 1.0 is read as before.
-        let empty = v1_1 && self.attr(i, "namespace").is_some_and(|a| collapse(&a.value).is_empty());
+        // An empty `namespace` list allows no namespace at all (in both versions the attribute is a list, which may have no items).
+        let empty = self.attr(i, "namespace").is_some_and(|a| collapse(&a.value).is_empty());
         let mut namespace =
             if empty { Some(NamespaceConstraint::List(Vec::new())) } else { self.value(i, "namespace", values::namespace_constraint) };
         if v1_1 {

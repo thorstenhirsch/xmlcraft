@@ -75,7 +75,9 @@ pub struct ConstraintPaths {
 pub type Namespaces = [(Option<String>, String)];
 
 fn resolve(namespaces: &Namespaces, prefix: &str) -> Option<String> {
-    namespaces.iter().rev().find(|(p, _)| p.as_deref() == Some(prefix)).map(|(_, uri)| uri.clone())
+    let declared = namespaces.iter().rev().find(|(p, _)| p.as_deref() == Some(prefix)).map(|(_, uri)| uri.clone());
+    // `xml` is bound without being declared (Namespaces in XML §3).
+    declared.or_else(|| (prefix == "xml").then(|| xmlcraft_syntax::XML_NAMESPACE.to_owned()))
 }
 
 struct Parser<'a> {
@@ -104,6 +106,19 @@ impl Parser<'_> {
         } else {
             false
         }
+    }
+
+    /// Two tokens in a row, which white space may separate (`. //`, `child ::`).
+    fn eat_pair(&mut self, first: &str, second: &str) -> bool {
+        let before = self.at;
+        if self.eat(first) {
+            self.skip_space();
+            if self.eat(second) {
+                return true;
+            }
+            self.at = before;
+        }
+        false
     }
 
     /// A name: `*`, `prefix:*`, `name` or `prefix:name`; an unprefixed `name` of an element (not of an attribute) is in the default
@@ -149,21 +164,18 @@ impl Parser<'_> {
 
     fn alternative(&mut self) -> Result<PathAlternative, String> {
         self.skip_space();
-        let descendant = self.eat(".//");
+        let descendant = self.eat_pair(".", "//");
         let mut steps = Vec::new();
         let mut attribute = None;
         loop {
             self.skip_space();
-            if self.field && (self.rest().starts_with('@') || self.rest().starts_with("attribute::")) {
-                if !self.eat("@") {
-                    self.eat("attribute::");
-                }
+            if self.field && (self.eat("@") || self.eat_pair("attribute", "::")) {
                 self.skip_space();
                 attribute = Some(self.name_test(false)?);
             } else if self.rest().starts_with('.') && !self.rest().starts_with(".//") {
                 self.eat(".");
             } else {
-                self.eat("child::");
+                self.eat_pair("child", "::");
                 self.skip_space();
                 steps.push(self.name_test(true)?);
             }

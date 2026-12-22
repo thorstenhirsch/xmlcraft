@@ -621,3 +621,108 @@ fn the_expressions_of_a_constraint_are_parsed_and_the_wrong_ones_reported() {
     assert!(paths("badselector").is_none() && paths("badfield").is_none());
     assert!(messages(&a)[0].contains("selector") && messages(&a)[1].contains("'b//c'"), "{:?}", messages(&a));
 }
+
+/// Schemas the W3C suite found accepted, or refused, against the specification.
+mod suite_findings {
+    use xmlcraft_datatypes::XsdVersion;
+    use xmlcraft_xsd::{NoLoader, XSD_NAMESPACE, assemble, load_with};
+
+    fn messages(version: XsdVersion, body: &str) -> Vec<String> {
+        let text = format!("<xs:schema xmlns:xs=\"{XSD_NAMESPACE}\">{body}</xs:schema>");
+        let documents = load_with(&text, "/s/root.xsd", &mut NoLoader, Some(version));
+        let mut out: Vec<String> = documents.diagnostics.iter().map(|d| d.diagnostic.message()).collect();
+        out.extend(assemble(&documents).diagnostics.iter().map(|d| d.diagnostic.message()));
+        out
+    }
+
+    #[track_caller]
+    fn refused(version: XsdVersion, body: &str, because: &str) {
+        let problems = messages(version, body);
+        assert!(problems.iter().any(|p| p.contains(because)), "expected a problem about '{because}': {problems:?}");
+    }
+
+    #[track_caller]
+    fn accepted(version: XsdVersion, body: &str) {
+        let problems = messages(version, body);
+        assert!(problems.is_empty(), "{problems:?}");
+    }
+
+    const BOTH: [XsdVersion; 2] = [XsdVersion::V1_0, XsdVersion::V1_1];
+
+    #[test]
+    fn an_all_group_occurs_once_at_most_and_names_no_element_twice() {
+        let all = |occurs: &str| format!("<xs:complexType name=\"t\"><xs:all {occurs}><xs:element name=\"a\"/></xs:all></xs:complexType>");
+        for version in BOTH {
+            accepted(version, &all("minOccurs=\"0\""));
+            refused(version, &all("maxOccurs=\"2\""), "xs:all");
+            refused(
+                version,
+                "<xs:element name=\"a\"/><xs:complexType name=\"t\"><xs:all><xs:element ref=\"a\"/><xs:element ref=\"a\"/></xs:all></xs:complexType>",
+                "two particles",
+            );
+        }
+        refused(XsdVersion::V1_0, &all("minOccurs=\"0\" maxOccurs=\"0\""), "xs:all");
+        accepted(XsdVersion::V1_1, &all("minOccurs=\"0\" maxOccurs=\"0\""));
+    }
+
+    #[test]
+    fn length_and_a_length_bound_are_not_given_in_one_step() {
+        let step =
+            |base: &str, facets: &str| format!("<xs:simpleType name=\"t\"><xs:restriction base=\"{base}\">{facets}</xs:restriction></xs:simpleType>");
+        for version in BOTH {
+            refused(version, &step("xs:string", "<xs:length value=\"5\"/><xs:minLength value=\"1\"/>"), "length");
+            // NMTOKENS has a minLength of 1 already, and a later step may add a bound.
+            accepted(version, &step("xs:NMTOKENS", "<xs:length value=\"5\"/><xs:minLength value=\"1\"/>"));
+            let two = "<xs:simpleType name=\"s\"><xs:restriction base=\"xs:string\"><xs:length value=\"5\"/></xs:restriction></xs:simpleType>";
+            accepted(version, &format!("{two}{}", step("s", "<xs:maxLength value=\"5\"/>")));
+            refused(version, &step("xs:anySimpleType", ""), "may restrict");
+        }
+    }
+
+    #[test]
+    fn a_wildcard_may_have_an_empty_namespace_list() {
+        for version in BOTH {
+            accepted(version, "<xs:complexType name=\"t\"><xs:sequence><xs:any namespace=\"\" minOccurs=\"0\"/></xs:sequence></xs:complexType>");
+        }
+    }
+
+    /// `base` and the content of a type that restricts it, in XSD 1.1.
+    fn restriction(base: &str, derived: &str) -> String {
+        format!(
+            "<xs:complexType name=\"b\">{base}</xs:complexType>\
+             <xs:complexType name=\"r\"><xs:complexContent><xs:restriction base=\"b\">{derived}</xs:restriction></xs:complexContent></xs:complexType>"
+        )
+    }
+
+    #[test]
+    fn xsd_1_1_asks_what_a_restriction_takes_not_how_it_is_written() {
+        let v = XsdVersion::V1_1;
+        let e = |name: &str, more: &str| format!("<xs:element name=\"{name}\" type=\"xs:string\" {more}/>");
+        let (a, b) = (e("a", ""), e("b", ""));
+        let all = format!("<xs:all>{a}{b}</xs:all>");
+        // One order of an all group; XSD 1.0's table has no case for it.
+        accepted(v, &restriction(&all, &format!("<xs:sequence>{b}{a}</xs:sequence>")));
+        // Fewer times than the base, written as a choice around it.
+        let counted = format!("<xs:sequence>{}</xs:sequence>", e("a", "maxOccurs=\"3\""));
+        accepted(v, &restriction(&counted, &format!("<xs:sequence>{a}{}</xs:sequence>", e("a", "minOccurs=\"0\""))));
+        refused(v, &restriction(&counted, &format!("<xs:sequence>{}</xs:sequence>", e("a", "maxOccurs=\"4\""))), "may come where");
+        refused(v, &restriction(&all, &format!("<xs:sequence>{a}</xs:sequence>")), "can end where");
+        refused(v, &restriction(&all, &format!("<xs:sequence>{a}{}</xs:sequence>", e("c", ""))), "may come where");
+        refused(
+            v,
+            &restriction(&all, &format!("<xs:sequence>{b}<xs:element name=\"a\" type=\"xs:string\" nillable=\"true\"/></xs:sequence>")),
+            "nillable",
+        );
+        // A wildcard for a wildcard: no more namespaces, and no less strictly.
+        let any =
+            |namespace: &str, process: &str| format!("<xs:sequence><xs:any namespace=\"{namespace}\" processContents=\"{process}\"/></xs:sequence>");
+        accepted(v, &restriction(&any("##any", "lax"), &any("urn:x", "strict")));
+        refused(v, &restriction(&any("urn:x", "lax"), &any("##any", "lax")), "may come where");
+        refused(v, &restriction(&any("##any", "lax"), &any("##any", "skip")), "not looked at");
+        // A local element stands where the base has a strict wildcard.
+        accepted(v, &restriction(&any("##any", "strict"), &format!("<xs:sequence>{a}</xs:sequence>")));
+        // A count too large to read through is taken to be valid, and quickly.
+        let huge = format!("<xs:sequence>{}</xs:sequence>", e("a", "maxOccurs=\"1000000\""));
+        accepted(v, &restriction(&huge, &huge));
+    }
+}

@@ -42,14 +42,14 @@ enum Matcher {
 }
 
 /// Where a read of the children has got to.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ModelState {
     at: At,
     /// The suffix of an open content has begun: only its wildcard takes elements now.
     suffix: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum At {
     Automaton(State),
     All(AllState),
@@ -212,7 +212,7 @@ impl Slot {
 }
 
 /// How often each particle of an `xs:all` group has been taken.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct AllState {
     counts: Vec<u32>,
 }
@@ -299,7 +299,7 @@ impl AllGroup {
         out
     }
 
-    /// XSD 1.1 Unique Particle Attribution in an `xs:all` group: two element slots that take the same name, or two wildcards that take
+    /// Unique Particle Attribution in an `xs:all` group: two element slots that take the same name, or two wildcards that take
     /// the same names, compete. (An element slot and a wildcard may: the element slot wins.) What competes, for the message.
     fn competing(&self) -> Option<String> {
         let mut names: HashSet<&Name> = HashSet::new();
@@ -437,7 +437,6 @@ impl Compiler<'_> {
             self.report(type_id, Code::XsdAmbiguous, &[shown, &format!("'{what}' can be taken by two particles")]);
         }
         if let Matcher::All(all) = &model.matcher
-            && self.schema.version == XsdVersion::V1_1
             && let Some(why) = all.competing()
         {
             self.report(type_id, Code::XsdAmbiguous, &[shown, &why]);
@@ -527,14 +526,20 @@ impl Compiler<'_> {
                 if options.len() == 1 { options.remove(0) } else { GParticle::choice(options) }
             }
             Term::Wildcard(w) => GParticle::wildcard(self.grammar_wildcard(building, w), building.symbol(Symbol::Wildcard(w.clone()))),
-            Term::Sequence(children) => GParticle::sequence(children.iter().map(|c| self.particle(building, c)).collect()),
-            Term::Choice(children) => GParticle::choice(children.iter().map(|c| self.particle(building, c)).collect()),
+            Term::Sequence(children) => GParticle::sequence(self.present(building, children)),
+            Term::Choice(children) => GParticle::choice(self.present(building, children)),
             Term::All(children) => {
                 building.misplaced_all = true;
                 GParticle::sequence(children.iter().map(|c| self.particle(building, c)).collect())
             }
         };
         particle.occurring(occurs)
+    }
+
+    /// The particles of a group. One that occurs no times is no particle at all (Structures §3.9.2): in a choice it is not an empty
+    /// branch.
+    fn present(&mut self, building: &mut Building, children: &[Particle]) -> Vec<GParticle> {
+        children.iter().filter(|c| c.max != Some(0)).map(|c| self.particle(building, c)).collect()
     }
 
     /// The names of the elements of `symbols` with their types, sorted, the first of each name (Element Declarations Consistent
@@ -619,7 +624,7 @@ fn name_of(name: &crate::model::QName) -> Name {
 
 /// Are two type tables equivalent (XSD 1.1 §3.12.4, "equivalent type tables"): both absent, or the same alternatives in the same
 /// order, each with the same test (the same expression in the same static context) and the same type?
-fn same_type_tables(a: Option<&crate::schema::TypeTable>, b: Option<&crate::schema::TypeTable>) -> bool {
+pub(crate) fn same_type_tables(a: Option<&crate::schema::TypeTable>, b: Option<&crate::schema::TypeTable>) -> bool {
     match (a, b) {
         (None, None) => true,
         (Some(a), Some(b)) => {

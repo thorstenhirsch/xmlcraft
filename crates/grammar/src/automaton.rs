@@ -92,7 +92,7 @@ pub struct Symbol<'a> {
 }
 
 /// Where a read of the children has got to: before the first, or after one of a set of configurations.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct State {
     at_start: bool,
     configs: Vec<Config>,

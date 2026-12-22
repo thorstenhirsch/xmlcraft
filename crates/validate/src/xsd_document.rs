@@ -1,6 +1,7 @@
 //! Validating a document that has been parsed against a schema: the syntax tree is walked, the names are resolved with the namespace
 //! declarations in scope, and the validator is told what is in it.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::ops::Range;
 
@@ -91,7 +92,7 @@ pub fn validate_against_schema(root: &SyntaxNode, schema: &Schema) -> Vec<Diagno
             NodeOrToken::Token(token) => {
                 let range = usize::from(token.text_range().start())..usize::from(token.text_range().end());
                 match token.kind() {
-                    SyntaxKind::Text => validator.characters(token.text(), range),
+                    SyntaxKind::Text => validator.characters(&line_ends(token.text()), range),
                     SyntaxKind::CharRef => {
                         if let Some(c) = char_ref_value(token.text()) {
                             validator.characters(c.encode_utf8(&mut [0; 4]), range);
@@ -113,7 +114,7 @@ pub fn validate_against_schema(root: &SyntaxNode, schema: &Schema) -> Vec<Diagno
                 SyntaxKind::CData => {
                     let text = node.text().to_string();
                     let inner = text.strip_prefix("<![CDATA[").map(|t| t.strip_suffix("]]>").unwrap_or(t)).unwrap_or(&text);
-                    validator.characters(inner, range_of(&node));
+                    validator.characters(&line_ends(inner), range_of(&node));
                 }
                 _ => {}
             },
@@ -158,7 +159,7 @@ fn open(node: &SyntaxNode, validator: &mut XsdValidator<'_>, scope: &mut Scope, 
             (Some(open @ ('"' | '\'')), Some(close)) if open == close && text.len() >= 2 => text.get(1..text.len() - 1).unwrap_or_default(),
             _ => text.as_str(),
         };
-        let inner = unescape(inner);
+        let inner = attribute_value(inner);
         match name.text() {
             "xmlns" => {
                 scope.0.push((None, inner));
@@ -181,6 +182,21 @@ fn open(node: &SyntaxNode, validator: &mut XsdValidator<'_>, scope: &mut Scope, 
     validator.start_element(&expanded, name_token.text(), name_range.clone(), &attributes, scope);
     let close = node.children().find(|c| c.kind() == SyntaxKind::EndTag).map_or(name_range, |end| range_of(&end));
     stack.push(Level { children: node.children_with_tokens(), close, declared });
+}
+
+/// Text as XML reads it: a line ends with one `\n`, however the file ends its lines (XML §2.11).
+fn line_ends(text: &str) -> Cow<'_, str> {
+    if !text.contains('\r') {
+        return Cow::Borrowed(text);
+    }
+    Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"))
+}
+
+/// The value of an attribute as XML reads it (§3.3.3): a line end or a tab written as such is a space, then the references are replaced
+/// (one written as a reference stays what it is).
+fn attribute_value(written: &str) -> String {
+    let spaced = line_ends(written);
+    if spaced.contains(['\n', '\t']) { unescape(&spaced.replace(['\n', '\t'], " ")) } else { unescape(&spaced) }
 }
 
 /// The value of an attribute with the references in it replaced: the predefined entities and the characters; any other reference is
@@ -242,7 +258,7 @@ fn start_tag_attributes(start: &SyntaxNode) -> Vec<(String, String)> {
                 (Some(open @ ('"' | '\'')), Some(close)) if open == close && value.len() >= 2 => value.get(1..value.len() - 1).unwrap_or_default(),
                 _ => value.as_str(),
             };
-            Some((name.text().to_owned(), unescape(inner)))
+            Some((name.text().to_owned(), attribute_value(inner)))
         })
         .collect()
 }
