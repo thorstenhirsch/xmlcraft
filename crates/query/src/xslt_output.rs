@@ -4,6 +4,8 @@
 //! The engine compiles the templates; these declarations are read here from the stylesheet's text. A serialization parameter or value
 //! XmlCraft does not implement is an error that names it, never ignored.
 
+use std::collections::{BTreeMap, HashMap, HashSet};
+
 use xee_interpreter::sequence::Sequence;
 use xot::Xot;
 
@@ -36,6 +38,10 @@ pub struct Output {
     /// (namespace, local) of each `cdata-section-elements` name.
     pub cdata_section_elements: Vec<(String, String)>,
     pub item_separator: Option<String>,
+    /// The names `use-character-maps` gives, expanded, lowest precedence first.
+    pub(crate) use_maps: Vec<MapName>,
+    /// What those maps together write for each character they name.
+    pub(crate) character_map: BTreeMap<char, String>,
 }
 
 /// A name test of `xsl:strip-space` or `xsl:preserve-space`.
@@ -76,6 +82,89 @@ pub struct Declared {
     pub output: Output,
     /// The white-space name tests in the order of the declarations: (import precedence, strip, test).
     space: Vec<(u32, bool, NameTest)>,
+    maps: HashMap<MapName, CharacterMap>,
+}
+
+/// (namespace, local) of a character map.
+type MapName = (String, String);
+
+#[derive(Clone, Debug)]
+struct CharacterMap {
+    precedence: u32,
+    uses: Vec<MapName>,
+    characters: Vec<(char, String)>,
+}
+
+/// The most characters the maps of a stylesheet name, all together, and the most bytes one is written as.
+const MAX_MAPPED: usize = 20_000;
+const MAX_REPLACEMENT: usize = 1000;
+/// The first of the private-use characters that stand in for mapped ones while the result is written.
+const PLACEHOLDERS: u32 = 0xF0000;
+
+/// The expanded name `token` gives at `node` (an unprefixed one is in no namespace).
+fn expanded(xot: &Xot, node: xot::Node, token: &str) -> Result<MapName, TransformError> {
+    if let Some((namespace, local)) = token.strip_prefix("Q{").and_then(|rest| rest.split_once('}')) {
+        return Ok((namespace.to_owned(), local.to_owned()));
+    }
+    let (prefix, local) = token.split_once(':').unwrap_or(("", token));
+    let namespace =
+        namespace_of(xot, node, prefix).ok_or_else(|| TransformError { message: format!("the prefix of '{token}' is not declared (XTSE0280)") })?;
+    Ok((namespace, local.to_owned()))
+}
+
+fn names(xot: &Xot, node: xot::Node, name: &str) -> Result<Vec<MapName>, TransformError> {
+    attribute(xot, node, name).unwrap_or_default().split_whitespace().map(|token| expanded(xot, node, token)).collect()
+}
+
+fn read_character_map(xot: &Xot, node: xot::Node, precedence: u32, out: &mut Declared) -> Result<(), TransformError> {
+    let fail = |message: String| Err(TransformError { message });
+    let Some(written) = attribute(xot, node, "name") else { return fail("xsl:character-map needs a name (XTSE0010)".to_owned()) };
+    let name = expanded(xot, node, written.trim())?;
+    let mut characters = Vec::new();
+    for child in xot.children(node) {
+        if !xot.is_element(child) {
+            continue;
+        }
+        let (character, string) = match (attribute(xot, child, "character"), attribute(xot, child, "string")) {
+            (Some(character), Some(string)) if is_xslt(xot, child, "output-character") => (character, string),
+            _ => return fail(format!("the character map {written} holds only xsl:output-character with character and string (XTSE0010)")),
+        };
+        let mut chars = character.chars();
+        let (Some(c), None) = (chars.next(), chars.next()) else {
+            return fail(format!("xsl:output-character character=\"{character}\" is not one character (XTSE0020)"));
+        };
+        if string.len() > MAX_REPLACEMENT {
+            return fail(format!("the character map {written} writes more than {MAX_REPLACEMENT} bytes for one character"));
+        }
+        characters.push((c, string));
+    }
+    let total: usize = out.maps.values().map(|m| m.characters.len()).sum();
+    if total.saturating_add(characters.len()) > MAX_MAPPED {
+        return fail(format!("the stylesheet's character maps name more than {MAX_MAPPED} characters"));
+    }
+    let map = CharacterMap { precedence, uses: names(xot, node, "use-character-maps")?, characters };
+    if out.maps.insert(name, map).is_some_and(|other| other.precedence == precedence) {
+        return fail(format!("the character map {written} is declared twice (XTSE1580)"));
+    }
+    Ok(())
+}
+
+impl Declared {
+    /// Add what the maps `names` write to `into`: the maps each uses first, then its own characters over them.
+    fn expand_maps(&self, names: &[MapName], into: &mut BTreeMap<char, String>, above: &mut Vec<MapName>) -> Result<(), TransformError> {
+        for name in names {
+            let written = &name.1;
+            if above.contains(name) || above.len() >= 64 {
+                return Err(TransformError { message: format!("the character map {written} uses itself (XTSE1600)") });
+            }
+            let map = self.maps.get(name).ok_or_else(|| TransformError { message: format!("there is no character map {written} (XTSE1590)") })?;
+            above.push(name.clone());
+            self.expand_maps(&map.uses, into, above)?;
+            above.pop();
+            into.extend(map.characters.iter().cloned());
+        }
+        Ok(())
+    }
 }
 
 fn yes_no(value: &str, name: &str) -> Result<bool, TransformError> {
@@ -105,6 +194,9 @@ pub fn declared<'a>(modules: impl IntoIterator<Item = (&'a str, u32)>) -> Result
     for (xslt, precedence) in modules {
         read_declarations(xslt, precedence, &mut out)?;
     }
+    let mut characters = BTreeMap::new();
+    out.expand_maps(&out.output.use_maps, &mut characters, &mut Vec::new())?;
+    out.output.character_map = characters;
     Ok(out)
 }
 
@@ -119,6 +211,9 @@ fn read_declarations(xslt: &str, precedence: u32, out: &mut Declared) -> Result<
                 continue;
             }
             read_output(&xot, node, &mut out.output)?;
+            out.output.use_maps.extend(names(&xot, node, "use-character-maps")?);
+        } else if is_xslt(&xot, node, "character-map") {
+            read_character_map(&xot, node, precedence, out)?;
         } else if is_xslt(&xot, node, "strip-space") || is_xslt(&xot, node, "preserve-space") {
             let strip = is_xslt(&xot, node, "strip-space");
             let elements = attribute(&xot, node, "elements").unwrap_or_default();
@@ -214,7 +309,7 @@ fn read_output(xot: &Xot, node: xot::Node, output: &mut Output) -> Result<(), Tr
                 }
             }
             // Without effect on a result that is returned as text, or for the methods implemented.
-            "byte-order-mark" | "escape-uri-attributes" | "html-version" | "undeclare-prefixes" | "name" => {}
+            "byte-order-mark" | "escape-uri-attributes" | "html-version" | "undeclare-prefixes" | "name" | "use-character-maps" => {}
             "normalization-form" if matches!(value.trim(), "none") => {}
             other => {
                 return Err(TransformError { message: format!("xsl:output {other}=\"{value}\" is not implemented by XmlCraft's XSLT engine") });
@@ -289,6 +384,7 @@ pub fn serialize(sequence: &Sequence, xot: &mut Xot, output: &Output, max: usize
         }
     }
     xee_interpreter::xml::undeclare_default_namespaces(xot, document);
+    let mapped = map_characters(xot, document, output);
     let first = xot.children(document).find(|c| xot.is_element(*c));
     let text_before = xot.children(document).take_while(|c| Some(*c) != first).any(|c| xot.text_str(c).is_some_and(|t| !t.trim().is_empty()));
     let method = output.method.unwrap_or_else(|| {
@@ -392,11 +488,82 @@ pub fn serialize(sequence: &Sequence, xot: &mut Xot, output: &Output, max: usize
             text
         }
     };
-    let text = encode(text, &encoding, method)?;
+    let text = encode(unmap(text, &mapped, max)?, &encoding, method)?;
     if text.len() > max {
         return Err(fail(format!("the result is larger than the {} MB that are written out", max / (1024 * 1024))));
     }
     Ok((text, method))
+}
+
+/// Put a stand-in for each mapped character in the text and attributes of the result (XSLT 3.0 §26.1, not in CDATA sections), so
+/// that the writer leaves it alone; [`unmap`] puts the map's string in its place. Which stand-in is for which string.
+fn map_characters(xot: &mut Xot, document: xot::Node, output: &Output) -> HashMap<char, String> {
+    if output.character_map.is_empty() {
+        return HashMap::new();
+    }
+    let nodes: Vec<xot::Node> = xot.descendants(document).collect();
+    // (A stand-in is a character the result does not have.)
+    let mut taken = HashSet::new();
+    for node in &nodes {
+        let mut note = |text: &str| taken.extend(text.chars().filter(|c| u32::from(*c) >= PLACEHOLDERS));
+        if let Some(text) = xot.text_str(*node) {
+            note(text);
+        }
+        if xot.is_element(*node) {
+            for value in xot.attributes(*node).values() {
+                note(value);
+            }
+        }
+    }
+    let mut free = (PLACEHOLDERS..=0x10FFFD).filter_map(char::from_u32).filter(|c| !taken.contains(c));
+    let mut stand_in = HashMap::new();
+    let mut strings = HashMap::new();
+    for (character, string) in &output.character_map {
+        if let Some(placeholder) = free.next() {
+            stand_in.insert(*character, placeholder);
+            strings.insert(placeholder, string.clone());
+        }
+    }
+    let replace = |text: &str| -> Option<String> {
+        text.chars().any(|c| stand_in.contains_key(&c)).then(|| text.chars().map(|c| *stand_in.get(&c).unwrap_or(&c)).collect())
+    };
+    let cdata: HashSet<(&str, &str)> = output.cdata_section_elements.iter().map(|(ns, local)| (ns.as_str(), local.as_str())).collect();
+    for node in nodes {
+        let in_cdata = xot.parent(node).and_then(|p| xot.element(p)).is_some_and(|e| {
+            let (local, namespace) = xot.name_ns_str(e.name());
+            cdata.contains(&(namespace, local))
+        });
+        if let Some(new) = xot.text_str(node).filter(|_| !in_cdata).and_then(replace) {
+            if let Some(text) = xot.text_mut(node) {
+                text.set(new);
+            }
+        } else if xot.is_element(node) {
+            let changed: Vec<(xot::NameId, String)> =
+                xot.attributes(node).iter().filter_map(|(name, value)| replace(value).map(|new| (name, new))).collect();
+            for (name, value) in changed {
+                xot.set_attribute(node, name, value);
+            }
+        }
+    }
+    strings
+}
+
+/// The written result with each stand-in replaced by its string.
+fn unmap(text: String, mapped: &HashMap<char, String>, max: usize) -> Result<String, TransformError> {
+    if mapped.is_empty() || !text.chars().any(|c| mapped.contains_key(&c)) {
+        return Ok(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match mapped.get(&c) {
+            Some(string) => out.push_str(string),
+            None => out.push(c),
+        }
+        if out.len() > max {
+            return Err(TransformError { message: format!("the result is larger than the {} MB that are written out", max / (1024 * 1024)) });
+        }
+    }
+    Ok(out)
 }
 
 /// The meta element that says the content type (Serialization 3.1 §7.4.4): the first child of `head`, replacing one there was.

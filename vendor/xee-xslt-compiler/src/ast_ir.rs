@@ -280,7 +280,11 @@ fn static_error(code: &str, message: String) -> error::SpannedError {
 pub(crate) fn parse_error(text: &str, e: &ElementError) -> error::SpannedError {
     let at = |offset: usize| format!("line {}", line_of(text, offset));
     match e {
-        ElementError::Unexpected { span } => static_error(
+        ElementError::Incomplete { span } => static_error(
+            "XTSE0010",
+            format!("'{}' ({}) lacks a child element it needs", name_at(text, span.start), at(span.start)),
+        ),
+        ElementError::Unexpected { span } | ElementError::Misplaced { span } => static_error(
             "XTSE0010",
             format!(
                 "'{}' ({}) is not allowed here, or is an XSLT element XmlCraft's XSLT engine does not implement",
@@ -603,7 +607,7 @@ impl<'a> IrConverter<'a> {
                 // Followed when the stylesheet was read.
                 Include(_) | Import(_) => {}
                 // Applied by the embedder (serialization, the source document's white space).
-                Output(_) | StripSpace(_) | PreserveSpace(_) => {}
+                Output(_) | StripSpace(_) | PreserveSpace(_) | CharacterMap(_) => {}
                 _ => {
                     let done = Err(self.element_not_implemented(declaration_offset(declaration)));
                     return self.located(done);
@@ -1356,6 +1360,8 @@ impl<'a> IrConverter<'a> {
             ForEachGroup(for_each_group) => self.for_each_group(for_each_group),
             AnalyzeString(analyze_string) => self.analyze_string(analyze_string),
             Try(try_) => self.try_(try_),
+            // (What to do if the parent is not implemented: here it is, XSLT 3.0 §24.2.3.)
+            Fallback(_) => Ok(self.comma_or_empty(Vec::new())),
             Iterate(iterate) => self.iterate(iterate),
             NextIteration(next_iteration) => self.next_iteration(next_iteration),
             Break(break_) => self.break_(break_),

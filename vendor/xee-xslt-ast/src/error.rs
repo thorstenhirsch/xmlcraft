@@ -38,6 +38,9 @@ pub enum ElementError {
     Unexpected { span: Span },
     // Did not expect end TODO: how to get span info?
     UnexpectedEnd,
+    // XmlCraft patch: the two above, from inside an element (see `combinator::inside`).
+    Misplaced { span: Span },
+    Incomplete { span: Span },
     // An attribute of the element was invalid
     Attribute(AttributeError),
     ValueTemplate(value_template::Error),

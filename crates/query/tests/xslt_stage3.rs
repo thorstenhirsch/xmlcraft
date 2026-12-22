@@ -187,3 +187,46 @@ fn what_try_does_not_catch() {
     let error = transform("<r/>", &main).unwrap_err().message;
     assert!(error.contains("deep"), "{error}");
 }
+
+#[test]
+fn character_maps_write_strings_for_characters() {
+    let main = sheet(
+        r#"<xsl:output use-character-maps="jsp extra"/>
+        <xsl:character-map name="jsp" use-character-maps="base">
+            <xsl:output-character character="«" string="&lt;%"/>
+            <xsl:output-character character="»" string="%&gt;"/>
+        </xsl:character-map>
+        <xsl:character-map name="base"><xsl:output-character character="«" string="overridden"/><xsl:output-character character="~" string="&amp;nbsp;"/></xsl:character-map>
+        <xsl:character-map name="extra"><xsl:output-character character="&lt;" string="LT"/></xsl:character-map>
+        <xsl:template match="/"><o a="x~y«"><xsl:text>« i &lt; 2 » &amp;</xsl:text></o></xsl:template>"#,
+    );
+    // (The strings are written as they are; what no map names is escaped as ever.)
+    assert_eq!(transform("<r/>", &main).unwrap().text, r#"<o a="x&nbsp;y<%"><% i LT 2 %> &amp;</o>"#);
+}
+
+#[test]
+fn character_map_errors() {
+    for (declarations, code) in [
+        (r#"<xsl:output use-character-maps="none"/>"#, "XTSE1590"),
+        (r#"<xsl:output use-character-maps="m"/><xsl:character-map name="m" use-character-maps="m"/>"#, "XTSE1600"),
+        (r#"<xsl:character-map name="m"/><xsl:character-map name="m"/>"#, "XTSE1580"),
+        (r#"<xsl:character-map name="m"><xsl:output-character character="ab" string="x"/></xsl:character-map>"#, "XTSE0020"),
+    ] {
+        let error = transform("<r/>", &sheet(&format!(r#"{declarations}<xsl:template match="/"><o/></xsl:template>"#))).unwrap_err().message;
+        assert!(error.contains(code), "{declarations}: {error}");
+    }
+}
+
+#[test]
+fn an_instruction_that_lacks_a_child_is_an_error_not_the_end_of_the_template() {
+    // These gave a result that stopped before the instruction.
+    for (body, named) in [("<a/><xsl:choose/><b/>", "'xsl:choose'"), ("<a/><xsl:merge/><b/>", "'xsl:merge'")] {
+        let error = run_on("<r/>", body).unwrap_err();
+        assert!(error.contains(named) && error.contains("lacks a child element"), "{body}: {error}");
+    }
+    // What is wrong deep inside is named itself, not the template around it.
+    let error = run_on("<r/>", "<a><b><xsl:nothing/></b></a>").unwrap_err();
+    assert!(error.contains("'xsl:nothing'"), "{error}");
+    // xsl:fallback says what to do without the parent; with it, nothing.
+    assert_eq!(run("<a><xsl:fallback>no</xsl:fallback></a>"), "<o><a/></o>");
+}
