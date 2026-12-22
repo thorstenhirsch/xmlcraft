@@ -12,7 +12,7 @@ use xmlcraft_grid::{CellKind, Grid, GridError, Table};
 use xmlcraft_text::Edit;
 
 use crate::XmlCraftApp;
-use crate::i18n::{fmt, tl};
+use crate::i18n::{fmt, plural, tl};
 use crate::theme::{self, Tokens};
 
 /// The height of a row of a table.
@@ -194,12 +194,8 @@ pub(crate) fn bar(ui: &mut egui::Ui, t: &Tokens, table: &Table, view: &mut Table
         let shown = view.order(table).len();
         ui.add_space(8.0);
         let mut counts = if shown == table.rows.len() {
-            let rows = if table.rows.len() == 1 { tl!("1 row").to_owned() } else { fmt(tl!("{n} rows"), &[("n", &table.rows.len().to_string())]) };
-            let cols = if table.columns.len() == 1 {
-                tl!("1 column").to_owned()
-            } else {
-                fmt(tl!("{n} columns"), &[("n", &table.columns.len().to_string())])
-            };
+            let rows = plural(table.rows.len(), tl!("{count} row"), tl!("{count} rows"));
+            let cols = plural(table.columns.len(), tl!("{count} column"), tl!("{count} columns"));
             format!("{rows} · {cols}")
         } else {
             fmt(tl!("{shown} of {rows} rows"), &[("shown", &shown.to_string()), ("rows", &table.rows.len().to_string())])

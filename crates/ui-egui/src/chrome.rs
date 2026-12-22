@@ -3,7 +3,7 @@
 
 use egui::{Align, Align2, Color32, CornerRadius, Layout, Rect, Sense, Stroke, vec2};
 
-use crate::i18n::{fmt, tl};
+use crate::i18n::{fmt, plural, tl};
 use crate::kit::{self, PillKind, Tone};
 use crate::theme::{self, ThemePreference, Tokens};
 use crate::{Panel, XmlCraftApp, icons, widgets};
@@ -195,7 +195,11 @@ pub fn tab_strip(app: &mut XmlCraftApp, ui: &mut egui::Ui) {
                             app.status = if left == 0 {
                                 tl!("Closed the other tabs").to_owned()
                             } else {
-                                fmt(tl!("Left {n} other tabs open with unsaved changes"), &[("n", &left.to_string())])
+                                plural(
+                                    left,
+                                    tl!("Left {count} other tab open with unsaved changes"),
+                                    tl!("Left {count} other tabs open with unsaved changes"),
+                                )
                             };
                         }
                         TabAction::CloseRight => {
@@ -204,7 +208,7 @@ pub fn tab_strip(app: &mut XmlCraftApp, ui: &mut egui::Ui) {
                             app.status = if left == 0 {
                                 tl!("Closed the tabs to the right").to_owned()
                             } else {
-                                fmt(tl!("Left {n} tabs open with unsaved changes"), &[("n", &left.to_string())])
+                                plural(left, tl!("Left {count} tab open with unsaved changes"), tl!("Left {count} tabs open with unsaved changes"))
                             };
                         }
                         TabAction::CopyPath => {

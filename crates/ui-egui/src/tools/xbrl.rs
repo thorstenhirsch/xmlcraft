@@ -21,7 +21,7 @@ use xmlcraft_engine::xbrl::TaxonomySummary;
 use xmlcraft_xbrl::{Kind, Level};
 
 use crate::http_pane::Outcome;
-use crate::i18n::{fmt, tl};
+use crate::i18n::{fmt, plural, tl};
 use crate::kit::{self, Tone};
 use crate::theme::{self, Tokens};
 use crate::tools;
@@ -461,10 +461,6 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
     if let Some(range) = asked.jump {
         app.jump_to(range);
     }
-}
-
-fn plural(n: usize, one: &str, many: &str) -> String {
-    fmt(if n == 1 { one } else { many }, &[("count", &n.to_string())])
 }
 
 /// The summary: what the document is, and what was read of its taxonomy.

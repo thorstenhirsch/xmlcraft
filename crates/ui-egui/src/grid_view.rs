@@ -18,7 +18,7 @@ use xmlcraft_grid::{CellKind, Grid, Row, RowKind, Table};
 
 use crate::XmlCraftApp;
 use crate::grid_table::{self, CellEdit, ColumnWidths, Naming, Pos, TableDo, TableKey, TableView, WidthKey};
-use crate::i18n::{fmt, tl};
+use crate::i18n::{fmt, plural, tl};
 use crate::theme::{self, Tokens};
 
 /// The height of a row.
@@ -590,7 +590,12 @@ fn tree(ui: &mut egui::Ui, t: &Tokens, grid: &Grid, state: &mut GridState) -> Op
         ui.horizontal(|ui| {
             ui.add_space(8.0);
             ui.label(
-                egui::RichText::new(fmt(tl!("The document is a list of {n} items."), &[("n", &table.rows.len().to_string())])).color(t.text_muted),
+                egui::RichText::new(plural(
+                    table.rows.len(),
+                    tl!("The document is a list of {count} item."),
+                    tl!("The document is a list of {count} items."),
+                ))
+                .color(t.text_muted),
             );
             if ui.button(tl!("Show as a table")).clicked() {
                 action = Some(Do::Focus(root.clone()));

@@ -52,7 +52,7 @@ fn problems_are_listed_and_a_click_goes_to_them() {
     let mut h = shell();
     open(&mut h, &file(dir.path(), "bad.xml", "<a>\n  <b></c>\n</a>\n"));
     assert_eq!(h.state().problems(), Some((1, 0)));
-    assert!(h.query_by_label("1 errors").is_some());
+    assert!(h.query_by_label("1 error").is_some());
     let row = h.get_by_label("The end tag </c> does not match the start tag <b>. (Ln 2, Col 6)");
     // A pointer delivers the press and the release in frames of their own (egui drops the focus at a press that is not on the focused
     // widget; the click that follows is what hands the keyboard to the editor).
@@ -218,7 +218,7 @@ fn f7_checks_now_and_opens_messages() {
     h.key_press(Key::F7);
     h.run_steps(3);
     assert!(h.state().panel_visible(Panel::Problems), "F7 shows the messages");
-    assert!(h.query_by_label("bad.xml: 1 errors").is_some());
+    assert!(h.query_by_label("bad.xml: 1 error").is_some());
 }
 
 #[test]

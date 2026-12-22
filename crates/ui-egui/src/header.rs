@@ -9,7 +9,7 @@ use xmlcraft_engine::analysis::{Analysis, OutlineItem, Skipped};
 use xmlcraft_engine::doc_kind::DocKind;
 use xmlcraft_engine::language::{JsonFlavor, Language};
 
-use crate::i18n::{fmt, tl};
+use crate::i18n::{fmt, plural, tl};
 use crate::kit::{self, Tone};
 use crate::theme::{self, Tokens};
 use crate::{XmlCraftApp, icons};
@@ -222,13 +222,13 @@ pub(crate) fn standing(analysis: Option<&Analysis>, validation: Option<(usize, b
         Some(a) if a.skipped == Some(Skipped::Failed) => plain(Tone::Bad, "circle-x", tl!("The check failed")),
         Some(a) if a.skipped.is_some() => plain(Tone::Neutral, "info", tl!("Too large to check")),
         Some(a) if a.error_count() > 0 => {
-            Standing { tone: Tone::Bad, icon: "circle-x", text: fmt(tl!("{count} errors"), &[("count", &a.error_count().to_string())]) }
+            Standing { tone: Tone::Bad, icon: "circle-x", text: plural(a.error_count(), tl!("{count} error"), tl!("{count} errors")) }
         }
         // (A query is read, not checked for well-formedness.)
         Some(a) if a.language == Language::XQuery => plain(Tone::Good, "check", tl!("No problems")),
         Some(_) => match validation {
             Some((errors, _)) if errors > 0 => {
-                Standing { tone: Tone::Bad, icon: "circle-x", text: fmt(tl!("{count} validity errors"), &[("count", &errors.to_string())]) }
+                Standing { tone: Tone::Bad, icon: "circle-x", text: plural(errors, tl!("{count} validity error"), tl!("{count} validity errors")) }
             }
             Some((_, true)) => plain(Tone::Good, "circle-check", tl!("Valid")),
             _ if analysis.is_some_and(|a| !a.language.says_well_formed()) => plain(Tone::Good, "check", tl!("No syntax errors")),
@@ -525,7 +525,7 @@ mod tests {
         assert_eq!(standing(Some(&good), Some((2, false))).tone, Tone::Bad);
         let bad = analysis("<a>");
         assert_eq!(standing(Some(&bad), Some((0, true))).tone, Tone::Bad, "a text that is not well-formed is not valid whatever a validation said");
-        assert!(standing(Some(&bad), None).text.ends_with("errors"));
+        assert_eq!(standing(Some(&bad), None).text, "1 error");
         // A check that was not made, or that failed, is not a verdict.
         let mut skipped = analysis("<a/>");
         skipped.skipped = Some(Skipped::TooLarge);

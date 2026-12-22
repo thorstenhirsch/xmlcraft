@@ -18,7 +18,7 @@ use crate::after_analysis::Then;
 use crate::dialog::Dialog;
 use crate::editor_view::{XmlStyler, editor_colors};
 use crate::grammar_sources::{GrammarSources, Source};
-use crate::i18n::{fmt, tl};
+use crate::i18n::{fmt, plural, tl};
 use crate::theme::{self, ThemeKind, Tokens};
 use crate::{TabInfo, XmlCraftApp};
 
@@ -414,10 +414,10 @@ impl XmlCraftApp {
         };
         let name = doc.name().to_owned();
         let Some(validation) = self.views.get(&id).and_then(|v| v.validation.as_ref()).filter(|v| v.version >= version) else { return };
-        let count = validation.error_count().to_string();
+        let count = plural(validation.error_count(), tl!("{count} validity error"), tl!("{count} validity errors"));
         self.status = match validation.verdict {
             Verdict::Valid => fmt(tl!("{name} is valid"), &[("name", &name)]),
-            Verdict::Invalid => fmt(tl!("{name}: {count} validity errors"), &[("name", &name), ("count", &count)]),
+            Verdict::Invalid => fmt(tl!("{name}: {count}"), &[("name", &name), ("count", &count)]),
             Verdict::NotWellFormed if !doc.language().says_well_formed() => {
                 fmt(tl!("{name} has syntax errors, so it cannot be validated"), &[("name", &name)])
             }
@@ -573,7 +573,10 @@ impl XmlCraftApp {
                 fmt(tl!("{name} has no syntax errors"), &[("name", &name)])
             }
             None if analysis.error_count() == 0 => fmt(tl!("{name} is well-formed"), &[("name", &name)]),
-            None => fmt(tl!("{name}: {count} errors"), &[("name", &name), ("count", &analysis.error_count().to_string())]),
+            None => {
+                let count = plural(analysis.error_count(), tl!("{count} error"), tl!("{count} errors"));
+                fmt(tl!("{name}: {count}"), &[("name", &name), ("count", &count)])
+            }
         };
         self.check_pending = None;
     }

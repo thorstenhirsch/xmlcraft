@@ -91,7 +91,7 @@ fn the_downloads_are_counted_and_can_be_deleted() {
     h.state_mut().session.open(Some(file(dir.path(), "n.xml", DOCUMENT)), DOCUMENT.as_bytes(), None).expect("opens");
     // The cache is written by the worker after the fetch: wait for the window to say so, not for the fetch to start.
     let started = Instant::now();
-    while h.query_by_label_contains("1 files").is_none() {
+    while h.query_by_label_contains("1 file,").is_none() {
         assert!(started.elapsed() < Duration::from_secs(10), "waiting for the cache to hold the schema");
         h.run_steps(1);
         std::thread::sleep(Duration::from_millis(10));
@@ -99,7 +99,7 @@ fn the_downloads_are_counted_and_can_be_deleted() {
     h.get_by_label("Clear Cache").click();
     h.run_steps(3);
     // (The document asks for its schema again, so the cache may hold it again by now: the message is what says it was cleared.)
-    assert!(h.state().status.contains("Deleted 1 downloaded files"), "{}", h.state().status);
+    assert!(h.state().status.contains("Deleted 1 downloaded file"), "{}", h.state().status);
 }
 
 #[test]
