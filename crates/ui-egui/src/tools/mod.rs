@@ -15,6 +15,7 @@ pub(crate) mod einvoice;
 pub(crate) mod http;
 pub(crate) mod merge_tree;
 pub(crate) mod preview;
+pub(crate) mod project;
 pub(crate) mod query;
 pub(crate) mod query_assist;
 pub(crate) mod schema;

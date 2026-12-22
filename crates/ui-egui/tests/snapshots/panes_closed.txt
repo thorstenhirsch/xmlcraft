@@ -9,6 +9,7 @@ Label value="XmlCraft {version}"
 Button "Toggle Outline" [disabled] [toggled=false]
 Button "Toggle Entry Helpers" [disabled] [toggled=false]
 Button "Toggle Problems" [disabled] [toggled=false]
+Button "Toggle Project" [toggled=false]
 Button "Toggle Search" [toggled=false]
 Button "Toggle Query" [toggled=false]
 Button "Toggle Compare" [toggled=false]
@@ -27,6 +28,7 @@ Label value="Edit and validate XML against DTDs and XML Schemas, and JSON and YA
 Button "New document"
 Button "New from Template…"
 Button "Open file…"
+Button "Open folder…"
 Label value="RECENT FILES"
 Label value="Files you open appear here"
 Label value="Drop a file anywhere in the window to open it."

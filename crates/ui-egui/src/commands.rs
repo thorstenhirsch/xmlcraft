@@ -58,6 +58,8 @@ impl XmlCraftApp {
             "xml.load_schema" | "xml.schema_resolution" => {
                 enabled && self.active_doc_kind() == Some(xmlcraft_engine::doc_kind::DocKind::Xml) && self.active_schema_link().is_some()
             }
+            // Nothing to close without a folder. (Validate Project and Find in Schemas then show the panel that offers to open one.)
+            "file.close_folder" => enabled && self.project_folder().is_some(),
             _ => enabled,
         }
     }
@@ -222,6 +224,10 @@ impl XmlCraftApp {
             "file.compare" => self.open_compare(),
             "file.merge" => self.open_merge(),
             "file.compare_folders" => self.open_compare_folders(),
+            "file.open_folder" => return self.pick_project_folder(ctx),
+            "file.close_folder" => self.close_project_folder(),
+            "project.validate" => return self.validate_project(),
+            "project.find_in_schemas" => return self.find_in_schemas(),
             "xml.xpath" => self.open_xpath(),
             "xml.transform" => self.open_transform(),
             "xml.xquery" => self.open_xquery(),

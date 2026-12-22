@@ -77,6 +77,21 @@ pub(crate) enum Outcome {
         serial: u64,
         result: Result<xmlcraft_platform::search::Found, String>,
     },
+    /// The files of the project folder, for its filter.
+    ProjectWalked {
+        serial: u64,
+        result: Result<(Vec<xmlcraft_platform::project::TreeEntry>, bool), String>,
+    },
+    /// What Validate Project found.
+    ProjectChecked {
+        serial: u64,
+        report: Box<xmlcraft_platform::project::Report>,
+    },
+    /// The declarations of the project's schemas.
+    ProjectIndexed {
+        serial: u64,
+        index: Box<xmlcraft_platform::project::SchemaIndex>,
+    },
     /// What comparing two folders found.
     Folders {
         serial: u64,
@@ -375,6 +390,18 @@ impl XmlCraftApp {
             }
             if let Outcome::Files { serial, result } = outcome {
                 self.search_answered(serial, result);
+                continue;
+            }
+            if let Outcome::ProjectWalked { serial, result } = outcome {
+                self.project_walked(serial, result);
+                continue;
+            }
+            if let Outcome::ProjectChecked { serial, report } = outcome {
+                self.project_checked(serial, *report);
+                continue;
+            }
+            if let Outcome::ProjectIndexed { serial, index } = outcome {
+                self.project_indexed(serial, *index);
                 continue;
             }
             if let Outcome::Folders { serial, result } = outcome {

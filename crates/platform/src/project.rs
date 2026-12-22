@@ -452,8 +452,10 @@ impl Checker {
                 None if seen.contains(&(d.code.key(), d.span.start, d.span.end)) => {}
                 None => problems.push(problem_of(d, None, Some(span_of(&buffer, &d.span)))),
                 Some(file) => {
-                    let at = external_buffer(&mut self.external, &self.root, file).map(|b| span_of(&b, &d.span));
-                    problems.push(problem_of(d, Some(file.clone()), at));
+                    // (A `file:` URI is named by its path, as the other places of a project are.)
+                    let file = crate::file_uri::path_of(file).unwrap_or_else(|| file.clone());
+                    let at = external_buffer(&mut self.external, &self.root, &file).map(|b| span_of(&b, &d.span));
+                    problems.push(problem_of(d, Some(file), at));
                 }
             }
         }
@@ -589,8 +591,8 @@ pub struct SchemaIndex {
 /// The declarations that answer a query.
 #[derive(Debug)]
 pub struct Found<'a> {
-    /// The best first.
-    pub hits: Vec<(Rank, &'a Indexed)>,
+    /// The best first, each with its place in [`SchemaIndex::declarations`].
+    pub hits: Vec<(Rank, usize, &'a Indexed)>,
     /// How many answered in all.
     pub total: usize,
 }
@@ -599,10 +601,10 @@ impl SchemaIndex {
     /// The declarations that answer `query`, at most `max`: the exact names first, then global ones before local ones, by name and place.
     pub fn find(&self, query: &DeclQuery, max: usize) -> Found<'_> {
         let matcher = Matcher::new(query);
-        let mut hits: Vec<(Rank, &Indexed)> =
-            self.declarations.iter().filter_map(|i| matcher.rank(&i.declaration, i.dtd).map(|rank| (rank, i))).collect();
+        let mut hits: Vec<(Rank, usize, &Indexed)> =
+            self.declarations.iter().enumerate().filter_map(|(at, i)| matcher.rank(&i.declaration, i.dtd).map(|rank| (rank, at, i))).collect();
         let total = hits.len();
-        hits.sort_by(|(a_rank, a), (b_rank, b)| {
+        hits.sort_by(|(a_rank, _, a), (b_rank, _, b)| {
             (a_rank, !a.declaration.global, a.declaration.name.to_lowercase(), &a.relative, a.declaration.name_span.start).cmp(&(
                 b_rank,
                 !b.declaration.global,
@@ -949,7 +951,8 @@ mod tests {
         let index = index_schemas(dir.path(), &SchemaOptions::default(), &AtomicBool::new(false));
         assert_eq!((index.files, index.skipped, index.truncated), (3, 0, false));
         let found = index.find(&DeclQuery { text: "order".into(), ..DeclQuery::default() }, 10);
-        let shown: Vec<String> = found.hits.iter().map(|(_, i)| format!("{}:{}:{} {}", i.relative, i.line, i.column, i.declaration.name)).collect();
+        let shown: Vec<String> =
+            found.hits.iter().map(|(_, _, i)| format!("{}:{}:{} {}", i.relative, i.line, i.column, i.declaration.name)).collect();
         assert_eq!(shown, ["schema/order.xsd:1:74 order", "x.dtd:1:11 order"]);
         assert_eq!(found.total, 2);
         let ids = index.find(&DeclQuery { text: "id".into(), ..DeclQuery::default() }, 1);

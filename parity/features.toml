@@ -1688,11 +1688,11 @@ title = "Project window"
 area = "J"
 tier = "P2"
 milestone = "M10"
-status = "planned"
-commands = []
-tools = []
-evidence = []
-notes = ""
+status = "partial"
+commands = ["file.open_folder", "file.close_folder", "view.project", "project.validate"]
+tools = ["project_files", "project_validate"]
+evidence = ["crates/platform/src/project.rs::a_folder_is_listed_folders_first_without_hidden_entries_or_links", "crates/platform/src/project.rs::a_folder_outside_the_project_is_not_listed_however_it_is_spelled", "crates/platform/src/project.rs::a_project_check_checks_each_file_against_what_it_names", "crates/platform/src/project.rs::an_open_document_is_checked_as_it_is_in_the_editor", "crates/platform/src/project.rs::limits_cancel_and_files_that_cannot_be_read_are_said", "crates/platform/src/project.rs::a_link_that_loops_or_leads_out_is_neither_checked_nor_indexed", "crates/automation/tests/project.rs::the_files_of_a_folder_are_listed_folder_by_folder", "crates/automation/tests/project.rs::a_folder_is_validated_and_the_files_with_problems_are_listed_with_their_places", "crates/automation/tests/project.rs::what_is_outside_the_root_is_neither_listed_nor_read", "crates/ui-egui/tests/project.rs::a_folder_is_browsed_filtered_validated_and_searched", "crates/ui-egui/tests/project.rs::the_folder_is_remembered_and_a_dropped_folder_opens_as_the_project"]
+notes = "File ▸ Open Folder… (⌥⌘O, the home page, a folder dropped on the window or named on the command line) opens a folder in the Project panel: a tree listed one folder at a time (at most 2,000 entries each, hidden names left out, links never followed), a filter by name over the whole folder, file-type icons, the open and unsaved files marked, keyboard navigation and a context menu (open, validate, find in files here, copy path). The folder is remembered. Validate Project (⇧F8) checks every XML, XSD, DTD, JSON, YAML, HTML and XQuery file on a thread with progress and Cancel (what was checked by then is listed), against what each names (found as F8 finds it, open documents as they are being edited), and lists the problems by file with counts on the tree; a click goes to the place. Tools `project_files` and `project_validate` do the same headlessly inside --root. Missing: no project file (settings, scenarios, schema assignments per project), no file operations (new, rename, move, delete), no second folder in a workspace, no file system watching (the tree is read again on Refresh, a save and when the window gets the focus), files over 32 MiB are skipped, and the business rules F8 also runs for an electronic invoice are not run here."
 
 [[feature]]
 id = "project.new-from-template"
@@ -1748,11 +1748,11 @@ title = "Find in schemas"
 area = "J"
 tier = "P3"
 milestone = "M10"
-status = "planned"
-commands = []
-tools = []
-evidence = []
-notes = ""
+status = "partial"
+commands = ["project.find_in_schemas"]
+tools = ["project_find_in_schemas"]
+evidence = ["crates/engine/src/declarations.rs::a_schema_lists_its_global_and_local_declarations_with_where_they_are", "crates/platform/src/project.rs::declarations_are_found_by_name_across_the_schemas", "crates/automation/tests/project.rs::declarations_are_found_across_the_schemas_of_a_folder", "crates/ui-egui/tests/project.rs::a_folder_is_browsed_filtered_validated_and_searched"]
+notes = "The Schemas view of the Project panel and `project_find_in_schemas` list the elements, attributes, types, groups, attribute groups, entities and notations declared by the XSDs (also those inside a WSDL) and DTDs of the project folder, found by name or a part of it (exact names first, global before local), by kind and by `{namespace}name`; a click selects the name in its file. Find in Schemas… starts with the element the caret is in. Missing: references (where a type is used), RELAX NG and Schematron, declarations from schemas outside the folder (imports from a catalog or the web), and a tree of the schemas."
 
 
 # ==================================================================================================

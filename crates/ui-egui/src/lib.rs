@@ -125,6 +125,8 @@ struct Prefs {
     /// The XPath expressions and XQuery queries run from the Query tool's fields, newest first (never anything of a document).
     xpath_history: Vec<String>,
     xquery_history: Vec<String>,
+    /// The folder open in the Project panel (kept when it cannot be read just now: the panel says so).
+    project_folder: Option<String>,
 }
 
 impl Default for Prefs {
@@ -143,6 +145,7 @@ impl Default for Prefs {
             soft_wrap: false,
             xpath_history: Vec::new(),
             xquery_history: Vec::new(),
+            project_folder: None,
         }
     }
 }
@@ -223,6 +226,8 @@ pub struct XmlCraftApp {
     xbrl: tools::xbrl::XbrlTool,
     /// The Schema tool window: the content-model diagram of the document's schema.
     schema_tool: tools::schema::SchemaTool,
+    /// The Project tool window: the open folder, its tree, the problems of its check and its schema index.
+    project: tools::project::ProjectTool,
     /// Counts the requests the Generate dialogs make, so that an answer says which it is for.
     generate_serial: u64,
     /// Fetches the schema a document names (Load Schema, Schema Resolution), and the request being waited for.
@@ -472,6 +477,7 @@ impl XmlCraftApp {
             preview: tools::preview::PreviewTool::default(),
             xbrl: tools::xbrl::XbrlTool::default(),
             schema_tool: tools::schema::SchemaTool::new(resolvers()),
+            project: tools::project::ProjectTool::with_root(prefs.project_folder.as_ref().map(std::path::PathBuf::from)),
             generate_serial: 0,
             schema_fetcher: xmlcraft_engine::schema_fetch::SchemaFetcher::new(resolvers()),
             loading_schema: None,
@@ -541,6 +547,7 @@ impl XmlCraftApp {
             soft_wrap: self.soft_wrap,
             xpath_history: self.query_assist.xpath.history.entries().to_vec(),
             xquery_history: self.query_assist.xquery.history.entries().to_vec(),
+            project_folder: self.project.root().and_then(|p| p.to_str().map(str::to_owned)),
         }
     }
 
@@ -655,6 +662,7 @@ impl eframe::App for XmlCraftApp {
         let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
         if focused && !self.was_focused {
             self.check_disk_changes();
+            self.project.refresh();
         }
         self.was_focused = focused;
         // After everything above that can change a text, so that this frame asks for the analysis of the text it will draw.

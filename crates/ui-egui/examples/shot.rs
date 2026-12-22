@@ -4,13 +4,14 @@
 //! cargo run -p xmlcraft-ui-egui --example shot -- out.png [--size 1440x900] [--scale 2] [--theme light|dark|system]
 //!     [--tabs a.xml,b.xml] [--active 0] [--width 1200] [--open FILE.xml [--find TEXT] [--goto LINE:COL] [--command ID]]
 //!     [--panes outline,entry_helpers,problems,search] [--right entry_helpers] [--search TEXT [--search-in DIR]]
-//!     [--activate problems] [--also FILE]... [--type LABEL=TEXT]... [--click LABEL]... [--wait TEXT [--wait-secs N]] [--wait-before TEXT]...
+//!     [--activate problems] [--project DIR] [--also FILE]... [--type LABEL=TEXT]... [--click LABEL]... [--wait TEXT [--wait-secs N]] [--wait-before TEXT]...
 //! ```
 //! `--activate PANEL` makes that panel the shown tab of its group; `--click LABEL` (repeatable) clicks the widget with that accessible
 //! name once everything else is done (`--click "Collapse book b1"` collapses a row of the Outline). `--until LABEL::TEXT` (repeatable, after
 //! the waits) clicks the first widget whose name contains LABEL until a label contains TEXT (stepping a debugger to a place).
 //! `--caret TEXT` puts the caret, once all of that is done, after the first character of TEXT in the document then shown (a result
 //! that a click made), or else in the first open document that has TEXT, which is then shown.
+//! `--project DIR` opens DIR as the project folder before any file is opened (use a synthetic folder).
 //! `--also FILE` (repeatable) opens another file before `--open` (which stays in front). `--type LABEL=TEXT` types TEXT into the field with
 //! that accessible name, `--wait TEXT` waits (ten seconds at most, `--wait-secs N` for longer work such as the rules of an invoice) until a label contains TEXT; both run around the clicks. `--wait-before TEXT` waits the same way before the typing and the clicks (for a control that appears once a worker has answered).
 //! `--panes` shows exactly the panels named (the others are hidden), `--right` moves the panels named to a dock on the right edge.
@@ -65,6 +66,7 @@ fn main() -> Result<(), String> {
     let mut activate: Vec<Panel> = Vec::new();
     let mut clicks: Vec<String> = Vec::new();
     let mut also: Vec<std::path::PathBuf> = Vec::new();
+    let mut project: Option<std::path::PathBuf> = None;
     let mut types: Vec<(String, String)> = Vec::new();
     let mut waits: Vec<String> = Vec::new();
     let mut waits_before: Vec<String> = Vec::new();
@@ -86,6 +88,7 @@ fn main() -> Result<(), String> {
             Some("search") => search = Some(args.next().ok_or("--search needs the text to look for")?),
             Some("activate") => activate = panels(&args.next().ok_or("--activate needs panels")?)?,
             Some("also") => also.push(args.next().ok_or("--also needs a file")?.into()),
+            Some("project") => project = Some(args.next().ok_or("--project needs a folder")?.into()),
             Some("type") => {
                 let v = args.next().ok_or("--type needs LABEL=TEXT")?;
                 let (label, text) = v.split_once('=').ok_or("--type LABEL=TEXT")?;
@@ -162,6 +165,12 @@ fn main() -> Result<(), String> {
     });
     // Let fonts install and layout settle; hover and press washes ease for a moment.
     harness.run_steps(8);
+    if let Some(folder) = &project {
+        if !harness.state_mut().open_project_folder(folder) {
+            return Err(format!("could not open the folder {}", folder.display()));
+        }
+        harness.run_steps(4);
+    }
     for path in &also {
         if !harness.state_mut().open_path(path) {
             return Err(format!("could not open {}", path.display()));

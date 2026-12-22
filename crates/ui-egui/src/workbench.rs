@@ -9,7 +9,8 @@
 //! or replaces what it reads, and migrates the pane switches of 0.2.1).
 
 use craft_ui::docking::{
-    Action, Column, DockArea, DockContent, DockError, DockStyle, Group, Layout, MAX_DEPTH, Node, PanelLimits, Permissions, Side, Sides, Workspace,
+    Action, Column, DockArea, DockContent, DockError, DockHeights, DockStyle, Group, Layout, MAX_DEPTH, Node, PanelLimits, Permissions, Side, Sides,
+    Workspace,
 };
 use craft_ui::layout::{SplitAxis, SplitSize};
 use egui::{Align, Color32, vec2};
@@ -45,6 +46,8 @@ pub enum Panel {
     Outline,
     EntryHelpers,
     Problems,
+    /// The folder worked with as a whole: its files, the problems of its check, Find in Schemas.
+    Project,
     /// Find in Files.
     Search,
     /// XPath and XSLT.
@@ -84,6 +87,8 @@ pub enum Zone {
 pub enum DefaultPlace {
     Center,
     Left,
+    /// A tab of the first group of the left column.
+    LeftTab,
     Right,
     Bottom,
 }
@@ -129,11 +134,12 @@ impl Place {
 
 impl Panel {
     /// Every panel, in the order the rail, the default layout and `ui.state` list them.
-    pub const ALL: [Panel; 14] = [
+    pub const ALL: [Panel; 15] = [
         Panel::Editor,
         Panel::Outline,
         Panel::EntryHelpers,
         Panel::Problems,
+        Panel::Project,
         Panel::Search,
         Panel::Query,
         Panel::Compare,
@@ -172,6 +178,7 @@ impl Panel {
                 tool("entry_helpers", tl!("Entry Helpers"), "braces", Zone::Document, DefaultPlace::Left, true, "view.entry_helpers")
             }
             Self::Problems => tool("problems", tl!("Problems"), "triangle-alert", Zone::Document, DefaultPlace::Bottom, true, "view.messages"),
+            Self::Project => tool("project", tl!("Project"), "folder", Zone::Workspace, DefaultPlace::LeftTab, false, "view.project"),
             Self::Search => tool("search", tl!("Search"), "file-search", Zone::Workspace, DefaultPlace::Bottom, false, "view.search"),
             Self::Query => tool("query", tl!("Query"), "square-terminal", Zone::Workspace, DefaultPlace::Right, false, "view.tool.query"),
             Self::Compare => tool("compare", tl!("Compare"), "git-compare", Zone::Workspace, DefaultPlace::Bottom, false, "view.tool.compare"),
@@ -299,9 +306,28 @@ impl Default for Workbench {
 /// show by default are in it too (where they come back); [`default_workspace`] hides them.
 pub fn default_layout() -> Layout<Panel> {
     let at = |place: DefaultPlace| Panel::tools().filter(move |p| p.spec().default_place == place).collect::<Vec<_>>();
-    // The left column stacks its panels, one group each; the right column's panels are the tabs of one group.
+    // The left column stacks its panels, one group each (the `LeftTab` panels are tabs of the first); the right column's panels are
+    // the tabs of one group.
     let dock = |side: Side, panels: Vec<Panel>| {
-        let groups = if side == Side::End { vec![Group::new(panels, 0)] } else { panels.into_iter().map(|p| Group::new(vec![p], 0)).collect() };
+        let groups = if side == Side::End {
+            vec![Group::new(panels, 0)]
+        } else {
+            let tabbed = at(DefaultPlace::LeftTab);
+            panels
+                .into_iter()
+                .enumerate()
+                .map(|(n, p)| {
+                    if n > 0 || tabbed.is_empty() {
+                        return Group::new(vec![p], 0);
+                    }
+                    // The tabs come first; the panel the group is shown for is the active one.
+                    let mut together = tabbed.clone();
+                    together.push(p);
+                    let shown = together.len() - 1;
+                    Group::new(together, shown)
+                })
+                .collect()
+        };
         Node::Dock { side, columns: vec![Column::new(groups, if side == Side::End { RIGHT_COLUMN_WIDTH } else { COLUMN_WIDTH })] }
     };
     let editor = Node::Tabs { panels: vec![Panel::Editor], active: 0 };
@@ -851,6 +877,7 @@ impl Content<'_> {
         match panel {
             Panel::Editor => editor_body(ui, self.app),
             // A tool window draws its own frame (`kit::tool_body`).
+            Panel::Project => crate::tools::project::body(ui, self.app),
             Panel::Search => crate::tools::search::body(ui, self.app),
             Panel::Query => crate::tools::query::body(ui, self.app),
             Panel::Compare => crate::tools::compare::body(ui, self.app),
@@ -904,6 +931,16 @@ impl DockContent<Panel> for Content<'_> {
 
     fn permissions(&self, panel: &Panel) -> Permissions {
         panel.permissions()
+    }
+
+    // A file tree wants the height: while the Project panel is shown it fills its column, and Entry Helpers keeps a modest one.
+    fn dock_heights(&self, panel: &Panel) -> Option<DockHeights> {
+        let project_shown = self.groups.iter().any(|g| g.panels.get(g.active) == Some(&Panel::Project));
+        match panel {
+            Panel::Project => Some(DockHeights::new(320.0).fill(440.0)),
+            Panel::EntryHelpers if project_shown => Some(DockHeights::new(220.0).compact(150.0)),
+            _ => None,
+        }
     }
 
     fn limits(&self, panel: &Panel) -> PanelLimits {
@@ -1170,16 +1207,17 @@ mod tests {
                 Panel::Outline => 1,
                 Panel::EntryHelpers => 2,
                 Panel::Problems => 3,
-                Panel::Search => 4,
-                Panel::Query => 5,
-                Panel::Compare => 6,
-                Panel::Transform => 7,
-                Panel::Http => 8,
-                Panel::Soap => 9,
-                Panel::EInvoice => 10,
-                Panel::Preview => 11,
-                Panel::Xbrl => 12,
-                Panel::Schema => 13,
+                Panel::Project => 4,
+                Panel::Search => 5,
+                Panel::Query => 6,
+                Panel::Compare => 7,
+                Panel::Transform => 8,
+                Panel::Http => 9,
+                Panel::Soap => 10,
+                Panel::EInvoice => 11,
+                Panel::Preview => 12,
+                Panel::Xbrl => 13,
+                Panel::Schema => 14,
             }
         }
         assert_eq!(Panel::ALL.iter().map(|p| place(*p)).collect::<Vec<_>>(), (0..Panel::ALL.len()).collect::<Vec<_>>());

@@ -238,7 +238,7 @@ fn project_find_in_schemas(a: &mut Automation, args: &Value) -> Result<Vec<Conte
     let hits: Vec<Value> = found
         .hits
         .iter()
-        .map(|(_, i)| {
+        .map(|(_, _, i)| {
             let d = &i.declaration;
             json!({
                 "path": i.relative,
