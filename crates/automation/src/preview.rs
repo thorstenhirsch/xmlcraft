@@ -116,7 +116,10 @@ fn html_preview(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
     while !page.body.is_char_boundary(end) {
         end -= 1;
     }
-    let headers: serde_json::Map<String, Value> = response_headers(allow).into_iter().map(|(n, v)| (n.to_owned(), Value::String(v))).collect();
+    // (As the window does: a document that has a folder may load the images, style sheets and fonts in it.)
+    let beside = document.path.is_some();
+    let headers: serde_json::Map<String, Value> =
+        response_headers(allow, beside).into_iter().map(|(n, v)| (n.to_owned(), Value::String(v))).collect();
     json_result(json!({
         "shown": page.shown.name(),
         "media_type": page.media_type,
@@ -126,7 +129,8 @@ fn html_preview(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
         "bytes": page.body.len(),
         "truncated": truncated,
         "policy": {
-            "content_security_policy": content_security_policy(allow),
+            "content_security_policy": content_security_policy(allow, beside),
+            "files_beside": beside,
             "headers": headers,
             "document_url": DOCUMENT_URL,
             "navigation": "only the document itself and its anchors",

@@ -103,7 +103,9 @@ impl Language {
             },
             Language::Yaml if minify => Err(FormatError::Refused { message: YAML_MINIFY.to_owned() }),
             Language::Yaml => xmlcraft_format::yaml::pretty_print(text, options),
-            Language::Html | Language::XQuery | Language::Dtd => {
+            Language::Html if minify => Err(FormatError::Refused { message: "HTML is not minified".to_owned() }),
+            Language::Html => xmlcraft_format::html::pretty_print_settled(text, options),
+            Language::XQuery | Language::Dtd => {
                 Err(FormatError::Refused { message: self.not_formatted().unwrap_or("this language is not reformatted").to_owned() })
             }
         }
@@ -138,11 +140,10 @@ impl Language {
     /// by what its text is; YAML is re-indented, not minified).
     pub fn not_formatted(self) -> Option<&'static str> {
         match self {
-            Language::Html => Some("HTML is not reformatted yet"),
             Language::XQuery => Some("XQuery is not reformatted yet"),
             Language::Dtd => Some("A DTD is not reformatted yet"),
             Language::Json(JsonFlavor::Lines) => Some(PRETTY_PRINT_LINES),
-            Language::Xml | Language::Json(_) | Language::Bson | Language::Yaml => None,
+            Language::Xml | Language::Html | Language::Json(_) | Language::Bson | Language::Yaml => None,
         }
     }
 
@@ -215,7 +216,8 @@ mod tests {
     #[test]
     fn a_language_that_is_never_formatted_says_why_and_formatting_refuses_with_that() {
         let options = FormatOptions::default();
-        for (language, text) in [(Language::Html, "<p>x</p>"), (Language::Json(JsonFlavor::Lines), "{\"a\":1}\n")] {
+        assert!(matches!(Language::Html.format("<p>x</p>", &options, true), Err(FormatError::Refused { .. })));
+        for (language, text) in [(Language::XQuery, "1"), (Language::Json(JsonFlavor::Lines), "{\"a\":1}\n")] {
             let why = language.not_formatted().unwrap_or_else(|| panic!("{language:?} says why"));
             assert!(matches!(language.format(text, &options, false), Err(FormatError::Refused { message }) if message == why), "{language:?}");
         }

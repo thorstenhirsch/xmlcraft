@@ -10,6 +10,8 @@
 //! - the page is served from memory at [`DOCUMENT_URL`] (a custom scheme; WebView2 sees it as [`DOCUMENT_URL_WEBVIEW2`]) by [`serve`],
 //!   with the [`content_security_policy`] (`default-src 'none'`, inline styles, `data:` images and fonts, no forms, no `<base>`, a
 //!   sandbox without scripts) and `X-Content-Type-Options: nosniff`, among the [`response_headers`];
+//! - a page that has a folder may load the images, style sheets and fonts in it (and below it) under the same scheme: which request
+//!   names which of them is [`resource_of`], and the policy then allows that origin for those three kinds and nothing else;
 //! - [`allows_navigation`] lets only the document itself load (the first load, a reload, an anchor in it): every link, form, refresh
 //!   and redirect elsewhere is refused;
 //! - per document a person may allow remote images (`img-src https:`) and inline scripts (`script-src 'unsafe-inline'`), never by
@@ -223,12 +225,18 @@ pub struct Allow {
     pub scripts: bool,
 }
 
+/// Where files beside the page come from: the custom scheme, and the address WebView2 has for it.
+const BESIDE_SOURCES: &str = " xmlcraft-preview: https://xmlcraft-preview.localhost";
+
 /// The Content-Security-Policy of the page. By default: `default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:;
 /// form-action 'none'; base-uri 'none'; sandbox` (no scripts, no connections, no frames, no forms; the sandbox also blocks popups and
-/// navigating the view).
-pub fn content_security_policy(allow: Allow) -> String {
-    let images = if allow.remote_images { "img-src data: https:" } else { "img-src data:" };
-    let mut policy = format!("default-src 'none'; style-src 'unsafe-inline'; {images}; font-src data:; form-action 'none'; base-uri 'none'");
+/// navigating the view). With `beside`, styles, images and fonts may also come from the files beside the page ([`resource_of`]).
+pub fn content_security_policy(allow: Allow, beside: bool) -> String {
+    let local = if beside { BESIDE_SOURCES } else { "" };
+    let remote = if allow.remote_images { " https:" } else { "" };
+    let mut policy = format!(
+        "default-src 'none'; style-src 'unsafe-inline'{local}; img-src data:{local}{remote}; font-src data:{local}; form-action 'none'; base-uri 'none'"
+    );
     if allow.scripts {
         policy.push_str("; script-src 'unsafe-inline'; sandbox allow-scripts");
     } else {
@@ -238,9 +246,9 @@ pub fn content_security_policy(allow: Allow) -> String {
 }
 
 /// The headers of every answer of the browser view (the content type aside).
-pub fn response_headers(allow: Allow) -> Vec<(&'static str, String)> {
+pub fn response_headers(allow: Allow, beside: bool) -> Vec<(&'static str, String)> {
     vec![
-        ("Content-Security-Policy", content_security_policy(allow)),
+        ("Content-Security-Policy", content_security_policy(allow, beside)),
         ("X-Content-Type-Options", "nosniff".to_owned()),
         ("Referrer-Policy", "no-referrer".to_owned()),
         ("Cache-Control", "no-store".to_owned()),
@@ -257,10 +265,85 @@ pub struct Served {
     pub body: Vec<u8>,
 }
 
-/// The answer to a request for `path` (the path of the URL, without query or fragment): the page at [`DOCUMENT_PATH`], else 404.
-/// `page` is what is shown now; with none the document is an empty page.
-pub fn serve(path: &str, page: Option<&Prepared>, allow: Allow) -> Served {
-    let mut headers = response_headers(allow);
+/// The most bytes of a file beside the page that is served.
+pub const MAX_RESOURCE_BYTES: u64 = 16 * 1024 * 1024;
+/// The longest path of a request that is looked at, and the deepest.
+const MAX_RESOURCE_PATH: usize = 1024;
+const MAX_RESOURCE_DEPTH: usize = 16;
+
+/// A file the page may load from its folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Resource {
+    /// Its place under the page's folder, one name per part.
+    pub parts: Vec<String>,
+    pub media_type: &'static str,
+}
+
+/// The media type of a file the view serves beside a page, by its extension: images, style sheets and fonts.
+fn resource_type(name: &str) -> Option<&'static str> {
+    let (_, extension) = name.rsplit_once('.')?;
+    Some(match extension.to_ascii_lowercase().as_str() {
+        "apng" | "png" => "image/png",
+        "avif" => "image/avif",
+        "bmp" => "image/bmp",
+        "css" => "text/css; charset=utf-8",
+        "gif" => "image/gif",
+        "ico" => "image/x-icon",
+        "jpeg" | "jpg" => "image/jpeg",
+        "otf" => "font/otf",
+        "svg" => SVG_MEDIA_TYPE,
+        "ttf" => "font/ttf",
+        "webp" => "image/webp",
+        "woff" => "font/woff",
+        "woff2" => "font/woff2",
+        _ => return None,
+    })
+}
+
+/// `%XX` in the path of a URL as the bytes it stands for; `None` for a `%` that is no escape, or bytes that are no UTF-8.
+fn percent_decoded(path: &str) -> Option<String> {
+    let mut bytes = path.bytes();
+    let mut out = Vec::with_capacity(path.len());
+    while let Some(b) = bytes.next() {
+        if b != b'%' {
+            out.push(b);
+            continue;
+        }
+        let mut digit = || bytes.next().and_then(|d| char::from(d).to_digit(16));
+        let (high, low) = (digit()?, digit()?);
+        out.push(u8::try_from(high * 16 + low).ok()?);
+    }
+    String::from_utf8(out).ok()
+}
+
+/// Which file under the page's folder the request path `path` (of the URL, without query or fragment) names, when it is one the view
+/// serves: an image, a style sheet or a font. No part of it leads out of the folder, names a hidden file or means something to a file
+/// system (a drive, a stream, another separator).
+pub fn resource_of(path: &str) -> Option<Resource> {
+    if path.len() > MAX_RESOURCE_PATH {
+        return None;
+    }
+    let decoded = percent_decoded(path.strip_prefix('/')?)?;
+    let parts: Vec<String> = decoded.split('/').map(str::to_owned).collect();
+    let plain = |part: &String| !part.is_empty() && !part.starts_with('.') && !part.contains(['\\', ':']) && !part.chars().any(char::is_control);
+    if parts.len() > MAX_RESOURCE_DEPTH || !parts.iter().all(plain) {
+        return None;
+    }
+    let media_type = resource_type(parts.last()?)?;
+    Some(Resource { parts, media_type })
+}
+
+/// The answer that gives the bytes of a file beside the page.
+pub fn serve_resource(resource: &Resource, body: Vec<u8>, allow: Allow) -> Served {
+    let mut headers = response_headers(allow, true);
+    headers.push(("Content-Type", resource.media_type.to_owned()));
+    Served { status: 200, headers, body }
+}
+
+/// The answer to a request for `path` (the path of the URL, without query or fragment) that is not a file beside the page: the page at
+/// [`DOCUMENT_PATH`], else 404. `page` is what is shown now; with none the document is an empty page. `beside`: the page has a folder.
+pub fn serve(path: &str, page: Option<&Prepared>, allow: Allow, beside: bool) -> Served {
+    let mut headers = response_headers(allow, beside);
     if path != DOCUMENT_PATH {
         headers.push(("Content-Type", "text/plain; charset=utf-8".to_owned()));
         return Served { status: 404, headers, body: Vec::new() };
@@ -281,7 +364,8 @@ pub fn allows_navigation(url: &str) -> bool {
 /// as a `<meta http-equiv="Content-Security-Policy">` right after the doctype (a meta cannot carry the sandbox), and an SVG image as
 /// an `<img>` of it (an image runs nothing and loads nothing). Only this copy is changed; the document is not.
 pub fn fallback_page(page: &Prepared, allow: Allow) -> String {
-    let policy = content_security_policy(allow).replace("; sandbox allow-scripts", "").replace("; sandbox", "");
+    // (The copy is elsewhere: it has no files beside it.)
+    let policy = content_security_policy(allow, false).replace("; sandbox allow-scripts", "").replace("; sandbox", "");
     let meta = format!("<meta http-equiv=\"Content-Security-Policy\" content=\"{}\">", escape(&policy));
     if page.media_type == SVG_MEDIA_TYPE {
         let title = escape(page.title.as_deref().unwrap_or("SVG"));
@@ -751,18 +835,18 @@ mod tests {
     #[test]
     fn the_policy_is_exactly_the_documented_one() {
         assert_eq!(
-            content_security_policy(Allow::default()),
+            content_security_policy(Allow::default(), false),
             "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; form-action 'none'; base-uri 'none'; sandbox"
         );
         assert_eq!(
-            content_security_policy(Allow { remote_images: true, scripts: false }),
+            content_security_policy(Allow { remote_images: true, scripts: false }, false),
             "default-src 'none'; style-src 'unsafe-inline'; img-src data: https:; font-src data:; form-action 'none'; base-uri 'none'; sandbox"
         );
         assert_eq!(
-            content_security_policy(Allow { remote_images: false, scripts: true }),
+            content_security_policy(Allow { remote_images: false, scripts: true }, false),
             "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; form-action 'none'; base-uri 'none'; script-src 'unsafe-inline'; sandbox allow-scripts"
         );
-        let headers = response_headers(Allow::default());
+        let headers = response_headers(Allow::default(), false);
         let names: Vec<&str> = headers.iter().map(|(n, _)| *n).collect();
         assert_eq!(names, ["Content-Security-Policy", "X-Content-Type-Options", "Referrer-Policy", "Cache-Control", "X-DNS-Prefetch-Control"]);
         assert_eq!(headers[1].1, "nosniff");
@@ -771,16 +855,66 @@ mod tests {
     #[test]
     fn only_the_document_is_served_and_with_the_policy() {
         let page = prepare(Input::Html("<p>hi")).expect("prepares");
-        let served = serve(DOCUMENT_PATH, Some(&page), Allow::default());
+        let served = serve(DOCUMENT_PATH, Some(&page), Allow::default(), false);
         assert_eq!((served.status, served.body.as_slice()), (200, b"<p>hi".as_slice()));
         assert!(served.headers.contains(&("Content-Type", HTML_MEDIA_TYPE.to_owned())));
-        assert!(served.headers.contains(&("Content-Security-Policy", content_security_policy(Allow::default()))));
+        assert!(served.headers.contains(&("Content-Security-Policy", content_security_policy(Allow::default(), false))));
         for path in ["/", "/document/", "/x.png", "/../etc/passwd", "", "/DOCUMENT"] {
-            let other = serve(path, Some(&page), Allow::default());
+            let other = serve(path, Some(&page), Allow::default(), false);
             assert_eq!((other.status, other.body.len()), (404, 0), "{path}");
             assert!(other.headers.iter().any(|(n, _)| *n == "Content-Security-Policy"), "a refusal carries the policy too");
         }
-        assert_eq!(serve(DOCUMENT_PATH, None, Allow::default()).status, 200, "nothing yet: an empty page");
+        assert_eq!(serve(DOCUMENT_PATH, None, Allow::default(), false).status, 200, "nothing yet: an empty page");
+    }
+
+    #[test]
+    fn beside_the_page_only_images_styles_and_fonts_under_its_folder_are_named() {
+        let named = |path: &str| resource_of(path).map(|r| (r.parts.join("/"), r.media_type));
+        assert_eq!(named("/a.png"), Some(("a.png".to_owned(), "image/png")));
+        assert_eq!(named("/css/My%20Style.CSS"), Some(("css/My Style.CSS".to_owned(), "text/css; charset=utf-8")));
+        assert_eq!(named("/f/%C3%BC.woff2"), Some(("f/ü.woff2".to_owned(), "font/woff2")));
+        for path in [
+            "",
+            "/",
+            "a.png",
+            "/document",
+            "/x.html",
+            "/x.js",
+            "/passwd",
+            "/../a.png",
+            "/a/../b.png",
+            "/%2e%2e/a.png",
+            "/a%2f..%2f..%2fb.png",
+            "/.hidden.png",
+            "/.ssh/a.png",
+            "//a.png",
+            "/a//b.png",
+            "/c:/a.png",
+            "/a%5C..%5Cb.png",
+            "/a%00.png",
+            "/a%zz.png",
+            "/a%.png",
+            "/%ff.png",
+        ] {
+            assert_eq!(named(path), None, "{path}");
+        }
+        assert_eq!(named(&format!("/{}a.png", "d/".repeat(40))), None);
+        assert_eq!(named(&format!("/{}.png", "n".repeat(2000))), None);
+    }
+
+    #[test]
+    fn a_page_with_a_folder_may_load_from_it_and_from_nowhere_more() {
+        let policy = content_security_policy(Allow { remote_images: true, scripts: false }, true);
+        assert_eq!(
+            policy,
+            "default-src 'none'; style-src 'unsafe-inline' xmlcraft-preview: https://xmlcraft-preview.localhost; \
+             img-src data: xmlcraft-preview: https://xmlcraft-preview.localhost https:; \
+             font-src data: xmlcraft-preview: https://xmlcraft-preview.localhost; form-action 'none'; base-uri 'none'; sandbox"
+        );
+        let resource = resource_of("/a.css").expect("served");
+        let served = serve_resource(&resource, b"p{}".to_vec(), Allow::default());
+        assert!(served.headers.contains(&("Content-Type", "text/css; charset=utf-8".to_owned())));
+        assert!(served.headers.contains(&("X-Content-Type-Options", "nosniff".to_owned())));
     }
 
     #[test]

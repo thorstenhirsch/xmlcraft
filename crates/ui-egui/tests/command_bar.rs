@@ -84,12 +84,14 @@ fn a_wsdl_offers_a_soap_request_and_an_openapi_description_a_try() {
 }
 
 #[test]
-fn an_html_page_has_no_kind_actions_and_format_says_why_not() {
+fn an_html_page_has_no_kind_actions_and_format_is_off_only_where_nothing_formats() {
     let dir = tempfile::tempdir().expect("dir");
     let mut h = shell();
     open(&mut h, &file(dir.path(), "p.html", "<!DOCTYPE html><p>x</p>"));
-    assert!(h.get_by_label("Format").accesskit_node().is_disabled());
+    assert!(!h.get_by_label("Format").accesskit_node().is_disabled());
     for label in ["XPath", "Schema…", "Convert", "Run", "Sample XML"] {
         assert!(h.query_by_label(label).is_none(), "{label}");
     }
+    open(&mut h, &file(dir.path(), "m.dtd", "<!ELEMENT a EMPTY>"));
+    assert!(h.get_by_label("Format").accesskit_node().is_disabled());
 }

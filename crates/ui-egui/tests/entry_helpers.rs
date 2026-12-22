@@ -599,7 +599,6 @@ fn a_file_the_panel_lists_nothing_for_is_told_how_its_own_kind_names_a_schema() 
         ("a.json", "{\"a\": 1}", "\"$schema\" member to the root object"),
         ("a.yaml", "a: 1\n", "# yaml-language-server: $schema="),
         ("a.jsonl", "{\"a\": 1}\n", "\"$schema\" member in the first object"),
-        ("p.html", "<!DOCTYPE html>\n<html><body/></html>", "This page names no DTD or schema."),
         ("q.xq", "1 + 1", "A query has no DTD or schema."),
         ("n.dtd", "<!ELEMENT a EMPTY>", "A DTD declares what XML documents may hold"),
     ] {
@@ -630,4 +629,36 @@ fn a_section_of_elements_is_headed_only_where_elements_can_go() {
     open_at(&mut h, dir.path(), &format!("{DTD}<r><a¦ id='x'/></r>"));
     assert!(h.query_by_label("ATTRIBUTES OF A").is_some());
     assert!(h.query_by_label_contains("ELEMENTS IN").is_none() && h.query_by_label("ROOT ELEMENT").is_none(), "inside a start tag");
+}
+
+#[test]
+fn a_page_with_no_dtd_is_offered_what_html_allows_at_the_caret() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut h = shell();
+    assert!(h.state_mut().open_path(&file(dir.path(), "p.html", "<!DOCTYPE html>\n<ul></ul>")));
+    h.run_steps(10);
+    let caret = |h: &mut Harness<'static, XmlCraftApp>, offset| {
+        h.state_mut().session.active_document_mut().expect("shown").editor_mut().set_selection(offset, offset);
+        h.run_steps(6);
+    };
+    caret(&mut h, 20);
+    assert!(h.query_by_label("ELEMENTS IN UL").is_some() && h.query_by_label("ATTRIBUTES OF UL").is_some());
+    assert!(h.query_by_label("Insert required content").is_none(), "nothing declares any");
+    double_click(&mut h, "li");
+    assert_eq!(text(&h), "<!DOCTYPE html>\n<ul><li></li></ul>");
+    // The caret is inside it; an attribute goes into its start tag, with no value made up. (A page offers many elements: the
+    // filter brings the attribute into view.)
+    let filtered = |h: &mut Harness<'static, XmlCraftApp>, name: &str| {
+        h.get_by_label("Filter Entry Helpers").click();
+        h.run_steps(3);
+        h.event(egui::Event::Text(name.to_owned()));
+        h.run_steps(3);
+        double_click(h, name);
+    };
+    filtered(&mut h, "value");
+    assert_eq!(text(&h), "<!DOCTYPE html>\n<ul><li value=\"\"></li></ul>");
+    h.state_mut().session.active_document_mut().expect("shown").editor_mut().undo();
+    caret(&mut h, 24);
+    filtered(&mut h, "hidden");
+    assert_eq!(text(&h), "<!DOCTYPE html>\n<ul><li hidden></li></ul>");
 }

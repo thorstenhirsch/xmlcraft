@@ -19,6 +19,7 @@
 //! - [`sort`] sorts the keys of a JSON object or a YAML mapping by moving whole members (with their comments) and nothing else, and
 //!   refuses a result that would not read as the same data.
 
+pub mod html;
 pub mod json;
 pub mod sort;
 pub mod yaml;
@@ -108,13 +109,18 @@ pub fn pretty_print(text: &str, options: &FormatOptions) -> Result<Vec<Edit>, Fo
 /// breaks of `text` use: formatting drops blank lines, and with them the votes for their ending. Choosing it from the result is what
 /// makes formatting the result again change nothing, however the text mixes endings.
 pub fn pretty_print_settled(text: &str, options: &FormatOptions) -> Result<Vec<Edit>, FormatError> {
+    settle(text, options, pretty_print)
+}
+
+/// [`pretty_print_settled`] with any formatter whose edits replace whole runs of white space.
+fn settle(text: &str, options: &FormatOptions, format: fn(&str, &FormatOptions) -> Result<Vec<Edit>, FormatError>) -> Result<Vec<Edit>, FormatError> {
     use xmlcraft_text::eol::LineEndings;
     let own = LineEndings::count(text);
     let mut options = *options;
     if own.total() > 0 {
         options.eol = own.dominant();
     }
-    let edits = pretty_print(text, &options)?;
+    let edits = format(text, &options)?;
     // A text that uses one ending (or none) is written in it, so the result has the same: nothing to settle.
     if !own.is_mixed() {
         return Ok(edits);
@@ -123,7 +129,7 @@ pub fn pretty_print_settled(text: &str, options: &FormatOptions) -> Result<Vec<E
     // The ending most of the result's breaks use, when that is another one: write that one.
     if result.total() > 0 && result.dominant() != options.eol {
         options.eol = result.dominant();
-        return pretty_print(text, &options);
+        return format(text, &options);
     }
     Ok(edits)
 }

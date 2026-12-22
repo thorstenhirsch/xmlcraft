@@ -223,7 +223,7 @@ impl Panel {
     pub(crate) fn relevant_in(self, kind: Option<DocKind>, bar: Option<BarKind>, proxy_running: bool) -> bool {
         match (self.spec().zone, kind) {
             (Zone::Document, None) => false,
-            _ if self == Panel::EntryHelpers => matches!(kind, Some(DocKind::Xml | DocKind::Xsd | DocKind::Dtd)),
+            _ if self == Panel::EntryHelpers => matches!(kind, Some(DocKind::Xml | DocKind::Xsd | DocKind::Dtd | DocKind::Html)),
             // XPath and XSLT work on XML documents (a schema is one).
             _ if self == Panel::Query => matches!(kind, Some(DocKind::Xml | DocKind::Xsd)),
             _ if matches!(self, Panel::Compare | Panel::Transform) => kind.is_some(),

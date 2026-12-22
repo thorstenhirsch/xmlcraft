@@ -38,7 +38,7 @@ pub struct HtmlCompletion {
 }
 
 /// Attributes that are there or not and have no value to write.
-const BOOLEAN: &[&str] = &[
+pub(crate) const BOOLEAN: &[&str] = &[
     "allowfullscreen",
     "async",
     "autofocus",

@@ -3,7 +3,8 @@
 //! is worked out on a thread a moment after the last change to the text, so typing never waits for it.
 //!
 //! On macOS and Windows the page is shown in the panel by a locked-down browser view (`crate::preview_host`): from memory, JavaScript
-//! off, nothing fetched, only the document navigable. A person may allow, for one document, images from the web and the page's inline
+//! off, nothing fetched from the network, only the document navigable; images, style sheets and fonts in the document's folder (and below
+//! it) are loaded. A person may allow, for one document, images from the web and the page's inline
 //! scripts; neither is on by default. Elsewhere (Linux, the web) and when the view cannot be made, "Open in Browser" writes the page to
 //! a temporary file, with the same policy as a `<meta>`, and opens it in the system browser; the file follows the page and is removed
 //! when the app closes. "Open as Document" opens the page's HTML in a new tab. The document itself is never changed.
@@ -192,11 +193,12 @@ impl XmlCraftApp {
         let Some((_, key)) = self.preview.waiting.take_if(|(s, _)| *s == serial) else { return };
         let result: Result<Arc<Prepared>, String> = result.map(Arc::from);
         let allow = self.preview.allow(doc);
+        let folder = self.folder_of(doc);
         if let Ok(page) = &result {
-            self.preview.host.set_page(Some(page.clone()), allow);
+            self.preview.host.set_page(Some(page.clone()), allow, folder);
             self.preview.copy.refresh(doc, &name, page, allow);
         } else {
-            self.preview.host.set_page(None, allow);
+            self.preview.host.set_page(None, allow, folder);
         }
         self.preview.page = Some(Page { key, doc, name, result });
     }
@@ -208,6 +210,7 @@ impl XmlCraftApp {
         } else {
             self.preview.allowed.insert(doc, allow);
         }
+        let folder = self.folder_of(doc);
         if let Some(page) = &self.preview.page
             && page.doc == doc
         {
@@ -215,8 +218,14 @@ impl XmlCraftApp {
             if let Some(shown) = &current {
                 self.preview.copy.refresh(doc, &page.name.clone(), shown, allow);
             }
-            self.preview.host.set_page(current, allow);
+            self.preview.host.set_page(current, allow, folder);
         }
+    }
+
+    /// The folder of the document with this id, when it has a place on disk: what the page may load from.
+    fn folder_of(&self, doc: u64) -> Option<std::path::PathBuf> {
+        let path = self.session.documents().iter().find(|d| d.id() == doc)?.path()?;
+        path.parent().filter(|p| !p.as_os_str().is_empty()).map(std::path::Path::to_path_buf)
     }
 
     /// Open in Browser: write the page to its temporary file and give that to the system browser.

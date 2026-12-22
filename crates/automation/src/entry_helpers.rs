@@ -2,18 +2,21 @@
 //! is in, the entities that can be referred to), and the text each would put in. The DTD is read the way validation reads it: its external
 //! parts are files read through the root confinement; nothing is downloaded. A document with no DOCTYPE that names an XML Schema
 //! (`xsi:schemaLocation`, `xsi:noNamespaceSchemaLocation`, or else the schema that ships with the app for the namespace of its root element) is answered from the schema instead: the same lists, from the declarations
-//! of the type of the element the place is in (and the values its text or an attribute may have).
+//! of the type of the element the place is in (and the values its text or an attribute may have). An HTML page that names neither is
+//! answered by what HTML itself allows.
 
 use serde_json::{Value, json};
 use xmlcraft_complete::{Choices, choices_at, element_snippet, xsd_choices_at, xsd_element_snippet};
 use xmlcraft_dtd::doctype_parts;
+use xmlcraft_engine::html_choices;
+use xmlcraft_engine::language::Language;
 use xmlcraft_engine::xsd_schemas::implicit_hints;
 use xmlcraft_syntax::{SyntaxNode, parse};
 use xmlcraft_text::Buffer;
 use xmlcraft_validate::{load_hinted, root_namespace, schema_hints};
 use xmlcraft_xsd::ResolvingLoader;
 
-use crate::documents::{fail, json_result, position_arg, position_json, source, source_and_position_properties};
+use crate::documents::{fail, json_result, language_source_and_position_properties, position_arg, position_json, source};
 use crate::tools::ToolDef;
 use crate::validate::schema_resolver;
 use crate::{Automation, Content, Result};
@@ -29,10 +32,11 @@ pub(crate) fn tools() -> Vec<ToolDef> {
                       text also has the children it requires. The DTD is the DOCTYPE's internal subset and the external parts that are files (a relative system \
                       identifier is taken from the folder of the document; nothing is downloaded). `kind` says \"dtd\" or \"xsd\": with an XML Schema names are written as the document writes them (with the prefix the namespace has there, `declare` giving the namespace \
                       declaration the text brings when it has none), attributes also say the `values` their type lists, and `values` says what the text of the \
-                      element the position is in may be. A document with neither, or one that cannot be read, has nothing to offer: `grammar` is false and \
-                      `why` says why.",
+                      element the position is in may be. An HTML page (`language: html`) with neither has `kind` \"html\": the elements HTML allows there, \
+                      the attributes HTML gives the element, and common character references. Any other document with neither, or one that cannot be \
+                      read, has nothing to offer: `grammar` is false and `why` says why.",
         input_schema: {
-            let mut properties = source_and_position_properties();
+            let mut properties = language_source_and_position_properties();
             if let Some(map) = properties.as_object_mut() {
                 map.insert(
                     "required_content".into(),
@@ -59,6 +63,15 @@ fn xml_entry_helpers(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
     let root = parsed.syntax();
     let nothing = |why: &str| json_result(json!({ "grammar": false, "why": why, "lossy": source.lossy }));
     let location = source.path.as_deref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    // A page that names no DTD and no schema (`<!DOCTYPE html>` names none): HTML says what it may hold.
+    if source.language == Language::Html
+        && doctype_parts(&root).is_none_or(|p| p.public.is_none() && p.system.is_none() && p.subset.is_none())
+        && schema_hints(&root).is_empty()
+    {
+        let choices = html_choices::choices_at(&source.text, offset);
+        let texts: Vec<String> = choices.elements.iter().map(|e| html_choices::element_snippet(&e.name).text).collect();
+        return answer("html", &choices, &texts, &buffer, offset, source.lossy);
+    }
     // A DOCTYPE is the document's own say; a schema is looked for only when there is none (as validation does).
     let Some(range) = doctype_parts(&root).map(|p| p.range) else {
         return xsd_answer(a, &root, &location, offset, required_content, &buffer, source.lossy);

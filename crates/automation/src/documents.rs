@@ -77,6 +77,13 @@ pub(crate) fn source_and_position_properties() -> Value {
     properties
 }
 
+/// [`source_and_position_properties`], for a tool that reads more than XML.
+pub(crate) fn language_source_and_position_properties() -> Value {
+    let mut properties = source_and_position_properties();
+    add_language(&mut properties);
+    properties
+}
+
 /// The properties that say what to search for.
 fn search_properties() -> Value {
     json!({
@@ -568,7 +575,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             name: "xml_format",
             title: "Pretty-print or minify",
             description: "Change only the white space between nodes (XML) or tokens (JSON, JSONC, JSON5): pretty-print (one node or member per line, indented) or minify. XML text with mixed content and elements with \
-                          xml:space=\"preserve\" are left alone, JSON Lines can only be minified, YAML is re-indented (block mappings and sequences to the indent unit, block scalars as a whole, trailing white space removed; comments, anchors, tags, quoting and flow collections stay as they are, the parsed document is checked to be the same) and cannot be minified, and a document that is not well-formed is refused. On an open document (`id`) it is one undoable edit; \
+                          xml:space=\"preserve\" are left alone, JSON Lines can only be minified, YAML is re-indented (block mappings and sequences to the indent unit, block scalars as a whole, trailing white space removed; comments, anchors, tags, quoting and flow collections stay as they are, the parsed document is checked to be the same) and cannot be minified, HTML is indented only where a browser would show the same page (never inside pre, textarea, script or style) and is not minified, and a document that is not well-formed (or HTML with an element not closed or a stray end tag) is refused. On an open document (`id`) it is one undoable edit; \
                           for a file or text the formatted text is returned and nothing is written.",
             input_schema: {
                 let mut properties = language_source_properties();
