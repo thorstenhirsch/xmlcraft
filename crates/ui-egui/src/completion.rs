@@ -14,6 +14,8 @@ use crate::theme::{self, Tokens};
 
 /// The height of the area under the list that says more of the chosen item.
 const INFO_HEIGHT: f32 = 64.0;
+/// The largest schema whose components are offered as values (finding them reads the whole text).
+const MAX_SCHEMA_BYTES: usize = 4 * 1024 * 1024;
 /// How many rows the popup shows at most.
 const MAX_ROWS: usize = 8;
 
@@ -211,6 +213,42 @@ impl XmlCraftApp {
         }
     }
 
+    /// The components that the value of `attribute`, which starts at `start`, may name, when the document is a schema and the attribute
+    /// is one that names them. What it includes and imports is read from this computer only, never from the web.
+    fn schema_references(&self, start: usize, attribute: &str, partial: &str) -> Option<Vec<Item>> {
+        let doc = self.session.active_document().filter(|d| d.language().is_xml() && d.editor().buffer().len() <= MAX_SCHEMA_BYTES)?;
+        let text = doc.editor().text();
+        let base = doc.path().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        let mut resolver = None;
+        let mut load = |location: &str, from: &str| {
+            let resolver = resolver.get_or_insert_with(|| {
+                self.network.resolver(std::sync::Arc::new(xmlcraft_engine::validation::OpenDocuments::new(self.open_documents())))
+            });
+            let found =
+                resolver.resolve(&xmlcraft_resolve::Request::uri(location, from).local_only(), &mut xmlcraft_resolve::Budget::default()).ok()?;
+            let decoded = xmlcraft_text::encoding::decode(&found.bytes, &xmlcraft_text::encoding::sniff(&found.bytes));
+            Some((found.location, decoded.text))
+        };
+        let offers = xmlcraft_engine::xsd_complete::references(&text, start, attribute, &base, &mut load)?;
+        // `memberTypes` is a list: what is typed is one of its names, and a choice adds to the ones before it.
+        let before = match (attribute, partial.rfind(char::is_whitespace)) {
+            ("memberTypes", Some(at)) => {
+                let space = partial.get(at..).and_then(|rest| rest.chars().next()).map_or(0, char::len_utf8);
+                partial.get(..at.saturating_add(space)).unwrap_or_default()
+            }
+            _ => "",
+        };
+        Some(
+            offers
+                .into_iter()
+                .map(|offer| {
+                    let text = format!("{before}{}", offer.value);
+                    Item { label: text.clone(), detail: tl!(offer.detail).to_owned(), caret: text.len(), text, info: offer.info }
+                })
+                .collect(),
+        )
+    }
+
     /// Without a grammar: the element names this document uses, written as a start tag and an end tag, or as the name an end tag needs.
     fn names_in_the_document(&self, end_tag: bool) -> Vec<Item> {
         let Some(analysis) = self.active_analysis() else { return Vec::new() };
@@ -300,6 +338,35 @@ impl XmlCraftApp {
         true
     }
 
+    /// After typing in a DTD file: open the popup with the names, keywords or references that fit the declaration the caret is in, or
+    /// close it. Returns false when the document is not a DTD file.
+    fn update_dtd_completion(&mut self) -> bool {
+        let Some(doc) = self.session.active_document() else { return false };
+        if doc.language() != xmlcraft_engine::language::Language::Dtd {
+            return false;
+        }
+        self.completion = None;
+        let editor = doc.editor();
+        let caret = editor.primary();
+        if editor.carets().len() != 1 || !caret.is_empty() || editor.buffer().len() > 2 * 1024 * 1024 {
+            return true;
+        }
+        let (id, version, head) = (doc.id(), editor.version(), caret.head());
+        let location = doc.path().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        let resolver = self.network.resolver(std::sync::Arc::new(xmlcraft_engine::validation::OpenDocuments::new(self.open_documents())));
+        let Some(found) = xmlcraft_engine::dtd_assist::complete(&editor.text(), &location, head, self.completion_explicit, &resolver) else {
+            return true;
+        };
+        let items: Vec<Item> = found
+            .items
+            .into_iter()
+            .map(|i| Item { info: String::new(), label: i.label, detail: i.detail, text: i.insert, caret: i.cursor })
+            .collect();
+        let (start, end) = (found.replace.start, found.replace.end.max(head));
+        self.completion = Some(Completion { doc: id, version, start, caret: head, end, items, selected: 0, fixes: Vec::new() });
+        true
+    }
+
     /// Edit ▸ Complete: open the popup at the caret whether or not anything has been typed (between names, after a colon). Without
     /// anything to offer there it says so.
     pub(crate) fn complete_at_caret(&mut self) {
@@ -320,7 +387,12 @@ impl XmlCraftApp {
     /// Work out what to offer at the caret after the frame's typing, and open or close the popup.
     pub(crate) fn update_completion(&mut self) {
         // JSON and YAML documents are completed from their JSON Schema.
-        if self.update_data_completion() || self.update_html_completion() || self.update_xquery_completion() || self.update_xslt_completion() {
+        if self.update_data_completion()
+            || self.update_dtd_completion()
+            || self.update_html_completion()
+            || self.update_xquery_completion()
+            || self.update_xslt_completion()
+        {
             return;
         }
         let Some(doc) = self.session.active_document_mut() else {
@@ -342,9 +414,20 @@ impl XmlCraftApp {
             self.completion = None;
             return;
         };
-        // An element goes where the `<` is (what is typed is not a tag yet); the rest is about the place of the caret.
-        let choices = if ctx.kind == Kind::Element { self.helper_choices_at(ctx.start) } else { self.helper_choices() };
-        let mut items = narrowed(self.completion_items(&ctx.kind, choices.as_ref(), &ctx.partial), &ctx.partial);
+        // In a schema, what names a component is offered the components; its own grammar (the schema for schemas) knows none of them.
+        let named = match &ctx.kind {
+            Kind::Value(name) => self.schema_references(ctx.start, name, &ctx.partial),
+            _ => None,
+        };
+        let offered = match named {
+            Some(items) => items,
+            None => {
+                // An element goes where the `<` is (what is typed is not a tag yet); the rest is about the place of the caret.
+                let choices = if ctx.kind == Kind::Element { self.helper_choices_at(ctx.start) } else { self.helper_choices() };
+                self.completion_items(&ctx.kind, choices.as_ref(), &ctx.partial)
+            }
+        };
+        let mut items = narrowed(offered, &ctx.partial);
         if items.is_empty() {
             self.completion = None;
             return;

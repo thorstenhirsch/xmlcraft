@@ -107,7 +107,7 @@ fn xslt_definition(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
 }
 
 /// The answer of a tool that finds a declared name.
-fn named_definition(
+pub(crate) fn named_definition(
     language: &str,
     offset: usize,
     location: &str,

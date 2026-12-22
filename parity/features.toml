@@ -777,11 +777,11 @@ title = "Editing support for DTD, ENT and MOD files"
 area = "C"
 tier = "P1"
 milestone = "M2"
-status = "planned"
-commands = []
-tools = []
-evidence = []
-notes = ""
+status = "partial"
+commands = ["xml.go_to_definition"]
+tools = ["dtd_complete", "dtd_definition"]
+evidence = ["crates/engine/src/dtd_assist.rs::a_name_is_followed_to_its_declaration_also_in_a_module", "crates/engine/src/dtd_assist.rs::what_may_be_written_depends_on_the_place_in_the_declaration", "crates/ui-egui/tests/completion.rs::a_dtd_file_offers_its_names_and_keywords_and_f12_goes_to_a_declaration", "crates/automation/tests/schema_assist.rs::a_schema_offers_its_types_and_a_dtd_file_its_names_and_declarations"]
+notes = "A DTD file has colouring, syntax problems, the outline, folds and validation with its modules (F8). Completion offers, by the place in the declaration, element names (and after `<!ELEMENT` the names still to be declared), parameter entities after `%`, entities after `&`, attribute types and defaults, notation names and keywords. Go to Definition (F12) leads from a name to its declaration, also in a module. Missing: hover or Info pane text for the name under the caret, completion of what an external parameter entity's replacement would make possible inside an `<!ATTLIST>` after a reference, rename and find references."
 
 [[feature]]
 id = "dtd.convert-xsd"
@@ -952,9 +952,9 @@ tier = "P1"
 milestone = "M3"
 status = "partial"
 commands = ["view.entry_helpers"]
-tools = ["xml_entry_helpers"]
-evidence = ["crates/automation/tests/entry_helpers.rs::an_xml_schema_document_is_offered_what_xml_schema_allows_though_it_names_no_schema", "crates/ui-egui/tests/entry_helpers.rs::an_xml_schema_file_is_offered_what_xml_schema_allows", "crates/validate/tests/schema_check.rs::the_namespace_of_the_root_element_is_the_one_it_declares_for_its_name"]
-notes = "A document that names no schema is answered from the one that ships with the app for the namespace of its root element (the catalogs and the bundle: a namespace is a name, so nothing is downloaded for it): for an XSD file that is the bundled XMLSchema.xsd, so Entry Helpers (`view.entry-helpers`) and `xml_entry_helpers` offer what each element of a schema may contain, its attributes and the values they may take (`form`, `use`, `maxOccurs` with `unbounded`, booleans), and write an element with what it requires. Go to definition for the names a schema writes is `xsd.go-to-definition`, and the popup while typing offers what XMLSchema.xsd allows (`editor.completion-schema`). Missing: the types and elements the schema itself declares as the values of `type`, `ref`, `base` and the like, the documentation of the declaration under the caret (Info pane), and schemas of other namespaces until they are bundled (M4.7)."
+tools = ["xml_entry_helpers", "xsd_complete"]
+evidence = ["crates/engine/src/xsd_complete.rs::a_type_is_one_of_the_schema_and_of_what_it_includes_and_imports_or_a_built_in_one", "crates/ui-egui/tests/completion.rs::in_a_schema_the_value_of_a_type_is_offered_from_the_schema_and_what_it_includes", "crates/automation/tests/entry_helpers.rs::an_xml_schema_document_is_offered_what_xml_schema_allows_though_it_names_no_schema", "crates/ui-egui/tests/entry_helpers.rs::an_xml_schema_file_is_offered_what_xml_schema_allows", "crates/validate/tests/schema_check.rs::the_namespace_of_the_root_element_is_the_one_it_declares_for_its_name"]
+notes = "A document that names no schema is answered from the one that ships with the app for the namespace of its root element (the catalogs and the bundle: a namespace is a name, so nothing is downloaded for it): for an XSD file that is the bundled XMLSchema.xsd, so Entry Helpers (`view.entry-helpers`) and `xml_entry_helpers` offer what each element of a schema may contain, its attributes and the values they may take (`form`, `use`, `maxOccurs` with `unbounded`, booleans), and write an element with what it requires. Go to definition for the names a schema writes is `xsd.go-to-definition`, and the popup while typing offers what XMLSchema.xsd allows (`editor.completion-schema`). In the popup, the values of `type`, `base`, `itemType`, `memberTypes`, `ref`, `substitutionGroup`, `refer` and `defaultAttributes` are the components the schema declares, those of what it includes and imports (read from this computer only) and, for types, the built-in ones, written with the prefixes in scope and with their documentation. Missing: the same in the Entry Helpers pane, the documentation of the declaration under the caret (Info pane), a prefix declaration added for a namespace that has none in scope, and schemas of other namespaces until they are bundled (M4.7)."
 
 [[feature]]
 id = "xsd.go-to-definition"

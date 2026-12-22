@@ -102,6 +102,7 @@ const TOOL_FILES: &[&str] = &[
     "crates/automation/src/json_schema.rs",
     "crates/automation/src/schemastore.rs",
     "crates/automation/src/xslt_complete.rs",
+    "crates/automation/src/schema_assist.rs",
     "crates/automation/src/files_find.rs",
     "crates/automation/src/files_replace.rs",
     "crates/automation/src/complete.rs",

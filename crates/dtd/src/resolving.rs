@@ -16,11 +16,19 @@ pub struct ResolvingSubsetLoader<'r> {
     resolver: &'r Resolver,
     budget: Budget,
     read: Vec<(String, String)>,
+    local_only: bool,
 }
 
 impl<'r> ResolvingSubsetLoader<'r> {
     pub fn new(resolver: &'r Resolver) -> Self {
-        Self { resolver, budget: Budget::default(), read: Vec::new() }
+        Self { resolver, budget: Budget::default(), read: Vec::new(), local_only: false }
+    }
+
+    /// Read what is on this computer (open documents, catalogs, the bundle, files) and never from the web: for what is done while a
+    /// person types.
+    pub fn local_only(mut self) -> Self {
+        self.local_only = true;
+        self
     }
 
     /// The texts that were read, as (where from, text).
@@ -32,10 +40,11 @@ impl<'r> ResolvingSubsetLoader<'r> {
 impl SubsetLoader for ResolvingSubsetLoader<'_> {
     fn load(&mut self, request: &LoadRequest<'_>) -> Result<Loaded, String> {
         let system = Some(request.system).filter(|s| !s.is_empty());
-        let found = self
-            .resolver
-            .resolve(&Request::external_id(request.public, system, request.base), &mut self.budget)
-            .map_err(|failure| failure.message)?;
+        let mut wanted = Request::external_id(request.public, system, request.base);
+        if self.local_only {
+            wanted = wanted.local_only();
+        }
+        let found = self.resolver.resolve(&wanted, &mut self.budget).map_err(|failure| failure.message)?;
         if found.bytes.len() > MAX_EXTERNAL_BYTES {
             return Err(format!("{}: over {MAX_EXTERNAL_BYTES} bytes", found.location));
         }

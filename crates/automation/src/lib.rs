@@ -37,6 +37,7 @@ mod preview;
 mod resolution;
 mod sample;
 mod schema;
+mod schema_assist;
 mod schemastore;
 mod schematron;
 mod script;
