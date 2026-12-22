@@ -804,13 +804,15 @@ impl XmlCraftApp {
         self.status = fmt(tl!("Expanded {count} XIncludes"), &[("count", &expanded.includes.to_string())]);
     }
 
-    /// Find the definition of the name at the caret (F12): in an XML Schema or a stylesheet (and what they include or import), a JSON or
-    /// YAML `$ref`, or an XQuery module, on a worker thread (the resolver may read files or download).
+    /// Find the definition of the name at the caret (F12): in an XML Schema or a stylesheet (and what they include or import), a DTD file
+    /// (and its modules), a JSON or YAML `$ref`, or an XQuery module, on a worker thread (the resolver may read files or download).
     pub(crate) fn go_to_definition(&mut self) {
         let Some(doc) = self.session.active_document() else { return };
         let language = doc.language();
-        if language != xmlcraft_engine::language::Language::Xml && !language.is_data() && !language.is_xquery() {
-            self.status = tl!("Go to Definition is for names in an XML Schema or an XSLT stylesheet, $ref in JSON and YAML, and XQuery").to_owned();
+        use xmlcraft_engine::language::Language;
+        if !matches!(language, Language::Xml | Language::Dtd) && !language.is_data() && !language.is_xquery() {
+            self.status =
+                tl!("Go to Definition is for names in an XML Schema, an XSLT stylesheet or a DTD, $ref in JSON and YAML, and XQuery").to_owned();
             return;
         }
         let (id, version, offset) = (doc.id(), doc.editor().version(), doc.editor().primary().head());

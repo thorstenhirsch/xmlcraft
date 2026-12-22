@@ -394,3 +394,34 @@ fn in_a_schema_the_value_of_a_type_is_offered_from_the_schema_and_what_it_includ
     h.run_steps(3);
     assert!(text(&h).contains("type=\"Order\""), "{}", text(&h));
 }
+
+#[test]
+fn a_dtd_file_offers_its_names_and_keywords_and_f12_goes_to_a_declaration() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut h = shell();
+    let marked = "<!ELEMENT doc (title)>\n<!ELEMENT title (#PCDATA)>\n<!ELEMENT note (¦)>\n";
+    let caret = marked.find('¦').expect("a marker");
+    let path = dir.path().join("doc.dtd");
+    std::fs::write(&path, marked.replacen('¦', "", 1)).expect("writes");
+    assert!(h.state_mut().open_path(&path));
+    h.run_steps(6);
+    h.state_mut().session.active_document_mut().expect("shown").editor_mut().set_selection(caret, caret);
+    h.run_steps(4);
+    type_text(&mut h, "tit");
+    assert!(h.query_by_label("Complete title").is_some(), "{}", text(&h));
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!(text(&h).contains("<!ELEMENT note (title)>"), "{}", text(&h));
+    // F12 on the name goes to where it is declared.
+    let at = text(&h).find("(title)>\n").expect("the model") + 2;
+    h.state_mut().session.active_document_mut().expect("shown").editor_mut().set_selection(at, at);
+    h.run_steps(2);
+    h.key_press(egui::Key::F12);
+    let declared = text(&h).find("title (#PCDATA)").expect("declared");
+    let started = Instant::now();
+    while h.state().session.active_document().expect("shown").editor().primary().head() != declared + 5 {
+        assert!(started.elapsed() < Duration::from_secs(10), "waiting for the definition");
+        h.run_steps(1);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}

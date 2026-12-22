@@ -281,3 +281,4 @@ XmlCraft is a clean-room, open-source XML editor built to match the feature set 
 - 2026-12-22: M5, inferred JSON Schemas give strings their `format` (ranges and lengths with `json_infer`'s `ranges`), and generated samples fit the formats, bounds, lengths, simple patterns and `minItems` of their schema. Assign Schema works for a BSON document, and Avro object container files open as JSON Lines and save back to the same bytes where nobody edited.
 - 2026-12-22: M2, Schema ▸ Map to a File… writes the catalog entry that sends a namespace or an identifier to a file, and Preferences says what each added catalog maps or why it is not used (`catalog_add_entry`, `catalog_entries`).
 - 2026-12-22: M3, completion in a schema offers its own, included, imported and built-in components as the values of `type`, `base`, `ref` and the like.
+- 2026-12-22: M2, DTD files get completion by the place in the declaration and Go to Definition, also into their modules.

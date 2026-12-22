@@ -13,6 +13,7 @@ pub mod compare;
 pub mod doc_kind;
 mod document;
 mod dtd_analysis;
+pub mod dtd_assist;
 pub mod einvoice;
 pub mod elements;
 pub mod file_watch;

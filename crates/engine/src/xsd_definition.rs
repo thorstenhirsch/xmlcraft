@@ -38,6 +38,9 @@ pub enum DefinitionKind {
     CharacterMap,
     Output,
     Module,
+    /// What a DTD declares besides elements (see `dtd_assist`).
+    Entity,
+    Notation,
 }
 
 impl DefinitionKind {
@@ -58,6 +61,8 @@ impl DefinitionKind {
             Self::CharacterMap => "character_map",
             Self::Output => "output",
             Self::Module => "module",
+            Self::Entity => "entity",
+            Self::Notation => "notation",
         }
     }
 }
@@ -427,6 +432,7 @@ fn definition_for(language: Language, text: &str, location: &str, offset: usize,
     match language {
         language if language.is_data() => crate::json_definition::definition(language, text, location, offset, resolver),
         language if language.is_xquery() => crate::xquery_assist::definition(text, location, offset, resolver),
+        Language::Dtd => crate::dtd_assist::definition(text, location, offset, resolver),
         _ if crate::xslt_complete::xslt_prefix(text).is_some() => crate::xslt_definition::definition(text, location, offset, resolver),
         _ => definition(text, location, offset, resolver),
     }

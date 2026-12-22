@@ -335,6 +335,35 @@ impl XmlCraftApp {
         true
     }
 
+    /// After typing in a DTD file: open the popup with the names, keywords or references that fit the declaration the caret is in, or
+    /// close it. Returns false when the document is not a DTD file.
+    fn update_dtd_completion(&mut self) -> bool {
+        let Some(doc) = self.session.active_document() else { return false };
+        if doc.language() != xmlcraft_engine::language::Language::Dtd {
+            return false;
+        }
+        self.completion = None;
+        let editor = doc.editor();
+        let caret = editor.primary();
+        if editor.carets().len() != 1 || !caret.is_empty() || editor.buffer().len() > 2 * 1024 * 1024 {
+            return true;
+        }
+        let (id, version, head) = (doc.id(), editor.version(), caret.head());
+        let location = doc.path().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        let resolver = self.network.resolver(std::sync::Arc::new(xmlcraft_engine::validation::OpenDocuments::new(self.open_documents())));
+        let Some(found) = xmlcraft_engine::dtd_assist::complete(&editor.text(), &location, head, self.completion_explicit, &resolver) else {
+            return true;
+        };
+        let items: Vec<Item> = found
+            .items
+            .into_iter()
+            .map(|i| Item { info: String::new(), label: i.label, detail: i.detail, text: i.insert, caret: i.cursor })
+            .collect();
+        let (start, end) = (found.replace.start, found.replace.end.max(head));
+        self.completion = Some(Completion { doc: id, version, start, caret: head, end, items, selected: 0, fixes: Vec::new() });
+        true
+    }
+
     /// Edit ▸ Complete: open the popup at the caret whether or not anything has been typed (between names, after a colon). Without
     /// anything to offer there it says so.
     pub(crate) fn complete_at_caret(&mut self) {
@@ -355,7 +384,12 @@ impl XmlCraftApp {
     /// Work out what to offer at the caret after the frame's typing, and open or close the popup.
     pub(crate) fn update_completion(&mut self) {
         // JSON and YAML documents are completed from their JSON Schema.
-        if self.update_data_completion() || self.update_html_completion() || self.update_xquery_completion() || self.update_xslt_completion() {
+        if self.update_data_completion()
+            || self.update_dtd_completion()
+            || self.update_html_completion()
+            || self.update_xquery_completion()
+            || self.update_xslt_completion()
+        {
             return;
         }
         let Some(doc) = self.session.active_document_mut() else {
