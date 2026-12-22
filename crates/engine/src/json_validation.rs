@@ -87,6 +87,12 @@ fn read(text: &str, language: Language) -> Option<Instance> {
     Some(Instance { roots, reference, note, broken })
 }
 
+/// The values a JSON, JSON Lines, BSON or YAML text holds, as a schema checks them (one, one to a line, or one to a YAML
+/// document), with their places in the text; `None` for a language that is not data.
+pub fn instance_values(text: &str, language: Language) -> Option<Vec<Value>> {
+    read(text, language).map(|instance| instance.roots)
+}
+
 /// Whether the text names a schema to be checked against (see the module). Only the beginning of the text is looked at for a YAML
 /// modeline; the root object is read.
 pub fn names_a_schema(text: &str, language: Language) -> bool {

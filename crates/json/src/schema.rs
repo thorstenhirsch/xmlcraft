@@ -188,12 +188,8 @@ impl SchemaSet {
             this.index(doc, draft, value, &at, &base, depth + 1, refs, problems);
         };
         let Data::Object(members) = &schema.data else { return };
-        // (The first member of a name counts: that is the one a lookup finds.)
-        let mut seen: HashSet<&str> = HashSet::new();
-        for member in members {
-            if !seen.insert(member.key.as_str()) {
-                continue;
-            }
+        // (The last member of a name counts: that is the one a lookup finds.)
+        for member in crate::validate::last_of_each(members) {
             let key = member.key.as_str();
             let enc = uri::escape_token(key);
             match (key, &member.value.data) {

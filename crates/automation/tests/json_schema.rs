@@ -131,13 +131,6 @@ fn files_the_schema_refers_to_outside_the_root_are_not_read() {
 }
 
 #[test]
-fn yaml_is_refused_with_a_reason_until_it_is_read() {
-    let mut a = Automation::new();
-    let why = err(&mut a, json!({ "text": "a: 1\n", "language": "yaml", "schema_text": "{}" }));
-    assert!(why.contains("YAML") && why.contains("not checked"), "{why}");
-}
-
-#[test]
 fn a_bson_document_is_checked_as_the_values_its_extended_json_stands_for() {
     let mut a = Automation::new();
     let schema = r#"{"type":"object","properties":{"_id":{"type":"string","pattern":"^[0-9a-f]{24}$"},"age":{"type":"integer","minimum":0},"score":{"type":"number"},"created":{"type":"string"}},"required":["_id"]}"#;
@@ -173,4 +166,36 @@ fn a_schema_and_an_openapi_description_are_checked_without_naming_a_schema() {
     assert!(!valid(r#"{"$schema": "http://json-schema.org/draft-07/schema#", "required": 1}"#));
     assert!(valid(r#"{"openapi": "3.1.0", "info": {"title": "t", "version": "1"}, "paths": {}}"#));
     assert!(!valid(r#"{"openapi": "3.1.0", "paths": {}}"#));
+}
+
+#[test]
+fn yaml_is_checked_against_a_schema_given_or_named_by_its_modeline() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut a = Automation::with_root(dir.path()).expect("root");
+    file(dir.path(), "s.json", r#"{"type":"object","properties":{"n":{"type":"integer","minimum":1}},"required":["n"]}"#);
+    let good = file(dir.path(), "good.yaml", "# yaml-language-server: $schema=s.json\nn: 3\n");
+    assert_eq!(ok(&mut a, json!({ "path": good }))["valid"], true);
+    let bad = file(dir.path(), "bad.yaml", "# yaml-language-server: $schema=s.json\nn: 1\n---\nn: 0\n");
+    let r = ok(&mut a, json!({ "path": bad }));
+    assert_eq!((r["valid"].as_bool(), r["violation_count"].as_u64()), (Some(false), Some(1)), "{r}");
+    assert_eq!((r["violations"][0]["keyword"].as_str(), r["violations"][0]["line"].as_u64()), (Some("minimum"), Some(4)), "{r}");
+    let r = ok(&mut a, json!({ "text": "n: x\n", "language": "yaml", "schema": dir.path().join("s.json").to_str() }));
+    assert_eq!(r["violations"][0]["keyword"].as_str(), Some("type"), "{r}");
+    let r = ok(&mut a, json!({ "text": "n: [1\n", "language": "yaml", "schema": dir.path().join("s.json").to_str() }));
+    assert_eq!(r["valid"], false, "{r}");
+    assert!(r["syntax_errors"].as_array().is_some_and(|e| !e.is_empty()), "{r}");
+}
+
+#[test]
+fn the_last_of_a_repeated_name_is_checked_and_the_repetition_is_said() {
+    let mut a = Automation::new();
+    let schema = r#"{"properties":{"kind":{"enum":["a"]}},"additionalProperties":{"type":"string"},"required":["kind"]}"#;
+    let r = ok(&mut a, json!({ "text": "{\"kind\":\"a\",\n\"kind\":\"zz\"}", "schema_text": schema }));
+    assert_eq!(r["valid"], false, "a reader keeps the second value: {r}");
+    assert_eq!(r["violation_count"], 1, "{r}");
+    assert_eq!(r["violations"][0]["line"], 2, "at the value that was checked: {r}");
+    assert_eq!(r["warnings"][0]["code"], "json.duplicate-key", "{r}");
+    assert_eq!(r["warnings"][0]["line"], 2, "{r}");
+    let r = ok(&mut a, json!({ "text": "{\"other\":1,\"kind\":\"zz\",\"other\":\"x\",\"kind\":\"a\"}", "schema_text": schema }));
+    assert_eq!((r["valid"].as_bool(), r["violation_count"].as_u64()), (Some(true), Some(0)), "the overridden values are not checked: {r}");
 }
