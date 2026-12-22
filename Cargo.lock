@@ -7793,6 +7793,7 @@ dependencies = [
  "xmlcraft-syntax",
  "xmlcraft-text",
  "xmlcraft-validate",
+ "xmlcraft-xbrl",
  "xmlcraft-xquery",
  "xmlcraft-xsd",
  "xmlcraft-yaml-syntax",

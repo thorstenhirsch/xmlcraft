@@ -1,6 +1,6 @@
 # XmlCraft parity with the leading commercial XML editors
 
-> **Last reviewed:** 2026-12-22 · **Last updated:** 2026-12-22 · **Change:** folder comparison (`project.diff-directories` planned → partial); written XML keeps tabs and line breaks as character references (W3C XSLT 3.0 77.2%, QT3 95.0%) · **Target:** the leading commercial XML editors, 2026 (public documentation)
+> **Last reviewed:** 2026-12-22 · **Last updated:** 2026-12-22 · **Change:** the XBRL 2.1 conformance suite is measured and ratcheted (327 of 404); folder comparison (`project.diff-directories` planned → partial); written XML keeps tabs and line breaks as character references (W3C XSLT 3.0 77.2%, QT3 95.0%) · **Target:** the leading commercial XML editors, 2026 (public documentation)
 
 The authoritative assessment of how close XmlCraft is to the leading commercial XML editors. [ROADMAP.md](../ROADMAP.md) summarizes it and [gaps.md](gaps.md) lists every shortfall.
 
@@ -20,13 +20,14 @@ The authoritative assessment of how close XmlCraft is to the leading commercial 
 | W3C XSLT 3.0 (xslt30-test, cases in scope) | **77.2%** (3,515 of 4,552; 10,049 skipped as out of scope) | measured (`cargo xtask conformance xslt`, 2026-12-22) |
 | YAML Test Suite (data-2022-01-17, 402 cases) | **100%** of each check: 308 of 308 valid cases read with no error, 94 of 94 invalid ones reported, 279 of 279 cases with `in.json` read to its data (256 one-document, 23 multi-document or empty), 402 of 402 with every place between characters; the event stream is not compared | measured (`cargo xtask conformance yaml`, 2026-12-06) |
 | KoSIT XRechnung tests (testsuite 2026-08-31, 86 valid invoices; XRechnung Schematron 2.6.0 unit tests, 1,108 xmute instructions) | testsuite **100%** valid (86 of 86: every stage passes, every rule evaluated, with KoSIT's rule levels per profile); unit tests: the rule an instruction says must fire is reported **99.8%** (952 of 954), the rule it says must stay quiet is quiet **100%** (839 of 839); 2 not evaluated | measured (`cargo xtask conformance einvoice`, 2026-12-11) |
+| XBRL 2.1 conformance suite (release 2025-07-16, the 404 variations that have an instance) | **80.9%** (327 of 404: 248 of 250 valid instances accepted, 79 of 154 invalid ones reported) | measured (`cargo xtask conformance xbrl`, 2026-12-22) |
 | Verdict agreement with `xmllint` | not measured | arrives with M2 (`cargo xtask oracle`) |
 | **Stage** | **pre-alpha** | |
 
 ## How this is measured
 
 - **Feature breadth** is arithmetic over `parity/features.toml`: each feature has a tier (P0–P3), a status (`planned`, `partial`, `shipped`, `na`) and, for `shipped`, evidence that names a passing test. `cargo xtask parity` rejects claims whose commands, tools or tests do not exist.
-- **Conformance** is the pass rate of the W3C and OASIS suites, the JSON Schema Test Suite, the YAML Test Suite and KoSIT's XRechnung tests, pinned by commit or release and fetched by `cargo xtask conformance`. The ratchet lists every known failure in `xtask/baselines/`; the pass-rate tables here are copied from the command's output whenever the baseline changes (the valid and invalid totals cannot be derived from the baseline, which lists failures only).
+- **Conformance** is the pass rate of the W3C and OASIS suites, the JSON Schema Test Suite, the YAML Test Suite, the XBRL 2.1 conformance suite and KoSIT's XRechnung tests, pinned by commit or release and fetched by `cargo xtask conformance`. The ratchet lists every known failure in `xtask/baselines/`; the pass-rate tables here are copied from the command's output whenever the baseline changes (the valid and invalid totals cannot be derived from the baseline, which lists failures only).
 - **"Shipped" means exists and tested**, not "as good as the leading commercial XML editor".
 
 ## W3C XML Schema Test Suite (xsdtests, 2007 release for XML Schema 1.0)
@@ -87,6 +88,22 @@ The 2 that fail are in `xtask/baselines/jsonschema.txt`: they need a custom voca
 | **All** | **1083 of 1083 (100%)** | |
 
 29 valid cases have no `in.json` (mostly empty or null keys and keys that are collections, which JSON cannot write) and their data is not compared. Numbers are compared exactly (as decimal digits and a power of ten, so `1.0` is `1` and `9007199254740993` is not `9007199254740992`), and a key that a mapping repeats is compared value by value. An `in.json` the runner cannot read as one value per document of `test.event` fails its case (it is listed, never skipped). The baseline `xtask/baselines/yaml.txt` is empty. The reader is `saphyr-parser` 0.4 underneath, with our layer for spans, scalars (the YAML 1.2 core schema), aliases, merge keys and streams; nothing in it needed a fix to get here. Not measured: the event stream (`test.event`: anchors, tags, scalar styles and document markers as events; the reader keeps only the value tree, and the formatter compares readings by a fingerprint of the events), where an error is reported (the suite does not say), the output tests (`out.yaml`, `emit.yaml`), and YAML 1.1.
+
+## XBRL 2.1 conformance suite (release 2025-07-16)
+
+`cargo xtask conformance xbrl [--fetch]` downloads XBRL International's suite (`XBRL-CONF-2025-07-16.zip`, pinned by URL and SHA-256; © XBRL International, <https://www.xbrl.org/legal/>; fetched only, never committed). Of its 606 variations the 404 that have an instance are run; the other 202 judge a taxonomy on its own, which XmlCraft does not do. An instance is invalid for XmlCraft when a finding is an error or a calculation does not add up (a warning in the app: the document itself is in order). Only files of the suite are read.
+
+| Folder | Valid accepted | Invalid reported |
+|---|---|---|
+| 100-schema | 14 of 14 | 0 of 3 |
+| 200-linkbase | 48 of 48 | 4 of 30 |
+| 300-instance | 183 of 185 | 73 of 119 |
+| 400-misc | 3 of 3 | 2 of 2 |
+| **All** | **248 of 250 (99.2%)** | **79 of 154 (51.3%)** |
+
+The first measurement was 152 of 250 valid accepted: tuples were read as facts without a context, numbers in exponent form and inconsistent duplicates were errors, contexts were compared by the text of their dates, facts in tuples did not add up as 5.2.5.2 says, a prohibiting arc dropped arcs it was not equivalent to, a linkbase the instance names was ignored and a schema's default `decimals` was not applied.
+
+The 77 known failures are in `xtask/baselines/xbrl.txt`. The 2 valid instances still reported need a default that the schema of their segment content gives. The invalid instances not reported need checks that are not made: cycles the arcroles forbid and arcrole and role declarations (20), IDs and footnote links across scopes, footnote roles and repeated role references (18), units of items that are not money (8), essence-alias (6), balance attributes (8), the content of segments, scenarios and attributes against the schema (8), and others (7).
 
 ## E-invoice rules (EN 16931, XRechnung)
 
@@ -295,3 +312,4 @@ The baseline is empty. How the 359 not-well-formed tests that needed the DTD clo
 - 2026-12-22: M7.29 second stage (stylesheet functions, keys, grouping, numbering, attribute sets, simplified stylesheets; node-type tests in longer match patterns): XSLT 3.0 2,426 → 2,867 of 4,476 (64.1%); no status changed.
 - 2026-12-22: XSLT stage 3 (`analyze-string`, `iterate`, `try`, character maps, `result-document`, `perform-sort`, `xsl:document`, `copy-of()`, `snapshot()`): W3C XSLT 3.0 71.7% → 77.2% (3,265 → 3,513); no test that passed fails.
 - 2026-12-22: XML that is written (transformation and query results, `fn:serialize`) keeps tabs and line breaks in attributes, and carriage returns, as character references: QT3 19,800 → 19,806, XSLT 3.0 3,513 → 3,515; no test that passed fails.
+- 2026-12-22: M9, the XBRL 2.1 conformance suite measured and ratcheted: 327 of 404 variations with an instance (248 of 250 valid accepted, 79 of 154 invalid reported), after fixing what reported valid instances (152 of 250 accepted at first).

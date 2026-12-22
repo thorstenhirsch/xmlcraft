@@ -90,7 +90,7 @@ fn periods_duplicates_and_what_is_never_used() {
         ("xbrl.period-order", Level::Error),
         ("xbrl.bad-entity", Level::Error),
         ("xbrl.duplicate-fact", Level::Warning),
-        ("xbrl.inconsistent-duplicate", Level::Error),
+        ("xbrl.inconsistent-duplicate", Level::Warning),
         ("xbrl.unused-context", Level::Warning),
         ("xbrl.unused-unit", Level::Warning),
     ] {
@@ -152,4 +152,42 @@ proptest::proptest! {
             let _ = check(&i);
         }
     }
+}
+
+#[test]
+fn a_period_of_one_day_is_in_order_and_one_that_ends_when_it_starts_is_not() {
+    let period = |start: &str, end: &str| {
+        codes(&instance(&format!(
+            r#"<xbrli:context id="c"><xbrli:entity><xbrli:identifier scheme="s">x</xbrli:identifier></xbrli:entity><xbrli:period><xbrli:startDate>{start}</xbrli:startDate><xbrli:endDate>{end}</xbrli:endDate></xbrli:period></xbrli:context>"#
+        )))
+        .iter()
+        .any(|(code, _)| *code == "xbrl.period-order")
+    };
+    assert!(!period("2025-01-01", "2025-01-01"), "a date as an end is the end of its day");
+    assert!(!period("2025-01-01T12:00:00", "2025-01-01T13:00:00"));
+    assert!(period("2025-01-02", "2025-01-01"));
+    assert!(period("2025-01-01T12:00:00", "2025-01-01T12:00:00"));
+    assert!(period("2025-01-01T13:00:00", "2025-01-01T12:00:00"));
+    assert!(period("2025-01-02", "2025-01-01T24:00:00"), "both are the start of the second day");
+}
+
+#[test]
+fn the_linkbases_an_instance_names_and_the_tuples_of_its_facts_are_read() {
+    let text = instance(
+        r#"<link:linkbaseRef xlink:type="simple" xlink:href="more.xml"/><gaap:T><gaap:A contextRef="c1">x</gaap:A><gaap:U><gaap:B contextRef="c1">y</gaap:B></gaap:U></gaap:T><gaap:C contextRef="c1">z</gaap:C>"#,
+    );
+    let inst = read(&text).expect("reads");
+    assert_eq!(inst.linkbase_refs, ["more.xml"]);
+    let around: Vec<_> = inst.facts.iter().map(|f| (f.name.as_str(), f.tuple)).collect();
+    assert_eq!(around, [("gaap:A", Some(0)), ("gaap:B", Some(1)), ("gaap:C", None)]);
+    assert_eq!(inst.tuples.iter().map(|t| t.parent).collect::<Vec<_>>(), [None, Some(0)]);
+    // Inline XBRL: a tuple holds what is inside it and what names it, and tuples that name each other do not loop.
+    let inline = format!(
+        r#"{}<ix:tuple name="gaap:T" tupleID="t"><ix:nonNumeric name="gaap:A" contextRef="c1">x</ix:nonNumeric></ix:tuple><ix:nonNumeric name="gaap:B" contextRef="c1" tupleRef="t">y</ix:nonNumeric><ix:tuple name="gaap:T" tupleID="p" tupleRef="q"/><ix:tuple name="gaap:T" tupleID="q" tupleRef="p"/><ix:nonNumeric name="gaap:C" contextRef="c1" tupleRef="p">z</ix:nonNumeric></body></html>"#,
+        &INLINE[..INLINE.find("<p>").expect("a paragraph")]
+    );
+    let inst = read(&inline).expect("reads");
+    let around: Vec<_> = inst.facts.iter().map(|f| (f.name.as_str(), f.tuple)).collect();
+    assert_eq!(around, [("gaap:A", Some(0)), ("gaap:B", Some(0)), ("gaap:C", Some(1))]);
+    assert_eq!(inst.tuples.iter().map(|t| t.parent).collect::<Vec<_>>(), [None, Some(2), Some(1)]);
 }

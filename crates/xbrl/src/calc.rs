@@ -1,20 +1,25 @@
 //! The calculation check of XBRL 2.1 (section 5.2.5.2): for each summation item of a calculation linkbase, the facts that are
 //! C-equal and U-equal to it (the same context and unit by value, not by id) and whose concept contributes are summed, each rounded to
 //! its own decimals and multiplied by the weight of its arc; the total rounded to the decimals of the summation item must equal the
-//! summation item. Only what the instance says explicitly is used (no inferred facts); a calculation binds only for a summation item
-//! that is not nil, with at least one contributing item that is not nil, and no contributing concept twice.
+//! summation item. The contributing facts are those beside the summation item and in the tuples beside it, however deep. Only what the
+//! instance says explicitly is used (no inferred facts); a calculation binds only for a summation item that is not nil, with at least
+//! one contributing item that is not nil, and no concept of it twice in one place (two facts of a concept in one tuple).
 //!
 //! Numbers are exact decimals (`i128` and a power of ten), with ties rounded to even as the specification's 2011 revision says; a
 //! value that is not a plain number, or that does not fit, leaves its calculation unchecked rather than wrong.
 
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::taxonomy::{Calculation, Taxonomy};
-use crate::{Context, Fact, Finding, Instance, Level, Period, Unit};
+use crate::{Context, Fact, Finding, Instance, Level, Period, Unit, moment};
 
 /// The most facts a calculation check looks at (more are not checked, which is said by nothing: they are too many to hold).
 const MAX_FACTS: usize = 1_000_000;
+/// The most places facts take in the groups (one for each tuple around a fact): beyond, the tuples are too deep to hold.
+const MAX_PLACES: usize = 4 * MAX_FACTS;
+/// The most tuples looked at around a fact.
+const MAX_NESTING: usize = 64;
 /// The most digits of a number.
 const MAX_DIGITS: usize = 30;
 /// The largest power of ten used.
@@ -129,13 +134,17 @@ impl Dec {
     }
 }
 
-/// How a fact says its number: its `decimals`, or what its `precision` comes to. `Err(())` for a precision of 0 (which makes any
-/// calculation it is in inconsistent); none when it says nothing usable.
-fn decimals_of(fact: &Fact, value: Dec) -> Option<Result<Decimals, ()>> {
-    if let Some(d) = fact.decimals.as_deref().map(str::trim) {
+/// How a fact says its number: its `decimals`, or what its `precision` comes to, or when it has neither what its type `declares`.
+/// `Err(())` for a precision of 0 (which makes any calculation it is in inconsistent); none when it says nothing usable.
+fn decimals_of(fact: &Fact, value: Dec, declared: (Option<&str>, Option<&str>)) -> Option<Result<Decimals, ()>> {
+    let (mut decimals, mut precision) = (fact.decimals.as_deref(), fact.precision.as_deref());
+    if decimals.is_none() && precision.is_none() {
+        (decimals, precision) = declared;
+    }
+    if let Some(d) = decimals.map(str::trim) {
         return if d == "INF" { Some(Ok(Decimals::Exact)) } else { d.parse::<i32>().ok().map(|n| Ok(Decimals::At(n))) };
     }
-    let p = fact.precision.as_deref().map(str::trim)?;
+    let p = precision.map(str::trim)?;
     if p == "INF" {
         return Some(Ok(Decimals::Exact));
     }
@@ -150,24 +159,27 @@ fn decimals_of(fact: &Fact, value: Dec) -> Option<Result<Decimals, ()>> {
 
 /// The value of a context for comparing: entity, period and dimensions, not the id.
 fn context_key(c: &Context) -> String {
+    // Dates are compared by the time they say: `2002-12-31` as an end is `2003-01-01T00:00:00`.
+    let at = |text: &str, end: bool| moment(text, end).map_or_else(|| text.to_owned(), |(t, zone)| format!("{t}{zone}"));
     let period = match &c.period {
-        Some(Period::Instant(d)) => format!("i{d}"),
-        Some(Period::Duration(a, b)) => format!("d{a}/{b}"),
+        Some(Period::Instant(d)) => format!("i{}", at(d, true)),
+        Some(Period::Duration(a, b)) => format!("d{}/{}", at(a, false), at(b, true)),
         Some(Period::Forever) => "f".to_owned(),
         None => "-".to_owned(),
     };
     let mut dims: Vec<String> =
         c.dimensions.iter().map(|d| format!("{}={}{}{}", d.dimension, d.member, u8::from(d.typed), u8::from(d.in_scenario))).collect();
     dims.sort_unstable();
-    format!("{}|{}|{period}|{}", c.entity_scheme, c.entity, dims.join(";"))
+    format!("{}|{}|{period}|{}|{}", c.entity_scheme, c.entity, dims.join(";"), c.content)
 }
 
 fn unit_key(u: &Unit) -> &str {
     &u.measure
 }
 
-/// The facts that can be in a calculation (numbers, not nil, with a context and a unit), by (context, unit) as values and then by concept.
-type Groups<'a> = HashMap<(&'a str, &'a str), HashMap<&'a str, Vec<&'a Fact>>>;
+/// The facts that can be in a calculation (numbers with a context and a unit), by (context, unit) as values and each tuple they are
+/// in (and none: the whole instance), and then by concept.
+type Groups<'a> = HashMap<(&'a str, &'a str, Option<usize>), HashMap<&'a str, Vec<&'a Fact>>>;
 
 /// What the calculation linkbases of the taxonomy say of the facts of `instance` that they do not add up to.
 pub fn check_calculations(instance: &Instance, taxonomy: &Taxonomy) -> Vec<Finding> {
@@ -177,18 +189,40 @@ pub fn check_calculations(instance: &Instance, taxonomy: &Taxonomy) -> Vec<Findi
     let contexts: HashMap<&str, String> = instance.contexts.iter().map(|c| (c.id.as_str(), context_key(c))).collect();
     let units: HashMap<&str, &str> = instance.units.iter().map(|u| (u.id.as_str(), unit_key(u))).collect();
     let mut groups: Groups = HashMap::new();
-    for fact in instance.facts.iter().filter(|f| !f.nil) {
+    let mut places = 0usize;
+    for fact in &instance.facts {
         let (Some(c), Some(u)) = (fact.context_ref.as_deref(), fact.unit_ref.as_deref()) else { continue };
         let (Some(c), Some(u)) = (contexts.get(c), units.get(u)) else { continue };
-        groups.entry((c.as_str(), u)).or_default().entry(fact.concept.as_str()).or_default().push(fact);
+        // The tuples around the fact, the nearest first. (Inline XBRL can name its tuples in a circle, which ends where it closes.)
+        let mut around: Vec<usize> = Vec::new();
+        let mut next = fact.tuple;
+        while let Some(tuple) = next
+            && around.len() < MAX_NESTING
+            && !around.contains(&tuple)
+        {
+            around.push(tuple);
+            next = instance.tuples.get(tuple).and_then(|t| t.parent);
+        }
+        places += around.len() + 1;
+        if places > MAX_PLACES {
+            return Vec::new();
+        }
+        for place in around.into_iter().map(Some).chain([None]) {
+            groups.entry((c.as_str(), u, place)).or_default().entry(fact.concept.as_str()).or_default().push(fact);
+        }
     }
     let mut found = Vec::new();
     for calculation in &taxonomy.calculations {
-        for group in groups.values() {
+        for (&(_, _, place), group) in &groups {
             let Some(sums) = group.get(calculation.parent.as_str()) else { continue };
-            // (Two summation items in one context and unit are duplicates: the calculation is left to the consistency check of facts.)
-            let [sum] = sums.as_slice() else { continue };
-            if let Some(finding) = check_one(calculation, sum, group) {
+            // The summation item is the one in this place itself. (Two of them are duplicates: the calculation is left to the
+            // consistency check of facts.)
+            let mut here = sums.iter().filter(|f| f.tuple == place);
+            let (Some(sum), None) = (here.next(), here.next()) else { continue };
+            if sum.nil {
+                continue;
+            }
+            if let Some(finding) = check_one(calculation, sum, group, taxonomy) {
                 found.push(finding);
             }
         }
@@ -198,7 +232,8 @@ pub fn check_calculations(instance: &Instance, taxonomy: &Taxonomy) -> Vec<Findi
 }
 
 /// One calculation for one summation item; a finding when it binds and is not consistent.
-fn check_one(calculation: &Calculation, sum: &Fact, group: &HashMap<&str, Vec<&Fact>>) -> Option<Finding> {
+fn check_one(calculation: &Calculation, sum: &Fact, group: &HashMap<&str, Vec<&Fact>>, taxonomy: &Taxonomy) -> Option<Finding> {
+    let accuracy = |fact: &Fact, value: Dec| decimals_of(fact, value, taxonomy.accuracy(&fact.concept));
     // (With a value that was not read, the calculation does not bind.)
     if sum.value_problem.is_some() {
         return None;
@@ -207,15 +242,17 @@ fn check_one(calculation: &Calculation, sum: &Fact, group: &HashMap<&str, Vec<&F
     let mut contributing: Vec<(&Fact, Dec, crate::taxonomy::Contribution)> = Vec::new();
     for item in &calculation.items {
         let Some(facts) = group.get(item.concept.as_str()) else { continue };
-        // A contributing concept twice (duplicates): the calculation does not bind.
-        let [fact] = facts.as_slice() else { return None };
-        if fact.value_problem.is_some() {
+        // A concept twice in one tuple (duplicates): the calculation does not bind.
+        let mut places = HashSet::new();
+        if !facts.iter().all(|f| places.insert(f.tuple)) {
             return None;
         }
-        if contributing.iter().any(|(f, _, _)| f.concept == fact.concept) {
-            continue;
+        for fact in facts.iter().filter(|f| !f.nil) {
+            if fact.value_problem.is_some() {
+                return None;
+            }
+            contributing.push((fact, Dec::parse(&fact.value)?, item.clone()));
         }
-        contributing.push((fact, Dec::parse(&fact.value)?, item.clone()));
     }
     if contributing.is_empty() {
         return None;
@@ -225,9 +262,9 @@ fn check_one(calculation: &Calculation, sum: &Fact, group: &HashMap<&str, Vec<&F
     let roles = &calculation.role;
     // A precision of 0 anywhere makes it inconsistent.
     let mut total = Dec { mant: 0, scale: 0 };
-    let mut zero_precision = decimals_of(sum, sum_value)? == Err(());
+    let mut zero_precision = accuracy(sum, sum_value)? == Err(());
     for (fact, value, item) in &contributing {
-        match decimals_of(fact, *value)? {
+        match accuracy(fact, *value)? {
             Ok(places) => {
                 let rounded = value.round_to(places)?;
                 total = total.plus(rounded.times(Dec::parse(&item.weight)?)?)?;
@@ -238,7 +275,7 @@ fn check_one(calculation: &Calculation, sum: &Fact, group: &HashMap<&str, Vec<&F
     if zero_precision {
         return Some(make(format!("The calculation of {} in {roles} is inconsistent: an item has a precision of 0.", sum.name)));
     }
-    let places = decimals_of(sum, sum_value)?.ok()?;
+    let places = accuracy(sum, sum_value)?.ok()?;
     let (expected, given) = (total.round_to(places)?, sum_value.round_to(places)?);
     (!expected.equals(given)).then(|| {
         make(format!(
@@ -295,14 +332,19 @@ mod tests {
             id: None,
             span: 0..0,
             value_problem: None,
+            tuple: None,
         };
-        assert_eq!(decimals_of(&fact(Some("-3"), None), d("1")), Some(Ok(Decimals::At(-3))));
-        assert_eq!(decimals_of(&fact(Some("INF"), None), d("1")), Some(Ok(Decimals::Exact)));
+        assert_eq!(decimals_of(&fact(Some("-3"), None), d("1"), (None, None)), Some(Ok(Decimals::At(-3))));
+        assert_eq!(decimals_of(&fact(Some("INF"), None), d("1"), (None, None)), Some(Ok(Decimals::Exact)));
         // 1234 with a precision of 2 is 1200: decimals -2. 0.05 with a precision of 1 is 0.05: decimals 2.
-        assert_eq!(decimals_of(&fact(None, Some("2")), d("1234")), Some(Ok(Decimals::At(-2))));
-        assert_eq!(decimals_of(&fact(None, Some("1")), d("0.05")), Some(Ok(Decimals::At(2))));
-        assert_eq!(decimals_of(&fact(None, Some("0")), d("5")), Some(Err(())));
-        assert_eq!(decimals_of(&fact(None, None), d("5")), None);
-        assert_eq!(decimals_of(&fact(Some("x"), None), d("5")), None);
+        assert_eq!(decimals_of(&fact(None, Some("2")), d("1234"), (None, None)), Some(Ok(Decimals::At(-2))));
+        assert_eq!(decimals_of(&fact(None, Some("1")), d("0.05"), (None, None)), Some(Ok(Decimals::At(2))));
+        assert_eq!(decimals_of(&fact(None, Some("0")), d("5"), (None, None)), Some(Err(())));
+        assert_eq!(decimals_of(&fact(None, None), d("5"), (None, None)), None);
+        assert_eq!(decimals_of(&fact(Some("x"), None), d("5"), (None, None)), None);
+        // What the type declares counts only for a fact that says neither.
+        assert_eq!(decimals_of(&fact(None, None), d("5"), (Some("2"), None)), Some(Ok(Decimals::At(2))));
+        assert_eq!(decimals_of(&fact(None, None), d("1234"), (None, Some("2"))), Some(Ok(Decimals::At(-2))));
+        assert_eq!(decimals_of(&fact(Some("0"), None), d("5"), (Some("2"), None)), Some(Ok(Decimals::At(0))));
     }
 }

@@ -19,6 +19,7 @@ mod qt3;
 mod schemas;
 mod vendor;
 mod version;
+mod xbrl;
 mod xsdtests;
 mod xslt30;
 mod yaml;

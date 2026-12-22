@@ -103,6 +103,24 @@ pub(crate) struct RawLink {
     pub(crate) arcs: Vec<RawArc>,
 }
 
+/// The attributes that make two arcs between the same ends different relationships (XBRL 2.1 3.5.3.9.7.4): all but `use`, `priority`
+/// and those of XLink. One that says what it would be anyway is left out, and what looks like a number or a boolean is compared by
+/// what it comes to.
+fn equivalence(arc: &El) -> String {
+    let mut all: Vec<String> = arc
+        .attrs
+        .iter()
+        .filter(|a| a.namespace.as_deref() != Some(XLINK) && !(a.namespace.is_none() && matches!(a.local.as_str(), "use" | "priority")))
+        .filter_map(|a| {
+            let value = crate::comparable(&a.value);
+            let usual = matches!((a.local.as_str(), value.as_str()), ("order", "1") | ("closed", "0") | ("usable", "1"));
+            (!usual).then(|| format!("{{{}}}{}={value:?}", a.namespace.as_deref().unwrap_or_default(), a.local))
+        })
+        .collect();
+    all.sort_unstable();
+    all.join(" ")
+}
+
 /// The arc that holds between two concepts in a role.
 struct Winner {
     priority: i64,
@@ -119,6 +137,8 @@ pub(crate) struct RawArc {
     pub(crate) order: String,
     pub(crate) priority: i64,
     pub(crate) prohibited: bool,
+    /// What makes it the same relationship as another arc between the same ends, see [`equivalence`].
+    pub(crate) equivalence: String,
     /// Its arcrole; the label role a presentation arc asks for; and the XBRL Dimensions attributes of a definition arc, as written.
     pub(crate) arcrole: String,
     pub(crate) preferred_label: Option<String>,
@@ -140,6 +160,8 @@ pub struct Taxonomy {
     pub concepts: HashMap<String, Concept>,
     /// Named types by `{namespace}local` and the type each is derived from.
     types: HashMap<String, String>,
+    /// The `decimals` and the `precision` a named type gives the facts that say neither (its attributes' `default` or `fixed`).
+    accuracies: HashMap<String, (Option<String>, Option<String>)>,
     /// The target namespaces of the schema documents that were read.
     pub namespaces: HashSet<String>,
     /// The documents read, as they were found.
@@ -260,6 +282,20 @@ impl Taxonomy {
                     {
                         self.types.insert(format!("{{{target}}}{name}"), base);
                     }
+                    if let Some((_, d)) = derivation {
+                        let given = |which: &str| {
+                            d.children
+                                .iter()
+                                .filter_map(|i| tree.elements.get(*i))
+                                .filter(|a| a.local == "attribute" && a.namespace.as_deref() == Some(XS) && attr(a, "name") == Some(which))
+                                .find_map(|a| attr(a, "fixed").or_else(|| attr(a, "default")))
+                                .map(str::to_owned)
+                        };
+                        let accuracy = (given("decimals"), given("precision"));
+                        if accuracy != (None, None) {
+                            self.accuracies.insert(format!("{{{target}}}{name}"), accuracy);
+                        }
+                    }
                 }
                 _ => {}
             }
@@ -335,6 +371,7 @@ impl Taxonomy {
                                         order: attr(c, "order").unwrap_or("1").to_owned(),
                                         priority: attr(c, "priority").and_then(|p| p.trim().parse().ok()).unwrap_or(0),
                                         prohibited: attr(c, "use").map(str::trim) == Some("prohibited"),
+                                        equivalence: equivalence(c),
                                         arcrole: attr_ns(c, XLINK, "arcrole").unwrap_or_default().trim().to_owned(),
                                         preferred_label: attr(c, "preferredLabel").map(|p| p.trim().to_owned()),
                                         context_element: dim("contextElement"),
@@ -369,11 +406,11 @@ impl Taxonomy {
         }
     }
 
-    /// Resolve the calculation links read to relationships between concepts. An arc that a later one with the same ends, role and a
-    /// priority at least as high prohibits is dropped.
+    /// Resolve the calculation links read to relationships between concepts. An arc is dropped when an equivalent one with a priority
+    /// at least as high prohibits it.
     fn resolve_calculations(&mut self) {
-        // (role, from, to) -> the arc that wins (the highest priority; prohibiting wins a tie), with its weight and order.
-        let mut best: HashMap<(String, String, String), Winner> = HashMap::new();
+        // (role, from, to, equivalence) -> the arc that wins (the highest priority; prohibiting wins a tie), with its weight and order.
+        let mut best: HashMap<(String, String, String, String), Winner> = HashMap::new();
         for link in self.links.iter().filter(|l| l.kind == LinkKind::Calculation) {
             let at = |label: &str| -> Vec<&str> {
                 link.locators.iter().filter(|(l, _)| l == label).filter_map(|(_, href)| self.concept_at(href)).collect()
@@ -381,7 +418,7 @@ impl Taxonomy {
             for arc in &link.arcs {
                 for from in at(&arc.from) {
                     for to in at(&arc.to) {
-                        let key = (link.role.clone(), from.to_owned(), to.to_owned());
+                        let key = (link.role.clone(), from.to_owned(), to.to_owned(), arc.equivalence.clone());
                         let entry =
                             Winner { priority: arc.priority, prohibited: arc.prohibited, weight: arc.weight.clone(), order: arc.order.clone() };
                         let wins = best
@@ -394,9 +431,13 @@ impl Taxonomy {
                 }
             }
         }
+        // Of the relationships left between the same ends, the one with the highest priority counts (then the first as written).
+        let mut kept: Vec<_> = best.into_iter().filter(|(_, winner)| !winner.prohibited).collect();
+        kept.sort_by(|a, b| b.1.priority.cmp(&a.1.priority).then_with(|| a.0.cmp(&b.0)));
+        let mut pairs = HashSet::new();
         let mut by_parent: HashMap<(String, String), Vec<(f64, Contribution)>> = HashMap::new();
-        for ((role, from, to), Winner { prohibited, weight, order, .. }) in best {
-            if !prohibited {
+        for ((role, from, to, _), Winner { weight, order, .. }) in kept {
+            if pairs.insert((role.clone(), from.clone(), to.clone())) {
                 by_parent.entry((role, from)).or_default().push((order.trim().parse().unwrap_or(1.0), Contribution { concept: to, weight }));
             }
         }
@@ -414,8 +455,8 @@ impl Taxonomy {
     /// Resolve the definition links read to the dimensional relationships between concepts (an arc that a later one with the same ends,
     /// role and arcrole and a priority at least as high prohibits is dropped, as for calculation arcs), and build the dimensional model.
     fn resolve_definitions(&mut self) {
-        // (role, arcrole, from, to) -> the arc that wins: its priority, whether it prohibits, and the relationship.
-        type Key = (String, String, String, String);
+        // (role, arcrole, from, to, equivalence) -> the arc that wins: its priority, whether it prohibits, and the relationship.
+        type Key = (String, String, String, String, String);
         let mut best: HashMap<Key, (i64, bool, DefArc)> = HashMap::new();
         let mut first_seen: HashMap<Key, usize> = HashMap::new();
         for link in self.links.iter().filter(|l| l.kind == LinkKind::Definition) {
@@ -426,7 +467,7 @@ impl Taxonomy {
                 let Some(arcrole) = dims::Arcrole::from_uri(&arc.arcrole) else { continue };
                 for from in at(&arc.from) {
                     for to in at(&arc.to) {
-                        let key = (link.role.clone(), arc.arcrole.clone(), from.to_owned(), to.to_owned());
+                        let key = (link.role.clone(), arc.arcrole.clone(), from.to_owned(), to.to_owned(), arc.equivalence.clone());
                         let wins = best.get(&key).is_none_or(|w| arc.priority > w.0 || (arc.priority == w.0 && arc.prohibited && !w.1));
                         if wins {
                             let def = DefArc {
@@ -447,14 +488,18 @@ impl Taxonomy {
                 }
             }
         }
-        // (In the order the relationships were first read, so that what the model says comes out the same each time.)
-        let mut arcs: Vec<(usize, DefArc)> = best
+        // Of the relationships left between the same ends the one with the highest priority counts, and they come in the order they
+        // were first read, so that what the model says comes out the same each time.
+        let mut kept: Vec<(i64, usize, DefArc)> = best
             .into_iter()
             .filter(|(_, (_, prohibited, _))| !prohibited)
-            .map(|(key, (_, _, arc))| (first_seen.get(&key).copied().unwrap_or(usize::MAX), arc))
+            .map(|(key, (priority, _, arc))| (priority, first_seen.get(&key).copied().unwrap_or(usize::MAX), arc))
             .collect();
-        arcs.sort_by_key(|(n, _)| *n);
-        self.dimensions = dims::build(self, arcs.into_iter().map(|(_, a)| a).collect());
+        kept.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        let mut pairs = HashSet::new();
+        kept.retain(|(_, _, a)| pairs.insert((a.role.clone(), a.arcrole, a.from.clone(), a.to.clone())));
+        kept.sort_by_key(|(_, n, _)| *n);
+        self.dimensions = dims::build(self, kept.into_iter().map(|(_, _, a)| a).collect());
     }
 
     /// Whether the substitution group chain of `concept` reaches `group` (`{namespace}local`), followed at most [`MAX_CHAIN`] steps.
@@ -484,6 +529,48 @@ impl Taxonomy {
             current = self.types.get(&current)?.clone();
         }
         None
+    }
+
+    /// Whether the type is an amount of money (`xbrli:monetaryItemType` or derived from it).
+    fn is_monetary_type(&self, type_name: &str) -> bool {
+        let mut current = type_name;
+        for _ in 0..MAX_CHAIN {
+            if current.strip_prefix(&format!("{{{XBRLI}}}")) == Some("monetaryItemType") {
+                return true;
+            }
+            let Some(base) = self.types.get(current) else { break };
+            current = base;
+        }
+        false
+    }
+
+    /// The `decimals` and `precision` the type of `concept` gives a fact that says neither.
+    pub(crate) fn accuracy(&self, concept: &str) -> (Option<&str>, Option<&str>) {
+        let mut current = self.concepts.get(concept).and_then(|c| c.type_name.as_deref());
+        for _ in 0..MAX_CHAIN {
+            let Some(name) = current else { break };
+            if let Some((decimals, precision)) = self.accuracies.get(name) {
+                return (decimals.as_deref(), precision.as_deref());
+            }
+            current = self.types.get(name).map(String::as_str);
+        }
+        (None, None)
+    }
+
+    /// Whether the type is a floating point number, which may be written with an exponent or be infinite.
+    fn is_float_type(&self, type_name: &str) -> bool {
+        let mut current = type_name.to_owned();
+        for _ in 0..MAX_CHAIN {
+            if let Some(local) = current.strip_prefix(&format!("{{{XBRLI}}}")) {
+                return matches!(local, "floatItemType" | "doubleItemType");
+            }
+            if let Some(local) = current.strip_prefix(&format!("{{{XS}}}")) {
+                return matches!(local, "float" | "double");
+            }
+            let Some(base) = self.types.get(&current) else { break };
+            current = base.clone();
+        }
+        false
     }
 
     /// Whether the concept is an item (not a tuple): its substitution group chain reaches `xbrli:item`; none when it does not end at one.
@@ -640,7 +727,36 @@ pub fn check_taxonomy(instance: &Instance, taxonomy: &Taxonomy) -> Vec<Finding> 
                 ),
                 _ => {}
             }
-            if numeric && fact.decimals.is_none() && fact.precision.is_none() {
+            // (An exponent or an infinity is a number only for a float or a double; what is no number at all is already said.)
+            let exponent = fact.value.contains(['e', 'E', 'N']);
+            if numeric
+                && exponent
+                && fact.unit_ref.is_some()
+                && fact.value_problem.is_none()
+                && crate::is_number(&fact.value)
+                && !concept.type_name.as_deref().is_some_and(|t| taxonomy.is_float_type(t))
+            {
+                add(
+                    "xbrl.bad-number",
+                    Level::Error,
+                    format!("The value {:?} of {} is not a decimal number.", fact.value, fact.name),
+                    fact.span.clone(),
+                );
+            }
+            // (A measure of the ISO 4217 namespace is kept as its code alone, any other with its namespace.)
+            let currency = |measure: &str| measure.len() == 3 && measure.bytes().all(|b| b.is_ascii_uppercase());
+            if concept.type_name.as_deref().is_some_and(|t| taxonomy.is_monetary_type(t))
+                && let Some(unit) = fact.unit_ref.as_deref().and_then(|id| instance.units.iter().find(|u| u.id == id))
+                && !currency(&unit.measure)
+            {
+                add(
+                    "xbrl.unit-not-currency",
+                    Level::Error,
+                    format!("{} is an amount of money: its unit is one ISO 4217 currency, not {}.", fact.name, unit.measure),
+                    fact.span.clone(),
+                );
+            }
+            if numeric && fact.decimals.is_none() && fact.precision.is_none() && taxonomy.accuracy(&fact.concept) == (None, None) {
                 add(
                     "xbrl.numeric-needs-precision",
                     Level::Error,

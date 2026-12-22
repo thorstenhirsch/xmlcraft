@@ -89,6 +89,18 @@ fn a_calculation_linkbase_beside_the_schema_is_used_to_check_the_sums() {
     };
     assert!(!codes(&mut a, "100").contains(&"xbrl.calculation-inconsistent".to_owned()), "70 + 30 is 100");
     assert!(codes(&mut a, "101").contains(&"xbrl.calculation-inconsistent".to_owned()), "70 + 30 is not 101");
+    // A linkbase the instance itself names is part of the taxonomy too: this one takes Stock out of the sum.
+    let without_stock = calc.replace(
+        r#"order="2"/>"#,
+        r#"order="2"/><link:calculationArc xlink:type="arc" xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:from="a" xlink:to="s" weight="1" order="2" priority="1" use="prohibited"/>"#,
+    );
+    std::fs::write(dir.path().join("more.xml"), without_stock).expect("writes");
+    let named = instance("70").replace(r#"<xbrli:context "#, r#"<link:linkbaseRef xlink:type="simple" xlink:href="more.xml"/><xbrli:context "#);
+    let path = dir.path().join("named.xml");
+    std::fs::write(&path, named).expect("writes");
+    let r = call(&mut a, json!({ "path": path.to_str().expect("utf-8") })).expect("runs");
+    assert_eq!(r["linkbase_refs"], json!(["more.xml"]));
+    assert!(!r["findings"].to_string().contains("calculation-inconsistent"), "Assets is Cash alone: {}", r["findings"]);
 }
 
 #[test]

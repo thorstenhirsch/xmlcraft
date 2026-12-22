@@ -80,7 +80,8 @@ fn checked(instance: &xmlcraft_xbrl::Instance, location: &str, resolver: &Resolv
     if instance.schema_refs.is_empty() {
         return (found, None);
     }
-    let taxonomy = load(&instance.schema_refs, location, &mut TaxonomyDocuments { resolver, budget: Budget::default() });
+    let refs: Vec<String> = instance.schema_refs.iter().chain(&instance.linkbase_refs).cloned().collect();
+    let taxonomy = load(&refs, location, &mut TaxonomyDocuments { resolver, budget: Budget::default() });
     found.extend(check_taxonomy(instance, &taxonomy));
     (found, Some(taxonomy))
 }

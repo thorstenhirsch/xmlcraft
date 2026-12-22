@@ -1,7 +1,7 @@
 //! What a taxonomy says for people: the label linkbases (XBRL 2.1 5.2.2: what a concept is called, per role and language) and the
 //! presentation linkbases (5.2.4: the trees a report is laid out by), and the facts of an instance laid out by those trees.
 //!
-//! An arc that a later one with the same ends and a priority at least as high prohibits is dropped. Trees are walked without recursion, a
+//! An arc is dropped when an equivalent one with a priority at least as high prohibits it. Trees are walked without recursion, a
 //! concept is not entered again below itself, and the rows of all trees together are bounded.
 
 use std::collections::{HashMap, HashSet};
@@ -119,8 +119,8 @@ pub(crate) fn presentations<'a>(
     concept_at: impl Fn(&str) -> Option<&'a str>,
     titles: &HashMap<String, String>,
 ) -> Vec<Presentation> {
-    // role -> (parent, child, preferred) -> the arc that wins: when first seen, priority, prohibited, order.
-    type Arcs<'k> = HashMap<(&'k str, &'k str, Option<&'k str>), (usize, i64, bool, f64)>;
+    // role -> (parent, child, preferred, equivalence) -> the arc that wins: when first seen, priority, prohibited, order.
+    type Arcs<'k> = HashMap<(&'k str, &'k str, Option<&'k str>, &'k str), (usize, i64, bool, f64)>;
     let mut roles: HashMap<&str, Arcs<'_>> = HashMap::new();
     for link in links.iter().filter(|l| l.kind == LinkKind::Presentation) {
         let mut concepts: HashMap<&str, Vec<&str>> = HashMap::new();
@@ -135,7 +135,7 @@ pub(crate) fn presentations<'a>(
             for parent in concepts.get(arc.from.as_str()).into_iter().flatten() {
                 for child in concepts.get(arc.to.as_str()).into_iter().flatten() {
                     let n = arcs.len();
-                    let key = (*parent, *child, arc.preferred_label.as_deref());
+                    let key = (*parent, *child, arc.preferred_label.as_deref(), arc.equivalence.as_str());
                     let entry = arcs.entry(key).or_insert((n, arc.priority, arc.prohibited, order));
                     if arc.priority > entry.1 || (arc.priority == entry.1 && arc.prohibited && !entry.2) {
                         *entry = (entry.0, arc.priority, arc.prohibited, order);
@@ -150,11 +150,15 @@ pub(crate) fn presentations<'a>(
     let mut out = Vec::new();
     for (role, arcs) in roles {
         let mut arcs: Vec<_> = arcs.into_iter().filter(|(_, (_, _, prohibited, _))| !prohibited).collect();
+        // A child is shown under its parent once (for a label): by the relationship with the highest priority.
+        arcs.sort_by(|a, b| b.1.1.cmp(&a.1.1).then(a.1.0.cmp(&b.1.0)));
+        let mut pairs = HashSet::new();
+        arcs.retain(|((parent, child, preferred, _), _)| pairs.insert((*parent, *child, *preferred)));
         arcs.sort_by(|a, b| a.1.3.total_cmp(&b.1.3).then(a.1.0.cmp(&b.1.0)));
         let mut children: HashMap<&str, Vec<(&str, Option<&str>)>> = HashMap::new();
-        let below: HashSet<&str> = arcs.iter().map(|((_, child, _), _)| *child).collect();
+        let below: HashSet<&str> = arcs.iter().map(|((_, child, _, _), _)| *child).collect();
         let mut roots: Vec<(usize, &str)> = Vec::new();
-        for ((parent, child, preferred), (first, ..)) in &arcs {
+        for ((parent, child, preferred, _), (first, ..)) in &arcs {
             children.entry(parent).or_default().push((child, *preferred));
             if !below.contains(parent) {
                 roots.push((*first, parent));
@@ -272,7 +276,7 @@ pub fn tables(instance: &Instance, taxonomy: &Taxonomy, language: &str) -> Vec<T
     let mut facts: HashMap<&str, Vec<(usize, Option<Column>)>> = HashMap::new();
     for (i, fact) in instance.facts.iter().enumerate() {
         let context = fact.context_ref.as_deref().and_then(|id| contexts.get(id));
-        let column = context.filter(|c| c.dimensions.is_empty()).and_then(|c| column_of(c));
+        let column = context.filter(|c| c.dimensions.is_empty() && c.content.is_empty()).and_then(|c| column_of(c));
         facts.entry(fact.concept.as_str()).or_default().push((i, column));
     }
     let mut out = Vec::new();

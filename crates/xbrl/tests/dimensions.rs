@@ -106,8 +106,9 @@ fn good_links() -> Vec<String> {
                 ("dimension-domain", "OtherDim", "OtherDomain", ""),
             ],
         ),
-        // A later link takes East out of the domain.
-        link(MAIN, &[("domain-member", "RegionDomain", "East", r#"use="prohibited" priority="1""#)]),
+        // A later link takes East out of the domain. (It says the same `order` as the arc it prohibits: with another one it would be a
+        // different relationship.)
+        link(MAIN, &[("domain-member", "RegionDomain", "East", r#"order="3" use="prohibited" priority="1""#)]),
         link(UNITS, &[("all", "Units", "OpenCube", &target_main), ("notAll", "Units", "ExclCube", &target_excl)]),
         link(EXCL, &[("hypercube-dimension", "ExclCube", "RegionDim", ""), ("dimension-domain", "RegionDim", "South", "")]),
     ]

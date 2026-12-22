@@ -54,6 +54,7 @@ fn summary(instance: &Instance) -> Value {
     json!({
         "kind": match instance.kind { Kind::Instance => "instance", Kind::Inline => "inline" },
         "schema_refs": instance.schema_refs,
+        "linkbase_refs": instance.linkbase_refs,
         "contexts": instance.contexts.iter().map(|c| json!({
             "id": c.id,
             "entity": { "scheme": c.entity_scheme, "id": c.entity },
