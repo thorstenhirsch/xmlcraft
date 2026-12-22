@@ -1,7 +1,8 @@
 //! The browser view of the Preview tool window, and the system-browser copy used where there is none.
 //!
 //! **The view** is a locked-down native webview (`wry`: WKWebView on macOS, WebView2 on Windows), a child view of the window laid
-//! over the panel. It shows the page from memory, served under the custom scheme of `xmlcraft_engine::preview` with that module's
+//! over the panel. It shows the page from memory, and the images, style sheets and fonts in the document's folder from there
+//! ([`beside`]), served under the custom scheme of `xmlcraft_engine::preview` with that module's
 //! policy: the Content-Security-Policy and `nosniff` on every answer, JavaScript off (the webview's own switch, and the policy's
 //! sandbox), only the document and its anchors navigable, no new windows, no downloads, no permissions, no devtools, no link
 //! previews, a private (non-persistent) data store. Linux has no view (WebKitGTK cannot be a child of a Wayland window, and the
@@ -19,7 +20,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use xmlcraft_engine::preview::{Allow, Prepared, fallback_page};
+use xmlcraft_engine::preview::{Allow, MAX_RESOURCE_BYTES, Prepared, Resource, fallback_page};
 
 /// Where the view goes, in physical pixels of the window's content.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -160,35 +161,49 @@ impl Lifecycle {
     }
 }
 
-/// What the view's protocol serves: the page and what its document allows.
-#[derive(Debug, Default)]
+/// What the view's protocol serves: the page, what its document allows, and the folder of the document.
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Current {
     pub page: Option<Arc<Prepared>>,
     pub allow: Allow,
+    pub folder: Option<PathBuf>,
 }
 
 /// Shared between the app and the view's protocol handler (which may run on another thread).
 type Shared = Arc<Mutex<Current>>;
 
-/// The page and the permissions, whatever a panicking holder left (a poisoned lock still holds the last values set).
+/// What is served, whatever a panicking holder left (a poisoned lock still holds the last values set).
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))] // read by the native view's protocol handler only
-fn read(shared: &Shared) -> (Option<Arc<Prepared>>, Allow) {
+fn read(shared: &Shared) -> Current {
     match shared.lock() {
-        Ok(current) => (current.page.clone(), current.allow),
-        Err(poisoned) => {
-            let current = poisoned.into_inner();
-            (current.page.clone(), current.allow)
-        }
+        Ok(current) => current.clone(),
+        Err(poisoned) => poisoned.into_inner().clone(),
     }
 }
 
-fn write(shared: &Shared, page: Option<Arc<Prepared>>, allow: Allow) {
-    let mut current = match shared.lock() {
-        Ok(current) => current,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    current.page = page;
-    current.allow = allow;
+fn write(shared: &Shared, served: Current) {
+    match shared.lock() {
+        Ok(mut current) => *current = served,
+        Err(poisoned) => *poisoned.into_inner() = served,
+    }
+}
+
+/// The bytes of a file beside the page: a file that is under `folder` once every link is followed, and of at most
+/// [`MAX_RESOURCE_BYTES`].
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))] // read by the native view's protocol handler only
+fn beside(folder: &Path, resource: &Resource) -> Option<Vec<u8>> {
+    let root = folder.canonicalize().ok()?;
+    let mut path = root.clone();
+    path.extend(&resource.parts);
+    let path = path.canonicalize().ok()?;
+    let found = std::fs::metadata(&path).ok()?;
+    if !path.starts_with(&root) || !found.is_file() || found.len() > MAX_RESOURCE_BYTES {
+        return None;
+    }
+    // (Read no further than the cap, should the file have grown.)
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut std::io::Read::take(std::fs::File::open(path).ok()?, MAX_RESOURCE_BYTES), &mut bytes).ok()?;
+    Some(bytes)
 }
 
 /// The browser view: [`Lifecycle`]'s decisions carried out on the native webview, where there is one.
@@ -206,9 +221,10 @@ impl Host {
     /// Whether this build has a browser view at all.
     pub const EMBEDDED: bool = cfg!(any(target_os = "macos", target_os = "windows"));
 
-    /// Show `page` with what its document allows, from the next frame.
-    pub fn set_page(&mut self, page: Option<Arc<Prepared>>, allow: Allow) {
-        write(&self.shared, page, allow);
+    /// Show `page` with what its document allows, from the next frame. `folder` is where the document is: what is in it may be
+    /// loaded by the page.
+    pub fn set_page(&mut self, page: Option<Arc<Prepared>>, allow: Allow, folder: Option<PathBuf>) {
+        write(&self.shared, Current { page, allow, folder });
         if self.lifecycle.is_live() && allow.scripts != self.made_with_scripts {
             self.lifecycle.remake();
         } else {
@@ -258,7 +274,7 @@ impl Host {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     fn run(&mut self, frame: &eframe::Frame, op: Op) -> Result<(), String> {
         if let Op::Create(bounds) = op {
-            let scripts = read(&self.shared).1.scripts;
+            let scripts = read(&self.shared).allow.scripts;
             let shared = self.shared.clone();
             let view = xmlcraft_engine::guard(|| native::create(frame, shared, bounds, scripts)).map_err(|p| format!("it stopped: {p}"))??;
             self.view = Some(view);
@@ -286,9 +302,9 @@ mod native {
     use wry::dpi::{PhysicalPosition, PhysicalSize};
     use wry::http::{Request, Response};
     use wry::{NewWindowResponse, PermissionResponse, WebViewBuilder};
-    use xmlcraft_engine::preview::{DOCUMENT_URL, SCHEME, allows_navigation, serve};
+    use xmlcraft_engine::preview::{DOCUMENT_URL, SCHEME, allows_navigation, resource_of, serve, serve_resource};
 
-    use super::{Bounds, Op, Shared, read};
+    use super::{Bounds, Op, Shared, beside, read};
 
     pub(super) struct View {
         webview: wry::WebView,
@@ -301,11 +317,15 @@ mod native {
         wry::Rect { position: PhysicalPosition::new(b.x, b.y).into(), size: PhysicalSize::new(b.width, b.height).into() }
     }
 
-    /// The protocol's answer: the page at the document's path, else 404, always with the policy.
+    /// The protocol's answer: the page at the document's path, a file beside it, else 404, always with the policy.
     fn respond(shared: &Shared, request: &Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
-        let (page, allow) = read(shared);
+        let current = read(shared);
         let path = if request.method() == wry::http::Method::GET { request.uri().path() } else { "" };
-        let served = serve(path, page.as_deref(), allow);
+        let file = current.folder.as_deref().and_then(|folder| {
+            let resource = resource_of(path)?;
+            Some(serve_resource(&resource, beside(folder, &resource)?, current.allow))
+        });
+        let served = file.unwrap_or_else(|| serve(path, current.page.as_deref(), current.allow, current.folder.is_some()));
         let mut response = Response::builder().status(served.status);
         for (name, value) in &served.headers {
             response = response.header(*name, value.as_str());
@@ -562,19 +582,20 @@ mod tests {
     fn the_host_serves_the_page_it_was_given_and_remakes_for_scripts() {
         let mut host = Host::default();
         let page = Arc::new(Prepared { body: "<p>x".into(), media_type: HTML_MEDIA_TYPE, shown: Shown::Html, title: None, warnings: Vec::new() });
-        host.set_page(Some(page.clone()), Allow::default());
-        let (served, allow) = read(&host.shared);
-        assert_eq!((served.as_deref(), allow), (Some(page.as_ref()), Allow::default()));
+        host.set_page(Some(page.clone()), Allow::default(), Some(PathBuf::from("/x")));
+        let served = read(&host.shared);
+        assert_eq!((served.page.as_deref(), served.allow, served.folder), (Some(page.as_ref()), Allow::default(), Some(PathBuf::from("/x"))));
         // A view that was made without scripts is made again when they are allowed.
         host.lifecycle.frame(true, Some(B), false);
-        host.set_page(Some(page), Allow { scripts: true, remote_images: false });
+        host.set_page(Some(page), Allow { scripts: true, remote_images: false }, None);
         assert_eq!(host.lifecycle.frame(true, Some(B), false), [Op::Destroy, Op::Create(B)]);
     }
 
     #[test]
     fn a_poisoned_lock_still_gives_the_last_page() {
         let shared: Shared = Arc::default();
-        write(&shared, None, Allow { remote_images: true, scripts: false });
+        let opted = Allow { remote_images: true, scripts: false };
+        write(&shared, Current { allow: opted, ..Current::default() });
         let clone = shared.clone();
         let _ = std::thread::spawn(move || {
             let _held = clone.lock().expect("locks");
@@ -582,9 +603,31 @@ mod tests {
         })
         .join();
         assert!(shared.is_poisoned());
-        assert_eq!(read(&shared).1, Allow { remote_images: true, scripts: false });
-        write(&shared, None, Allow::default());
-        assert_eq!(read(&shared).1, Allow::default());
+        assert_eq!(read(&shared).allow, opted);
+        write(&shared, Current::default());
+        assert_eq!(read(&shared).allow, Allow::default());
+    }
+
+    #[test]
+    fn only_files_that_are_under_the_folder_are_read_from_beside_the_page() {
+        let outer = tempfile::tempdir().expect("dir");
+        let folder = outer.path().join("page");
+        std::fs::create_dir_all(folder.join("img")).expect("folders");
+        std::fs::write(outer.path().join("secret.png"), b"no").expect("writes");
+        std::fs::write(folder.join("img").join("a.png"), b"yes").expect("writes");
+        std::fs::create_dir(folder.join("dir.png")).expect("a folder with a picture's name");
+        let read = |path: &str| xmlcraft_engine::preview::resource_of(path).and_then(|r| beside(&folder, &r));
+        assert_eq!(read("/img/a.png").as_deref(), Some(b"yes".as_slice()));
+        for path in ["/img/none.png", "/secret.png", "/../secret.png", "/dir.png"] {
+            assert_eq!(read(path), None, "{path}");
+        }
+        #[cfg(unix)]
+        {
+            // A link that leads out of the folder is not followed there.
+            std::os::unix::fs::symlink(outer.path().join("secret.png"), folder.join("link.png")).expect("links");
+            std::os::unix::fs::symlink(outer.path(), folder.join("up")).expect("links");
+            assert_eq!((read("/link.png"), read("/up/secret.png")), (None, None));
+        }
     }
 
     #[test]
