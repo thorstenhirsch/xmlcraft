@@ -48,6 +48,7 @@ pub const TABLE: &[(&str, Class)] = &[
     // L3 core services
     ("dtd", Class::Layer(3)),
     ("xsd", Class::Layer(3)),
+    ("relaxng", Class::Layer(3)),
     ("resolve", Class::Layer(3)),
     ("json", Class::Layer(3)),
     // L4 features
@@ -104,6 +105,9 @@ pub const SIDEWAYS: &[(&str, &str)] = &[
     // The schema readers load included and imported documents through the resolver's traits.
     ("dtd", "resolve"),
     ("xsd", "resolve"),
+    ("relaxng", "resolve"),
+    // RELAX NG reads the text entities of a document's internal DTD subset with the DTD reader.
+    ("relaxng", "dtd"),
     ("json", "resolve"),
     // The JSON reader reports its problems with the shared diagnostic codes.
     ("json-syntax", "syntax"),

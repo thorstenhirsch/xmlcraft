@@ -7628,6 +7628,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "xmlcraft-relaxng"
+version = "0.5.0"
+dependencies = [
+ "proptest",
+ "rowan",
+ "xmlcraft-datatypes",
+ "xmlcraft-dtd",
+ "xmlcraft-resolve",
+ "xmlcraft-syntax",
+ "xmlcraft-text",
+]
+
+[[package]]
 name = "xmlcraft-resolve"
 version = "0.5.0"
 dependencies = [
