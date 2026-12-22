@@ -87,6 +87,8 @@ pub struct Aligned {
     pub too_large: bool,
     /// Pairs of changed lines whose words were not compared (beyond [`MAX_WORD_PAIRS`], or too long): wholly marked.
     pub words_skipped: usize,
+    /// Lines that are the same end differently (see [`LineDiff::breaks_differ`]). Not set when `too_large`.
+    pub breaks_differ: bool,
 }
 
 /// The lines of two texts side by side.
@@ -105,7 +107,7 @@ impl Aligned {
         if left_lines.len() > MAX_LINES || right_lines.len() > MAX_LINES {
             return Aligned { left_lines, right_lines, too_large: true, ..Aligned::default() };
         }
-        let mut aligned = Aligned { left_lines, right_lines, ..Aligned::default() };
+        let mut aligned = Aligned { left_lines, right_lines, breaks_differ: diff.breaks_differ(left, right), ..Aligned::default() };
         let mut pairs_done = 0usize;
         let (mut i, mut j) = (0usize, 0usize);
         for (gap, real) in diff.gaps() {

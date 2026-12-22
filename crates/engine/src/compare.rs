@@ -77,6 +77,8 @@ pub struct Compared {
     /// How many differences there are.
     pub count: usize,
     pub differences: Vec<Difference>,
+    /// Lines were compared and are the same, but their line breaks are not (and white space was to count).
+    pub only_line_breaks: bool,
     /// The two texts side by side (from their lines; in tree mode the hunks that hold a difference of the trees are the significant ones).
     pub aligned: Aligned,
 }
@@ -138,7 +140,9 @@ fn by_lines(job: &CompareJob, note: Option<String>) -> Compared {
             Difference { kind, label, old: diff.old_span(h), new: diff.new_span(h) }
         })
         .collect();
-    Compared { mode: Mode::Lines, note, count: diff.hunks.len(), differences, aligned: Aligned::from_diff(&diff, &job.old, &job.new) }
+    let aligned = Aligned::from_diff(&diff, &job.old, &job.new);
+    let only_line_breaks = diff.is_identical() && !job.ignore.whitespace && diff.breaks_differ(&job.old, &job.new);
+    Compared { mode: Mode::Lines, note, count: diff.hunks.len(), differences, only_line_breaks, aligned }
 }
 
 /// Compare the two texts of a job.
@@ -172,7 +176,7 @@ pub fn compare(job: &CompareJob) -> Result<Compared, String> {
             let left: Vec<Range<usize>> = changes.iter().filter_map(|c| c.old.clone()).collect();
             let right: Vec<Range<usize>> = changes.iter().filter_map(|c| c.new.clone()).collect();
             aligned.mark(&left, &right);
-            Ok(Compared { mode: Mode::Tree, note: None, count: changes.len(), differences, aligned })
+            Ok(Compared { mode: Mode::Tree, note: None, count: changes.len(), differences, only_line_breaks: false, aligned })
         }
         Err(e) if job.mode == Mode::Tree => Err(format!("a document cannot be compared as a tree: {e}")),
         Err(e) => Ok(by_lines(job, Some(format!("A document cannot be read as a tree ({e}), so they are compared line by line.")))),
