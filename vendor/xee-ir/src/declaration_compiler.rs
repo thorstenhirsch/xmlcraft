@@ -67,6 +67,14 @@ impl<'a> DeclarationCompiler<'a> {
         }
         // now add compiled rules from builder to the program
         self.add_rules();
+        // XmlCraft patch: the patterns the run-time helpers use.
+        for pattern in &declarations.patterns {
+            let mut function_compiler = self.function_compiler();
+            let pattern = transform_pattern(pattern, |function_definition| {
+                function_compiler.compile_function_id(function_definition, (0..0).into())
+            })?;
+            self.program.declarations.patterns.push(pattern);
+        }
         let mut function_compiler = self.function_compiler();
         function_compiler.compile_function_definition(&declarations.main, (0..0).into())
     }

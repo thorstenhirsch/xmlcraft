@@ -248,3 +248,31 @@ fn a_rule_that_applies_itself_deeply_is_followed_without_growing_without_bound()
     assert!(matches!(end.status, Status::Finished | Status::Stopped), "{:?}", end.status);
     assert!(end.result.is_some());
 }
+
+/// Stylesheet functions, keys, attribute sets, grouping and numbering run under the debugger and give what they give without it.
+#[test]
+fn a_stylesheet_with_functions_keys_and_groups_is_stepped_through() {
+    let sheet = r#"<xsl:stylesheet xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:f="urn:f" version="3.0" exclude-result-prefixes="f">
+  <xsl:key name="k" match="item" use="name"/>
+  <xsl:attribute-set name="s"><xsl:attribute name="v" select="1"/></xsl:attribute-set>
+  <xsl:function name="f:double"><xsl:param name="n"/><xsl:sequence select="$n * 2"/></xsl:function>
+  <xsl:template match="/">
+    <out xsl:use-attribute-sets="s">
+      <xsl:for-each-group select="shop/item" group-by="price &gt; 10">
+        <g n="{f:double(count(current-group()))}"><xsl:number value="position()" format="i"/></g>
+      </xsl:for-each-group>
+      <xsl:value-of select="key('k', 'b')/price"/>
+    </out>
+  </xsl:template>
+</xsl:stylesheet>"#;
+    let expected = "<out xmlns:f=\"urn:f\" v=\"1\"><g n=\"4\">i</g><g n=\"2\">ii</g>5</out>";
+    let session = Debugger::start_xslt(SHOP, sheet, &[], Settings::default()).expect("compiles");
+    let (stops, end) = run_through(&session, Action::Into);
+    assert_eq!(end.status, Status::Finished);
+    let result = end.result.expect("a result").expect("runs");
+    let text = result.items.first().map(|i| i.text.clone()).unwrap_or_default();
+    assert!(text.ends_with(&expected[expected.find("v=").unwrap_or(0)..]), "{text}");
+    let entered: Vec<&str> = stops.iter().filter_map(|s| s.at.as_ref()).filter(|a| a.kind == EventKind::Enter).map(|a| a.text.as_str()).collect();
+    assert!(entered.contains(&"xsl:for-each-group select=\"shop/item\""), "{entered:?}");
+    assert_eq!(entered.iter().filter(|t| t.starts_with("xsl:number")).count(), 2, "{entered:?}");
+}

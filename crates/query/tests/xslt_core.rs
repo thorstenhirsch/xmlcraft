@@ -40,14 +40,14 @@ fn a_result_of_text_only_is_written_not_a_crash() {
 #[test]
 fn what_is_not_implemented_is_named_with_its_line() {
     for (body, named) in [
-        ("\n<xsl:key name=\"k\" match=\"item\" use=\"@n\"/>", "xsl:key (line 2)"),
-        ("\n<xsl:function name=\"f:f\" xmlns:f=\"urn:f\"/>", "xsl:function (line 2)"),
+        ("\n<xsl:character-map name=\"c\"/>", "xsl:character-map (line 2)"),
         ("\n<xsl:import href=\"x.xsl\"/>", "xsl:import (line 2)"),
         ("\n<xsl:include href=\"x.xsl\"/>", "xsl:include (line 2)"),
-        ("<xsl:template match=\"/\">\n\n<xsl:for-each-group select=\"//item\" group-by=\"@n\"/></xsl:template>", "xsl:for-each-group (line 3)"),
-        ("<xsl:template match=\"/\">\n<xsl:number/></xsl:template>", "xsl:number (line 2)"),
-        ("<xsl:template match=\"/\">\n<xsl:copy use-attribute-sets=\"a\"/></xsl:template>", "(line 2)"),
-        ("<xsl:template match=\"/\">\n<r xsl:use-attribute-sets=\"a\"/></xsl:template>", "(line 2)"),
+        ("<xsl:template match=\"/\">\n\n<xsl:iterate select=\"//item\"/></xsl:template>", "xsl:iterate (line 3)"),
+        (
+            "<xsl:template match=\"/\">\n<xsl:analyze-string select=\"'a'\" regex=\"a\"><xsl:matching-substring/></xsl:analyze-string></xsl:template>",
+            "xsl:analyze-string (line 2)",
+        ),
         ("<xsl:variable name=\"x\" select=\"/\"/>\n<xsl:template match=\"$x/a\"/>", "a match pattern that starts with a variable or a function"),
     ] {
         let e = error(body);

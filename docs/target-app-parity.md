@@ -1,6 +1,6 @@
 # XmlCraft parity with the leading commercial XML editors
 
-> **Last reviewed:** 2026-12-21 · **Last updated:** 2026-12-21 · **Change:** casts collapse white space, doubles read exactly and maps keep their order (QT3 94.9%, XSLT 54.2%). Earlier changes are in the revision history. · **Target:** the leading commercial XML editors, 2026 (public documentation)
+> **Last reviewed:** 2026-12-22 · **Last updated:** 2026-12-22 · **Change:** XSLT functions, keys, grouping, numbering and attribute sets (XSLT 3.0 64.1%). Earlier changes are in the revision history. · **Target:** the leading commercial XML editors, 2026 (public documentation)
 
 The authoritative assessment of how close XmlCraft is to the leading commercial XML editors. [ROADMAP.md](../ROADMAP.md) summarizes it and [gaps.md](gaps.md) lists every shortfall.
 
@@ -17,7 +17,7 @@ The authoritative assessment of how close XmlCraft is to the leading commercial 
 | W3C xsdtests (XSD 1.0) | **99.3%** (38,182 of 38,438 accepted tests: schemas 98.9%, instances 99.6%) | measured (`cargo xtask conformance xsdtests`, 2026-12-19) |
 | W3C xsdtests (XSD 1.1, w3c/xsdtests at 7bc3365) | **99.4%** (41,131 of 41,382 accepted and stable tests for a 1.1 processor: schemas 98.9%, instances 99.7%) | measured (`cargo xtask conformance xsdtests11`, 2026-12-19) |
 | W3C QT3 (XQuery 3.1, `prod/` and `fn/`, cases in scope) | **94.9%** (19,781 of 20,839; fn 96.12%, prod 93.85%; 2,503 skipped as out of scope) | measured (`cargo xtask conformance xquery`, 2026-12-21) |
-| W3C XSLT 3.0 (xslt30-test, cases in scope) | **54.2%** (2,426 of 4,476; 10,125 skipped as out of scope) | measured (`cargo xtask conformance xslt`, 2026-12-21) |
+| W3C XSLT 3.0 (xslt30-test, cases in scope) | **64.1%** (2,867 of 4,476; 10,125 skipped as out of scope) | measured (`cargo xtask conformance xslt`, 2026-12-22) |
 | YAML Test Suite (data-2022-01-17, 402 cases) | **100%** of each check: 308 of 308 valid cases read with no error, 94 of 94 invalid ones reported, 279 of 279 cases with `in.json` read to its data (256 one-document, 23 multi-document or empty), 402 of 402 with every place between characters; the event stream is not compared | measured (`cargo xtask conformance yaml`, 2026-12-06) |
 | KoSIT XRechnung tests (testsuite 2026-08-31, 86 valid invoices; XRechnung Schematron 2.6.0 unit tests, 1,108 xmute instructions) | testsuite **100%** valid (86 of 86: every stage passes, every rule evaluated, with KoSIT's rule levels per profile); unit tests: the rule an instruction says must fire is reported **99.8%** (952 of 954), the rule it says must stay quiet is quiet **100%** (839 of 839); 2 not evaluated | measured (`cargo xtask conformance einvoice`, 2026-12-11) |
 | Verdict agreement with `xmllint` | not measured | arrives with M2 (`cargo xtask oracle`) |
@@ -160,14 +160,14 @@ Pinned at `fddf1cf9`, fetched and ratcheted by `cargo xtask conformance xslt` (`
 
 | Group | Passed | In scope | Rate |
 |---|---|---|---|
-| expr | 490 | 569 | 86.1% |
-| type | 447 | 606 | 73.8% |
-| attr | 415 | 675 | 61.5% |
-| misc | 225 | 395 | 57.0% |
-| fn | 336 | 656 | 51.2% |
-| decl | 203 | 545 | 37.3% |
-| insn | 310 | 1,030 | 30.1% |
-| **all** | **2,426** | **4,476** | **54.2%** |
+| expr | 498 | 569 | 87.5% |
+| type | 458 | 606 | 75.6% |
+| misc | 265 | 395 | 67.1% |
+| attr | 450 | 675 | 66.7% |
+| fn | 416 | 656 | 63.4% |
+| decl | 288 | 545 | 52.8% |
+| insn | 492 | 1,030 | 47.8% |
+| **all** | **2,867** | **4,476** | **64.1%** |
 
 10,125 cases are out of scope and not counted: streaming (2,896), Unicode 9.0 numbering data (1,460), XSLT 2.0-only behaviour (1,097), schema awareness (667), packages and other features the engine does not declare. About 2,300 more are skipped by the runner, not the engine: they pass stylesheet parameters (1,207) or name an initial template (1,111), which the runner does not do yet. `insn` and `decl` are low mostly for what is not implemented (see gap 6 in [gaps.md](gaps.md)).
 
@@ -289,3 +289,4 @@ The baseline is empty. How the 359 not-well-formed tests that needed the DTD clo
 - 2026-12-06: M10.9: `editor.fonts-other-scripts` added as partial (text in 22 other scripts drawn with an installed font; no headless tool, as it is how the window draws text); 22 shipped and 134 partial of 192 counted, 46.4% weighted.
 - 2026-12-21: the core of XSLT 3.0 (M7.29) and the W3C XSLT 3.0 suite measured and ratcheted: 2,425 of 4,476 cases in scope (54.2%).
 - 2026-12-21: casts from strings collapse white space, doubles read as their shortest form and maps keep their order: QT3 94.79% → 94.92% (19,754 → 19,781 of 20,839), XSLT 3.0 2,425 → 2,426.
+- 2026-12-22: M7.29 second stage (stylesheet functions, keys, grouping, numbering, attribute sets, simplified stylesheets; node-type tests in longer match patterns): XSLT 3.0 2,426 → 2,867 of 4,476 (64.1%); no status changed.

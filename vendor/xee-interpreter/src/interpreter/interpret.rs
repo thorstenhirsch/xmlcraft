@@ -1219,6 +1219,8 @@ impl<'a> Interpreter<'a> {
     }
 
     fn xml_append_node(&mut self, parent_node: xot::Node, node: xot::Node) -> error::Result<()> {
+        // XmlCraft patch: in XSLT (§5.7.1) a later attribute of the same name replaces the earlier one.
+        let replaces = self.xslt.is_running();
         let xot = &mut self.state.xot;
         let parent_is_document = xot.is_document(parent_node);
         match xot.value(node) {
@@ -1239,7 +1241,12 @@ impl<'a> Interpreter<'a> {
                 }
                 let name = attribute.name();
                 if xot.attributes(parent_node).get(name).is_some() {
-                    return Err(error::Error::XQDY0025);
+                    if !replaces || !xot.is_element(parent_node) {
+                        return Err(error::Error::XQDY0025);
+                    }
+                    let value = attribute.value().to_string();
+                    xot.attributes_mut(parent_node).insert(name, value);
+                    return Ok(());
                 }
             }
             xot::Value::Namespace(_) => {
@@ -1338,6 +1345,15 @@ impl<'a> Interpreter<'a> {
                 .map(Some)
         } else {
             Ok(None)
+        }
+    }
+
+    /// XmlCraft patch: whether `item` matches the stylesheet's pattern number `k` (`Declarations::patterns`).
+    pub(crate) fn matches_declared_pattern(&mut self, k: usize, item: &sequence::Item) -> bool {
+        let program = self.runnable.program();
+        match program.declarations.patterns.get(k) {
+            Some(pattern) => self.matches(pattern, item),
+            None => false,
         }
     }
 

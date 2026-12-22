@@ -88,8 +88,8 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             name: "xslt_transform",
             title: "Transform a document with XSLT",
             description: "Apply an XSLT stylesheet to an XML document and return the result as `text`, serialized as the stylesheet's xsl:output asks (method xml, html, xhtml or text; the length is `bytes`; `truncated` says if the answer was cut). \
-                      The engine is `xee` (vendored and extended by XmlCraft), which implements the core of XSLT 3.0: template rules and modes, named templates, xsl:param and xsl:with-param (tunnel too), global variables and parameters, \
-                      xsl:sort, for-each, choose, value-of, copy, element/attribute constructors, xsl:message, xsl:strip-space and literal result elements. What it does not implement (xsl:key, xsl:function, for-each-group, xsl:number, xsl:import, …) \
+                      The engine is `xee` (vendored and extended by XmlCraft), which implements much of XSLT 3.0: template rules and modes, named templates, xsl:param and xsl:with-param (tunnel too), global variables and parameters, \
+                      xsl:sort, for-each, for-each-group, choose, value-of, copy, element/attribute constructors and attribute sets, stylesheet functions, keys, xsl:number, xsl:message, xsl:strip-space, literal result elements and simplified stylesheets. What it does not implement (xsl:import, xsl:include, xsl:next-match, document(), xsl:analyze-string, …) \
                       is an error that names it and its line, never a crash. `messages` lists what xsl:message said (`messages_dropped` counts those past the cap); `declared_params` lists the top-level `xsl:param`s with their `select`. Nothing is changed.",
             input_schema: json!({ "type": "object", "properties": properties, "additionalProperties": false }),
             read_only: true,

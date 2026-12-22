@@ -36,7 +36,7 @@ where
     let literal = parser_primary_output.literal;
     let var_ref = parser_primary_output.var_ref;
     let parser_axis_node_test_output =
-        parser_axis_node_test(name.clone(), xpath_parser_output.kind_test);
+        parser_axis_node_test(name.clone(), xpath_parser_output.kind_test_core);
     let node_test = parser_axis_node_test_output.node_test;
     let abbrev_forward_step = parser_axis_node_test_output.abbrev_forward_step;
 

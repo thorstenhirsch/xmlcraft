@@ -52,6 +52,8 @@ const INSTRUCTIONS: &[&str] = &[
     "when",
     "otherwise",
     "for-each",
+    "for-each-group",
+    "number",
     "copy",
     "copy-of",
     "sequence",

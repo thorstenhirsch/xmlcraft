@@ -131,13 +131,16 @@ impl InstructionParser for ast::Declaration {
 impl InstructionParser for ast::ElementNode {
     fn parse(content: &Content, attributes: &Attributes) -> Result<ast::ElementNode> {
         let mut element_attributes = Vec::new();
+        let mut use_attribute_sets = Vec::new();
         for key in content.state.xot.attributes(content.node).keys() {
             let name = content.state.xot.name_ref(key, content.node)?;
             // if any name is in the xsl namespace, we skip it
             if name.namespace_id() == content.state.names.xsl_ns {
                 // XmlCraft patch: the XSLT attributes of a literal result element that change its result are not skipped silently.
                 let local = content.state.xot.local_name_str(key);
-                if matches!(local, "use-attribute-sets" | "type" | "validation" | "on-empty" | "on-non-empty") {
+                if local == "use-attribute-sets" {
+                    use_attribute_sets = attributes.required(key, attributes.eqnames())?;
+                } else if matches!(local, "type" | "validation" | "on-empty" | "on-non-empty") {
                     return Err(Error::NotImplemented { what: format!("xsl:{local} on a literal result element"), span: content.span()? });
                 }
                 continue;
@@ -155,6 +158,7 @@ impl InstructionParser for ast::ElementNode {
             name: name.to_owned(),
             namespaces,
             attributes: element_attributes,
+            use_attribute_sets,
             span: content.span()?,
             sequence_constructor: content.sequence_constructor()?,
         })

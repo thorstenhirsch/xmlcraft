@@ -28,6 +28,8 @@ where
     pub(crate) item_type: BoxedParser<'a, I, ast::ItemType>,
     pub(crate) sequence_type: BoxedParser<'a, I, ast::SequenceType>,
     pub(crate) kind_test: BoxedParser<'a, I, ast::KindTest>,
+    // XmlCraft patch: the kind test with more after it, for the steps of a match pattern.
+    pub(crate) kind_test_core: BoxedParser<'a, I, ast::KindTest>,
     pub(crate) xpath: BoxedParser<'a, I, ast::XPath>,
     pub(crate) xpath_right_brace: BoxedParser<'a, I, ast::XPath>,
 }
@@ -872,6 +874,7 @@ where
     let signature = signature.then_ignore(end()).boxed();
     let sequence_type = sequence_type.then_ignore(end()).boxed();
     let item_type = item_type.then_ignore(end()).boxed();
+    let kind_test_core = kind_test.clone();
     let kind_test = kind_test.then_ignore(end()).boxed();
 
     ParserOutput {
@@ -884,6 +887,7 @@ where
         sequence_type,
         item_type,
         kind_test,
+        kind_test_core,
     }
 }
 

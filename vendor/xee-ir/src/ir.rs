@@ -347,6 +347,9 @@ pub struct Declarations {
     pub modes: HashMap<Option<xmlname::OwnedName>, Mode>,
     pub functions: Vec<FunctionBinding>,
     pub main: FunctionDefinition,
+    // XmlCraft patch: patterns a stylesheet's run-time helpers match nodes against (xsl:key, xsl:number, xsl:for-each-group), by
+    // their number here.
+    pub patterns: Vec<Pattern<FunctionDefinition>>,
 }
 
 impl Declarations {
@@ -356,6 +359,7 @@ impl Declarations {
             modes: HashMap::new(),
             functions: Vec::new(),
             main,
+            patterns: Vec::new(),
         }
     }
 }
