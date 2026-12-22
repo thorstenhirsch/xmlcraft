@@ -121,10 +121,24 @@ pub fn line(text: &mut dyn egui::TextBuffer) -> egui::TextEdit<'_> {
 
 /// A small upper-case section heading inside a pane.
 pub fn section_title(ui: &mut egui::Ui, text: &str) {
+    section_title_naming(ui, text, "");
+}
+
+/// [`section_title`] for a heading that holds a name of the document (`name`, at its last place in `text`), which keeps its own
+/// letters: XML names are case-sensitive.
+pub fn section_title_naming(ui: &mut egui::Ui, text: &str, name: &str) {
     let t = Tokens::get(ui.ctx());
     ui.add_space(10.0);
-    ui.label(egui::RichText::new(text.to_uppercase()).font(theme::semibold(10.5)).color(t.text_faint).extra_letter_spacing(0.6));
+    ui.label(egui::RichText::new(upper_but(text, name)).font(theme::semibold(10.5)).color(t.text_faint).extra_letter_spacing(0.6));
     ui.add_space(2.0);
+}
+
+/// `text` in capitals but for the last `keep` in it.
+fn upper_but(text: &str, keep: &str) -> String {
+    match text.rsplit_once(keep).filter(|_| !keep.is_empty()) {
+        Some((before, after)) => format!("{}{keep}{}", before.to_uppercase(), after.to_uppercase()),
+        None => text.to_uppercase(),
+    }
 }
 
 /// Centred, muted text for an empty pane: a title and a hint below it, `top` points below the top edge.
@@ -138,4 +152,17 @@ pub fn empty_state(ui: &mut egui::Ui, top: f32, title: &str, hint: &str) {
             ui.label(egui::RichText::new(hint).font(theme::regular(12.0)).color(t.text_faint));
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_heading_is_in_capitals_but_for_the_name_it_holds() {
+        assert_eq!(upper_but("Elements in xs:complexType", "xs:complexType"), "ELEMENTS IN xs:complexType");
+        assert_eq!(upper_but("Elements in in", "in"), "ELEMENTS IN in", "the name, which comes last");
+        assert_eq!(upper_but("Entities", ""), "ENTITIES");
+        assert_eq!(upper_but("Entities", "missing"), "ENTITIES");
+    }
 }

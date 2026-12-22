@@ -769,14 +769,10 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut XmlCraftApp) -> Asked {
         .and_then(|(id, _)| app.session.position_of(id).and_then(|i| app.session.document(i)))
         .map(|d| (d.id(), d.editor().version()));
     let tab = &mut app.query.xquery;
-    ui.horizontal(|ui| {
+    // (Of the tab's own query: a query document has its text in the editor.)
+    let own = (!shown_query).then_some(&mut tab.query);
+    app.query_assist.xquery.mode_row(ui, FieldKind::XQuery.id(), own, |ui| {
         kit::segmented(ui, &mut tab.mode, &[(Mode::Evaluate, tl!("Result")), (Mode::Profile, tl!("Profile")), (Mode::Debug, tl!("Debug"))]);
-        // (Of the tab's own query: a query document has its text in the editor.)
-        if !shown_query {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                app.query_assist.xquery.history_menu(ui, FieldKind::XQuery.id(), &mut tab.query);
-            });
-        }
     });
     ui.add_space(kit::GAP);
     match &shown {

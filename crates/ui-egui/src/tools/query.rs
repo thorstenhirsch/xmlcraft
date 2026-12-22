@@ -960,9 +960,8 @@ pub(crate) fn primary_caret(editor: &xmlcraft_editor::Editor) -> Option<usize> {
 fn xpath_form(ui: &mut egui::Ui, tool: &mut QueryTool, field: &mut QueryField) -> bool {
     let mut submit = false;
     let id = FieldKind::XPath.id();
-    ui.horizontal(|ui| {
+    field.mode_row(ui, id, Some(&mut tool.expression), |ui| {
         kit::segmented(ui, &mut tool.mode, &[(Mode::Evaluate, tl!("Result")), (Mode::Profile, tl!("Profile")), (Mode::Debug, tl!("Debug"))]);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| field.history_menu(ui, id, &mut tool.expression));
     });
     ui.add_space(kit::GAP);
     let marks = marks(tool);

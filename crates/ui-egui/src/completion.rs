@@ -288,7 +288,8 @@ impl XmlCraftApp {
             return true;
         }
         let (id, version, head) = (doc.id(), editor.version(), caret.head());
-        let Some(found) = xmlcraft_engine::html_complete::complete(&editor.text(), head) else { return true };
+        let explicit = self.completion_explicit;
+        let Some(found) = xmlcraft_engine::html_complete::complete_at(&editor.text(), head, explicit) else { return true };
         if found.items.is_empty() {
             return true;
         }

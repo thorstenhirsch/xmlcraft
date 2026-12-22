@@ -173,6 +173,26 @@ fn set_caret(ctx: &egui::Context, id: egui::Id, at: usize) {
 }
 
 impl QueryField {
+    /// A row of a query tab: what `modes` draws at the left and History (of `text`, where the tab has its own) at the right edge, or on
+    /// a row of its own where the two would overlap.
+    pub(crate) fn mode_row(&mut self, ui: &mut egui::Ui, id: egui::Id, text: Option<&mut String>, modes: impl FnOnce(&mut egui::Ui)) {
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        let button = crate::widgets::text_width(ui, tl!("History"), &font) + 2.0 * ui.spacing().button_padding.x;
+        let mut below = None;
+        ui.horizontal(|ui| {
+            modes(ui);
+            match text {
+                Some(text) if ui.available_width() >= button => {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| self.history_menu(ui, id, text));
+                }
+                other => below = other,
+            }
+        });
+        if let Some(text) = below {
+            ui.horizontal(|ui| self.history_menu(ui, id, text));
+        }
+    }
+
     /// The History button and its menu: a choice is written into the field, which gets the keyboard.
     pub(crate) fn history_menu(&mut self, ui: &mut egui::Ui, id: egui::Id, text: &mut String) {
         let mut chosen = None;
