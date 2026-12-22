@@ -7650,6 +7650,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "xmlcraft-schema-view"
+version = "0.5.0"
+dependencies = [
+ "proptest",
+ "xmlcraft-xsd",
+]
+
+[[package]]
 name = "xmlcraft-schemas"
 version = "0.5.0"
 dependencies = [

@@ -61,6 +61,7 @@ pub const TABLE: &[(&str, Class)] = &[
     ("wsdl", Class::Layer(4)),
     ("grid", Class::Layer(4)),
     ("einvoice", Class::Layer(4)),
+    ("schema-view", Class::Layer(4)),
     ("invoice-pdf", Class::Layer(4)),
     ("infer", Class::Layer(4)),
     ("sample", Class::Layer(4)),

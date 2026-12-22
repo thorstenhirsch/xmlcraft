@@ -44,6 +44,7 @@ xmlcraft-datatypes = { path = "crates/datatypes", version = "0.5.0" }
 xmlcraft-xbrl = { path = "crates/xbrl", version = "0.5.0" }
 xmlcraft-wsdl = { path = "crates/wsdl", version = "0.5.0" }
 xmlcraft-xsd = { path = "crates/xsd", version = "0.5.0" }
+xmlcraft-schema-view = { path = "crates/schema-view", version = "0.5.0" }
 xmlcraft-dtd = { path = "crates/dtd", version = "0.5.0" }
 xmlcraft-grammar = { path = "crates/grammar", version = "0.5.0" }
 xmlcraft-complete = { path = "crates/complete", version = "0.5.0" }
