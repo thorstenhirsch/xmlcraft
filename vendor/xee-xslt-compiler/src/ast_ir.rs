@@ -1989,7 +1989,12 @@ impl<'a> IrConverter<'a> {
         }
         let name_bindings = self.dynamic_name(&element.name, element.namespace.as_ref(), &element.namespaces, true)?;
         let (name_atom, bindings) = name_bindings.atom_bindings();
-        let (element_atom, bindings) = self.bind(bindings, ir::Expr::XmlElement(ir::XmlElement { name: name_atom })).atom_bindings();
+        let (element_atom, mut bindings) = self.bind(bindings, ir::Expr::XmlElement(ir::XmlElement { name: name_atom })).atom_bindings();
+        // The element declares the prefix its name was written with (XSLT 3.0 §11.2), else one is made up on writing.
+        let (lexical, b) = self.attribute_value_template(&element.name)?.atom_bindings();
+        bindings = bindings.concat(b);
+        let declare = self.call("xmlcraft-xslt-declare", vec![element_atom.clone(), lexical])?;
+        bindings = bindings.concat(declare);
         let used = element.use_attribute_sets.clone().unwrap_or_default();
         let bindings = self.with_attribute_sets(bindings, element_atom.clone(), &used, offset)?;
         let content = self.append_content(element_atom, &element.sequence_constructor)?;

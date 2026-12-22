@@ -579,6 +579,21 @@ fn xmlcraft_xslt_qname_ns(lexical: &str, namespaces: &sequence::Sequence, defaul
     Err(raise("XTDE0830", format!("the prefix '{prefix}' of '{lexical}' is not declared")))
 }
 
+// Declare on a built element the prefix its name `$lexical` was written with, for the namespace the element is in.
+#[xpath_fn("fn:xmlcraft-xslt-declare($element as node(), $lexical as xs:string) as node()")]
+fn xmlcraft_xslt_declare(interpreter: &mut Interpreter, element: xot::Node, lexical: &str) -> xot::Node {
+    let prefix = lexical.trim().split_once(':').map_or("", |(p, _)| p);
+    let xot = interpreter.xot_mut();
+    if let Some(name) = xot.element(element).map(|e| e.name()) {
+        let namespace = xot.namespace_for_name(name);
+        if namespace != xot.no_namespace() && !matches!(prefix, "xml" | "xmlns") {
+            let prefix = xot.add_prefix(prefix);
+            xot.namespaces_mut(element).insert(prefix, namespace);
+        }
+    }
+    element
+}
+
 /// The compiled function number `k` of the stylesheet.
 pub(super) fn compiled(interpreter: &Interpreter, k: usize) -> error::Result<function::Function> {
     interpreter.xslt.templates.get(k).cloned().ok_or(error::Error::XPTY0004)
@@ -586,6 +601,7 @@ pub(super) fn compiled(interpreter: &Interpreter, k: usize) -> error::Result<fun
 
 pub(crate) fn static_function_descriptions() -> Vec<StaticFunctionDescription> {
     vec![
+        wrap_xpath_fn!(xmlcraft_xslt_declare),
         wrap_xpath_fn!(xmlcraft_xslt_install),
         wrap_xpath_fn!(xmlcraft_xslt_global),
         wrap_xpath_fn!(xmlcraft_xslt_template),

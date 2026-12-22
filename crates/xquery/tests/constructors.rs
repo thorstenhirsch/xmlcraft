@@ -93,3 +93,13 @@ fn constructed_trees_can_be_queried() {
     assert_eq!(run("let $t := <r>{for $i in 1 to 3 return <i>{$i}</i>}</r> return count($t//i)"), "3");
     assert_eq!(run("<r>{for $i in 1 to 3 order by $i descending return <i>{$i}</i>}</r>"), "<r><i>3</i><i>2</i><i>1</i></r>");
 }
+
+#[test]
+fn an_element_in_no_namespace_inside_a_default_namespace_says_so() {
+    // Written without `xmlns=""`, `b` and `c` would be read back as elements of urn:x.
+    let query = r#"<a xmlns="urn:x">{ parse-xml("<b><c/></b>")/*:b }</a>"#;
+    assert_eq!(run(query), r#"<a xmlns="urn:x"><b xmlns=""><c/></b></a>"#);
+    assert_eq!(run(&format!("serialize({query})")), r#"&lt;a xmlns="urn:x"&gt;&lt;b xmlns=""&gt;&lt;c/&gt;&lt;/b&gt;&lt;/a&gt;"#);
+    let computed = r#"<a xmlns="urn:x">{ element {fn:QName("", "b")} {} }</a>"#;
+    assert_eq!(run(computed), r#"<a xmlns="urn:x"><b xmlns=""/></a>"#);
+}

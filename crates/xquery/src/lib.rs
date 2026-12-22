@@ -562,6 +562,8 @@ fn fix_prefixes(xot: &mut xot::Xot, node: xot::Node) {
         // A namespace declared again below where it is already in scope (each constructor declares the prefix of its name).
         xot.deduplicate_namespaces(e);
     }
+    // (After the prefixes: an element in no namespace inside a default namespace needs `xmlns=""`.)
+    xee_interpreter::xml::undeclare_default_namespaces(xot, node);
 }
 
 fn serialize(
