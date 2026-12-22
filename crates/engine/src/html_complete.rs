@@ -6,6 +6,7 @@ use std::ops::Range;
 
 use xmlcraft_html::data::{ELEMENTS, GLOBAL_ATTRIBUTES, attribute_values, attributes_of};
 
+use crate::html_choices;
 use crate::tag_context::{Place, tag_context};
 
 /// The most items offered.
@@ -65,6 +66,41 @@ pub(crate) const BOOLEAN: &[&str] = &[
     "reversed",
     "selected",
 ];
+
+/// [`complete`], and where completion was asked for (`explicit`) between tags, with nothing typed yet, the elements that can go there
+/// (those Entry Helpers lists), each as it would be put in.
+pub fn complete_at(text: &str, offset: usize, explicit: bool) -> Option<HtmlCompletion> {
+    if let Some(found) = complete(text, offset) {
+        return Some(found);
+    }
+    if !explicit {
+        return None;
+    }
+    let choices = html_choices::choices_at(text, offset);
+    if choices.in_start_tag {
+        return None;
+    }
+    // Not right after a `<` or `</`: there a name is being written, and `complete` had nothing for it.
+    let before = text.get(..offset)?;
+    if before.ends_with('<') || before.ends_with("</") {
+        return None;
+    }
+    let items: Vec<HtmlItem> = choices
+        .elements
+        .iter()
+        .take(MAX_ITEMS)
+        .map(|e| {
+            let snippet = html_choices::element_snippet(&e.name);
+            HtmlItem {
+                label: e.name.clone(),
+                insert: snippet.text,
+                cursor: snippet.caret,
+                detail: if e.empty { "void".to_owned() } else { String::new() },
+            }
+        })
+        .collect();
+    (!items.is_empty()).then_some(HtmlCompletion { kind: HtmlKind::Element, replace: offset..offset, items })
+}
 
 /// What to offer at `offset` of an HTML `text`; none when the caret is not at an element name, an attribute name or an attribute value
 /// of a tag being written.
@@ -145,6 +181,24 @@ mod tests {
         let c = at("<DI|V>").expect("completion");
         // (Any case; the rest of the name is replaced; the obsolete `dir` is not offered.)
         assert_eq!((labels(&c), c.replace.clone()), (vec!["dialog", "div"], 0..4));
+    }
+
+    #[test]
+    fn asked_for_between_tags_the_elements_that_can_go_there_are_offered() {
+        let marked = "<table>\n  |\n</table>";
+        let offset = marked.find('|').expect("a caret");
+        let text = marked.replacen('|', "", 1);
+        assert_eq!(complete_at(&text, offset, false), None, "not while typing");
+        let c = complete_at(&text, offset, true).expect("completion");
+        assert_eq!((c.kind, c.replace.clone()), (HtmlKind::Element, offset..offset));
+        assert!(labels(&c).contains(&"tr") && !labels(&c).contains(&"div"), "{:?}", labels(&c));
+        let tr = c.items.iter().find(|i| i.label == "tr").expect("tr");
+        assert_eq!((tr.insert.as_str(), tr.cursor), ("<tr></tr>", 4));
+        for marked in ["<!-- | -->", "<title>|</title>", "<p>a</|", "<a href=\"x\"| >"] {
+            let offset = marked.find('|').expect("a caret");
+            assert_eq!(complete_at(&marked.replacen('|', "", 1), offset, true), None, "{marked}");
+        }
+        assert_eq!(complete_at("é", 1, true), None, "not a boundary");
     }
 
     #[test]

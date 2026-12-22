@@ -530,7 +530,7 @@ fn what_was_typed_in_the_filter_is_gone_after_the_insert() {
     assert!(text(&h).contains("<a id='1'/><s>"), "{}", text(&h));
     // Everything the grammar offers is shown again: the caret is now inside s, which may hold b (a filter left over would hide that
     // section, and say that nothing matches).
-    assert!(h.query_by_label("ELEMENTS IN S").is_some(), "the lists are shown unfiltered");
+    assert!(h.query_by_label("ELEMENTS IN s").is_some(), "the lists are shown unfiltered");
     assert!(h.query_by_label("No match").is_none());
 }
 
@@ -570,7 +570,7 @@ fn a_double_click_clears_the_filter_too() {
     h.run_steps(3);
     double_click(&mut h, "s");
     assert!(text(&h).contains("<a id='1'/><s>"), "{}", text(&h));
-    assert!(h.query_by_label("ELEMENTS IN S").is_some(), "the filter is gone");
+    assert!(h.query_by_label("ELEMENTS IN s").is_some(), "the filter is gone");
 }
 
 #[test]
@@ -627,7 +627,7 @@ fn a_section_of_elements_is_headed_only_where_elements_can_go() {
     open_at(&mut h, dir.path(), &format!("{DTD}¦<r></r>"));
     assert!(h.query_by_label("ROOT ELEMENT").is_some() && h.query_by_label("ELEMENTS IN …").is_none(), "outside the root");
     open_at(&mut h, dir.path(), &format!("{DTD}<r><a¦ id='x'/></r>"));
-    assert!(h.query_by_label("ATTRIBUTES OF A").is_some());
+    assert!(h.query_by_label("ATTRIBUTES OF a").is_some());
     assert!(h.query_by_label_contains("ELEMENTS IN").is_none() && h.query_by_label("ROOT ELEMENT").is_none(), "inside a start tag");
 }
 
@@ -642,7 +642,7 @@ fn a_page_with_no_dtd_is_offered_what_html_allows_at_the_caret() {
         h.run_steps(6);
     };
     caret(&mut h, 20);
-    assert!(h.query_by_label("ELEMENTS IN UL").is_some() && h.query_by_label("ATTRIBUTES OF UL").is_some());
+    assert!(h.query_by_label("ELEMENTS IN ul").is_some() && h.query_by_label("ATTRIBUTES OF ul").is_some());
     assert!(h.query_by_label("Insert required content").is_none(), "nothing declares any");
     double_click(&mut h, "li");
     assert_eq!(text(&h), "<!DOCTYPE html>\n<ul><li></li></ul>");

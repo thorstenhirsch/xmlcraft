@@ -82,8 +82,22 @@ impl XmlCraftApp {
             }),
         };
         let (kind, key) = named.unwrap_or((MappingKind::Uri, String::new()));
-        let catalog = self.user_catalogs.first().map(PathBuf::from);
+        let catalog = self.first_catalog();
         self.dialog = Some(Dialog::MapSchema(Box::new(MapForm { kind, key, file: String::new(), catalog, error: None, focus: true })));
+    }
+
+    /// The catalog the form starts with: the first of the person's, else `catalog.xml` beside the document shown, when that is not
+    /// there yet or is a catalog.
+    fn first_catalog(&self) -> Option<PathBuf> {
+        if let Some(first) = self.user_catalogs.first() {
+            return Some(PathBuf::from(first));
+        }
+        let beside = self.session.active_document()?.path()?.parent()?.join("catalog.xml");
+        match std::fs::metadata(&beside) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(beside),
+            Ok(found) if found.len() <= MAX_CATALOG_BYTES && read_catalog(&beside).is_ok() => Some(beside),
+            _ => None,
+        }
     }
 
     /// The file the picker returned, for the form to lead to.
@@ -231,7 +245,7 @@ fn form_ui(ui: &mut egui::Ui, form: &mut MapForm, catalogs: &[PathBuf]) -> Optio
             if kit::pill(ui, kit::PillKind::Secondary, Some("folder-open"), tl!("Browse…")).clicked() {
                 action = Some(Action::Target);
             }
-            let field = ui.add(widgets::line(&mut form.file).hint_text(tl!("orders.xsd")).desired_width(ui.available_width()));
+            let field = ui.add(widgets::line(&mut form.file).hint_text(tl!("A schema or DTD file")).desired_width(ui.available_width()));
             widgets::name_for_assistive_technology(ui, &field, tl!("The file it leads to"));
             if field.changed() {
                 form.error = None;

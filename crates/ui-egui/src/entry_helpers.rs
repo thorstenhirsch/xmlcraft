@@ -424,6 +424,8 @@ struct Entry {
 /// A section of the panel.
 struct Group {
     title: String,
+    /// The name of the document that the title holds, or empty.
+    name: String,
     /// The grammar offers nothing here (whatever the filter says).
     empty: bool,
     entries: Vec<Entry>,
@@ -441,6 +443,7 @@ fn groups_of(choices: &Choices) -> Vec<Group> {
                 .parent
                 .as_deref()
                 .map_or_else(|| tl!("Root element").to_owned(), |name| crate::i18n::fmt(tl!("Elements in {name}"), &[("name", name)])),
+            name: choices.parent.clone().unwrap_or_default(),
             empty: choices.elements.is_empty(),
             entries: choices
                 .elements
@@ -458,6 +461,7 @@ fn groups_of(choices: &Choices) -> Vec<Group> {
     if let Some(element) = &choices.element {
         groups.push(Group {
             title: crate::i18n::fmt(tl!("Attributes of {name}"), &[("name", element)]),
+            name: element.clone(),
             empty: choices.attributes.is_empty(),
             entries: choices
                 .attributes
@@ -482,6 +486,7 @@ fn groups_of(choices: &Choices) -> Vec<Group> {
     {
         groups.push(Group {
             title: crate::i18n::fmt(tl!("Values of {name}"), &[("name", element)]),
+            name: element.clone(),
             empty: false,
             entries: choices
                 .values
@@ -493,6 +498,7 @@ fn groups_of(choices: &Choices) -> Vec<Group> {
     if !choices.entities.is_empty() {
         groups.push(Group {
             title: tl!("Entities").to_owned(),
+            name: String::new(),
             empty: false,
             entries: choices
                 .entities
@@ -606,7 +612,7 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
             if !filter.is_empty() && group.entries.is_empty() {
                 continue;
             }
-            section(ui, &group.title, group.empty);
+            section(ui, &group.title, &group.name, group.empty);
             for (i, entry) in group.entries.iter().enumerate() {
                 let chosen = selected == Some((g, i)) && had_focus;
                 let response = row(ui, &entry.name, entry.detail.as_deref(), entry.mandatory, entry.used, chosen, moved);
@@ -636,10 +642,10 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
 }
 
 /// A section heading, with a note when there is nothing in it.
-fn section(ui: &mut egui::Ui, title: &str, empty: bool) {
+fn section(ui: &mut egui::Ui, title: &str, name: &str, empty: bool) {
     let t = Tokens::get(ui.ctx());
     egui::Frame::NONE.inner_margin(egui::Margin::symmetric(MARGIN as i8, 0)).show(ui, |ui| {
-        widgets::section_title(ui, title);
+        widgets::section_title_naming(ui, title, name);
         if empty {
             ui.label(egui::RichText::new(tl!("Nothing here")).font(theme::regular(TEXT)).color(t.text_muted));
         }

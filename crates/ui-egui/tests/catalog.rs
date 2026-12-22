@@ -114,6 +114,35 @@ fn a_catalog_that_is_open_is_edited_in_its_tab_and_what_is_wrong_is_said_in_the_
 }
 
 #[test]
+fn without_a_catalog_of_ones_own_the_form_starts_with_a_new_one_beside_the_document() {
+    let dir = tempfile::tempdir().expect("dir");
+    file(dir.path(), "o.xsd", SCHEMA);
+    let mut h = shell();
+    open(&mut h, &file(dir.path(), "order.xml", DOCUMENT));
+    assert!(h.state_mut().execute("xml.map_schema"));
+    h.run_steps(3);
+    type_into(&mut h, TARGET, "o.xsd");
+    h.get_by_label("Add").click();
+    h.run_steps(3);
+    let written = std::fs::read_to_string(dir.path().join("catalog.xml")).expect("the catalog is made");
+    assert!(written.contains("<uri name=\"urn:o\" uri=\"o.xsd\"/>"), "{written}");
+
+    // A `catalog.xml` that is something else is left alone: the catalog is then to be chosen.
+    let other = tempfile::tempdir().expect("dir");
+    file(other.path(), "o.xsd", SCHEMA);
+    let products = file(other.path(), "catalog.xml", "<products/>");
+    let mut h = shell();
+    open(&mut h, &file(other.path(), "order.xml", DOCUMENT));
+    assert!(h.state_mut().execute("xml.map_schema"));
+    h.run_steps(3);
+    type_into(&mut h, TARGET, "o.xsd");
+    h.get_by_label("Add").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Choose the catalog, or make a new one.").is_some());
+    assert_eq!(std::fs::read_to_string(&products).expect("reads"), "<products/>");
+}
+
+#[test]
 fn preferences_say_how_much_a_catalog_maps_and_why_one_is_not_used() {
     let dir = tempfile::tempdir().expect("dir");
     let good = file(dir.path(), "good.xml", &CATALOG.replace("</catalog>", "<uri name=\"a\" uri=\"b\"/></catalog>"));

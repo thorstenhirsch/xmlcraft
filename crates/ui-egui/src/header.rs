@@ -280,6 +280,12 @@ pub fn show(app: &mut XmlCraftApp, ui: &mut egui::Ui) {
                 business.as_ref().map_or(0.0, |c| kit::chip_width(ui, true, &c.label)),
                 kit::chip_width(ui, true, &standing_now.text),
             ];
+            if let Some((name, label, _)) = path.last() {
+                let text = label.as_ref().map_or_else(|| name.clone(), |label| format!("{name}  {label}"));
+                let natural = ui.painter().layout_no_wrap(text, theme::semibold(12.5), t.text).size().x + 12.0;
+                let wanted = (natural + CRUMB_ELLIPSIS + CRUMB_SEPARATOR + 18.0).min(full.width() / 2.0);
+                make_room(&mut widths, wanted, full.width(), CHIP_GAP);
+            }
             fit_chips(&mut widths, full.width(), CHIP_GAP);
             let [grammar_width, business_width, standing_width] = widths;
             let chips = ui.scope_builder(egui::UiBuilder::new().max_rect(full).layout(Layout::right_to_left(Align::Center)), |ui| {
@@ -375,14 +381,73 @@ fn fit_chips(widths: &mut [f32], room: f32, gap: f32) {
     }
 }
 
+/// What a separator between two crumbs and the "…" before them take.
+const CRUMB_SEPARATOR: f32 = 16.0;
+const CRUMB_ELLIPSIS: f32 = 14.0;
+
+/// Which crumbs of a path are drawn in `room`, from the natural width of each (outermost first): the current one (the last) and its
+/// ancestors from the nearest outwards while their whole names fit, so that what gives way is the far end of the path and not every
+/// name a little. Returns the first one drawn and the most the last one may take.
+fn fit_crumbs(widths: &[f32], room: f32) -> (usize, f32) {
+    let Some(last) = widths.len().checked_sub(1) else { return (0, room) };
+    let lead = |first: usize| if first > 0 { CRUMB_ELLIPSIS + CRUMB_SEPARATOR } else { 0.0 };
+    let mut taken = widths.get(last).copied().unwrap_or(0.0);
+    let mut first = last;
+    while first > 0 && widths.len() - first < MAX_CRUMBS {
+        let next = first - 1;
+        let more = taken + widths.get(next).copied().unwrap_or(0.0) + CRUMB_SEPARATOR;
+        if more + lead(next) > room {
+            break;
+        }
+        (first, taken) = (next, more);
+    }
+    let rest = taken - widths.get(last).copied().unwrap_or(0.0);
+    (first, (room - rest - lead(first)).max(40.0))
+}
+
+/// The current element's name is worth more than the end of a long chip: the chips before the last (see [`fit_chips`]) give way
+/// until `wanted` is free beside them in `room`, though none below its stub.
+fn make_room(widths: &mut [f32], wanted: f32, room: f32, gap: f32) {
+    let shown = widths.iter().filter(|w| **w > 0.0).count();
+    let mut short = widths.iter().sum::<f32>() + gap * shown.saturating_sub(1) as f32 + wanted - room;
+    let others = widths.len().saturating_sub(1);
+    for width in widths.iter_mut().take(others) {
+        if short <= 0.0 {
+            return;
+        }
+        let given = short.min((*width - CHIP_STUB).max(0.0));
+        *width -= given;
+        short -= given;
+    }
+}
+
 /// The path drawn as a breadcrumb, in the room it has: each name selects its element. Returns the name range to jump to.
 fn breadcrumb(ui: &mut egui::Ui, path: &[(String, Option<String>, Range<usize>)], room: f32) -> Option<Range<usize>> {
     let t = Tokens::get(ui.ctx());
     let mut jump = None;
-    let skipped = path.len().saturating_sub(MAX_CRUMBS);
-    let shown = path.len().saturating_sub(skipped).max(1);
-    // What one crumb may take: the room, less the "…" and a separator for each crumb, shared out.
-    let share = ((room - 24.0 - 14.0 * shown as f32) / shown as f32 - 12.0).max(40.0);
+    let crumb = |i: usize, name: &str, label: &Option<String>| {
+        let last = i + 1 == path.len();
+        let font = if last { theme::semibold(12.5) } else { theme::medium(12.5) };
+        let text = match label {
+            Some(label) if last => format!("{name}  {label}"),
+            _ => name.to_owned(),
+        };
+        (text, font, if last { t.text } else { t.text_muted })
+    };
+    // Only the nearest crumbs can be drawn, so only they are measured.
+    let beyond = path.len().saturating_sub(MAX_CRUMBS);
+    let widths: Vec<f32> = path
+        .iter()
+        .enumerate()
+        .map(|(i, (name, label, _))| {
+            if i < beyond {
+                return f32::MAX;
+            }
+            let (text, font, colour) = crumb(i, name, label);
+            ui.painter().layout_no_wrap(text, font, colour).size().x + 12.0
+        })
+        .collect();
+    let (skipped, last_room) = fit_crumbs(&widths, room - 4.0);
     ui.allocate_ui_with_layout(vec2(room, HEADER_HEIGHT - 8.0), Layout::left_to_right(Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
         if skipped > 0 {
@@ -400,16 +465,13 @@ fn breadcrumb(ui: &mut egui::Ui, path: &[(String, Option<String>, Range<usize>)]
                 );
                 ui.add_space(12.0);
             }
-            let last = i + 1 == path.len();
-            let font = if last { theme::semibold(12.5) } else { theme::medium(12.5) };
-            let text = match label {
-                Some(label) if last => format!("{name}  {label}"),
-                _ => name.clone(),
-            };
-            // Each crumb gets an equal share of the room at most; a longer name is elided (and shown whole on hover).
-            let colour = if last { t.text } else { t.text_muted };
+            let (text, font, colour) = crumb(i, name, label);
+            // An ancestor is drawn whole or not at all; the current element is elided when it alone is wider than the room.
             let mut job = egui::text::LayoutJob::simple_singleline(text.clone(), font, colour);
-            job.wrap = egui::text::TextWrapping { max_width: share, max_rows: 1, break_anywhere: true, ..Default::default() };
+            if i + 1 == path.len() {
+                job.wrap =
+                    egui::text::TextWrapping { max_width: (last_room - 12.0).max(28.0), max_rows: 1, break_anywhere: true, ..Default::default() };
+            }
             let galley = ui.painter().layout_job(job);
             let elided = galley.elided;
             let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 12.0, 24.0), Sense::click());
@@ -417,7 +479,7 @@ fn breadcrumb(ui: &mut egui::Ui, path: &[(String, Option<String>, Range<usize>)]
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
             let press = theme::Press::track(ui, &resp);
             press.wash(ui, rect, 6, false);
-            ui.painter().galley(rect.center() - galley.size() / 2.0 + press.offset(), galley, if last { t.text } else { t.text_muted });
+            ui.painter().galley(rect.center() - galley.size() / 2.0 + press.offset(), galley, colour);
             let resp = if elided { resp.on_hover_text(&text) } else { resp };
             if theme::hand(resp).clicked() {
                 jump = Some(range.clone());
@@ -445,6 +507,38 @@ mod tests {
             children: 0,
             preview: String::new(),
         }
+    }
+
+    #[test]
+    fn a_breadcrumb_drops_its_outermost_names_and_keeps_the_current_one_whole() {
+        let widths = [80.0, 60.0, 70.0, 90.0];
+        assert_eq!(fit_crumbs(&widths, 400.0).0, 0, "all of it: 300 and three separators");
+        // Without the outermost: 90 + 70 + 60, two separators, and the "…" with its own.
+        assert_eq!(fit_crumbs(&widths, 282.0).0, 1);
+        assert_eq!(fit_crumbs(&widths, 281.0).0, 2);
+        let (first, last) = fit_crumbs(&widths, 100.0);
+        assert_eq!(first, 3, "only the current element");
+        assert_eq!(last, 70.0, "which is elided to what is left beside the \"…\"");
+        assert!(fit_crumbs(&widths, 400.0).1 >= 90.0, "with room, the current element is not cut");
+        assert_eq!(fit_crumbs(&[50.0], 30.0), (0, 40.0));
+        assert_eq!(fit_crumbs(&[], 100.0), (0, 100.0));
+        let deep = [10.0; 20];
+        assert_eq!(fit_crumbs(&deep, 1000.0).0, 20 - MAX_CRUMBS);
+    }
+
+    #[test]
+    fn long_chips_give_way_to_the_current_name_down_to_their_stubs() {
+        let mut widths = [280.0, 0.0, 100.0];
+        make_room(&mut widths, 160.0, 560.0, 8.0);
+        assert_eq!(widths, [280.0, 0.0, 100.0], "there is room: nothing is cut");
+        make_room(&mut widths, 200.0, 560.0, 8.0);
+        assert_eq!(widths, [252.0, 0.0, 100.0]);
+        make_room(&mut widths, 600.0, 560.0, 8.0);
+        assert_eq!(widths, [CHIP_STUB, 0.0, 100.0], "not below a stub, and the last keeps its width");
+        let mut widths = [50.0, 40.0];
+        make_room(&mut widths, 600.0, 100.0, 8.0);
+        assert_eq!(widths, [50.0, 40.0], "a chip under its stub is left as it is");
+        make_room(&mut [], 10.0, 0.0, 8.0);
     }
 
     #[test]
