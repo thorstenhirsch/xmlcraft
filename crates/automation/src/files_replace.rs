@@ -27,8 +27,8 @@ pub(crate) fn tools() -> Vec<ToolDef> {
                       nothing is changed: the files are listed with each change (`before` and `after`) and the counts. With `apply: true` the files are \
                       written (atomically, in their own encoding, byte-order mark and line endings, every byte outside the matches kept), except a \
                       document open in this session, which is changed in its buffer as one undoable step and left unsaved. The replacement is literal, \
-                      except in a regular-expression search: `$1` or `${1}` is a group (write `${1}x` when a letter or digit follows: `$1x` names a group \
-                      `1x`), `${name}` a named group, `$0` the whole match, `$$` a dollar sign; a group that does not exist is empty, and `\\n` is not a \
+                      except in a regular-expression search: `$1` or `${1}` is a group (`$1x` is group 1 and an `x`), \
+                      `${name}` a named group, `$0` the whole match, `$$` a dollar sign; a group the pattern does not have is refused, and `\\n` is not a \
                       line break. A file is skipped, untouched, and listed with the reason when it changed on disk while it was being replaced in, a \
                       character cannot be written in its encoding, it has more than 10000 matches or too much replacement text, or it may not be written \
                       (outside the root); the others go on (a preview reports the same, short of a change on disk). At most 100000 replacements in all. \

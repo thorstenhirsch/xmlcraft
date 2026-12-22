@@ -101,6 +101,18 @@ pub(crate) fn replacement_hint(query: &Query, matcher: Option<&Matcher>) -> Stri
     }
 }
 
+/// Why nothing was replaced.
+fn refused_text(refused: &Refused) -> String {
+    match refused {
+        Refused::NoSuchGroup(name) => fmt(tl!("The pattern has no group {name}: nothing was replaced"), &[("name", name)]),
+        Refused::TooManyMatches => fmt(tl!("More than {n} matches: nothing was replaced"), &[("n", &MAX_MATCHES.to_string())]),
+        Refused::TooMuchText => fmt(
+            tl!("The replacements would be more than {n} MiB: nothing was replaced"),
+            &[("n", &(xmlcraft_editor::find::MAX_REPLACED_BYTES / (1024 * 1024)).to_string())],
+        ),
+    }
+}
+
 /// How a replacement refers to the groups of a regular expression (the regex crate's syntax), in one line.
 pub(crate) fn group_help() -> &'static str {
     tl!("$1 · ${1} · ${name} group · $0 whole match · $$ a dollar sign")
@@ -150,8 +162,10 @@ impl XmlCraftApp {
     pub(crate) fn replace_one(&mut self) {
         let Some(matcher) = self.find.matcher().cloned() else { return };
         let replacement = self.find.replacement.clone();
-        if let Some(doc) = self.session.active_document_mut() {
-            doc.editor_mut().replace_next(&matcher, &replacement);
+        if let Some(doc) = self.session.active_document_mut()
+            && let Err(refused) = doc.editor_mut().replace_next(&matcher, &replacement)
+        {
+            self.status = refused_text(&refused);
         }
     }
 
@@ -163,11 +177,7 @@ impl XmlCraftApp {
         self.status = match doc.editor_mut().replace_all(&matcher, &replacement, false) {
             Ok(0) => fmt(tl!("No matches for “{text}”"), &[("text", &self.find.query)]),
             Ok(n) => fmt(tl!("Replaced {n} matches"), &[("n", &n.to_string())]),
-            Err(Refused::TooManyMatches) => fmt(tl!("More than {n} matches: nothing was replaced"), &[("n", &MAX_MATCHES.to_string())]),
-            Err(Refused::TooMuchText) => fmt(
-                tl!("The replacements would be more than {n} MiB: nothing was replaced"),
-                &[("n", &(xmlcraft_editor::find::MAX_REPLACED_BYTES / (1024 * 1024)).to_string())],
-            ),
+            Err(refused) => refused_text(&refused),
         };
     }
 

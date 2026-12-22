@@ -128,8 +128,28 @@ impl Matcher {
         (found, false)
     }
 
+    /// Whether `replacement` can be used with this pattern. In a regular-expression search a reference to a group the pattern does
+    /// not have is refused: it would stand for nothing, and the text it replaces would be gone.
+    pub fn check(&self, replacement: &str) -> Result<(), Refused> {
+        if !self.groups {
+            return Ok(());
+        }
+        for piece in pieces(replacement) {
+            if let Piece::Group(name) = piece {
+                let known = match name.parse::<usize>() {
+                    Ok(number) => number < self.regex.captures_len(),
+                    Err(_) => self.regex.capture_names().flatten().any(|n| n == name),
+                };
+                if !known {
+                    return Err(Refused::NoSuchGroup(name.into()));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// What `replacement` stands for at `found` (a match of this matcher in `text`): in a regular-expression search `$1` and `${name}`
-    /// are the groups (`$$` is a dollar sign); otherwise the replacement is taken as it is.
+    /// are the groups (`$$` is a dollar sign; `$1x` is group 1 followed by `x`); otherwise the replacement is taken as it is.
     pub fn expand(&self, text: &str, found: &Range<usize>, replacement: &str) -> String {
         if !self.groups {
             return replacement.to_owned();
@@ -138,7 +158,19 @@ impl Matcher {
         // same groups it was found with.
         let Some(captures) = self.regex.captures_at(text, found.start) else { return replacement.to_owned() };
         let mut out = String::new();
-        captures.expand(replacement, &mut out);
+        for piece in pieces(replacement) {
+            match piece {
+                Piece::Text(text) => out.push_str(text),
+                Piece::Group(name) => {
+                    let group = match name.parse::<usize>() {
+                        Ok(number) => captures.get(number),
+                        Err(_) => captures.name(name),
+                    };
+                    // (A group that took no part in the match, as in `(a)?b`, is empty.)
+                    out.push_str(group.map_or("", |g| g.as_str()));
+                }
+            }
+        }
         out
     }
 
@@ -156,6 +188,7 @@ impl Matcher {
     /// replacements together would be more than [`MAX_REPLACED_BYTES`], so that a long replacement over many matches cannot exhaust
     /// memory.
     pub fn replace_all(&self, text: &str, within: Range<usize>, replacement: &str, limit: usize) -> Result<Vec<Edit>, Refused> {
+        self.check(replacement)?;
         let (matches, more) = self.find_all(text, within, limit);
         if more {
             return Err(Refused::TooManyMatches);
@@ -174,9 +207,56 @@ impl Matcher {
     }
 }
 
-/// Why a replace-all was not done (nothing is changed then).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A piece of a replacement in a regular-expression search.
+enum Piece<'a> {
+    Text(&'a str),
+    /// A reference to a group, by number or name.
+    Group(&'a str),
+}
+
+/// `$1`, `${name}`, `$name` and `$$`. A number ends at its last digit (`$1x` is group 1 and an `x`: no group name starts with a
+/// digit); a name is letters, digits and `_`. A `$` that starts no reference stands for itself.
+fn pieces(replacement: &str) -> Vec<Piece<'_>> {
+    let mut out = Vec::new();
+    let mut rest = replacement;
+    while let Some((before, after)) = rest.split_once('$') {
+        out.push(Piece::Text(before));
+        if let Some(tail) = after.strip_prefix('$') {
+            out.push(Piece::Text("$"));
+            rest = tail;
+            continue;
+        }
+        // (What is between the braces has to look like a name, so that `${` in the text of a replacement stays text.)
+        let named = |name: &str| !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '[' | ']'));
+        if let Some((name, tail)) = after.strip_prefix('{').and_then(|braced| braced.split_once('}'))
+            && named(name)
+        {
+            out.push(Piece::Group(name));
+            rest = tail;
+            continue;
+        }
+        let digits = after.starts_with(|c: char| c.is_ascii_digit());
+        let end = after.find(|c: char| !(c.is_ascii_digit() || !digits && (c.is_ascii_alphabetic() || c == '_'))).unwrap_or(after.len());
+        match after.split_at_checked(end) {
+            Some((name, tail)) if !name.is_empty() => {
+                out.push(Piece::Group(name));
+                rest = tail;
+            }
+            _ => {
+                out.push(Piece::Text("$"));
+                rest = after;
+            }
+        }
+    }
+    out.push(Piece::Text(rest));
+    out
+}
+
+/// Why a replace was not done (nothing is changed then).
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refused {
+    /// The replacement refers to a group (by this number or name) that the pattern does not have.
+    NoSuchGroup(Box<str>),
     /// More than [`MAX_MATCHES`] matches.
     TooManyMatches,
     /// The replacements would add up to more than [`MAX_REPLACED_BYTES`].
@@ -186,6 +266,7 @@ pub enum Refused {
 impl std::fmt::Display for Refused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Refused::NoSuchGroup(name) => write!(f, "the pattern has no group {name}"),
             Refused::TooManyMatches => write!(f, "more than {MAX_MATCHES} matches"),
             Refused::TooMuchText => write!(f, "the replacements would be more than {} MiB", MAX_REPLACED_BYTES / (1024 * 1024)),
         }
@@ -252,8 +333,10 @@ impl Editor {
     }
 
     /// Replace the match that is selected (if the selection is exactly one) by `replacement`, then select the next one. Returns whether
-    /// anything was replaced; when the selection is not a match, it only moves on to the next one.
-    pub fn replace_next(&mut self, matcher: &Matcher, replacement: &str) -> bool {
+    /// anything was replaced; when the selection is not a match, it only moves on to the next one. A replacement the pattern cannot
+    /// serve (see [`Matcher::check`]) is refused and nothing happens.
+    pub fn replace_next(&mut self, matcher: &Matcher, replacement: &str) -> Result<bool, Refused> {
+        matcher.check(replacement)?;
         let text = self.text();
         let selection = self.primary();
         let selected = selection.start()..selection.end();
@@ -266,7 +349,7 @@ impl Editor {
             // Carried through the edit, the caret is at the end of what was written.
         }
         self.select_match(matcher, Direction::NEXT);
-        replaced
+        Ok(replaced)
     }
 
     /// Replace every match (in the primary selection when `in_selection` and it is not empty) as one undoable step. Returns how many were
@@ -436,18 +519,23 @@ mod tests {
         assert_eq!(matcher("(a)").first_group(), None, "a text search has no groups, its parentheses are text");
     }
 
-    /// What the regex crate makes of each kind of reference in a replacement (documented in the Replace field's help and the tool).
+    /// What each kind of reference in a replacement stands for (documented in the Replace field's help and the tools).
     #[test]
-    fn group_references_expand_as_the_regex_crate_says() {
-        let m = Matcher::new(&Query { pattern: r"(?<word>\w+)-(\d)".into(), regex: true, case_sensitive: true, whole_word: false }).expect("ok");
+    fn group_references_expand_as_documented() {
+        let m = Matcher::new(&Query { pattern: r"(?<word>\w+)-(\d)(z)?".into(), regex: true, case_sensitive: true, whole_word: false }).expect("ok");
         let text = "ab-1";
         let at = 0..text.len();
-        assert_eq!(m.expand(text, &at, "$1|$2|${1}x|${word}|$0|$$"), "ab|1|abx|ab|ab-1|$");
-        // (The message is not a format string, so what it says is what is meant.)
-        assert_eq!(m.expand(text, &at, "$1x"), "", "{}", "`$1x` names a group `1x`, which does not exist: write `${1}x`");
-        assert_eq!(m.expand(text, &at, "[$9][${nope}]"), "[][]", "a group that does not exist is empty");
-        assert_eq!(m.expand(text, &at, "a $ b ${ c"), "a $ b ${ c", "a dollar sign that starts no reference stays");
+        assert_eq!(m.expand(text, &at, "$1|$2|${1}x|${word}|$word|$0|$$"), "ab|1|abx|ab|ab|ab-1|$");
+        assert_eq!(m.expand(text, &at, "$1x $2_ $$1 é$1é"), "abx 1_ $1 éabé", "a number ends at its last digit");
+        assert_eq!(m.expand(text, &at, "[$3]"), "[]", "a group that took no part is empty");
+        assert_eq!(m.expand(text, &at, "a $ b ${ c ${} $"), "a $ b ${ c ${} $", "a dollar sign that starts no reference stays");
         assert_eq!(m.expand(text, &at, r"\n"), r"\n", "a backslash is not an escape: `\\n` stays two characters");
+        assert_eq!(m.check("$0 $1 $3 ${word} $$9 $ x"), Ok(()));
+        for (replacement, group) in [("$4", "4"), ("a${nope}b", "nope"), ("$wordx", "wordx"), ("$99999999999999999999", "99999999999999999999")] {
+            assert_eq!(m.check(replacement), Err(Refused::NoSuchGroup(group.into())), "{replacement}");
+            assert_eq!(m.replace_all(text, 0..text.len(), replacement, 10), Err(Refused::NoSuchGroup(group.into())), "nothing is removed");
+        }
+        assert_eq!(matcher("ab").check("$9"), Ok(()), "a text search takes it as it is");
     }
 
     #[test]
@@ -527,11 +615,11 @@ mod tests {
         let m = matcher("a");
         e.set_selection(0, 0);
         // Not on a match yet: it only goes to the first.
-        assert!(!e.replace_next(&m, "X"));
+        assert_eq!(e.replace_next(&m, "X"), Ok(false));
         assert_eq!(sel(&e), [(0, 1)]);
-        assert!(e.replace_next(&m, "X"), "the selected match is replaced and the next one selected");
+        assert_eq!(e.replace_next(&m, "X"), Ok(true), "the selected match is replaced and the next one selected");
         assert_eq!((e.text().as_str(), sel(&e)), ("X-a-a", vec![(2, 3)]));
-        assert!(e.replace_next(&m, "YY"));
+        assert_eq!(e.replace_next(&m, "YY"), Ok(true));
         assert_eq!((e.text().as_str(), sel(&e)), ("X-YY-a", vec![(5, 6)]));
         e.undo();
         assert_eq!(e.text(), "X-a-a", "one replacement is one undo step");
@@ -611,7 +699,7 @@ mod tests {
         assert_eq!(e.replace_all(&matcher("b"), "1\n2", false), Ok(1));
         assert_eq!(e.text(), "a\r\n1\r\n2\r\nc", "an LF in the replacement is a CRLF in a CRLF document");
         e.set_selection(0, 1);
-        assert!(e.replace_next(&matcher("a"), "x\ny"));
+        assert_eq!(e.replace_next(&matcher("a"), "x\ny"), Ok(true));
         assert!(e.text().starts_with("x\r\ny\r\n1"), "{:?}", e.text());
         let mut lf = Editor::new("a b");
         assert_eq!(lf.replace_all(&matcher("b"), "1\r\n2", false), Ok(1));
