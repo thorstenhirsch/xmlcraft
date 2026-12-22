@@ -16,6 +16,7 @@
 
 mod calls;
 pub mod debug;
+mod prefixes;
 mod probe;
 mod profile;
 mod program;
@@ -38,6 +39,7 @@ use xee_xpath::context::{DynamicContext, StaticContextBuilder};
 use xee_xpath::{Documents, Item, Itemable, Queries, Query};
 use xot::{Value as XotValue, Xot};
 
+pub use prefixes::declare_missing_prefixes;
 pub use profile::{Limits, Profile, ProfileNode, profile};
 pub use program::{FunctionCost, FunctionInfo, LetInfo, LoopInfo, ProfileHook, ProgramInfo, ProgramProfile, failed_profile, profile_program};
 pub use schema_xpath::{SchemaXPath, SchemaXPathLimits};
