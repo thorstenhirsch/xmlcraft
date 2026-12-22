@@ -55,6 +55,12 @@ pub(crate) enum Dialog {
     GoToLine,
     /// Which DTD or schema to assign to the document (drawn by `assign.rs`).
     AssignSchema(Box<crate::assign::AssignForm>),
+    /// Map to a File…: the form of `catalog_ui.rs`.
+    MapSchema(Box<crate::catalog_ui::MapForm>),
+    /// What the resolver tried for the schema a document names.
+    Resolution {
+        text: String,
+    },
     /// The About window (drawn by `about.rs`).
     About(Box<crate::about::AboutForm>),
     /// Preferences (drawn by `preferences.rs`; what it edits is the app's own state).
@@ -93,6 +99,7 @@ fn icon_of(dialog: &Dialog) -> (&'static str, Tone) {
         // Messages report a failure (a file that could not be saved or read).
         Dialog::Message { .. } => ("circle-x", Tone::Bad),
         Dialog::Information { .. } => ("info", Tone::Accent),
+        Dialog::Resolution { .. } => ("search", Tone::Accent),
         _ => ("info", Tone::Neutral),
     }
 }
@@ -112,6 +119,8 @@ impl Dialog {
             | Dialog::GoToLine
             | Dialog::OfferAssign { .. }
             | Dialog::AssignSchema(_)
+            | Dialog::MapSchema(_)
+            | Dialog::Resolution { .. }
             | Dialog::About(_)
             | Dialog::Preferences
             | Dialog::NewFromTemplate(_)
@@ -126,6 +135,7 @@ impl Dialog {
 /// What a button does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Choice {
+    Map,
     Save,
     Discard,
     Cancel,
@@ -228,8 +238,15 @@ impl XmlCraftApp {
             Dialog::Message { title, text } | Dialog::Information { title, text } => {
                 Describe { title: title.clone(), text: text.clone(), buttons: vec![(tl!("OK"), Choice::Ok)], input: false }
             }
-            // These are forms, drawn by `assign.rs`, `about.rs` and `generate.rs`; this is only here to be total.
+            Dialog::Resolution { text } => Describe {
+                title: tl!("Schema Resolution").to_owned(),
+                text: text.clone(),
+                buttons: vec![(tl!("OK"), Choice::Ok), (tl!("Map to a File…"), Choice::Map)],
+                input: false,
+            },
+            // These are forms, drawn by `assign.rs`, `catalog_ui.rs`, `about.rs` and `generate.rs`; this is only here to be total.
             Dialog::AssignSchema(_)
+            | Dialog::MapSchema(_)
             | Dialog::About(_)
             | Dialog::Preferences
             | Dialog::NewFromTemplate(_)
@@ -246,6 +263,10 @@ impl XmlCraftApp {
     pub(crate) fn show_dialog(&mut self, ctx: &egui::Context) {
         if matches!(self.dialog, Some(Dialog::AssignSchema(_))) {
             self.show_assign(ctx);
+            return;
+        }
+        if matches!(self.dialog, Some(Dialog::MapSchema(_))) {
+            self.show_map_schema(ctx);
             return;
         }
         if matches!(self.dialog, Some(Dialog::About(_))) {
@@ -322,6 +343,7 @@ impl XmlCraftApp {
     fn answer(&mut self, ctx: &egui::Context, dialog: Dialog, choice: Choice) {
         match (dialog, choice) {
             (Dialog::Unsaved { id, then }, Choice::Save) => self.save_document(ctx, id, Some(then)),
+            (Dialog::Resolution { .. }, Choice::Map) => self.open_map_schema(),
             (Dialog::Unsaved { id, then }, Choice::Discard) => {
                 self.close_document(id);
                 if then == AfterClose::Quit {

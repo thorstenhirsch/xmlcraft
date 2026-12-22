@@ -20,6 +20,10 @@ pub(crate) enum PickFor {
     SchemaFile,
     /// An OASIS catalog for Preferences ▸ Schemas.
     Catalog,
+    /// The file Map to a File… leads to.
+    MapTarget,
+    /// A new catalog for Map to a File….
+    NewCatalog,
     /// The other document of a transformation, for the Query tool window.
     QueryFile,
     /// The context document of an XQuery document (the one shown when the panel was opened: the choice is its, whichever is shown
@@ -179,6 +183,18 @@ impl XmlCraftApp {
         self.ask(ctx, PickFor::Catalog, Ask::Open(dialog))
     }
 
+    /// Show the panel that chooses the file a namespace or an identifier is to lead to.
+    pub(crate) fn pick_map_target(&mut self, ctx: &egui::Context) -> bool {
+        let dialog = rfd::AsyncFileDialog::new().set_title(crate::i18n::tl!("Choose the file it leads to"));
+        self.ask(ctx, PickFor::MapTarget, Ask::Open(dialog))
+    }
+
+    /// Show the save panel for a new catalog.
+    pub(crate) fn pick_new_catalog(&mut self, ctx: &egui::Context) -> bool {
+        let dialog = rfd::AsyncFileDialog::new().set_title(crate::i18n::tl!("New catalog")).set_file_name("catalog.xml");
+        self.ask(ctx, PickFor::NewCatalog, Ask::Save(dialog))
+    }
+
     /// Show the Save As panel for the document with this id.
     pub(crate) fn pick_save_as(&mut self, ctx: &egui::Context, id: u64, then: Option<AfterClose>) -> bool {
         let name = self.session.position_of(id).and_then(|i| self.session.document(i)).map(|d| d.name().to_owned()).unwrap_or_default();
@@ -282,6 +298,16 @@ impl XmlCraftApp {
         false
     }
 
+    pub(crate) fn pick_map_target(&mut self, _ctx: &egui::Context) -> bool {
+        self.status = crate::i18n::tl!("Opening files is not available in the browser yet").to_owned();
+        false
+    }
+
+    pub(crate) fn pick_new_catalog(&mut self, _ctx: &egui::Context) -> bool {
+        self.status = crate::i18n::tl!("Opening files is not available in the browser yet").to_owned();
+        false
+    }
+
     pub(crate) fn pick_invoice_template(&mut self, _ctx: &egui::Context) -> bool {
         self.status = crate::i18n::tl!("Opening files is not available in the browser yet").to_owned();
         false
@@ -351,6 +377,16 @@ impl XmlCraftApp {
                         self.picked_compare_folder(first, path);
                     }
                 }
+                (PickFor::MapTarget, false) => {
+                    if let Some(path) = paths.first() {
+                        self.picked_map_target(path);
+                    }
+                }
+                (PickFor::NewCatalog, false) => {
+                    if let Some(path) = paths.first() {
+                        self.picked_new_catalog(path);
+                    }
+                }
                 (PickFor::Catalog, false) => {
                     if let Some(path) = paths.first() {
                         match path.to_str() {
@@ -375,6 +411,8 @@ impl XmlCraftApp {
                     | PickFor::QueryFile
                     | PickFor::XQueryContext { .. }
                     | PickFor::Catalog
+                    | PickFor::MapTarget
+                    | PickFor::NewCatalog
                     | PickFor::InvoiceTemplate
                     | PickFor::InvoiceOut
                     | PickFor::InvoiceXml

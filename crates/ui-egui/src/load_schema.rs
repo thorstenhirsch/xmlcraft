@@ -81,7 +81,7 @@ impl XmlCraftApp {
                     tl!("{link}\n\n{trail}\n\n{answer}"),
                     &[("link", &outcome.link.label()), ("trail", &outcome.trail.to_string()), ("answer", &answer)],
                 );
-                self.information(tl!("Schema Resolution"), text);
+                self.dialog = Some(crate::dialog::Dialog::Resolution { text });
                 continue;
             }
             if self.loading_schema != Some(outcome.serial) {

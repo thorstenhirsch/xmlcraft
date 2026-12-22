@@ -48,7 +48,7 @@ impl XmlCraftApp {
 
     /// The resolvers made from now on use the catalogs as they are, and what was asked for before is asked for again: a schema that no
     /// catalog knew may be found now.
-    fn catalogs_changed(&mut self) {
+    pub(crate) fn catalogs_changed(&mut self) {
         self.network.set_user_catalogs(self.user_catalogs.clone());
         self.forget_schema_requests();
     }
@@ -164,22 +164,64 @@ impl XmlCraftApp {
             });
             kit::row(ui, tl!("Catalogs"), tl!("OASIS catalogs you add are consulted before the schemas that ship with the app."), |ui| {
                 let mut remove = None;
-                for (i, path) in self.user_catalogs.iter().enumerate() {
+                let mut open = None;
+                for (i, path) in self.user_catalogs.clone().iter().enumerate() {
+                    let view = self.catalog_view(path);
                     ui.horizontal(|ui| {
                         if crate::icons::button(ui, "x", 24.0, false, &fmt(tl!("Remove {path}"), &[("path", path)])).clicked() {
                             remove = Some(i);
                         }
+                        if crate::icons::button(ui, "external-link", 24.0, false, &fmt(tl!("Open {path}"), &[("path", path)])).clicked() {
+                            open = Some(path.clone());
+                        }
                         ui.add(egui::Label::new(path.as_str()).truncate());
                     });
+                    catalog_state(ui, &view.state);
                 }
                 if let Some(i) = remove {
                     self.remove_user_catalog(i);
                 }
-                if kit::pill(ui, PillKind::Secondary, Some("plus"), tl!("Add Catalog…")).clicked() {
-                    self.pick_catalog(ctx);
+                if let Some(path) = open {
+                    self.dialog = None;
+                    self.open_path(std::path::Path::new(&path));
                 }
+                ui.horizontal(|ui| {
+                    if kit::pill(ui, PillKind::Secondary, Some("plus"), tl!("Add Catalog…")).clicked() {
+                        self.pick_catalog(ctx);
+                    }
+                    if kit::pill(ui, PillKind::Secondary, Some("book-open"), tl!("New Mapping…")).clicked() {
+                        self.open_map_schema();
+                    }
+                });
             });
         });
+    }
+}
+
+/// The most entries of a catalog listed on hover.
+const SHOWN_ENTRIES: usize = 30;
+
+/// Under a catalog's path: how much it maps (hover: what), or why it is not used.
+fn catalog_state(ui: &mut egui::Ui, state: &Result<(Vec<xmlcraft_engine::catalog_edit::Listed>, Vec<String>), String>) {
+    let warn = ui.visuals().warn_fg_color;
+    match state {
+        Err(why) => {
+            ui.add(egui::Label::new(egui::RichText::new(fmt(tl!("Not used: {why}"), &[("why", why)])).small().color(warn)).wrap());
+        }
+        Ok((entries, warnings)) => {
+            let count = plural(entries.len(), tl!("{count} entry"), tl!("{count} entries"));
+            let mut lines: Vec<String> = entries.iter().take(SHOWN_ENTRIES).map(|e| format!("{} {} → {}", e.kind, e.key, e.target)).collect();
+            if entries.len() > SHOWN_ENTRIES {
+                lines.push("…".to_owned());
+            }
+            let response = ui.add(egui::Label::new(egui::RichText::new(count).small().weak()));
+            if !lines.is_empty() {
+                response.on_hover_text(lines.join("\n"));
+            }
+            for warning in warnings.iter().take(3) {
+                ui.add(egui::Label::new(egui::RichText::new(warning).small().color(warn)).wrap());
+            }
+        }
     }
 }
 

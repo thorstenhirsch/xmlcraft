@@ -29,7 +29,7 @@ fn is_absolute_path(path: &str) -> bool {
 
 /// A Windows path as the system gives it back from `canonicalize` (`\\?\C:\dir`, `\\?\UNC\server\share\dir`) in its ordinary spelling (`C:\dir`,
 /// `\\server\share\dir`): the arithmetic on paths below is for those.
-fn without_verbatim(path: &str) -> String {
+pub fn without_verbatim(path: &str) -> String {
     for prefix in ["\\\\?\\UNC\\", "//?/UNC/"] {
         if let Some(rest) = path.strip_prefix(prefix) {
             return format!("\\\\{rest}");
