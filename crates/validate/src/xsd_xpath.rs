@@ -111,7 +111,7 @@ impl<'s> XsdValidator<'s> {
         if std::mem::replace(&mut self.not_checked_reported, true) {
             return;
         }
-        self.report(Code::CvcNotChecked, range, &[what, why]);
+        self.note(Code::CvcNotChecked, range, &[what, why], None);
     }
 
     pub(crate) fn is_error_type(&self, id: TypeId) -> bool {
@@ -318,7 +318,7 @@ impl<'s> XsdValidator<'s> {
             self.not_checked(&format!("The element '{shown}'"), frame.range.clone(), "it is too large to be given to its assertions");
             return;
         }
-        if self.copied > MAX_COPIED_NODES {
+        if self.copied > self.limits.copied {
             self.not_checked(
                 &format!("The element '{shown}'"),
                 frame.range.clone(),

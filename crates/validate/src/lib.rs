@@ -15,6 +15,8 @@
 //!   `xmlcraft-datatypes`, fixed values, and IDs and ID references (XSD 1.1: each ID bound to an element, lists and unions of IDs
 //!   and IDREFs, `ENTITY` values that name the unparsed entities of the internal subset). [`validate_against_schema`] drives it over
 //!   a syntax tree.
+//! - [`XsdStream`] validates a document given in pieces (no syntax tree) with the same [`XsdValidator`], keeping what grows with its
+//!   nesting and keys only, within [`StreamLimits`]; what it cannot check is reported as not checked.
 //! - XSD 1.1 assertions and type alternatives (`xsd_xpath`) are evaluated by the XPath engine the schema was assembled with; without
 //!   one, or past the engine's budget, the element is reported as not checked (`cvc.not-checked`), never as valid.
 
@@ -22,10 +24,13 @@ mod check;
 mod declaration;
 mod document;
 mod schema_check;
+mod stream_events;
 mod validator;
 mod xsd_declarations;
 mod xsd_document;
+mod xsd_feed;
 mod xsd_identity;
+mod xsd_stream;
 mod xsd_validator;
 mod xsd_xpath;
 
@@ -38,4 +43,5 @@ pub use schema_check::{
 };
 pub use validator::{Attribute, Validator};
 pub use xsd_document::{SchemaHint, root_namespace, schema_hints, validate_against_schema, validate_against_schema_linked};
-pub use xsd_validator::{MAX_OPEN as XSD_MAX_OPEN, XSI_NAMESPACE, XsdAttribute, XsdValidator};
+pub use xsd_stream::{STREAM_PROBLEMS, StreamLimits, StreamStop, Streamed, XsdStream};
+pub use xsd_validator::{MAX_OPEN as XSD_MAX_OPEN, XSI_NAMESPACE, XsdAttribute, XsdFound, XsdLimits, XsdValidator};
