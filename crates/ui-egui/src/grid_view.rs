@@ -1,5 +1,5 @@
 //! The Grid view of a document: its rows (name, type, value) as a tree table in place of the text, for XML, JSON, JSON Lines, YAML and
-//! BSON. A value or a name is changed in place; the change is a minimal edit of the text (`xmlcraft_grid`), one undoable step, so the
+//! BSON, each open node a box around what is in it. A value or a name is changed in place; the change is a minimal edit of the text (`xmlcraft_grid`), one undoable step, so the
 //! text stays the model.
 //!
 //! A node whose children repeat (XML elements of one name, an array of objects or of values) can be shown as a table (`grid_table.rs`):
@@ -25,6 +25,10 @@ use crate::theme::{self, Tokens};
 const ROW: f32 = 24.0;
 /// The width of one level of indentation.
 const INDENT: f32 = 16.0;
+/// The space under a box, so that boxes which end together are told apart, and what a box keeps from the right per level.
+const BOX_GAP: f32 = 4.0;
+/// The levels beyond this do not move the right side of a box further in.
+const BOX_INSETS: usize = 8;
 /// A table opens as a table (not as rows) when it has this many rows or more.
 const TABLE_AT: usize = 3;
 
@@ -539,12 +543,12 @@ fn open_the_way_down(expanded: &mut HashSet<Vec<usize>>, grid: &Grid) {
         }
         expanded.insert(row.path.clone());
         // (On down only where the one thing in it is all there is.)
-        let mut child = row.path.clone();
-        child.push(0);
-        match grid.row(&child) {
-            Some(next) if row.child_count == 1 => row = next,
-            _ => return,
+        if row.child_count != 1 {
+            return;
         }
+        let below = grid.rows(expanded);
+        let Some(next) = below.into_iter().find(|r| r.path.len() == row.path.len() + 1 && r.path.starts_with(&row.path)) else { return };
+        row = next;
     }
 }
 
@@ -603,14 +607,24 @@ fn tree(ui: &mut egui::Ui, t: &Tokens, grid: &Grid, state: &mut GridState) -> Op
         });
     }
     header(ui, t);
-    let heights: Vec<f32> = entries.iter().map(|e| if let Entry::Table(_, h) = e { *h } else { ROW }).collect();
-    let total: f32 = heights.iter().sum();
+    // A table is under the row of its node, a level deeper.
+    let mut above = 0;
+    let placed = place(entries.iter().map(|entry| match entry {
+        Entry::Row(row) => {
+            above = row.depth;
+            (row.depth, row.child_count > 0 && state.expanded.contains(&row.path), ROW)
+        }
+        Entry::Table(_, h) => (above + 1, false, *h),
+    }));
     egui::ScrollArea::vertical().id_salt("grid-tree").auto_shrink([false, false]).show_viewport(ui, |ui, viewport| {
-        let (whole, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), total), egui::Sense::hover());
-        let mut y = whole.top();
-        for (entry, h) in entries.iter().zip(&heights) {
-            let rect = egui::Rect::from_min_size(egui::pos2(whole.left(), y), egui::vec2(whole.width(), *h));
-            y += h;
+        let (whole, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), placed.total), egui::Sense::hover());
+        draw_boxes(ui, t, whole, &placed);
+        for (entry, &top) in entries.iter().zip(&placed.tops) {
+            let h = match entry {
+                Entry::Table(_, h) => *h,
+                Entry::Row(_) => ROW,
+            };
+            let rect = egui::Rect::from_min_size(egui::pos2(whole.left(), whole.top() + top), egui::vec2(whole.width(), h));
             if rect.bottom() < whole.top() + viewport.top() || rect.top() > whole.top() + viewport.bottom() {
                 continue;
             }
@@ -626,8 +640,8 @@ fn tree(ui: &mut egui::Ui, t: &Tokens, grid: &Grid, state: &mut GridState) -> Op
                     let table = state.table(key)?;
                     let view = state.tables.entry(key.clone()).or_default();
                     let mut inner = ui.max_rect();
-                    inner.min.x += (key.0.len() as f32) * INDENT + 12.0;
-                    inner.max.x -= 8.0;
+                    let frame = frame_x(inner, key.0.len().saturating_add(1));
+                    (inner.min.x, inner.max.x) = (frame.min, frame.max);
                     let widths = state.widths.entry(grid_table::width_key(grid, key, &table)).or_default();
                     ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
                         let bar = grid_table::bar(ui, t, &table, view);
@@ -643,6 +657,66 @@ fn tree(ui: &mut egui::Ui, t: &Tokens, grid: &Grid, state: &mut GridState) -> Op
         }
     });
     action
+}
+
+/// Where the entries of the tree are and the boxes around them, from the top of the list.
+#[derive(Debug, Default, PartialEq)]
+struct Placed {
+    tops: Vec<f32>,
+    /// The depth, top and bottom of each box, those inside before those around them.
+    boxes: Vec<(usize, f32, f32)>,
+    total: f32,
+}
+
+/// Place entries of `(depth, opens a box, height)`: the box of an open node holds its row and all that follows it at a greater depth.
+fn place(entries: impl Iterator<Item = (usize, bool, f32)>) -> Placed {
+    let mut placed = Placed::default();
+    let mut open: Vec<(usize, f32)> = Vec::new();
+    let mut y = 0.0;
+    let close = |placed: &mut Placed, open: &mut Vec<(usize, f32)>, y: &mut f32, depth: usize| {
+        while let Some(&(d, top)) = open.last() {
+            if d < depth {
+                break;
+            }
+            open.pop();
+            placed.boxes.push((d, top, *y));
+            *y += BOX_GAP;
+        }
+    };
+    for (depth, opens, height) in entries {
+        close(&mut placed, &mut open, &mut y, depth);
+        placed.tops.push(y);
+        if opens {
+            open.push((depth, y));
+        }
+        y += height;
+    }
+    close(&mut placed, &mut open, &mut y, 0);
+    placed.total = y;
+    placed
+}
+
+/// The left and right of the row at `depth` (and of the box it opens) in a list as wide as `list`.
+fn frame_x(list: egui::Rect, depth: usize) -> egui::Rangef {
+    let left = list.left() + 6.0 + depth as f32 * INDENT;
+    let right = list.right() - 6.0 - depth.min(BOX_INSETS) as f32 * BOX_GAP;
+    egui::Rangef::new(left, right.max(left))
+}
+
+/// The boxes of the open nodes, each with its own row as its head.
+fn draw_boxes(ui: &egui::Ui, t: &Tokens, list: egui::Rect, placed: &Placed) {
+    let painter = ui.painter();
+    let seen = ui.clip_rect();
+    // (The outer ones first.)
+    for &(depth, top, bottom) in placed.boxes.iter().rev() {
+        let rect = egui::Rect::from_x_y_ranges(frame_x(list, depth), (list.top() + top)..=(list.top() + bottom));
+        if rect.bottom() < seen.top() || rect.top() > seen.bottom() {
+            continue;
+        }
+        let head = egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), ROW.min(rect.height())));
+        painter.rect_filled(head, egui::CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 }, t.chrome);
+        painter.rect_stroke(rect, 6.0, egui::Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
+    }
 }
 
 /// A table as the whole view: the breadcrumb back, the bar and the table.
@@ -786,10 +860,12 @@ fn draw_row(
         format!("{}: {} ({})", row.name, row.value, row.kind.label())
     };
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label.clone()));
+    let frame = frame_x(rect, row.depth);
+    let inside = egui::Rect::from_x_y_ranges(frame, rect.y_range()).shrink(1.0);
     if selected {
-        ui.painter().rect_filled(rect, 0.0, t.accent_soft);
+        ui.painter().rect_filled(inside, 5.0, t.accent_soft);
     } else if response.hovered() {
-        ui.painter().rect_filled(rect, 0.0, t.hover);
+        ui.painter().rect_filled(inside, 5.0, t.hover);
     }
     let (name_x, type_x, value_x) = columns(rect);
     let indent = row.depth as f32 * INDENT;
@@ -805,14 +881,14 @@ fn draw_row(
         }
     }
     let text_x = name_x + indent + 16.0;
-    let clip = ui.painter().with_clip_rect(rect);
+    let clip = ui.painter().with_clip_rect(inside);
     clip.text(egui::pos2(text_x, centre), egui::Align2::LEFT_CENTER, &row.name, theme::semibold(13.0), t.text);
     clip.text(egui::pos2(type_x, centre), egui::Align2::LEFT_CENTER, row.kind.label(), theme::regular(12.0), t.text_faint);
-    let value_rect = egui::Rect::from_min_max(egui::pos2(value_x, rect.top() + 2.0), egui::pos2(rect.right() - 8.0, rect.bottom() - 2.0));
+    let value_rect = egui::Rect::from_min_max(egui::pos2(value_x, rect.top() + 2.0), egui::pos2(frame.max - 6.0, rect.bottom() - 2.0));
     let name_rect = egui::Rect::from_min_max(egui::pos2(text_x, rect.top() + 2.0), egui::pos2(type_x - 8.0, rect.bottom() - 2.0));
     // The table toggle and the focus button, at the right end of a row whose children are a table.
     if let Some(shown) = table {
-        let focus_rect = egui::Rect::from_min_size(egui::pos2(rect.right() - 30.0, rect.top() + 2.0), egui::vec2(24.0, ROW - 4.0));
+        let focus_rect = egui::Rect::from_min_size(egui::pos2(frame.max - 28.0, rect.top() + 2.0), egui::vec2(24.0, ROW - 4.0));
         let toggle_rect = focus_rect.translate(egui::vec2(-28.0, 0.0));
         let (icon, tint, toggle_label) = if shown {
             ("list-tree", t.accent, fmt(tl!("Show {name} as rows"), &[("name", &row.name)]))
@@ -875,4 +951,34 @@ fn draw_row(
         }
     });
     action
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_box_holds_its_row_and_what_is_deeper_and_boxes_that_end_together_are_apart() {
+        // a { b { c }, d }, then e.
+        let placed = place([(0, true, 10.0), (1, true, 10.0), (2, false, 10.0), (1, false, 10.0), (0, false, 10.0)].into_iter());
+        assert_eq!(placed.tops, [0.0, 10.0, 20.0, 30.0 + BOX_GAP, 40.0 + 2.0 * BOX_GAP]);
+        assert_eq!(placed.boxes, [(1, 10.0, 30.0), (0, 0.0, 40.0 + BOX_GAP)]);
+        assert_eq!(placed.total, 50.0 + 2.0 * BOX_GAP);
+        // Ending together at the end of the list.
+        let placed = place([(0, true, 10.0), (1, true, 10.0), (2, false, 10.0)].into_iter());
+        assert_eq!(placed.boxes, [(1, 10.0, 30.0), (0, 0.0, 30.0 + BOX_GAP)]);
+        assert_eq!(place(std::iter::empty()), Placed::default());
+    }
+
+    #[test]
+    fn a_frame_is_inside_the_one_around_it_and_never_inside_out() {
+        let list = egui::Rect::from_min_size(egui::pos2(10.0, 0.0), egui::vec2(400.0, 100.0));
+        for depth in 0..BOX_INSETS {
+            let (outer, inner) = (frame_x(list, depth), frame_x(list, depth + 1));
+            assert!(inner.min > outer.min && inner.max < outer.max, "{depth}");
+        }
+        let deep = frame_x(list, 10_000);
+        assert!(deep.max >= deep.min);
+    }
 }

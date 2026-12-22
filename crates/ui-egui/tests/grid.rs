@@ -66,6 +66,18 @@ fn a_document_is_shown_as_rows_that_open_and_close() {
 }
 
 #[test]
+fn an_indented_document_opens_down_the_same_way_and_has_no_rows_for_its_white_space() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut h = shell();
+    let xml = "<shelf>\n  <case>\n    <first>1</first>\n    <second>\n      <third>3</third>\n    </second>\n  </case>\n</shelf>\n";
+    open(&mut h, &file(dir.path(), "d.xml", xml));
+    assert!(h.state_mut().execute("view.grid"));
+    h.run_steps(3);
+    assert!(h.query_by_label("first: 1 (element)").is_some() && h.query_by_label("second (element)").is_some());
+    assert!(h.query_by_label_contains("#text").is_none(), "indentation is not a row");
+}
+
+#[test]
 fn the_first_view_opens_down_to_where_there_is_more_than_one_thing() {
     let dir = tempfile::tempdir().expect("dir");
     let mut h = shell();

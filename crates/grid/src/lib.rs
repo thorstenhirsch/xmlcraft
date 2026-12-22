@@ -4,7 +4,7 @@
 //!
 //! - **Layer:** L4, no UI and no I/O, so it compiles for the web.
 //! - [`Grid::read`] reads a text into a tree (the tree of `xmlcraft-diff`, which knows where every node is in the text). [`Grid::rows`]
-//!   lists the rows that are visible given which rows are expanded.
+//!   lists the rows that are visible given which rows are expanded. White space between XML elements is layout and has no row.
 //! - **The text is the model.** Nothing here keeps a second copy of the document: a change is a list of [`Edit`]s of the text, each as
 //!   small as the cell (a value replaced, a name replaced, a member removed with its comma), made with the places the tree knows. Apply
 //!   them to the buffer and read the text again.
@@ -220,9 +220,7 @@ impl Grid {
             },
             _ => (node.text.clone(), editable_scalar),
         };
-        // Elements with only text show that text in their own row, so it has no row of its own.
-        let child_count =
-            if only_text.is_some() { node.children.iter().filter(|c| c.kind == NodeKind::Attribute).count() } else { node.children.len() };
+        let child_count = self.visible_children(node).into_iter().filter(|c| self.has_row(c)).count();
         Row { path, depth, name, kind, value, child_count, span: node.span.clone(), name_span: node.name_span.clone(), editable }
     }
 
@@ -233,7 +231,7 @@ impl Grid {
         // An explicit stack: a deeply nested document does not nest the calls. It holds the nodes, so no row is found by walking down again.
         let mut stack: Vec<(&Node, Vec<usize>, Option<usize>)> = Vec::new();
         let top = self.visible_children(&self.root);
-        for (i, node) in top.iter().enumerate().rev() {
+        for (i, node) in top.iter().enumerate().rev().filter(|(_, n)| self.has_row(n)) {
             stack.push((node, vec![i], (self.root.kind == NodeKind::Array).then_some(i)));
         }
         while let Some((node, path, index_in_array)) = stack.pop() {
@@ -245,7 +243,7 @@ impl Grid {
             rows.push(row);
             if open {
                 let visible = self.visible_children(node);
-                for (i, child) in visible.iter().enumerate().rev() {
+                for (i, child) in visible.iter().enumerate().rev().filter(|(_, c)| self.has_row(c)) {
                     let mut next = path.clone();
                     next.push(i);
                     stack.push((child, next, (node.kind == NodeKind::Array).then_some(i)));
@@ -255,7 +253,14 @@ impl Grid {
         rows
     }
 
-    /// The children of `node` that have rows: all of them, except the lone text of an element that holds nothing else.
+    /// Whether `node` is listed: white space between XML elements is layout and has no row. (It keeps its place in [`Self::visible_children`],
+    /// so the paths of the rows after it do not depend on it.)
+    fn has_row(&self, node: &Node) -> bool {
+        !(self.family == Family::Xml && node.kind == NodeKind::Text && node.text.trim().is_empty())
+    }
+
+    /// The children of `node` that a path can name: all of them, except the lone text of an element that holds nothing else (its value
+    /// is shown in the element's own row).
     pub(crate) fn visible_children<'a>(&self, node: &'a Node) -> Vec<&'a Node> {
         if text_only(node).is_some() {
             node.children.iter().filter(|c| c.kind == NodeKind::Attribute).collect()
@@ -286,14 +291,15 @@ impl Grid {
     /// The paths of every row that has children (to expand all).
     pub fn expandable(&self) -> Vec<Vec<usize>> {
         let mut found = Vec::new();
-        let mut stack: Vec<(&Node, Vec<usize>)> = self.visible_children(&self.root).into_iter().enumerate().map(|(i, n)| (n, vec![i])).collect();
+        let top = self.visible_children(&self.root).into_iter().enumerate().filter(|(_, n)| self.has_row(n));
+        let mut stack: Vec<(&Node, Vec<usize>)> = top.map(|(i, n)| (n, vec![i])).collect();
         while let Some((node, path)) = stack.pop() {
             if found.len() >= MAX_ROWS {
                 break;
             }
             let visible = self.visible_children(node);
-            if !visible.is_empty() {
-                for (i, child) in visible.into_iter().enumerate() {
+            if visible.iter().any(|c| self.has_row(c)) {
+                for (i, child) in visible.into_iter().enumerate().filter(|(_, c)| self.has_row(c)) {
                     let mut next = path.clone();
                     next.push(i);
                     stack.push((child, next));

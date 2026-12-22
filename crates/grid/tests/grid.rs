@@ -242,3 +242,21 @@ proptest::proptest! {
         }
     }
 }
+
+#[test]
+fn white_space_between_xml_elements_has_no_row_and_the_rows_after_it_keep_their_places() {
+    let text = "<r a=\"1\">\n  <x>\n    <y/>\n  </x>\n  <z>2</z>\n  tail\n</r>";
+    let g = Grid::read(text, Family::Xml).expect("reads");
+    let open = all_open(&g);
+    let rows = g.rows(&open);
+    let listed: Vec<(usize, &str)> = rows.iter().map(|r| (r.depth, r.name.as_str())).collect();
+    assert_eq!(listed, [(0, "r"), (1, "a"), (1, "x"), (2, "y"), (1, "z"), (1, "#text")], "text that says something stays");
+    assert_eq!(rows.iter().find(|r| r.name == "x").map(|r| r.child_count), Some(1));
+    // Every row's place still finds it, and an edit by that place changes that node.
+    for row in &rows {
+        assert_eq!(g.row(&row.path).as_ref(), Some(row), "{}", row.name);
+    }
+    let z = rows.iter().find(|r| r.name == "z").expect("z");
+    let edits = g.set_value(text, &z.path, "3").expect("sets");
+    assert_eq!(apply(text, &edits), text.replace("<z>2</z>", "<z>3</z>"));
+}
