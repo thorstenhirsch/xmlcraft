@@ -3,10 +3,10 @@
 XmlCraft is a clean-room, open-source, Rust-native XML editor built to match the feature set of the leading commercial XML editors for the features that matter most: a professional XML editor, XSD and DTD support, validation, and schema and sample generation. It runs natively on macOS, Windows and Linux. It is a sibling of `../pdfcraft` and follows the same conventions, so when this file is silent, do what PdfCraft does.
 
 ## Start every session here
-1. Read `plan/STATUS.md`: the current milestone, the next unchecked task and any blockers. `ROADMAP.md` is the one-page summary (stage, numbers, progress log) and `docs/roadmap.md` the milestone table; at the end of every session update the milestone row and add a line to the ROADMAP.md progress log.
+1. Read `plan/STATUS.md`: where the work stands, what comes next and what is blocked. `ROADMAP.md` is the one-page summary (stage, numbers, progress log) and `docs/roadmap.md` the milestone table; at the end of every session update the milestone row and add a line to the ROADMAP.md progress log.
    - Read `docs/gaps.md` (the ranked gaps) and `docs/target-app-parity.md` (the numbers and how they are measured) before choosing work. Prefer the gaps over new features, and keep both documents true when things change. Progress docs open with a status line (last reviewed, last updated, change, target) and end with a revision history.
    - "Shipped" in `parity/` means "exists and tested", not "as good as the leading commercial XML editor". Don't mark a feature shipped on a generic test, and say in its notes what is still missing.
-2. Read that task in `plan/execution-plan.md` §7, the relevant section of `docs/architecture.md`, and the README of the crate you're touching.
+2. Read the relevant section of `docs/architecture.md` and the README of the crate you're touching. `plan/execution-plan.md` §7 writes out the tasks for M0–M5 only.
 3. Work in this loop: orient → plan → implement + test → verify → record → commit. Don't stop to ask unless the decision is the user's (see "Decisions that are the user's" below).
 
 `plan/` is gitignored (local-only, like PdfCraft). The machine-readable parity checklist lives in `parity/` (committed).
@@ -55,10 +55,7 @@ Stop and ask before: creating or pushing to a public repository, adding a bundle
 ## Running and looking at the app
 - `cargo run -p xmlcraft -- <file.xml>` opens the desktop app.
 - `cargo run -p xmlcraft-cli -- run --script steps.json --root DIR` drives the engine headlessly through the automation tools (`xmlcraft-cli tools` lists them). Use it to check engine changes. `xmlcraft-cli mcp` is the opt-in MCP server (`AGENTS.md` §3).
-- `cargo xtask fuzz --time 300` mutation-fuzzes parse/validate/infer/sample/format in child processes. Findings land in `fuzz-out/findings/` (git-ignored; never commit corpus-derived files). Turn every real finding into a small synthetic regression test before fixing it.
-- `cargo xtask conformance <suite>` runs a W3C/OASIS suite and its ratchet. `cargo xtask oracle` compares verdicts with `xmllint`. `cargo xtask parity [--partial]` reports commercial-editor parity progress from `parity/features.toml`. Update the entry when a feature ships.
-- For UI work, **look at the result**. Either launch `xmlcraft --control FILE doc.xml` and use `xmlcraft-cli ui --control FILE screenshot --out x.png` (plus `inspect`, `click`, `key`, `type`, `command`, `set`), or take a headless shot with `cargo run -p xmlcraft-ui-egui --example shot`. Control-channel tests use kittest.
-- Parallel agents: use a separate `CARGO_TARGET_DIR` per agent and separate git worktrees.
-
-## Current bootstrap state
-Tracked in `plan/STATUS.md`. At 0.0.x the workspace is being bootstrapped milestone by milestone (M0 → M5, see `docs/roadmap.md`); crates and `xtask` commands named in these documents arrive with the milestone that introduces them.
+- `cargo xtask fuzz --time 300` mutation-fuzzes open/save/analyse/format/edit in child processes; `--as xpath|xquery|xslt|xsd` fuzzes queries, stylesheets or schema documents instead. Findings land in `fuzz-out/findings/` (git-ignored; never commit corpus-derived files). Turn every real finding into a small synthetic regression test before fixing it.
+- `cargo xtask conformance <suite>` runs a W3C/OASIS suite and its ratchet. `cargo xtask pdf-oracle` and `einvoice-oracle` compare invoice output with veraPDF, Mustang and Saxon-HE, and skip when those aren't configured. `cargo xtask parity [--partial]` reports commercial-editor parity progress from `parity/features.toml`. Update the entry when a feature ships.
+- For UI work, **look at the result**. Either launch `xmlcraft --control FILE doc.xml` and use `xmlcraft-cli ui --control FILE screenshot --out x.png` (plus `inspect`, `click`, `key`, `type`, `command`; an unknown method lists them all), or take a headless shot with `cargo run -p xmlcraft-ui-egui --example shot`. Control-channel tests use kittest.
+- Parallel agents (at most three): separate git worktrees, one shared `CARGO_TARGET_DIR`, one build at a time.
