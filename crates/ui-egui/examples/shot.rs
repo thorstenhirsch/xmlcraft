@@ -11,12 +11,12 @@
 //! the waits) clicks the first widget whose name contains LABEL until a label contains TEXT (stepping a debugger to a place).
 //! `--caret TEXT` puts the caret, once all of that is done, after the first character of TEXT in the document then shown (a result
 //! that a click made), or else in the first open document that has TEXT, which is then shown.
-//! `--project DIR` opens DIR as the project folder before any file is opened (use a synthetic folder).
 //! `--also FILE` (repeatable) opens another file before `--open` (which stays in front). `--type LABEL=TEXT` types TEXT into the field with
 //! that accessible name, `--wait TEXT` waits (ten seconds at most, `--wait-secs N` for longer work such as the rules of an invoice) until a label contains TEXT; both run around the clicks. `--wait-before TEXT` waits the same way before the typing and the clicks (for a control that appears once a worker has answered).
 //! `--panes` shows exactly the panels named (the others are hidden), `--right` moves the panels named to a dock on the right edge.
 //! `--search TEXT` runs Find in Files for TEXT in the folder of the `--open` file (or the working directory) and waits for the hits.
 //! `--search-in DIR` searches DIR instead, as typed (`.` keeps the machine's paths out of the picture).
+//! `--project DIR` opens DIR as the project folder before any file is opened (use a synthetic folder).
 //! `--width N` downscales the image to N pixels wide (README screenshots). `--tabs` shows sample document tabs (the engine's
 //! documents replace them with milestone M1.12). `--open` reads a real file from disk and opens it (use a synthetic one), and `--find`,
 //! which needs `--open`, opens the find bar with that text; `--goto`, also with `--open`, puts the caret at a line and column (from 1), and `--command`, also with `--open`, runs a registered command (`edit.fold_all`) once the file has been analysed. Only synthetic names and files are ever shown.
