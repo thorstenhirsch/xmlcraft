@@ -5,14 +5,27 @@
 //! caller, so an unedited file is written back identically. A character the encoding cannot hold is never replaced by `?`: [`encode`]
 //! reports it, and the caller asks the user whether to write a character reference or to change the encoding.
 //!
-//! Known gap: `ISO-8859-1` is read as `windows-1252` (the WHATWG mapping that `encoding_rs` implements). The bytes round-trip; only
-//! the display of 0x80..0x9F differs.
+//! `encoding_rs` follows the web (WHATWG), which takes `US-ASCII`, `ISO-8859-1`, `ISO-8859-9` and `ISO-8859-11` for the Windows code
+//! pages that extend them. XML takes each for what it names, so those four are narrowed here: 0x80..0x9F are the C1 controls, and
+//! ASCII has nothing above 0x7F. Otherwise a `€` typed into an ISO-8859-1 file would be written as a byte that other XML processors
+//! read as a control character. A file that declares one of them and holds bytes it does not have is read in the wider encoding
+//! (see [`sniff`]), so that its bytes stay and its characters are the ones meant.
 
 use std::ops::Range;
 
 /// A character encoding the editor can read and write.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Encoding(&'static encoding_rs::Encoding);
+pub struct Encoding(&'static encoding_rs::Encoding, Narrow);
+
+/// How an encoding is narrower than the `encoding_rs` one that carries it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Narrow {
+    No,
+    /// A part of ISO 8859: C1 controls where the Windows code page has characters.
+    Iso,
+    /// US-ASCII.
+    Ascii,
+}
 
 impl std::fmt::Debug for Encoding {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -21,21 +34,104 @@ impl std::fmt::Debug for Encoding {
 }
 
 impl Encoding {
-    pub const UTF_8: Self = Self(encoding_rs::UTF_8);
-    pub const UTF_16LE: Self = Self(encoding_rs::UTF_16LE);
-    pub const UTF_16BE: Self = Self(encoding_rs::UTF_16BE);
-    pub const WINDOWS_1252: Self = Self(encoding_rs::WINDOWS_1252);
+    pub const UTF_8: Self = Self(encoding_rs::UTF_8, Narrow::No);
+    pub const UTF_16LE: Self = Self(encoding_rs::UTF_16LE, Narrow::No);
+    pub const UTF_16BE: Self = Self(encoding_rs::UTF_16BE, Narrow::No);
+    pub const WINDOWS_1252: Self = Self(encoding_rs::WINDOWS_1252, Narrow::No);
+    /// ISO-8859-1.
+    pub const LATIN_1: Self = Self(encoding_rs::WINDOWS_1252, Narrow::Iso);
+    pub const US_ASCII: Self = Self(encoding_rs::WINDOWS_1252, Narrow::Ascii);
+    const LATIN_5: Self = Self(encoding_rs::WINDOWS_1254, Narrow::Iso);
+    const LATIN_THAI: Self = Self(encoding_rs::WINDOWS_874, Narrow::Iso);
 
     /// The encoding a label such as an XML declaration's `encoding="..."` names, if it is one we support.
     pub fn from_label(label: &str) -> Option<Self> {
-        let enc = encoding_rs::Encoding::for_label(label.trim().as_bytes())?;
+        let label = label.trim();
+        match label.to_ascii_lowercase().as_str() {
+            "us-ascii" | "ascii" | "ansi_x3.4-1968" => return Some(Self::US_ASCII),
+            "iso-8859-1" | "iso8859-1" | "iso88591" | "iso_8859-1" | "iso_8859-1:1987" | "iso-ir-100" | "latin1" | "l1" | "cp819" | "ibm819"
+            | "csisolatin1" => return Some(Self::LATIN_1),
+            "iso-8859-9" | "iso8859-9" | "iso88599" | "iso_8859-9" | "iso_8859-9:1989" | "iso-ir-148" | "latin5" | "l5" | "csisolatin5" => {
+                return Some(Self::LATIN_5);
+            }
+            "iso-8859-11" | "iso8859-11" | "iso885911" => return Some(Self::LATIN_THAI),
+            _ => {}
+        }
+        let enc = encoding_rs::Encoding::for_label(label.as_bytes())?;
         // These two are web-platform oddities: one only decodes to U+FFFD, the other maps bytes to private-use characters.
-        (enc != encoding_rs::REPLACEMENT && enc != encoding_rs::X_USER_DEFINED).then_some(Self(enc))
+        (enc != encoding_rs::REPLACEMENT && enc != encoding_rs::X_USER_DEFINED).then_some(Self(enc, Narrow::No))
     }
 
     /// The canonical name, which is also what to write in an XML declaration (`UTF-8`, `UTF-16LE`, `windows-1252`, ...).
     pub fn name(self) -> &'static str {
-        self.0.name()
+        match self.1 {
+            Narrow::No => self.0.name(),
+            Narrow::Ascii => "US-ASCII",
+            Narrow::Iso if self.0 == encoding_rs::WINDOWS_1254 => "ISO-8859-9",
+            Narrow::Iso if self.0 == encoding_rs::WINDOWS_874 => "ISO-8859-11",
+            Narrow::Iso => "ISO-8859-1",
+        }
+    }
+
+    /// The encoding to read `bytes` in when they say they are in this one: a narrowed encoding whose file has bytes it does not
+    /// have is in fact the wider one (a Windows code page under the name of the ISO part it extends is common; UTF-8 under the name
+    /// of ASCII too).
+    fn of_bytes(self, bytes: &[u8]) -> Self {
+        match self.1 {
+            Narrow::Iso if bytes.iter().any(|b| (0x80..=0x9F).contains(b)) => Self(self.0, Narrow::No),
+            Narrow::Ascii if !bytes.is_ascii() => {
+                if std::str::from_utf8(bytes).is_ok() {
+                    Self::UTF_8
+                } else {
+                    Self::WINDOWS_1252
+                }
+            }
+            _ => self,
+        }
+    }
+
+    /// The byte a narrowed encoding writes `c` as, if it has it. `encoder` is one of `self.0`, a single-byte encoding.
+    fn narrow_byte(self, encoder: &mut encoding_rs::Encoder, c: char) -> Option<u8> {
+        if c.is_ascii() {
+            return u8::try_from(c).ok();
+        }
+        if self.1 == Narrow::Ascii {
+            return None;
+        }
+        if ('\u{80}'..='\u{9F}').contains(&c) {
+            return u8::try_from(c).ok();
+        }
+        let mut utf8 = [0u8; 4];
+        let mut out = [0u8; 16];
+        let (result, _, written) = encoder.encode_from_utf8_without_replacement(c.encode_utf8(&mut utf8), &mut out, false);
+        match (result, out.first()) {
+            // (A byte below 0xA0 is one of the characters only the Windows code page has.)
+            (encoding_rs::EncoderResult::InputEmpty, Some(&byte)) if written == 1 && byte >= 0xA0 => Some(byte),
+            _ => None,
+        }
+    }
+
+    /// Read bytes of a narrowed encoding; `lossy` is set for a byte it does not have.
+    fn decode_narrow(self, bytes: &[u8], lossy: &mut bool) -> String {
+        // What the bytes from 0xA0 stand for.
+        let high: Vec<char> = (0xA0..=0xFF_u8)
+            .map(|b| {
+                let byte = [b];
+                let (text, errors) = self.0.decode_without_bom_handling(&byte);
+                text.chars().next().filter(|_| !errors && self.1 == Narrow::Iso).unwrap_or('\u{FFFD}')
+            })
+            .collect();
+        let mut text = String::with_capacity(bytes.len());
+        for &b in bytes {
+            let c = match b {
+                0..=0x7F => char::from(b),
+                0x80..=0x9F if self.1 == Narrow::Iso => char::from(b),
+                _ => b.checked_sub(0xA0).and_then(|i| high.get(usize::from(i))).copied().unwrap_or('\u{FFFD}'),
+            };
+            *lossy |= c == '\u{FFFD}';
+            text.push(c);
+        }
+        text
     }
 
     pub fn is_utf8(self) -> bool {
@@ -119,7 +215,7 @@ pub fn sniff(bytes: &[u8]) -> Detected {
     if !bom && !encoding.is_utf16() {
         // An ASCII-compatible file: the declaration decides, unless it names UTF-16 (which these bytes are not) or nothing we know.
         if let Some(declared) = declared.as_deref().and_then(Encoding::from_label).filter(|e| !e.is_utf16()) {
-            encoding = declared;
+            encoding = declared.of_bytes(bytes);
         }
     }
     Detected { encoding, bom, declared }
@@ -199,9 +295,13 @@ pub fn decode(bytes: &[u8], detected: &Detected) -> Decoded {
             }
         }
     } else {
-        let (text, had_errors) = enc.0.decode_without_bom_handling(body);
-        lossy |= had_errors;
-        let text = text.into_owned();
+        let text = if enc.1 == Narrow::No {
+            let (text, had_errors) = enc.0.decode_without_bom_handling(body);
+            lossy |= had_errors;
+            text.into_owned()
+        } else {
+            enc.decode_narrow(body, &mut lossy)
+        };
         if !lossy && !enc.is_utf16() {
             // A legacy encoding can have several byte sequences for one character: only an exact round trip is lossless.
             lossy = encode(&text, enc, false, Unmappable::Refuse).map_or(true, |again| again != body);
@@ -264,6 +364,19 @@ pub fn encode_chunks<'a>(
                 out.extend_from_slice(&if little { unit.to_le_bytes() } else { unit.to_be_bytes() });
             }
         }
+    } else if encoding.1 != Narrow::No {
+        let mut encoder = encoding.0.new_encoder();
+        let mut base = 0usize;
+        for chunk in chunks {
+            for (at, c) in chunk.char_indices() {
+                match encoding.narrow_byte(&mut encoder, c) {
+                    Some(byte) => out.push(byte),
+                    None if policy == Unmappable::CharRefs => out.extend_from_slice(format!("&#x{:X};", u32::from(c)).as_bytes()),
+                    None => return Err(EncodeError { offset: base.saturating_add(at), ch: c }),
+                }
+            }
+            base = base.saturating_add(chunk.len());
+        }
     } else {
         encode_legacy(encoding.0, chunks, policy, &mut out)?;
     }
@@ -277,6 +390,21 @@ pub fn unmappable_characters<'a>(chunks: impl IntoIterator<Item = &'a str>, enco
         return found;
     }
     let mut encoder = encoding.0.new_encoder();
+    if encoding.1 != Narrow::No {
+        let mut base = 0usize;
+        for chunk in chunks {
+            for (at, c) in chunk.char_indices() {
+                if encoding.narrow_byte(&mut encoder, c).is_none() {
+                    found.push(EncodeError { offset: base.saturating_add(at), ch: c });
+                    if found.len() >= limit {
+                        return found;
+                    }
+                }
+            }
+            base = base.saturating_add(chunk.len());
+        }
+        return found;
+    }
     let mut buf = [0u8; 4096];
     // Bytes of the text before the current piece. The last call has no input and flushes the encoder.
     let mut base = 0usize;
@@ -415,7 +543,7 @@ mod tests {
         assert_eq!((d.encoding, d.bom), (Encoding::WINDOWS_1252, false));
         assert!(d.declaration_matches());
         assert_eq!(sniff(b"<?xml version=\"1.0\" encoding=\"utf-8\"?>").encoding, Encoding::UTF_8);
-        assert_eq!(sniff(b"<?xml encoding = \"ISO-8859-1\" version=\"1.0\"?>").encoding, Encoding::WINDOWS_1252);
+        assert_eq!(sniff(b"<?xml encoding = \"ISO-8859-1\" version=\"1.0\"?>").encoding, Encoding::LATIN_1);
         assert_eq!(sniff(b"<a/>"), Detected::utf8());
         assert_eq!(sniff(b""), Detected::utf8());
     }
@@ -568,7 +696,7 @@ mod tests {
     #[test]
     fn labels_resolve_and_unsupported_ones_do_not() {
         assert_eq!(Encoding::from_label(" UTF-8 "), Some(Encoding::UTF_8));
-        assert_eq!(Encoding::from_label("latin1"), Some(Encoding::WINDOWS_1252));
+        assert_eq!(Encoding::from_label("latin1"), Some(Encoding::LATIN_1));
         assert_eq!(Encoding::from_label("nonsense"), None);
         assert_eq!(Encoding::from_label("hz-gb-2312"), None);
         assert_eq!(Encoding::from_label("x-user-defined"), None);
@@ -636,5 +764,49 @@ mod tests {
             let pieces = encode_chunks([a, b], enc, false, Unmappable::CharRefs).expect("refs always fit");
             prop_assert_eq!(whole, pieces);
         }
+    }
+
+    #[test]
+    fn iso_8859_1_and_ascii_are_what_they_name_and_not_the_windows_code_page() {
+        let declared = b"<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><a>\xE9\xA3</a>";
+        let detected = sniff(declared);
+        assert_eq!((detected.encoding, detected.encoding.name()), (Encoding::LATIN_1, "ISO-8859-1"));
+        assert!(detected.declaration_matches());
+        let read = decode(declared, &detected);
+        assert!(!read.lossy && read.text.ends_with("<a>é£</a>"), "{read:?}");
+        assert_eq!(encode(&read.text, detected.encoding, false, Unmappable::Refuse).expect("ok"), declared);
+        // The euro sign is in windows-1252, not in ISO-8859-1.
+        let refused = encode("a€b", Encoding::LATIN_1, false, Unmappable::Refuse).expect_err("no euro");
+        assert_eq!((refused.offset, refused.ch), (1, '€'));
+        assert_eq!(encode("a€b\u{85}", Encoding::LATIN_1, false, Unmappable::CharRefs).expect("ok"), b"a&#x20AC;b\x85");
+        assert_eq!(
+            unmappable_characters(["é€", "\u{85}日"], Encoding::LATIN_1, 9).iter().map(|e| (e.offset, e.ch)).collect::<Vec<_>>(),
+            [(2, '€'), (7, '日')]
+        );
+        assert_eq!(encode("é", Encoding::US_ASCII, false, Unmappable::Refuse).map_err(|e| e.ch), Err('é'));
+        assert_eq!(encode("é", Encoding::US_ASCII, false, Unmappable::CharRefs).expect("ok"), b"&#xE9;");
+        // Turkish: the letters Latin-5 has instead of those of Latin-1, and again no euro.
+        let turkish = Encoding::from_label("ISO-8859-9").expect("known");
+        assert_eq!((turkish.name(), encode("ğİ", turkish, false, Unmappable::Refuse).expect("ok")), ("ISO-8859-9", vec![0xF0, 0xDD]));
+        assert!(encode("€", turkish, false, Unmappable::Refuse).is_err() && encode("ð", turkish, false, Unmappable::Refuse).is_err());
+    }
+
+    #[test]
+    fn a_wider_encoding_under_a_narrower_name_is_read_as_what_it_is() {
+        for (bytes, is) in [
+            (&b"<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><a>\x93q\x94 \x80</a>"[..], Encoding::WINDOWS_1252),
+            (b"<?xml version=\"1.0\" encoding=\"us-ascii\"?><a>\xC3\xA9</a>", Encoding::UTF_8),
+            (b"<?xml version=\"1.0\" encoding=\"us-ascii\"?><a>\xE9</a>", Encoding::WINDOWS_1252),
+        ] {
+            let detected = sniff(bytes);
+            assert_eq!(detected.encoding, is);
+            assert!(!detected.declaration_matches(), "the mismatch is recorded: {detected:?}");
+            let read = decode(bytes, &detected);
+            assert!(!read.lossy, "{read:?}");
+            assert_eq!(encode(&read.text, detected.encoding, false, Unmappable::Refuse).expect("ok"), bytes);
+        }
+        // Told to read ASCII that is not, the bytes are kept by the caller: the reading is lossy.
+        let told = Detected { encoding: Encoding::US_ASCII, bom: false, declared: None };
+        assert!(decode(b"\xE9", &told).lossy);
     }
 }

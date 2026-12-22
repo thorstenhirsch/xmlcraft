@@ -450,6 +450,23 @@ impl Document {
         true
     }
 
+    /// What the XML declaration says the encoding is, when that is not the encoding the document is read and written in (a file
+    /// that declares ISO-8859-1 and has bytes of windows-1252, say).
+    pub fn declaration_mismatch(&self) -> Option<String> {
+        if self.language() != Language::Xml {
+            return None;
+        }
+        let buffer = self.editor.buffer();
+        let mut end = buffer.len().min(DECLARATION_HEAD);
+        while end < buffer.len() && !buffer.is_boundary(end) {
+            end += 1;
+        }
+        let head = buffer.slice(0..end).ok()?;
+        let label = head.get(declared_encoding_span(&head)?)?.to_owned();
+        let now = Detected { encoding: self.encoding.encoding, bom: self.encoding.bom, declared: Some(label.clone()) };
+        (!now.declaration_matches()).then_some(label)
+    }
+
     /// Make the XML declaration say what the encoding is (see [`Self::set_encoding`]).
     fn sync_declaration(&mut self) {
         self.sync_declaration_for(self.language());
@@ -1443,5 +1460,22 @@ mod tests {
             d.minify().map_err(|e| e.to_string()).expect_err("refused"),
             "YAML cannot be minified: its white space is its structure (Format re-indents it)"
         );
+    }
+
+    #[test]
+    fn a_character_of_windows_1252_is_not_written_into_an_iso_8859_1_file() {
+        let bytes: &[u8] = b"<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><a>\xE9</a>";
+        let mut d = Document::from_bytes(1, None, bytes, None).expect("opens");
+        assert_eq!((d.encoding().encoding, d.declaration_mismatch()), (Encoding::LATIN_1, None));
+        let at = d.editor().text().find("</a>").expect("there");
+        d.editor_mut().apply_edits(&[Edit::insert(at, "€".to_owned())]);
+        assert!(d.to_bytes().is_err());
+        assert_eq!(d.apply_character_references().expect("as a reference"), 1);
+        assert_eq!(d.to_bytes().expect("saves"), b"<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><a>\xE9&#x20AC;</a>");
+        // A file that is windows-1252 under that name stays as it is, and says so.
+        let smart = b"<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><a>\x93q\x94</a>";
+        let d = Document::from_bytes(2, None, smart, None).expect("opens");
+        assert_eq!((d.encoding().encoding, d.declaration_mismatch()), (Encoding::WINDOWS_1252, Some("ISO-8859-1".to_owned())));
+        assert_eq!(d.to_bytes().expect("unchanged"), smart);
     }
 }
