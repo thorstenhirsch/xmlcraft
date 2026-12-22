@@ -1,12 +1,14 @@
 //! XBRL instances in the validator: after the DTD or schema check, F8 lists what the checks of `xmlcraft-xbrl` find in an XBRL 2.1
 //! instance or an Inline XBRL document, each at its fact or context.
 
+use std::collections::HashMap;
 use std::ops::Range;
 
 use xmlcraft_resolve::{Budget, Request, Resolver};
 use xmlcraft_syntax::{Code, Diagnostic};
 use xmlcraft_text::encoding::{decode, sniff};
-use xmlcraft_xbrl::taxonomy::{Loader, check_taxonomy, load};
+use xmlcraft_xbrl::present::{Table, tables};
+use xmlcraft_xbrl::taxonomy::{Loader, Taxonomy, check_taxonomy, load};
 use xmlcraft_xbrl::{Level, check, is_xbrl, read};
 
 use crate::validation::ValidityProblem;
@@ -60,6 +62,10 @@ pub struct Report {
     pub instance: xmlcraft_xbrl::Instance,
     pub findings: Vec<xmlcraft_xbrl::Finding>,
     pub taxonomy: Option<TaxonomySummary>,
+    /// What the concepts of the facts are called (by `{namespace}local`), from the label linkbases.
+    pub labels: HashMap<String, String>,
+    /// The facts laid out by the trees of the presentation linkbases.
+    pub presentation: Vec<Table>,
 }
 
 /// What `instance` (at `location`) says wrong of itself and, from the taxonomy its `schemaRef`s name (read through `resolver`), what the
@@ -68,16 +74,20 @@ pub fn findings(instance: &xmlcraft_xbrl::Instance, location: &str, resolver: &R
     checked(instance, location, resolver).0
 }
 
-/// [`findings`], and what was read of the taxonomy.
-fn checked(instance: &xmlcraft_xbrl::Instance, location: &str, resolver: &Resolver) -> (Vec<xmlcraft_xbrl::Finding>, Option<TaxonomySummary>) {
+/// [`findings`], and the taxonomy that was read.
+fn checked(instance: &xmlcraft_xbrl::Instance, location: &str, resolver: &Resolver) -> (Vec<xmlcraft_xbrl::Finding>, Option<Taxonomy>) {
     let mut found = check(instance);
     if instance.schema_refs.is_empty() {
         return (found, None);
     }
     let taxonomy = load(&instance.schema_refs, location, &mut TaxonomyDocuments { resolver, budget: Budget::default() });
     found.extend(check_taxonomy(instance, &taxonomy));
+    (found, Some(taxonomy))
+}
+
+fn summary_of(taxonomy: &Taxonomy) -> TaxonomySummary {
     let d = &taxonomy.dimensions;
-    let summary = TaxonomySummary {
+    TaxonomySummary {
         documents: taxonomy.documents.len(),
         not_loaded: taxonomy.not_loaded.len(),
         concepts: taxonomy.concepts.len(),
@@ -87,17 +97,29 @@ fn checked(instance: &xmlcraft_xbrl::Instance, location: &str, resolver: &Resolv
         typed_dimensions: d.dimensions.values().filter(|t| t.is_some()).count(),
         members: d.member_count(),
         primary_items: d.primary_items.len(),
-    };
-    (found, Some(summary))
+    }
 }
 
 /// Read `text` (an XBRL instance or an Inline XBRL document at `location`) and check it as F8 does, with the taxonomy its `schemaRef`s
 /// name read through `resolver`. The findings are in the order of the text (those about the whole document first).
-pub fn report(text: &str, location: &str, resolver: &Resolver) -> Result<Report, String> {
+pub fn report(text: &str, location: &str, resolver: &Resolver, language: &str) -> Result<Report, String> {
     let instance = read(text).map_err(|e| e.to_string())?;
     let (mut findings, taxonomy) = checked(&instance, location, resolver);
     findings.sort_by_key(|f| (f.span.start, f.span.end));
-    Ok(Report { instance, findings, taxonomy })
+    let mut labels = HashMap::new();
+    let mut presentation = Vec::new();
+    if let Some(taxonomy) = &taxonomy {
+        for fact in &instance.facts {
+            if let Some(label) = taxonomy.label(&fact.concept, None, language)
+                && !labels.contains_key(&fact.concept)
+            {
+                labels.insert(fact.concept.clone(), label.to_owned());
+            }
+        }
+        presentation = tables(&instance, taxonomy, language);
+    }
+    let taxonomy = taxonomy.as_ref().map(summary_of);
+    Ok(Report { instance, findings, taxonomy, labels, presentation })
 }
 
 /// What the XBRL checks find in `text` (an instance at `location`): what it says of itself, and, from the taxonomy its `schemaRef`s name

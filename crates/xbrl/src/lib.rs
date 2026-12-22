@@ -16,6 +16,7 @@ use std::ops::Range;
 
 mod calc;
 pub mod dims;
+pub mod present;
 pub mod taxonomy;
 
 use xmlcraft_syntax::{Severity, parse};

@@ -13,13 +13,17 @@ use xmlcraft_syntax::{Severity, parse};
 use xmlcraft_xsd::dom::{self, Dom, El};
 
 use crate::dims::{self, DefArc, Dimensions};
+use crate::present::{self, Label, Presentation};
 use crate::{Finding, Instance, Kind, Level, Period, XBRLI};
 
 const XS: &str = "http://www.w3.org/2001/XMLSchema";
 const LINK: &str = "http://www.xbrl.org/2003/linkbase";
 const XLINK: &str = "http://www.w3.org/1999/xlink";
-/// The most arcs of calculation and definition linkbases kept.
+/// The most arcs of linkbases kept, and the most label resources.
 const MAX_ARCS: usize = 500_000;
+/// The most characters of one label (documentation labels can be long).
+const MAX_LABEL: usize = 4000;
+const XML: &str = "http://www.w3.org/XML/1998/namespace";
 /// The most schema documents read for one instance.
 pub const MAX_DOCUMENTS: usize = 500;
 /// The most bytes of schema documents read for one instance.
@@ -65,15 +69,38 @@ pub struct Calculation {
     pub items: Vec<Contribution>,
 }
 
-/// A calculation or definition link as read: locators by label, and arcs, before the locators are resolved to concepts.
+/// Which relationships an extended link states.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LinkKind {
+    Calculation,
+    Definition,
+    Presentation,
+    Label,
+}
+
+impl LinkKind {
+    /// The kind of the link element `local` of the linkbase namespace, and the name of its arcs.
+    fn of(local: &str) -> Option<(Self, &'static str)> {
+        match local {
+            "calculationLink" => Some((Self::Calculation, "calculationArc")),
+            "definitionLink" => Some((Self::Definition, "definitionArc")),
+            "presentationLink" => Some((Self::Presentation, "presentationArc")),
+            "labelLink" => Some((Self::Label, "labelArc")),
+            _ => None,
+        }
+    }
+}
+
+/// An extended link as read: locators by label, resources and arcs, before the locators are resolved to concepts.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct RawLink {
-    /// A `definitionLink` (else a `calculationLink`).
-    definition: bool,
-    role: String,
+pub(crate) struct RawLink {
+    pub(crate) kind: LinkKind,
+    pub(crate) role: String,
     /// label, href
-    locators: Vec<(String, String)>,
-    arcs: Vec<RawArc>,
+    pub(crate) locators: Vec<(String, String)>,
+    /// label, what it says (the resources of a label link).
+    pub(crate) resources: Vec<(String, Label)>,
+    pub(crate) arcs: Vec<RawArc>,
 }
 
 /// The arc that holds between two concepts in a role.
@@ -85,15 +112,16 @@ struct Winner {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct RawArc {
-    from: String,
-    to: String,
+pub(crate) struct RawArc {
+    pub(crate) from: String,
+    pub(crate) to: String,
     weight: String,
-    order: String,
-    priority: i64,
-    prohibited: bool,
-    /// For a definition arc: its arcrole and the XBRL Dimensions attributes, as written.
-    arcrole: String,
+    pub(crate) order: String,
+    pub(crate) priority: i64,
+    pub(crate) prohibited: bool,
+    /// Its arcrole; the label role a presentation arc asks for; and the XBRL Dimensions attributes of a definition arc, as written.
+    pub(crate) arcrole: String,
+    pub(crate) preferred_label: Option<String>,
     context_element: Option<String>,
     closed: Option<String>,
     target_role: Option<String>,
@@ -122,6 +150,14 @@ pub struct Taxonomy {
     pub calculations: Vec<Calculation>,
     /// The dimensional relationships of the definition linkbases (XBRL Dimensions 1.0).
     pub dimensions: Dimensions,
+    /// The labels of each concept (by `{namespace}local`), from the label linkbases.
+    pub labels: HashMap<String, Vec<Label>>,
+    /// The trees of the presentation linkbases.
+    pub presentations: Vec<Presentation>,
+    /// The `definition` of each role type.
+    roles: HashMap<String, String>,
+    /// Label and presentation linkbases, read after everything the checks need.
+    later: VecDeque<(String, String)>,
     /// The `id` of each element declaration, with the document and the concept it is in.
     ids: HashMap<String, Vec<(String, String)>>,
     links: Vec<RawLink>,
@@ -240,21 +276,34 @@ impl Taxonomy {
             match el.local.as_str() {
                 "linkbaseRef" => {
                     let role = attr_ns(el, XLINK, "role");
-                    if let Some(href) = attr_ns(el, XLINK, "href").filter(|h| !h.trim().is_empty())
-                        && role.is_none_or(|r| r.ends_with("calculationLinkbaseRef") || r.ends_with("definitionLinkbaseRef"))
-                    {
-                        queue.push_back((href.trim().to_owned(), location.to_owned()));
+                    if let Some(href) = attr_ns(el, XLINK, "href").filter(|h| !h.trim().is_empty()) {
+                        let entry = (href.trim().to_owned(), location.to_owned());
+                        match role.map(|r| r.rsplit('/').next().unwrap_or(r)) {
+                            None | Some("calculationLinkbaseRef" | "definitionLinkbaseRef") => queue.push_back(entry),
+                            Some("labelLinkbaseRef" | "presentationLinkbaseRef") => self.later.push_back(entry),
+                            _ => {}
+                        }
                     }
                 }
-                "calculationLink" | "definitionLink" => {
-                    let definition = el.local == "definitionLink";
-                    let arc_name = if definition { "definitionArc" } else { "calculationArc" };
+                "roleType" => {
+                    let definition = el.children.iter().filter_map(|i| tree.elements.get(*i)).find(|c| c.local == "definition");
+                    if let (Some(uri), Some(definition)) = (attr(el, "roleURI"), definition) {
+                        let text = tree.all_text.get(definition.deep.clone()).unwrap_or_default().trim();
+                        if !text.is_empty() {
+                            self.roles.insert(uri.trim().to_owned(), text.chars().take(MAX_LABEL).collect());
+                        }
+                    }
+                }
+                local => {
+                    let Some((kind, arc_name)) = LinkKind::of(local) else { continue };
                     let mut link = RawLink {
-                        definition,
+                        kind,
                         role: attr_ns(el, XLINK, "role").unwrap_or("http://www.xbrl.org/2003/role/link").to_owned(),
                         locators: Vec::new(),
+                        resources: Vec::new(),
                         arcs: Vec::new(),
                     };
+                    let language = attr_ns(el, XML, "lang").or_else(|| tree.elements.first().and_then(|r| attr_ns(r, XML, "lang")));
                     for c in el.children.iter().filter_map(|i| tree.elements.get(*i)) {
                         if c.namespace.as_deref() != Some(LINK) {
                             continue;
@@ -263,6 +312,17 @@ impl Taxonomy {
                             "loc" => {
                                 if let (Some(label), Some(href)) = (attr_ns(c, XLINK, "label"), attr_ns(c, XLINK, "href")) {
                                     link.locators.push((label.to_owned(), href.to_owned()));
+                                }
+                            }
+                            "label" if kind == LinkKind::Label => {
+                                if let Some(label) = attr_ns(c, XLINK, "label") {
+                                    let text = tree.all_text.get(c.deep.clone()).unwrap_or_default();
+                                    let says = Label {
+                                        role: attr_ns(c, XLINK, "role").unwrap_or(present::STANDARD_LABEL).trim().to_owned(),
+                                        lang: attr_ns(c, XML, "lang").or(language).unwrap_or_default().trim().to_owned(),
+                                        text: text.trim().chars().take(MAX_LABEL).collect(),
+                                    };
+                                    link.resources.push((label.to_owned(), says));
                                 }
                             }
                             local if local == arc_name => {
@@ -276,6 +336,7 @@ impl Taxonomy {
                                         priority: attr(c, "priority").and_then(|p| p.trim().parse().ok()).unwrap_or(0),
                                         prohibited: attr(c, "use").map(str::trim) == Some("prohibited"),
                                         arcrole: attr_ns(c, XLINK, "arcrole").unwrap_or_default().trim().to_owned(),
+                                        preferred_label: attr(c, "preferredLabel").map(|p| p.trim().to_owned()),
                                         context_element: dim("contextElement"),
                                         closed: dim("closed"),
                                         target_role: dim("targetRole"),
@@ -286,11 +347,10 @@ impl Taxonomy {
                             _ => {}
                         }
                     }
-                    if self.links.iter().map(|l| l.arcs.len()).sum::<usize>() < MAX_ARCS {
+                    if self.links.iter().map(|l| l.arcs.len() + l.resources.len()).sum::<usize>() < MAX_ARCS {
                         self.links.push(link);
                     }
                 }
-                _ => {}
             }
         }
     }
@@ -314,7 +374,7 @@ impl Taxonomy {
     fn resolve_calculations(&mut self) {
         // (role, from, to) -> the arc that wins (the highest priority; prohibiting wins a tie), with its weight and order.
         let mut best: HashMap<(String, String, String), Winner> = HashMap::new();
-        for link in self.links.iter().filter(|l| !l.definition) {
+        for link in self.links.iter().filter(|l| l.kind == LinkKind::Calculation) {
             let at = |label: &str| -> Vec<&str> {
                 link.locators.iter().filter(|(l, _)| l == label).filter_map(|(_, href)| self.concept_at(href)).collect()
             };
@@ -358,7 +418,7 @@ impl Taxonomy {
         type Key = (String, String, String, String);
         let mut best: HashMap<Key, (i64, bool, DefArc)> = HashMap::new();
         let mut first_seen: HashMap<Key, usize> = HashMap::new();
-        for link in self.links.iter().filter(|l| l.definition) {
+        for link in self.links.iter().filter(|l| l.kind == LinkKind::Definition) {
             let at = |label: &str| -> Vec<&str> {
                 link.locators.iter().filter(|(l, _)| l == label).filter_map(|(_, href)| self.concept_at(href)).collect()
             };
@@ -496,7 +556,7 @@ pub fn load(schema_refs: &[String], base: &str, loader: &mut dyn Loader) -> Taxo
     let mut queue: VecDeque<(String, String)> = schema_refs.iter().map(|r| (r.clone(), base.to_owned())).collect();
     let mut seen: HashSet<String> = HashSet::new();
     let mut bytes = 0usize;
-    while let Some((location, from)) = queue.pop_front() {
+    while let Some((location, from)) = queue.pop_front().or_else(|| taxonomy.later.pop_front()) {
         if taxonomy.documents.len() >= MAX_DOCUMENTS || bytes >= MAX_BYTES {
             taxonomy.not_loaded.push((location, "the taxonomy is too large to read here".to_owned()));
             break;
@@ -514,6 +574,8 @@ pub fn load(schema_refs: &[String], base: &str, loader: &mut dyn Loader) -> Taxo
     }
     taxonomy.resolve_calculations();
     taxonomy.resolve_definitions();
+    taxonomy.labels = present::labels(&taxonomy.links, |href| taxonomy.concept_at(href));
+    taxonomy.presentations = present::presentations(&taxonomy.links, |href| taxonomy.concept_at(href), &taxonomy.roles);
     taxonomy.links.clear();
     taxonomy
 }

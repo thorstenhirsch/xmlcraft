@@ -158,3 +158,35 @@ fn run_without_schema_ref() -> Value {
     let text = DOC.replace("<link:schemaRef xlink:type=\"simple\" xlink:href=\"g.xsd\"/>", "");
     call(&mut a, json!({ "text": text })).expect("runs")
 }
+
+#[test]
+fn labels_and_the_presentation_trees_of_the_taxonomy_are_given_when_asked_for() {
+    let dir = tempfile::tempdir().expect("dir");
+    let ns = r#"xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:xlink="http://www.w3.org/1999/xlink""#;
+    let schema = format!(
+        r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xbrli="http://www.xbrl.org/2003/instance" {ns} targetNamespace="urn:g">
+<xs:annotation><xs:appinfo>
+<link:presentationLink xlink:type="extended" xlink:role="urn:g/sheet"><link:loc xlink:type="locator" xlink:href="g.xsd#g_All" xlink:label="all"/><link:loc xlink:type="locator" xlink:href="g.xsd#g_Assets" xlink:label="a"/>
+<link:presentationArc xlink:type="arc" xlink:arcrole="http://www.xbrl.org/2003/arcrole/parent-child" xlink:from="all" xlink:to="a" order="1"/></link:presentationLink>
+<link:labelLink xlink:type="extended" xlink:role="http://www.xbrl.org/2003/role/link"><link:loc xlink:type="locator" xlink:href="g.xsd#g_Assets" xlink:label="a"/>
+<link:label xlink:type="resource" xlink:label="en" xml:lang="en">Total assets</link:label><link:label xlink:type="resource" xlink:label="de" xml:lang="de">Bilanzsumme</link:label>
+<link:labelArc xlink:type="arc" xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-label" xlink:from="a" xlink:to="en"/><link:labelArc xlink:type="arc" xlink:arcrole="http://www.xbrl.org/2003/arcrole/concept-label" xlink:from="a" xlink:to="de"/></link:labelLink>
+</xs:appinfo></xs:annotation>
+<xs:element id="g_All" name="All" type="xbrli:stringItemType" abstract="true" substitutionGroup="xbrli:item" xbrli:periodType="instant"/>
+<xs:element id="g_Assets" name="Assets" type="xbrli:monetaryItemType" substitutionGroup="xbrli:item" xbrli:periodType="instant"/></xs:schema>"#
+    );
+    std::fs::write(dir.path().join("g.xsd"), schema).expect("writes");
+    let path = dir.path().join("i.xml");
+    std::fs::write(&path, DOC).expect("writes");
+    let mut a = Automation::with_root(dir.path()).expect("root");
+    let path = path.to_str().expect("utf-8");
+    let r = call(&mut a, json!({ "path": path })).expect("runs");
+    assert_eq!((r["facts"][0]["label"].as_str(), r["facts"][1]["label"].as_str()), (Some("Total assets"), None), "{r}");
+    assert!(r.get("presentation").is_none());
+    let r = call(&mut a, json!({ "path": path, "presentation": true, "language": "de" })).expect("runs");
+    let table = &r["presentation"][0];
+    assert_eq!((table["role"].as_str(), table["columns"][0]["period"].as_str()), (Some("urn:g/sheet"), Some("2025-12-31")), "{r}");
+    assert_eq!(table["rows"][1], json!({ "depth": 1, "concept": "{urn:g}Assets", "label": "Bilanzsumme", "values": ["10"] }));
+    assert_eq!((table["truncated"].as_bool(), table["left_out"].as_u64()), (Some(false), Some(0)));
+    assert!(matches!(call(&mut a, json!({ "path": path, "presentation": 1 })), Err(ToolError::InvalidArgs(_))));
+}
