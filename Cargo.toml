@@ -16,11 +16,11 @@ repository = "https://github.com/thorstenhirsch/xmlcraft"
 # craft-quit and craft-menu stay at 787a7a0f: from craft-libs a2676b8e on, craft-ui is a different
 # library (the dock model of craft-behavior instead of `DockArea`/`Workspace`, no `ime` composer, four icon sets embedded at build time),
 # so moving them is a port of the workbench and an asset decision of the owner, not a bump (vendor/README.md, 2026-12-18 review). Move
-# those three together. craft-atomic and craft-pdf are at PdfCraft's revision 3d597d24, independent of them.
+# those three together. craft-atomic and craft-pdf are at 89c680e0 (saves through the Linux document portal verified; PDF object fixes), independent of them.
 craft-ui = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "787a7a0f972fd1d7a7618fdbeca3a5267a0407ff", features = ["serde"] }
 craft-quit = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "787a7a0f972fd1d7a7618fdbeca3a5267a0407ff" }
 craft-menu = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "787a7a0f972fd1d7a7618fdbeca3a5267a0407ff" }
-craft-atomic = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "3d597d241e1480be136940bfa5b5ec39f19d73ee" }
+craft-atomic = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "89c680e0392db955963003201de92deb17a3028a" }
 # macOS only: the Apple events for opening files and quitting, behind a safe main-thread API (MIT OR Apache-2.0; the one PdfCraft
 # uses). Pinned exactly: a new version is new `unsafe` code to review.
 fmv-macos-events = "=0.2.0"
@@ -60,7 +60,7 @@ xmlcraft-invoice-pdf = { path = "crates/invoice-pdf", version = "0.5.0" }
 # The PDF object layer of craft-libs (`craft-pdf`'s `cos`, where PdfCraft moved its `pdfcraft-cos`; MIT OR Apache-2.0), at craft-atomic's
 # revision: the invoice PDF is written with it (`xmlcraft-invoice-pdf`). Its bounded JBIG2 decoder comes with it as a path dependency
 # inside craft-libs, so no `[patch]` is needed.
-craft-pdf = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "3d597d241e1480be136940bfa5b5ec39f19d73ee", default-features = false, features = ["cos"] }
+craft-pdf = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "89c680e0392db955963003201de92deb17a3028a", default-features = false, features = ["cos"] }
 # Font tables (metrics, character map) for the embedded Inter face of the invoice PDF; already in the tree through egui.
 skrifa = "0.50"
 xmlcraft-infer = { path = "crates/infer", version = "0.5.0" }
