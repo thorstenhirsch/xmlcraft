@@ -581,7 +581,8 @@ mod tests {
 
 /// Edits that name the JSON Schema at `location` in a JSON document (a root `"$schema"` member, replaced when there is one, else the
 /// first member, written to match the lines around it) or a YAML document (the first line `# yaml-language-server: $schema=…`, replaced
-/// when there is one). None when it is assigned already, as it would be written. JSON Lines and BSON have no place for it.
+/// when there is one). A BSON file of one document gets the member too: it is then a field of its data. None when it is assigned
+/// already, as it would be written. JSON Lines, and a BSON file of several documents, have no place for it.
 pub fn assign_data(text: &str, language: crate::language::Language, location: &str) -> Result<Vec<Edit>, AssignError> {
     use crate::language::{JsonFlavor, Language};
     let location = location.trim();
@@ -592,7 +593,12 @@ pub fn assign_data(text: &str, language: crate::language::Language, location: &s
         Language::Json(JsonFlavor::Lines) => return Err(AssignError::BadLocation("a JSON Lines file has no place for a schema".to_owned())),
         Language::Json(flavor) => assign_json(text, flavor, location)?,
         Language::Yaml => assign_yaml(text, location),
-        Language::Bson => return Err(AssignError::BadLocation("a BSON file has no place for a schema".to_owned())),
+        Language::Bson => match xmlcraft_bson::layout_of_text(text) {
+            xmlcraft_bson::Layout::Single => assign_json(text, JsonFlavor::Json, location)?,
+            xmlcraft_bson::Layout::Lines => {
+                return Err(AssignError::BadLocation("a BSON file of several documents has no place for a schema".to_owned()));
+            }
+        },
         Language::Xml => return Err(AssignError::BadLocation("an XML document is given a DTD or an XML Schema, not a JSON Schema".to_owned())),
         Language::Html => return Err(AssignError::BadLocation("an HTML document has no place for a schema".to_owned())),
         Language::XQuery => return Err(AssignError::BadLocation("an XQuery has no place for a schema".to_owned())),
@@ -765,5 +771,10 @@ mod data_tests {
         assert!(crate::json_validation::names_a_schema(&text, JSON), "{text}");
         let yaml = assigned("a: 1\n", Language::Yaml, "s.json");
         assert!(crate::json_validation::names_a_schema(&yaml, Language::Yaml), "{yaml}");
+        let bson = assigned("{\n  \"a\": {\"$numberInt\": \"1\"}\n}\n", Language::Bson, "s.json");
+        assert_eq!(bson, "{\n  \"$schema\": \"s.json\",\n  \"a\": {\"$numberInt\": \"1\"}\n}\n");
+        assert!(crate::json_validation::names_a_schema(&bson, Language::Bson), "{bson}");
+        // Several documents (one to a line) have no place for it.
+        assert!(assign_data("{\"a\": 1}\n{\"a\": 2}\n", Language::Bson, "s.json").is_err());
     }
 }

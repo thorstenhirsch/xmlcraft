@@ -51,6 +51,8 @@ pub(crate) struct AssignForm {
     focus: bool,
     /// The document is JSON or YAML: a JSON Schema is assigned (a `$schema` member, a modeline), not a DTD or an XML Schema.
     data: bool,
+    /// The document is a BSON file, where the schema is a field of the data.
+    bson: bool,
     /// Whether the bundled list is open, and what filters it.
     browse: bool,
     filter: String,
@@ -79,6 +81,7 @@ impl XmlCraftApp {
             error: None,
             focus: true,
             data: doc.language().is_data(),
+            bson: doc.language() == xmlcraft_engine::language::Language::Bson,
             browse: false,
             filter: String::new(),
             store: Store::default(),
@@ -293,6 +296,9 @@ fn form_ui(ui: &mut egui::Ui, form: &mut AssignForm) -> Option<Action> {
             }
         });
         kit::help(ui, tl!("A file name is written from the folder of the document. An address starting with http is downloaded when it is needed."));
+        if form.bson {
+            kit::help(ui, tl!("A BSON file keeps the schema in its data, as a \"$schema\" field."));
+        }
     });
     if !form.data {
         kit::section(ui, tl!("Bundled schemas"), |ui| {
