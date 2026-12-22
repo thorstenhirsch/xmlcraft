@@ -19,20 +19,23 @@
 //!   one, or past the engine's budget, the element is reported as not checked (`cvc.not-checked`), never as valid.
 
 mod check;
+mod declaration;
 mod document;
 mod schema_check;
 mod validator;
+mod xsd_declarations;
 mod xsd_document;
 mod xsd_identity;
 mod xsd_validator;
 mod xsd_xpath;
 
 pub use check::{Problems, check};
+pub use declaration::Declaration;
 pub use document::{Limits, MAX_ENTITY_DEPTH, MAX_EVENTS, MAX_OPEN, validate_document, validate_document_with};
 pub use schema_check::{
     LoadedSchema, NoSchema, SchemaCheck, SchemaOutcome, check_against_schema, check_against_schema_with, hinted_documents, load_hinted,
     load_hinted_with, load_schema, load_schema_with,
 };
 pub use validator::{Attribute, Validator};
-pub use xsd_document::{SchemaHint, root_namespace, schema_hints, validate_against_schema};
+pub use xsd_document::{SchemaHint, root_namespace, schema_hints, validate_against_schema, validate_against_schema_linked};
 pub use xsd_validator::{MAX_OPEN as XSD_MAX_OPEN, XSI_NAMESPACE, XsdAttribute, XsdValidator};

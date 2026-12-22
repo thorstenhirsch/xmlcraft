@@ -11,7 +11,7 @@ use xmlcraft_engine::validation::{ResolverFactory, ValidationOptions};
 use xmlcraft_resolve::{Buffers, FileAccess, Resolver, normalized};
 use xmlcraft_syntax::{Diagnostic, Severity, SyntaxKind, SyntaxNode, parse};
 use xmlcraft_text::Buffer;
-use xmlcraft_validate::{SchemaOutcome, check, check_against_schema_with, schema_hints};
+use xmlcraft_validate::{Declaration, SchemaOutcome, check, check_against_schema_with, schema_hints};
 use xmlcraft_xsd::ResolvingLoader;
 
 use crate::documents::{fail, json_result, position_json, severity_name, source, source_properties};
@@ -33,7 +33,9 @@ pub(crate) fn tools() -> Vec<ToolDef> {
                       are found as files, in the open documents, or among the schemas that ship with the app); otherwise against the DTD its DOCTYPE declares: the internal \
                       subset and the external subset and parameter entities that are files. Nothing is downloaded. A document with neither has nothing to be valid against. \
                       Returns the counts and the problems with their position and message; `kind` says whether a problem is about well-formedness, validity or the schema \
-                      (`schema_errors` counts those), and `file` names the external text a problem is in; `schemas` lists the schema documents that were read.",
+                      (`schema_errors` counts those), and `file` names the external text a problem is in; `schemas` lists the schema documents that were read. A validity problem of a rule that is declared somewhere has a \
+                      `declaration` with the `file` (null for the document itself, whose internal DTD subset declares it), `line` and `column` of the element, attribute, type, facet or \
+                      DTD declaration; there is none where that is not known.",
             input_schema: json!({
                 "type": "object",
                 "properties": validate_properties(),
@@ -247,8 +249,21 @@ fn xml_validate(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
     let count = |list: &[DtdDiagnostic], severity: Severity| list.iter().filter(|d| d.diagnostic.severity() == severity).count();
     let well_formed = count(&found.well_formedness, Severity::Error) == 0;
     let invalid = count(&found.validity, Severity::Error);
-    let all: Vec<Value> =
-        found.well_formedness.iter().map(|d| describe("well-formedness", d)).chain(found.validity.iter().map(|d| describe("validity", d))).collect();
+    let validity = found.validity.iter().zip(&found.declarations).map(|(d, at)| {
+        let mut value = describe("validity", d);
+        if let Some(at) = at {
+            let (file, buffer) = match at.document {
+                0 => (None, Some(&own)),
+                n => match buffers.get(n).and_then(Option::as_ref) {
+                    Some((file, buffer)) => (Some(file.clone()), Some(buffer)),
+                    None => (None, None),
+                },
+            };
+            add_declaration(&mut value, file, buffer, at);
+        }
+        value
+    });
+    let all: Vec<Value> = found.well_formedness.iter().map(|d| describe("well-formedness", d)).chain(validity).collect();
     json_result(json!({
         "well_formed": well_formed,
         "valid": well_formed && invalid == 0,
@@ -297,6 +312,14 @@ fn check_dtd_file(a: &mut Automation, source: &crate::documents::Source) -> Resu
         "truncated": problems.len() > MAX_PROBLEMS,
         "lossy": source.lossy,
     }))
+}
+
+/// Add to `problem` where its rule is declared (`buffer` is the text of `file`, the document itself when there is no file); nothing
+/// when the text is not known or does not reach that far.
+fn add_declaration(problem: &mut Value, file: Option<String>, buffer: Option<&Buffer>, at: &Declaration) {
+    let Some(buffer) = buffer.filter(|b| at.range.start <= b.len()) else { return };
+    let (line, column) = position_json(buffer, at.range.start);
+    problem["declaration"] = json!({ "file": file, "line": line, "column": column });
 }
 
 /// One problem as the tool reports it: where it is in the text it is about (`buffer`, when that text is known) and which text.
@@ -373,7 +396,15 @@ fn validate_against_schema(
         found.sources.iter().map(|l| loader.read.iter().find(|(read, _)| read == l).map(|(_, text)| Buffer::from_text(text))).collect();
     let mut problems: Vec<Value> = Vec::new();
     problems.extend(found.well_formedness.iter().map(|d| describe_problem("well-formedness", d, None, Some(&own))));
-    problems.extend(found.validity.iter().map(|d| describe_problem("validity", d, None, Some(&own))));
+    let declarations = found.declarations.iter().map(Option::as_ref).chain(std::iter::repeat(None));
+    problems.extend(found.validity.iter().zip(declarations).map(|(d, at)| {
+        let mut value = describe_problem("validity", d, None, Some(&own));
+        if let Some(at) = at {
+            let buffer = buffers.get(at.document).and_then(Option::as_ref);
+            add_declaration(&mut value, found.sources.get(at.document).cloned(), buffer, at);
+        }
+        value
+    }));
     problems.extend(found.schema_problems.iter().map(|p| {
         let file = found.sources.get(p.source).cloned();
         let buffer = buffers.get(p.source).and_then(Option::as_ref);

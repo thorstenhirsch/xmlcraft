@@ -621,7 +621,7 @@ impl XmlCraftApp {
 }
 
 /// Whether the schema location `location` is the file at `path`.
-fn same_location(location: &str, path: &Path) -> bool {
+pub(crate) fn same_location(location: &str, path: &Path) -> bool {
     let normal = xmlcraft_resolve::normalized(location);
     normal == xmlcraft_resolve::normalized(&path.to_string_lossy())
         || std::fs::canonicalize(location).is_ok_and(|a| std::fs::canonicalize(path).is_ok_and(|b| a == b))

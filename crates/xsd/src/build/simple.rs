@@ -73,7 +73,10 @@ impl<'a> Builder<'a> {
                 spec.assertions = assertions.iter().map(|a| self.expression(doc, a)).collect();
                 let namespaces = facets.first().map(|f| f.namespaces.clone()).unwrap_or_default();
                 let (arc, problems) = match restrict(&base_arc, ename, &spec, &Scope(&namespaces)) {
-                    Ok(arc) => (arc, Vec::new()),
+                    Ok(arc) => {
+                        self.schema.add_simple_place(&arc, Self::origin(doc, &def.span), facets);
+                        (arc, Vec::new())
+                    }
                     // The type stands for its base, so that what uses it is not reported for it as well.
                     Err(problems) => (base_arc, problems),
                 };

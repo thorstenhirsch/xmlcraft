@@ -1135,11 +1135,11 @@ title = "Jump from an error to the schema declaration"
 area = "E"
 tier = "P1"
 milestone = "M2"
-status = "planned"
-commands = []
-tools = []
-evidence = []
-notes = ""
+status = "shipped"
+commands = ["xml.go_to_declaration"]
+tools = ["xml_validate"]
+evidence = ["crates/validate/tests/declarations.rs::a_value_is_linked_to_the_facet_that_rejects_it_else_to_what_gives_it_its_type", "crates/validate/tests/declarations.rs::content_and_attributes_are_linked_to_the_type_or_the_use", "crates/validate/tests/declarations.rs::identity_constraints_and_references_are_linked", "crates/validate/tests/declarations.rs::a_dtd_problem_is_linked_to_the_declaration_in_the_document_or_the_external_subset", "crates/automation/tests/validate.rs::a_problem_says_where_in_the_schema_its_rule_is_declared", "crates/automation/tests/validate.rs::a_dtd_problem_says_where_it_is_declared_in_the_document_or_the_dtd_file", "crates/ui-egui/tests/declaration.rs::the_button_of_a_problem_opens_the_schema_at_the_facet", "crates/ui-egui/tests/declaration.rs::the_keys_go_from_the_problem_at_the_caret", "crates/ui-egui/tests/declaration.rs::a_schema_that_changed_since_the_validation_is_not_selected_blindly"]
+notes = "A problem of XML Schema or DTD validation carries where its rule is declared: the facet that rejects a value (through lists and unions of facets), else what gives the value its type; the complex type for content and attributes that are not allowed; the attribute use; the identity constraint; the XSD 1.1 assertion; the DTD element or attribute declaration, in the internal or the external subset. The Problems panel offers Go to declaration (a button on the row, its context menu, Shift+F12 for the problem at the caret), which opens the schema document with the declaration selected, or says it has moved; a bundled or downloaded schema opens as an untitled copy. `xml_validate` gives `declaration` {file, line, column}. Where nothing declares the rule there is no link (an element or xsi:type that is not declared, limits). Missing: problems of a schema itself, of Schematron, JSON Schema, XBRL and invoice rules have no link; a value rejected by a union member is linked to the union's use, not to the member's facet; of several patterns of one step the first is shown; a schema that changed since the validation needs validating again."
 
 [[feature]]
 id = "validate.quick-fixes"

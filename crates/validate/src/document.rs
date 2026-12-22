@@ -9,6 +9,7 @@ use rowan::api::SyntaxElementChildren;
 use xmlcraft_grammar::{EntityKind, Grammar};
 use xmlcraft_syntax::{Code, Diagnostic, SyntaxKind, SyntaxNode, XmlLanguage, char_ref_value, parse};
 
+use crate::declaration::Declaration;
 use crate::validator::{Attribute, Validator};
 
 /// How many entities may be open in one another at a place.
@@ -236,6 +237,16 @@ pub fn validate_document(root: &SyntaxNode, grammar: &Grammar, standalone: bool)
 
 /// [`validate_document`] with other limits.
 pub fn validate_document_with(root: &SyntaxNode, grammar: &Grammar, standalone: bool, limits: &Limits) -> Vec<Diagnostic> {
+    validate_document_linked(root, grammar, standalone, limits).0
+}
+
+/// [`validate_document_with`] with, for each problem, where the declaration it is about is (none when that is not known).
+pub(crate) fn validate_document_linked(
+    root: &SyntaxNode,
+    grammar: &Grammar,
+    standalone: bool,
+    limits: &Limits,
+) -> (Vec<Diagnostic>, Vec<Option<Declaration>>) {
     let mut walker = Walker {
         grammar,
         validator: Validator::new(grammar, standalone),
@@ -249,8 +260,9 @@ pub fn validate_document_with(root: &SyntaxNode, grammar: &Grammar, standalone: 
         diagnostics: Vec::new(),
     };
     walker.run(root);
-    let mut all = walker.diagnostics;
-    all.extend(walker.validator.finish());
-    all.sort_by_key(|d| (d.span.start, d.span.end));
-    all
+    let mut all: Vec<(Diagnostic, Option<Declaration>)> = walker.diagnostics.into_iter().map(|d| (d, None)).collect();
+    let (found, declared) = walker.validator.finish_linked();
+    all.extend(found.into_iter().zip(declared));
+    all.sort_by_key(|(d, _)| (d.span.start, d.span.end));
+    all.into_iter().unzip()
 }

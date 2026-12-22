@@ -89,7 +89,11 @@ pub fn problems(text: &str, location: &str, resolver: &Resolver) -> Vec<Validity
     let root = parsed.syntax();
     let rules = named(&root, text);
     let mut out = Vec::new();
-    let own = |code: Code, span: Range<usize>, args: Vec<String>| ValidityProblem { diagnostic: Diagnostic::new(code, span, args), file: None };
+    let own = |code: Code, span: Range<usize>, args: Vec<String>| ValidityProblem {
+        diagnostic: Diagnostic::new(code, span, args),
+        file: None,
+        declaration: None,
+    };
     for rule in rules {
         let fetch = Fetch { resolver, budget: RefCell::new(Budget::default()) };
         let (schema_location, schema_text) = match fetch.fetch(&rule.href, location) {

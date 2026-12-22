@@ -638,7 +638,9 @@ impl<'a> Builder<'a> {
         }
         // A reference may say `inheritable` itself; otherwise the declaration's holds (§3.5.2).
         let inheritable = a.inheritable.unwrap_or(declared_inheritable);
-        self.push_use(doc, &a.span, set, SAttributeUse { attribute: id, required: use_ == AttributeUse::Required, value_constraint, inheritable });
+        let origin = Some(Self::origin(doc, &a.span));
+        let new = SAttributeUse { attribute: id, required: use_ == AttributeUse::Required, value_constraint, inheritable, origin };
+        self.push_use(doc, &a.span, set, new);
     }
 
     /// Add a use to `set`; an attribute can be used once.

@@ -6,7 +6,8 @@ use xmlcraft_xsd::{
     Assembly, Documents, LoadKind, LoadRequest, Loaded, SchemaLoader, SourcedDiagnostic, XSD_NAMESPACE, XsdVersion, assemble, load_with,
 };
 
-use crate::xsd_document::{SchemaHint, schema_hints, validate_against_schema};
+use crate::declaration::Declaration;
+use crate::xsd_document::{SchemaHint, schema_hints, validate_against_schema_linked};
 
 /// What came of checking a document against a schema.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,6 +28,9 @@ pub struct SchemaCheck {
     pub well_formedness: Vec<Diagnostic>,
     /// The validity problems of the document, in order of position.
     pub validity: Vec<Diagnostic>,
+    /// For each of `validity`, where the rule it is about is declared (`document` indexes [`SchemaCheck::sources`]); none where that is
+    /// not known.
+    pub declarations: Vec<Option<Declaration>>,
     /// The problems of the schema; `source` indexes [`SchemaCheck::sources`].
     pub schema_problems: Vec<SourcedDiagnostic>,
     /// The locations of the schema documents that were read.
@@ -43,6 +47,7 @@ impl SchemaCheck {
             outcome,
             well_formedness: syntax.to_vec(),
             validity: Vec::new(),
+            declarations: Vec::new(),
             schema_problems: Vec::new(),
             sources: Vec::new(),
             schemas,
@@ -226,11 +231,12 @@ pub fn check_against_schema_with(
         Ok(loaded) => loaded,
         Err(NoSchema { why, hints }) => return SchemaCheck::without_schema(syntax, SchemaOutcome::NoSchema(why), hints),
     };
-    let validity = validate_against_schema(root, &loaded.assembly.schema);
+    let (validity, declarations) = validate_against_schema_linked(root, &loaded.assembly.schema);
     SchemaCheck {
         outcome: SchemaOutcome::Validated,
         well_formedness: syntax.to_vec(),
         validity,
+        declarations,
         schema_problems: loaded.problems,
         sources: loaded.sources,
         schemas: loaded.hints,

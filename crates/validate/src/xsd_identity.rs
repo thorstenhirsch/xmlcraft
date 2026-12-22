@@ -283,7 +283,8 @@ impl<'s> XsdValidator<'s> {
                     Found::Absent => {}
                     Found::NotSimple => {
                         let name = self.schema.constraints.get(constraint.0).map(|c| c.name.to_string()).unwrap_or_default();
-                        self.report(Code::CvcFieldNotSimple, range.clone(), &[&name, &shown]);
+                        let declared = self.of_constraint(constraint);
+                        self.report_at(Code::CvcFieldNotSimple, range.clone(), &[&name, &shown], declared);
                     }
                 }
             }
@@ -302,7 +303,7 @@ impl<'s> XsdValidator<'s> {
     /// An element that declared constraints ends: its rows are checked, and the keys it made are known to the elements above.
     pub(crate) fn identity_context_end(&mut self, mut frame: Frame<'s>) {
         let schema = self.schema;
-        let mut problems: Vec<(Code, Range<usize>, Vec<String>)> = Vec::new();
+        let mut problems: Vec<Problem> = Vec::new();
         for run in &frame.runs {
             let Some(constraint) = schema.constraints.get(run.constraint.0) else { continue };
             if constraint.kind == IdentityKind::Keyref {
@@ -310,11 +311,11 @@ impl<'s> XsdValidator<'s> {
             }
             let mut seen: HashSet<String> = HashSet::new();
             for row in &run.rows {
-                check_row(constraint, row, &mut problems);
+                check_row(constraint, run.constraint, row, &mut problems);
                 match row_tuple(row) {
                     Some((key, shown)) => {
                         if !seen.insert(key) {
-                            problems.push((Code::CvcKeyDuplicate, row.range.clone(), vec![constraint.name.to_string(), shown]));
+                            problems.push((Code::CvcKeyDuplicate, row.range.clone(), vec![constraint.name.to_string(), shown], run.constraint));
                         }
                     }
                     None if constraint.kind == IdentityKind::Key && row.fields.iter().all(|f| f.count <= 1) => {
@@ -323,6 +324,7 @@ impl<'s> XsdValidator<'s> {
                             Code::CvcKeyMissing,
                             row.range.clone(),
                             vec![constraint.name.to_string(), format!("a value for its field {missing}")],
+                            run.constraint,
                         ));
                     }
                     None => {}
@@ -337,17 +339,18 @@ impl<'s> XsdValidator<'s> {
             }
             let table = constraint.refer.and_then(|refer| frame.tables.get(&refer));
             for row in &run.rows {
-                check_row(constraint, row, &mut problems);
+                check_row(constraint, run.constraint, row, &mut problems);
                 if let Some((key, shown)) = row_tuple(row)
                     && !table.is_some_and(|t| t.contains(&key))
                 {
-                    problems.push((Code::CvcKeyrefNoKey, row.range.clone(), vec![constraint.name.to_string(), shown]));
+                    problems.push((Code::CvcKeyrefNoKey, row.range.clone(), vec![constraint.name.to_string(), shown], run.constraint));
                 }
             }
         }
-        for (code, range, args) in problems {
+        for (code, range, args, constraint) in problems {
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            self.report(code, range, &args);
+            let declared = self.of_constraint(constraint);
+            self.report_at(code, range, &args, declared);
         }
         // What the element knows of keys is known to the element it is in.
         let tables: HashMap<ConstraintId, HashSet<String>> = std::mem::take(&mut frame.tables);
@@ -359,10 +362,13 @@ impl<'s> XsdValidator<'s> {
     }
 }
 
+/// A problem of a constraint: its code, where it is, what the message says, and the constraint.
+type Problem = (Code, Range<usize>, Vec<String>, ConstraintId);
+
 /// A field that selected more than one node is a mistake of the row.
-fn check_row(constraint: &IdentityConstraint, row: &Row, problems: &mut Vec<(Code, Range<usize>, Vec<String>)>) {
+fn check_row(constraint: &IdentityConstraint, id: ConstraintId, row: &Row, problems: &mut Vec<Problem>) {
     if row.fields.iter().any(|f| f.count > 1) {
-        problems.push((Code::CvcFieldMultiple, row.range.clone(), vec![constraint.name.to_string(), "more than one node".to_owned()]));
+        problems.push((Code::CvcFieldMultiple, row.range.clone(), vec![constraint.name.to_string(), "more than one node".to_owned()], id));
     }
 }
 

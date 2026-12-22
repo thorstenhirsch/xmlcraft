@@ -6,8 +6,10 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use xmlcraft_dtd::{ValueReader, check_value};
-use xmlcraft_grammar::{AttributeDefault, AttributeType, Content, ElementDecl, EntityKind, Grammar, Name, State};
+use xmlcraft_grammar::{AttributeDefault, AttributeType, Content, ElementDecl, EntityKind, Grammar, Name, Origin, State};
 use xmlcraft_syntax::{Code, Diagnostic, is_xml_space};
+
+use crate::declaration::Declaration;
 
 /// How many names a message lists before it says there are more.
 const LISTED: usize = 6;
@@ -40,9 +42,17 @@ pub struct Validator<'g> {
     standalone: bool,
     stack: Vec<Frame<'g>>,
     ids: HashMap<String, Range<usize>>,
-    idrefs: Vec<(String, Range<usize>)>,
+    /// Each reference to an ID, where it is and where the attribute that holds it is declared.
+    idrefs: Vec<(String, Range<usize>, Option<Declaration>)>,
     root_seen: bool,
     diagnostics: Vec<Diagnostic>,
+    /// Where the declaration each of the `diagnostics` is about is, in the same order.
+    declarations: Vec<Option<Declaration>>,
+}
+
+/// The place of a declaration of the DTD (none for one that is not written where it is read, as from a parameter entity).
+fn declared(origin: &Origin) -> Option<Declaration> {
+    Declaration::new(origin.source, &origin.range)
 }
 
 fn list(names: &[String]) -> String {
@@ -63,11 +73,19 @@ impl<'g> Validator<'g> {
             idrefs: Vec::new(),
             root_seen: false,
             diagnostics: Vec::new(),
+            declarations: Vec::new(),
         }
     }
 
+    /// Report a problem that comes from no declaration of the DTD.
     fn report(&mut self, code: Code, range: Range<usize>, args: &[&str]) {
+        self.report_at(code, range, args, None);
+    }
+
+    /// Report a problem with what is declared at `declared`.
+    fn report_at(&mut self, code: Code, range: Range<usize>, args: &[&str], declared: Option<Declaration>) {
         self.diagnostics.push(Diagnostic::new(code, range, args.iter().map(|a| (*a).to_owned()).collect()));
+        self.declarations.push(declared);
     }
 
     /// Whether the element being read is declared with this kind of content.
@@ -112,7 +130,7 @@ impl<'g> Validator<'g> {
             Content::Empty => {
                 if !top.text_reported {
                     top.text_reported = true;
-                    self.report(Code::VcEmptyHasContent, range.clone(), &[&parent]);
+                    self.report_at(Code::VcEmptyHasContent, range.clone(), &[&parent], declared(&decl.origin));
                 }
             }
             Content::Any => {}
@@ -128,7 +146,7 @@ impl<'g> Validator<'g> {
                     } else {
                         format!("'{parent}' has text and the elements {}", list(&allowed))
                     };
-                    self.report(Code::VcChildNotAllowed, range.clone(), &[name, &detail]);
+                    self.report_at(Code::VcChildNotAllowed, range.clone(), &[name, &detail], declared(&decl.origin));
                 }
             }
             Content::Elements(content) => {
@@ -151,7 +169,7 @@ impl<'g> Validator<'g> {
                             format!("'{parent}' expects {}", list(&expected))
                         };
                         top.state = Some(state);
-                        self.report(Code::VcChildNotAllowed, range.clone(), &[name, &detail]);
+                        self.report_at(Code::VcChildNotAllowed, range.clone(), &[name, &detail], declared(&decl.origin));
                     }
                 }
             }
@@ -164,19 +182,20 @@ impl<'g> Validator<'g> {
             given.insert(attribute.name);
             let Some(attr_decl) = decl.attribute(&Name::local(attribute.name)) else {
                 if !self.grammar.incomplete {
-                    self.report(Code::VcAttributeNotDeclared, attribute.range.clone(), &[element, attribute.name]);
+                    self.report_at(Code::VcAttributeNotDeclared, attribute.range.clone(), &[element, attribute.name], declared(&decl.origin));
                 }
                 continue;
             };
             let value = match self.reader.read(attribute.value, &attr_decl.ty) {
                 Ok(value) => value,
                 Err(problem) => {
-                    self.report(Code::VcAttributeValue, attribute.range.clone(), &[attribute.name, &problem.to_string()]);
+                    let at = declared(&attr_decl.origin);
+                    self.report_at(Code::VcAttributeValue, attribute.range.clone(), &[attribute.name, &problem.to_string()], at);
                     continue;
                 }
             };
             if let Err(why) = check_value(&attr_decl.ty, &value) {
-                self.report(Code::VcAttributeValue, attribute.range.clone(), &[attribute.name, &why]);
+                self.report_at(Code::VcAttributeValue, attribute.range.clone(), &[attribute.name, &why], declared(&attr_decl.origin));
                 continue;
             }
             // Namespaces in XML: the names that these types hold are names without a colon.
@@ -185,15 +204,16 @@ impl<'g> Validator<'g> {
                 AttributeType::Id | AttributeType::Idref | AttributeType::Idrefs | AttributeType::Entity | AttributeType::Entities
             ) && value.contains(':')
             {
-                self.report(Code::VcAttributeValue, attribute.range.clone(), &[attribute.name, "a name in a namespace-aware document has no colon"]);
+                let why = "a name in a namespace-aware document has no colon";
+                self.report_at(Code::VcAttributeValue, attribute.range.clone(), &[attribute.name, why], declared(&attr_decl.origin));
                 continue;
             }
-            self.standalone_attribute(attr_decl.origin.source, attribute, &value, element);
-            self.by_type(&attr_decl.ty, &value, attribute);
+            self.standalone_attribute(&attr_decl.origin, attribute, &value, element);
+            self.by_type(&attr_decl.ty, &value, attribute, &attr_decl.origin);
             if let AttributeDefault::Fixed(fixed) = &attr_decl.default {
                 let wanted = self.reader.read(fixed, &attr_decl.ty).unwrap_or_else(|_| fixed.clone());
                 if value != wanted {
-                    self.report(Code::VcFixedAttribute, attribute.range.clone(), &[attribute.name, &wanted]);
+                    self.report_at(Code::VcFixedAttribute, attribute.range.clone(), &[attribute.name, &wanted], declared(&attr_decl.origin));
                 }
             }
         }
@@ -202,13 +222,16 @@ impl<'g> Validator<'g> {
                 continue;
             }
             match &attr_decl.default {
-                AttributeDefault::Required => self.report(Code::VcRequiredAttribute, name_range.clone(), &[element, &attr_decl.name.local]),
+                AttributeDefault::Required => {
+                    let at = declared(&attr_decl.origin);
+                    self.report_at(Code::VcRequiredAttribute, name_range.clone(), &[element, &attr_decl.name.local], at);
+                }
                 AttributeDefault::Default(_) | AttributeDefault::Fixed(_) if self.standalone && attr_decl.origin.source != 0 => {
                     let what = format!(
                         "the attribute '{}' of '{element}' gets a default value from a declaration outside the document",
                         attr_decl.name.local
                     );
-                    self.report(Code::VcStandalone, name_range.clone(), &[&what]);
+                    self.report_at(Code::VcStandalone, name_range.clone(), &[&what], declared(&attr_decl.origin));
                 }
                 _ => {}
             }
@@ -216,8 +239,8 @@ impl<'g> Validator<'g> {
     }
 
     /// A tokenized type declared outside the document normalises a value that the document alone would leave as it is.
-    fn standalone_attribute(&mut self, source: usize, attribute: &Attribute<'_>, value: &str, element: &str) {
-        if !self.standalone || source == 0 {
+    fn standalone_attribute(&mut self, origin: &Origin, attribute: &Attribute<'_>, value: &str, element: &str) {
+        if !self.standalone || origin.source == 0 {
             return;
         }
         let as_cdata = self.reader.read(attribute.value, &AttributeType::Cdata).unwrap_or_default();
@@ -226,33 +249,33 @@ impl<'g> Validator<'g> {
                 "the value of the attribute '{}' of '{element}' is changed by a declaration of its type outside the document",
                 attribute.name
             );
-            self.report(Code::VcStandalone, attribute.range.clone(), &[&what]);
+            self.report_at(Code::VcStandalone, attribute.range.clone(), &[&what], declared(origin));
         }
     }
 
     /// What the type of an attribute asks of its (legal, normalised) value: IDs are unique, IDREFs are looked up at the end, ENTITYs
     /// name unparsed entities.
-    fn by_type(&mut self, ty: &AttributeType, value: &str, attribute: &Attribute<'_>) {
+    fn by_type(&mut self, ty: &AttributeType, value: &str, attribute: &Attribute<'_>, origin: &Origin) {
         match ty {
             AttributeType::Id => {
                 if self.ids.contains_key(value) {
-                    self.report(Code::VcDuplicateId, attribute.range.clone(), &[value]);
+                    self.report_at(Code::VcDuplicateId, attribute.range.clone(), &[value], declared(origin));
                 } else {
                     self.ids.insert(value.to_owned(), attribute.range.clone());
                 }
             }
-            AttributeType::Idref => self.idrefs.push((value.to_owned(), attribute.range.clone())),
-            AttributeType::Idrefs => self.idrefs.extend(value.split(' ').map(|v| (v.to_owned(), attribute.range.clone()))),
-            AttributeType::Entity => self.unparsed_entity(value, attribute),
-            AttributeType::Entities => value.split(' ').for_each(|v| self.unparsed_entity(v, attribute)),
+            AttributeType::Idref => self.idrefs.push((value.to_owned(), attribute.range.clone(), declared(origin))),
+            AttributeType::Idrefs => self.idrefs.extend(value.split(' ').map(|v| (v.to_owned(), attribute.range.clone(), declared(origin)))),
+            AttributeType::Entity => self.unparsed_entity(value, attribute, origin),
+            AttributeType::Entities => value.split(' ').for_each(|v| self.unparsed_entity(v, attribute, origin)),
             _ => {}
         }
     }
 
-    fn unparsed_entity(&mut self, name: &str, attribute: &Attribute<'_>) {
+    fn unparsed_entity(&mut self, name: &str, attribute: &Attribute<'_>, origin: &Origin) {
         let unparsed = matches!(self.grammar.entity(name).map(|e| &e.kind), Some(EntityKind::Unparsed { .. }));
         if !unparsed && !self.grammar.incomplete {
-            self.report(Code::VcEntityAttribute, attribute.range.clone(), &[name]);
+            self.report_at(Code::VcEntityAttribute, attribute.range.clone(), &[name], declared(origin));
         }
     }
 
@@ -293,19 +316,19 @@ impl<'g> Validator<'g> {
             Content::Empty => {
                 if !top.text_reported {
                     top.text_reported = true;
-                    self.report(Code::VcEmptyHasContent, range, &[&name]);
+                    self.report_at(Code::VcEmptyHasContent, range, &[&name], declared(&decl.origin));
                 }
             }
             Content::Elements(_) => {
                 if !blank {
                     if !top.text_reported {
                         top.text_reported = true;
-                        self.report(Code::VcTextNotAllowed, range, &[&name]);
+                        self.report_at(Code::VcTextNotAllowed, range, &[&name], declared(&decl.origin));
                     }
                 } else if self.standalone && decl.origin.source != 0 && !top.text_reported {
                     top.text_reported = true;
                     let what = format!("the element '{name}' has white space in its element content, declared outside the document");
-                    self.report(Code::VcStandalone, range, &[&what]);
+                    self.report_at(Code::VcStandalone, range, &[&what], declared(&decl.origin));
                 }
             }
             Content::Any | Content::Mixed(_) => {}
@@ -320,7 +343,8 @@ impl<'g> Validator<'g> {
         {
             top.text_reported = true;
             let name = top.name.clone();
-            self.report(Code::VcEmptyHasContent, range, &[&name]);
+            let at = top.decl.and_then(|d| declared(&d.origin));
+            self.report_at(Code::VcEmptyHasContent, range, &[&name], at);
         }
     }
 
@@ -344,18 +368,23 @@ impl<'g> Validator<'g> {
             let needed: Vec<String> = content.automaton.shortest_completion(state).unwrap_or_default().iter().map(|s| s.term.to_string()).collect();
             let detail =
                 if needed.is_empty() { "its content does not match its declaration".to_owned() } else { format!("it still needs {}", list(&needed)) };
-            self.report(Code::VcContentIncomplete, range, &[&frame.name, &detail]);
+            self.report_at(Code::VcContentIncomplete, range, &[&frame.name, &detail], declared(&decl.origin));
         }
     }
 
     /// The end of the document: every IDREF must name an ID. Gives the problems found.
-    pub fn finish(mut self) -> Vec<Diagnostic> {
+    pub fn finish(self) -> Vec<Diagnostic> {
+        self.finish_linked().0
+    }
+
+    /// [`Self::finish`] with, for each problem, where the declaration it is about is (none when that is not known).
+    pub fn finish_linked(mut self) -> (Vec<Diagnostic>, Vec<Option<Declaration>>) {
         let idrefs = std::mem::take(&mut self.idrefs);
-        for (value, range) in idrefs {
+        for (value, range, at) in idrefs {
             if !self.ids.contains_key(&value) {
-                self.report(Code::VcIdrefNotFound, range, &[&value]);
+                self.report_at(Code::VcIdrefNotFound, range, &[&value], at);
             }
         }
-        self.diagnostics
+        (self.diagnostics, self.declarations)
     }
 }

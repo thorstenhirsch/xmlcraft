@@ -14,6 +14,7 @@ mod commands;
 mod completion;
 mod control;
 mod data_assist;
+mod declaration;
 mod dialog;
 mod documents;
 pub mod editor_view;

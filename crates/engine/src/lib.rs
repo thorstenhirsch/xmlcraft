@@ -39,6 +39,7 @@ pub mod preview;
 pub mod quickfix;
 pub mod recent;
 pub mod rest;
+mod rule_places;
 pub mod schema;
 pub mod schema_fetch;
 pub mod schema_link;
