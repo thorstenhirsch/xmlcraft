@@ -65,7 +65,7 @@ pub struct Prepared {
 
 fn find<'a>(wsdl: &'a Wsdl, operation: &str, binding: Option<&str>) -> Result<&'a xmlcraft_wsdl::Operation, String> {
     wsdl.operation(operation, binding).ok_or_else(|| {
-        let known: Vec<&str> = wsdl.operations.iter().take(20).map(|o| o.name.as_str()).collect();
+        let known: Vec<&str> = wsdl.operation_names().into_iter().take(20).collect();
         format!("the description has no operation {operation}; it has: {}", known.join(", "))
     })
 }

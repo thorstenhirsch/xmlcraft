@@ -72,15 +72,16 @@ fn a_profile_lists_the_template_rules_and_parts_and_a_click_selects_the_place_in
     wait_for(&mut h, "6: match=\"item\"  2 hits");
     assert!(h.query_by_label_contains("3: match=\"/\"  1 hits").is_some(), "the rule for the document, applied once");
     assert!(h.query_by_label_contains("4: price &gt; $min  3 hits").is_some(), "the predicate, tested on each item");
-    h.get_by_label_contains("6: match=\"item\"  2 hits").click();
+    // The rows are asked to act by themselves: a click at a row's place on screen missed one on a Windows runner.
+    h.get_by_label_contains("6: match=\"item\"  2 hits").click_accesskit();
     h.run_steps(3);
     assert_eq!(selected(&h), "<xsl:template match=\"item\">", "the rule's start tag is selected in the stylesheet");
-    h.get_by_label_contains("4: price &gt; $min  3 hits").click();
+    h.get_by_label_contains("4: price &gt; $min  3 hits").click_accesskit();
     h.run_steps(3);
     assert_eq!(selected(&h), "price &gt; $min");
     h.get_by_label("Instructions").click();
     h.run_steps(2);
-    h.get_by_label_contains("7: <x>  2 hits").click();
+    h.get_by_label_contains("7: <x>  2 hits").click_accesskit();
     h.run_steps(3);
     assert_eq!(selected(&h), "<x>", "an instruction is listed and its start tag selected");
     assert!(h.query_by_label_contains("4: xsl:apply-templates select=\"shop/item[price > $min]\"  1 hits").is_some());
