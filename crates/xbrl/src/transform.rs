@@ -1,5 +1,6 @@
 //! The Inline XBRL Transformation Rules Registry: what the `format` of an `ix:nonFraction` or `ix:nonNumeric` makes of its text.
-//! Written from the specifications of XBRL International, registry versions 2 to 5 (the namespaces of 2011, 2015, 2020 and 2022).
+//! Written from the specifications of XBRL International (© XBRL International, <https://www.xbrl.org/legal/>), registry versions 2
+//! to 5 (the namespaces of 2011, 2015, 2020 and 2022).
 //! Version 1 (2010) is not applied: its specification is no longer published.
 //!
 //! A text a rule does not admit is refused, never guessed at. Where a rule's input pattern limits only what may follow the last part
