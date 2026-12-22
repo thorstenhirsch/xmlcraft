@@ -339,7 +339,7 @@ status = "partial"
 commands = []
 tools = []
 evidence = ["crates/engine/src/large_analysis.rs::a_document_over_the_limit_is_still_checked_and_outlined", "crates/engine/src/large_analysis.rs::large_file_mode_says_what_the_tree_says", "crates/engine/src/large_analysis.rs::and_on_any_pieces_of_markup", "crates/syntax/src/highlight.rs::a_far_jump_starts_from_an_estimate_and_is_right_when_nothing_goes_over_lines", "crates/syntax/src/highlight.rs::anything_that_goes_over_lines_is_found_in_the_text_before", "crates/syntax/src/highlight.rs::estimating_in_a_text_that_fits_the_window_is_exact_whatever_goes_over_lines", "crates/syntax/src/highlight.rs::the_window_is_counted_in_bytes_from_the_start_of_a_line_and_a_long_line_does_not_widen_it", "crates/text/src/buffer.rs::the_widest_line_is_found_across_the_chunks_of_the_rope", "crates/text/src/buffer.rs::a_tab_counts_as_its_width_so_the_bound_covers_the_line_as_drawn"]
-notes = "A 100 MB file opens in 0.14 s, the first look at its end takes 0.9 ms and finding how wide it is 45 ms, and a keystroke in a 1 MB one 0.06 ms (cargo xtask bench). Above 1 MiB the colour of a far place starts from an estimate: the lexer is run over the 256 KiB before it (docs/gaps.md 18). An XML document over 32 MiB and up to 256 MiB is read without a syntax tree (large-file mode): well-formedness, the outline and folds as for a smaller one, and the header says so. Completion and the command bar read only what is near the caret or at the start. Missing: validation against a DTD or a schema in large-file mode (streaming validation), large-file mode for JSON, YAML and HTML, and an incremental reparse (gap 17)."
+notes = "A 100 MB file opens in 0.14 s, the first look at its end takes 0.9 ms and finding how wide it is 45 ms, and a keystroke in a 1 MB one 0.06 ms (cargo xtask bench). Above 1 MiB the colour of a far place starts from an estimate: the lexer is run over the 256 KiB before it (docs/gaps.md 18). An XML document over 32 MiB and up to 256 MiB is read without a syntax tree (large-file mode): well-formedness, the outline and folds as for a smaller one, and the header says so. Completion and the command bar read only what is near the caret or at the start. Validate checks such a document against its DTD or XML Schema as it is read (validate.streaming-large). Missing: large-file mode for JSON, YAML and HTML, and an incremental reparse (gap 17)."
 
 [[feature]]
 id = "editor.ime"
@@ -1171,11 +1171,11 @@ title = "Streaming validation of very large files"
 area = "E"
 tier = "P1"
 milestone = "M1"
-status = "planned"
-commands = []
-tools = []
-evidence = []
-notes = ""
+status = "shipped"
+commands = ["xml.validate", "xml.stop_validation"]
+tools = ["xml_validate"]
+evidence = ["crates/validate/tests/xsd_stream.rs::documents_with_every_kind_of_problem_give_the_same_problems", "crates/validate/tests/xsd_stream.rs::generated_documents_give_the_same_problems", "crates/validate/tests/dtd_stream.rs::documents_with_every_kind_of_problem_give_the_same_problems", "crates/validate/tests/dtd_stream.rs::generated_documents_give_the_same_problems", "crates/engine/src/stream_validation.rs::a_document_read_in_pieces_has_the_verdict_and_the_problems_of_the_tree", "crates/automation/tests/validate.rs::a_large_file_is_validated_as_it_is_read", "crates/ui-egui/tests/large_validation.rs::a_large_document_is_validated_and_the_validation_can_be_stopped"]
+notes = "An XML document over 32 MiB is validated against its DTD or XML Schema as it is read, by the same validators that walk a tree, with memory bounded by how deep it nests and by capped identity-constraint and ID tables (256 MiB), not by its size: F8 on a worker thread with progress and Stop, line and column for up to 10,000 problems with the count of all of them; xml_validate and xmlcraft-cli validate read a file of any size in pieces. What cannot be checked is reported as an error, never passed over. Missing: Schematron, XBRL consistency and electronic-invoice rules (reported as not run), a start of document (up to the root tag) over 16 MiB (not checked), Validate Project (skips files over 32 MiB), large JSON and YAML files, and XSD 1.1 assertions or alternatives over more than 200,000 nodes (reported as not checked)."
 
 [[feature]]
 id = "validate.multiple-files"
