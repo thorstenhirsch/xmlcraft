@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use xee_interpreter::context::ResultDocument;
+use xee_interpreter::interpreter::hook::Hook;
 use xee_interpreter::sequence::Sequence;
 use xot::Xot;
 
@@ -426,10 +427,35 @@ impl Declared {
 /// The result of a transformation written out as the output definition asks (Serialization 3.1): the result sequence made into a
 /// document (sequence normalization, §2), then written with the method.
 pub fn serialize(sequence: &Sequence, xot: &mut Xot, output: &Output, max: usize) -> Result<(String, Method), TransformError> {
+    serialize_with(sequence, xot, output, max, None).map(|written| (written.text, written.method))
+}
+
+/// What [`serialize_with`] wrote, and from what.
+pub struct Written {
+    pub text: String,
+    pub method: Method,
+    /// The document the text is written from.
+    pub document: xot::Node,
+    /// Whether a character map replaced characters, so that the text is not the document's.
+    pub mapped_characters: bool,
+}
+
+/// [`serialize`], telling `hook` what is copied and merged when the result sequence is made into a document.
+pub fn serialize_with(
+    sequence: &Sequence,
+    xot: &mut Xot,
+    output: &Output,
+    max: usize,
+    hook: Option<&mut dyn Hook>,
+) -> Result<Written, TransformError> {
     let fail = |message: String| TransformError { message };
     let separator = output.item_separator.as_deref().unwrap_or(" ");
     // A function item cannot be serialized as XML, HTML or text (SENR0001); the engine's normalization says so too.
-    let document = sequence.normalize(separator, xot).map_err(|e| fail(format!("the result cannot be serialized: {}", e.message())))?;
+    let document = match hook {
+        Some(hook) => sequence.normalize_tracked(separator, xot, hook),
+        None => sequence.normalize(separator, xot),
+    }
+    .map_err(|e| fail(format!("the result cannot be serialized: {}", e.message())))?;
     // The constructed elements get prefixes for namespaces nothing declared, and no declaration twice.
     for child in xot.children(document).collect::<Vec<_>>() {
         if xot.is_element(child) {
@@ -544,11 +570,12 @@ pub fn serialize(sequence: &Sequence, xot: &mut Xot, output: &Output, max: usize
             text
         }
     };
+    let mapped_characters = !mapped.is_empty();
     let text = encode(unmap(text, &mapped, max)?, &encoding, method)?;
     if text.len() > max {
         return Err(fail(format!("the result is larger than the {} MB that are written out", max / (1024 * 1024))));
     }
-    Ok((text, method))
+    Ok(Written { text, method, document, mapped_characters })
 }
 
 /// Put a stand-in for each mapped character in the text and attributes of the result (XSLT 3.0 §26.1, not in CDATA sections), so

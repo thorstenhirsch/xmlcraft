@@ -264,7 +264,17 @@ impl Sequence {
     /// Normalize this sequence into a document node, according to
     /// <https://www.w3.org/TR/xslt-xquery-serialization-31/#serdm>
     pub fn normalize(&self, item_separator: &str, xot: &mut Xot) -> error::Result<xot::Node> {
-        normalize(self, item_separator, xot)
+        normalize(self, item_separator, xot, None)
+    }
+
+    /// XmlCraft patch: [`Sequence::normalize`], telling `hook` what is copied, made of values and merged.
+    pub fn normalize_tracked(
+        &self,
+        item_separator: &str,
+        xot: &mut Xot,
+        hook: &mut dyn crate::interpreter::hook::Hook,
+    ) -> error::Result<xot::Node> {
+        normalize(self, item_separator, xot, Some(hook))
     }
 
     /// Serialize this sequence according to serialization parameters

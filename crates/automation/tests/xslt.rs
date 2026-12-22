@@ -129,3 +129,47 @@ fn a_name_of_a_stylesheet_leads_to_its_declaration_in_an_imported_module_inside_
     let e = a.call("xslt_definition", &json!({ "text": DOC, "offset": 0 })).expect_err("not a stylesheet");
     assert!(e.to_string().contains("XSLT stylesheet"), "{e}");
 }
+
+#[test]
+fn a_mapping_says_which_instruction_wrote_each_place_and_what_it_worked_on() {
+    let mut a = Automation::new();
+    let doc = "<doc>\n  <item>a</item>\n  <item>b</item>\n</doc>";
+    let r = call(&mut a, json!({ "text": doc, "stylesheet": { "text": XSL }, "mapping": true })).expect("runs");
+    let text = r["text"].as_str().expect("text");
+    assert_eq!(text, "<out><i>a</i><i>b</i></out>");
+    let mapping = &r["mapping"];
+    assert_eq!((mapping["truncated"].as_bool(), mapping["unmapped"].as_array().map(Vec::len)), (Some(false), Some(0)), "{mapping}");
+    let instructions = mapping["instructions"].as_array().expect("instructions");
+    let entries = mapping["entries"].as_array().expect("entries");
+    let said: Vec<(String, &str, u64)> = entries
+        .iter()
+        .map(|e| {
+            let span = |v: &Value| v["span"][0].as_u64().expect("start") as usize..v["span"][1].as_u64().expect("end") as usize;
+            let label = e["instruction"].as_u64().map_or("?", |i| instructions[i as usize]["label"].as_str().expect("label"));
+            (text[span(&e["output"])].to_owned(), label, e["source"]["line"].as_u64().unwrap_or(0))
+        })
+        .collect();
+    assert_eq!(
+        said,
+        [
+            ("<out><i>a</i><i>b</i></out>".to_owned(), "<out>", 1),
+            ("<i>a</i>".to_owned(), "<i>", 2),
+            ("a".to_owned(), "xsl:value-of select=\".\"", 2),
+            ("<i>b</i>".to_owned(), "<i>", 3),
+            ("b".to_owned(), "xsl:value-of select=\".\"", 3),
+        ],
+        "{mapping}"
+    );
+    // The places of the instructions are in the stylesheet.
+    let value_of = instructions.iter().find(|i| i["label"] == "xsl:value-of select=\".\"").expect("value-of");
+    let at = value_of["span"][0].as_u64().expect("start") as usize;
+    assert!(XSL[at..].starts_with("<xsl:value-of"), "{value_of}");
+    assert_eq!((value_of["module"].as_u64(), value_of["builtin"].as_bool()), (Some(0), Some(false)));
+    // Without `mapping` there is none, and the cap is said.
+    let plain = call(&mut a, json!({ "text": doc, "stylesheet": { "text": XSL } })).expect("runs");
+    assert_eq!(plain.get("mapping"), None);
+    let capped = call(&mut a, json!({ "text": doc, "stylesheet": { "text": XSL }, "mapping": true, "max_mappings": 2 })).expect("runs");
+    assert_eq!(capped["mapping"]["entries"].as_array().map(Vec::len), Some(2));
+    assert_eq!(capped["mapping"]["truncated"].as_bool(), Some(true));
+    assert!(matches!(call(&mut a, json!({ "text": doc, "stylesheet": { "text": XSL }, "mapping": "yes" })), Err(ToolError::InvalidArgs(_))));
+}

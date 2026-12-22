@@ -2,6 +2,7 @@
 
 use xot::{Node, Xot};
 
+use crate::interpreter::hook::Hook;
 use crate::{atomic, error};
 
 use super::{core::Sequence, item::Item};
@@ -15,6 +16,8 @@ pub(crate) fn normalize(
     sequence: &Sequence,
     item_separator: &str,
     xot: &mut Xot,
+    // XmlCraft patch: told what is copied, made of values and merged (XSLT back-mapping).
+    mut hook: Option<&mut dyn Hook>,
 ) -> error::Result<Node> {
     // 1.
     let sequence = if !sequence.is_empty() {
@@ -54,7 +57,11 @@ pub(crate) fn normalize(
                 // we have to clone the node here as
                 // we don't want to mutate the original document
                 // after this, all nodes should be cloned
-                let node = xot.clone_with_prefixes(node);
+                let clone = xot.clone_with_prefixes(node);
+                if let Some(hook) = hook.as_deref_mut() {
+                    hook.copied(xot, node, clone, true);
+                }
+                let node = clone;
                 if matches!(xot.value(node), xot::Value::Document) {
                     for child in xot.children(node) {
                         flattened_nodes.push(child);
@@ -65,6 +72,9 @@ pub(crate) fn normalize(
             }
             NodeOrString::String(s) => {
                 let text = xot.new_text(&s);
+                if let Some(hook) = hook.as_deref_mut() {
+                    hook.made_of_values(xot, text);
+                }
                 flattened_nodes.push(text);
             }
         }
@@ -82,6 +92,9 @@ pub(crate) fn normalize(
                         if let Some(last_text) = xot.text_mut(*last_node) {
                             let new_text = format!("{}{}", last_text.get(), text);
                             last_text.set(new_text);
+                            if let Some(hook) = hook.as_deref_mut() {
+                                hook.merged(xot, *last_node, node, text.len());
+                            }
                             continue;
                         }
                     }

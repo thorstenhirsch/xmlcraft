@@ -587,6 +587,7 @@ impl<'a> Interpreter<'a> {
                     crate::limits::built(1, 0)?;
                     let name_id = self.pop_xot_name()?;
                     let element_node = self.state.xot.new_element(name_id);
+                    self.tell_made(element_node);
                     let item = sequence::Item::Node(element_node);
                     self.state.push(item);
                 }
@@ -598,6 +599,7 @@ impl<'a> Interpreter<'a> {
                         .state
                         .xot
                         .new_attribute_node(name_id, value.string_value());
+                    self.tell_made(attribute_node);
                     let item = sequence::Item::Node(attribute_node);
                     self.state.push(item);
                 }
@@ -616,6 +618,7 @@ impl<'a> Interpreter<'a> {
                     let text = text_atomic.into_canonical();
                     crate::limits::built(1, text.len())?;
                     let text_node = self.state.xot.new_text(&text);
+                    self.tell_made(text_node);
                     let item = sequence::Item::Node(text_node);
                     self.state.push(item);
                 }
@@ -624,6 +627,7 @@ impl<'a> Interpreter<'a> {
                     let text = text_atomic.into_canonical();
                     crate::limits::built(1, text.len())?;
                     let comment_node = self.state.xot.new_comment(&text);
+                    self.tell_made(comment_node);
                     let item = sequence::Item::Node(comment_node);
                     self.state.push(item);
                 }
@@ -640,6 +644,7 @@ impl<'a> Interpreter<'a> {
                     crate::limits::built(1, target.len().saturating_add(text.map_or(0, str::len)))?;
                     let target_id = self.state.xot.add_name(&target);
                     let pi_node = self.state.xot.new_processing_instruction(target_id, text);
+                    self.tell_made(pi_node);
                     let item = sequence::Item::Node(pi_node);
                     self.state.push(item);
                 }
@@ -666,6 +671,7 @@ impl<'a> Interpreter<'a> {
                         sequence::Item::Node(node) => {
                             crate::limits::built(1, 0)?;
                             let copied_node = self.shallow_copy_node(*node);
+                            self.tell_copied(*node, copied_node, false);
                             sequence::Item::Node(copied_node)
                         }
                     };
@@ -684,6 +690,7 @@ impl<'a> Interpreter<'a> {
                             sequence::Item::Node(node) => {
                                 self.count_copy(*node)?;
                                 let copied_node = deep_copy(&mut self.state.xot, *node);
+                                self.tell_copied(*node, copied_node, true);
                                 sequence::Item::Node(copied_node)
                             }
                         };
@@ -1246,6 +1253,12 @@ impl<'a> Interpreter<'a> {
                     }
                     let value = attribute.value().to_string();
                     xot.attributes_mut(parent_node).insert(name, value);
+                    if let Some(hook) = self.hook.as_deref_mut() {
+                        let replaced = xot.attribute_nodes(parent_node).find(|a| xot.attribute_node(*a).is_some_and(|a| a.name() == name));
+                        if let Some(replaced) = replaced {
+                            hook.copied(xot, node, replaced, true);
+                        }
+                    }
                     return Ok(());
                 }
             }
@@ -1261,7 +1274,24 @@ impl<'a> Interpreter<'a> {
         }
         copy_budget(xot, node)?;
         let copy = if replaces { deep_copy(xot, node) } else { xot.clone_node(node) };
-        xot.any_append(parent_node, copy).map_err(|_| error::Error::XPTY0004)?;
+        // XmlCraft patch: the hook is told of the copy, and of the text merged into the text before it.
+        let mut merge = None;
+        if let Some(hook) = self.hook.as_deref_mut() {
+            hook.copied(xot, node, copy, true);
+            if let Some(text) = xot.text_str(copy) {
+                merge = xot.last_child(parent_node).filter(|c| xot.is_text(*c)).map(|into| (into, text.len()));
+            }
+        }
+        let appended = xot.any_append(parent_node, copy).map_err(|_| error::Error::XPTY0004)?;
+        if let Some(hook) = self.hook.as_deref_mut() {
+            // (An attribute or namespace of a name already there is updated, not appended.)
+            if appended != copy {
+                hook.copied(xot, copy, appended, true);
+            }
+            if let Some((into, added)) = merge {
+                hook.merged(xot, into, copy, added);
+            }
+        }
         Ok(())
     }
 
@@ -1270,8 +1300,33 @@ impl<'a> Interpreter<'a> {
         if text.is_empty() {
             return Ok(());
         }
+        let added = text.len();
         let text_node = self.state.xot.new_text(&text);
-        self.state.xot.append(parent_node, text_node).map_err(|_| error::Error::XPTY0004)
+        // XmlCraft patch: the hook is told of the text made of values, and of its merging into the text before it.
+        let xot = &mut self.state.xot;
+        let mut into = None;
+        if let Some(hook) = self.hook.as_deref_mut() {
+            hook.made_of_values(xot, text_node);
+            into = xot.last_child(parent_node).filter(|c| xot.is_text(*c));
+        }
+        xot.append(parent_node, text_node).map_err(|_| error::Error::XPTY0004)?;
+        if let (Some(into), Some(hook)) = (into, self.hook.as_deref_mut()) {
+            hook.merged(xot, into, text_node, added);
+        }
+        Ok(())
+    }
+
+    // XmlCraft patch: tell the hook about a node the run made, or a copy of one.
+    fn tell_made(&mut self, node: xot::Node) {
+        if let Some(hook) = self.hook.as_deref_mut() {
+            hook.made(self.state.xot(), node);
+        }
+    }
+
+    pub(crate) fn tell_copied(&mut self, from: xot::Node, to: xot::Node, deep: bool) {
+        if let Some(hook) = self.hook.as_deref_mut() {
+            hook.copied(self.state.xot(), from, to, deep);
+        }
     }
 
     // XmlCraft patch: a deep copy is counted against the build budget (`crate::limits::built`).

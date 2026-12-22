@@ -149,6 +149,30 @@ impl Stylesheet {
         Ok(Stylesheet { units: reading.units, order: reading.order })
     }
 
+    /// XmlCraft patch: the modules in the order they were read, the main one first: location and text.
+    pub fn units(&self) -> Vec<(&str, &str)> {
+        self.units.iter().map(|u| (u.location.as_str(), u.text.as_str())).collect()
+    }
+
+    /// XmlCraft patch: what to add to an offset in the text of each of [`Stylesheet::units`] so that the offsets of the marks of
+    /// all modules are different (see [`crate::markers`]); the main module's is 0.
+    pub fn mark_bases(&self) -> Vec<usize> {
+        let mut at = 0usize;
+        self.units
+            .iter()
+            .map(|u| {
+                let base = at;
+                at = at.saturating_add(u.text.len()).saturating_add(1);
+                base
+            })
+            .collect()
+    }
+
+    /// XmlCraft patch: the offset the marks of the built-in template rules start at, past every module's.
+    pub fn built_in_base(&self) -> usize {
+        self.units.iter().fold(0usize, |at, u| at.saturating_add(u.text.len()).saturating_add(1))
+    }
+
     /// The modules in ascending import precedence (the main one has the highest): location, text and precedence.
     pub fn modules(&self) -> Vec<(&str, &str, u32)> {
         let mut units: Vec<&Unit> = self.units.iter().collect();

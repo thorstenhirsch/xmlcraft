@@ -144,6 +144,11 @@ impl<'a> FunctionCompiler<'a> {
                 self.builder
                     .emit(Instruction::ClosureVar(index as u16), span);
                 Ok(())
+            } else if span.range().is_empty() && span.range().start > usize::MAX / 2 {
+                // XmlCraft patch: a mark of the XSLT compiler (not a place in the source) that reads a variable that is not
+                // here: nothing, never an error a compilation without marks would not have.
+                self.builder.emit_constant(sequence::Sequence::default(), span);
+                Ok(())
             } else {
                 // TODO: this should be unreachable but
                 // the XSLT test suite for some reason triggers

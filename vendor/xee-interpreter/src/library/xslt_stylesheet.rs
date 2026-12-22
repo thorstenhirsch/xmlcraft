@@ -262,7 +262,11 @@ fn each_copied(
     let mut out = Vec::new();
     for item in items.iter() {
         out.push(match item {
-            sequence::Item::Node(node) => sequence::Item::Node(copy(interpreter.xot_mut(), node)?),
+            sequence::Item::Node(node) => {
+                let copied = copy(interpreter.xot_mut(), node)?;
+                interpreter.tell_copied(node, copied, true);
+                sequence::Item::Node(copied)
+            }
             item => item,
         });
     }

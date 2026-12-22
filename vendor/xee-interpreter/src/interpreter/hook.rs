@@ -23,6 +23,21 @@ use super::program::Program;
 pub trait Hook {
     /// Called before each instruction. An error stops the run with it.
     fn before(&mut self, at: &At<'_, '_>) -> error::Result<()>;
+
+    // XmlCraft patch: what the run makes and copies, for XmlCraft's XSLT back-mapping (which instruction wrote which node). The
+    // hooks that do not care keep the empty defaults.
+
+    /// The run made `node`: an element, attribute, text, comment or processing instruction an instruction constructs.
+    fn made(&mut self, _xot: &Xot, _node: xot::Node) {}
+
+    /// `node`, a new text node, holds atomic values written out as text.
+    fn made_of_values(&mut self, _xot: &Xot, _node: xot::Node) {}
+
+    /// `to` is a copy of `from`: of `from` and everything in it when `deep`, else of `from` alone.
+    fn copied(&mut self, _xot: &Xot, _from: xot::Node, _to: xot::Node, _deep: bool) {}
+
+    /// The text of the node `from` (`added` bytes) was appended to the text node `into`; `from` is not in a tree any more.
+    fn merged(&mut self, _xot: &Xot, _into: xot::Node, _from: xot::Node, _added: usize) {}
 }
 
 /// A read-only view of the interpreter, before an instruction runs.

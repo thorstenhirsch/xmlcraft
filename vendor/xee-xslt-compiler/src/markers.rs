@@ -12,6 +12,16 @@
 //! text the engine was given (see [`encode`]). Real spans are offsets into a
 //! text, far below half the address space, so a mark cannot be taken for one.
 //! [`crate::parse`] compiles without marks, as before.
+//!
+//! [`crate::compile_stylesheet_mapped`] (XmlCraft's XSLT back-mapping) marks
+//! the instructions of every module, with offsets that are unique across the
+//! modules ([`crate::Stylesheet::mark_bases`]), and also the body of each
+//! template and stylesheet function, and each attribute of an attribute set.
+//! A built-in template rule is marked at
+//! [`crate::Stylesheet::built_in_base`] plus its place in the list of the
+//! built-in rules. Before each node it constructs, a *context* mark reads the
+//! context item (an instruction that loads the variable), so that a hook can
+//! see which node the instruction was working on.
 
 use std::ops::Range;
 
@@ -22,6 +32,8 @@ pub enum Mark {
     Enter,
     /// After it (its value is the newest local on the stack).
     Exit,
+    /// Reading the context item, before a node is constructed; its offset is 0.
+    Context,
 }
 
 /// Marks are above this.
@@ -33,8 +45,9 @@ pub fn encode(mark: Mark, offset: usize) -> Option<usize> {
     let side = match mark {
         Mark::Enter => 0,
         Mark::Exit => 1,
+        Mark::Context => 2,
     };
-    let code = offset.checked_mul(2)?.checked_add(side)?;
+    let code = offset.checked_mul(4)?.checked_add(side)?;
     if code >= HALF {
         return None;
     }
@@ -48,8 +61,13 @@ pub fn decode(span: Range<usize>) -> Option<(Mark, usize)> {
         return None;
     }
     let code = usize::MAX - span.start;
-    let mark = if code % 2 == 0 { Mark::Enter } else { Mark::Exit };
-    Some((mark, code / 2))
+    let mark = match code % 4 {
+        0 => Mark::Enter,
+        1 => Mark::Exit,
+        2 => Mark::Context,
+        _ => return None,
+    };
+    Some((mark, code / 4))
 }
 
 #[cfg(test)]
@@ -58,8 +76,8 @@ mod tests {
 
     #[test]
     fn a_mark_decodes_to_itself_and_a_real_span_is_not_a_mark() {
-        for offset in [1, 2, 1000, HALF / 2 - 1] {
-            for mark in [Mark::Enter, Mark::Exit] {
+        for offset in [1, 2, 1000, HALF / 4 - 1] {
+            for mark in [Mark::Enter, Mark::Exit, Mark::Context] {
                 let code = encode(mark, offset).expect("encodable");
                 assert_eq!(decode(code..code), Some((mark, offset)));
             }

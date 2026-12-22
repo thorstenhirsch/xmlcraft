@@ -26,6 +26,7 @@ mod stack;
 mod trace;
 mod transform_fn;
 mod xslt;
+mod xslt_backmap;
 mod xslt_files;
 mod xslt_map;
 mod xslt_output;
@@ -50,6 +51,7 @@ pub use xslt::{
     DeclaredParam, MAX_OUTPUT_BYTES, MAX_PARAMS, MAX_STYLESHEET_DEPTH, Param, ParamValue, TransformError, Transformed, declared_params,
     declared_params_from, literal_default, transform, transform_for_conformance, transform_from, transform_with,
 };
+pub use xslt_backmap::{BackMapping, MAX_MAPPED_ENTRIES, MappedEntry, MappedInstruction, MappedKind, MappedModule, transform_mapped};
 pub use xslt_files::{Sources, XsltFile, XsltFiles};
 pub use xslt_map::TemplateInfo;
 pub use xslt_output::Method as OutputMethod;
