@@ -15,14 +15,14 @@ const SHOWN_RECENT: usize = 8;
 pub enum Choice {
     /// A recent file.
     Open(PathBuf),
-    /// A registered command (New, New from Template…, Open…).
+    /// A registered command (New, New from Template…, Open…, Open Folder…).
     Command(&'static str),
 }
 
 /// The widest the content of the home view grows.
 const MAX_WIDTH: f32 = 860.0;
 
-/// The home view: a welcome, three ways to begin (a new document, one from a template, a file), the files opened lately, and the keys that
+/// The home view: a welcome, four ways to begin (a new document, one from a template, a file, a folder), the files opened lately, and the keys that
 /// matter. The thing chosen is returned.
 pub fn show(ui: &mut egui::Ui, recent: &[PathBuf]) -> Option<Choice> {
     let mut chosen = None;
@@ -43,9 +43,16 @@ pub fn show(ui: &mut egui::Ui, recent: &[PathBuf]) -> Option<Choice> {
                         tl!("XML, XSD, DTD, XSLT, XQuery, JSON, YAML, HTML and more."),
                         "file.new_from_template",
                     ),
-                    ("folder-open", tl!("Open file…"), tl!("Open XML, a schema, a DTD, JSON or YAML. Or drop a file here."), "file.open"),
+                    ("file-text", tl!("Open file…"), tl!("Open XML, a schema, a DTD, JSON or YAML. Or drop a file here."), "file.open"),
+                    ("folder-open", tl!("Open folder…"), tl!("Browse, validate and search a whole folder."), "file.open_folder"),
                 ];
-                let columns = if width >= 640.0 { 3 } else { 1 };
+                let columns = if width >= 780.0 {
+                    4
+                } else if width >= 460.0 {
+                    2
+                } else {
+                    1
+                };
                 let gap = 14.0;
                 let card_w = (width - gap * (columns as f32 - 1.0)) / columns as f32;
                 for row in cards.chunks(columns) {
@@ -90,7 +97,7 @@ fn hero(ui: &mut egui::Ui, t: &Tokens) {
 
 /// A way to begin: an icon tile, a title and one line under it. Lifts when the pointer is on it. True when clicked.
 fn action_card(ui: &mut egui::Ui, t: &Tokens, width: f32, icon: &str, title: &str, text: &str) -> bool {
-    let (rect, response) = ui.allocate_exact_size(vec2(width, 132.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 144.0), Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title));
     let hover =
         ui.ctx().animate_bool_with_time(response.id.with("lift"), response.hovered(), if crate::motion::animated(ui.ctx()) { 0.12 } else { 0.0 });

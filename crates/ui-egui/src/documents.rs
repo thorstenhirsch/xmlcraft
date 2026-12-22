@@ -202,6 +202,11 @@ impl XmlCraftApp {
     fn try_open(&mut self, path: &Path) -> Result<(), String> {
         let failed = |e: &dyn std::fmt::Display| fmt(tl!("{path}: {error}"), &[("path", &path.display().to_string()), ("error", &e.to_string())]);
         let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        // A folder (dropped on the window, or named on the command line) is opened as the project.
+        if canonical.is_dir() {
+            self.open_project_folder(&canonical);
+            return Ok(());
+        }
         let loaded = files::read_file(&canonical).inspect_err(|_| self.session.forget_recent(&canonical)).map_err(|e| failed(&e))?;
         self.session.open(Some(canonical), &loaded.bytes, Some(loaded.stamp)).map_err(|e| failed(&e))?;
         self.focus_editor = true;
@@ -1153,6 +1158,8 @@ impl XmlCraftApp {
                     self.status = fmt(tl!("Saved {name}"), &[("name", doc.name())]);
                 }
                 self.session.remember_recent(canonical);
+                // The file may be new in the project folder.
+                self.project.refresh();
                 let quitting = matches!(then, Some(AfterClose::Quit));
                 self.after_save(ctx, id, then);
                 // The new bytes are in place (the document is saved), but the folder could not be flushed: say so. While quitting, a

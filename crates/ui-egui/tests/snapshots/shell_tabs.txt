@@ -20,6 +20,7 @@ Label value="Ln 1, Col 2"
 Button "Toggle Outline" [toggled=true]
 Button "Toggle Entry Helpers" [toggled=true]
 Button "Toggle Problems" [toggled=true]
+Button "Toggle Project" [toggled=false]
 Button "Toggle Search" [toggled=false]
 Button "Toggle Query" [toggled=false]
 Button "Toggle Compare" [toggled=false]

@@ -43,6 +43,8 @@ pub(crate) enum PickFor {
     },
     /// A file to compare the shown document with, for the Compare tool window.
     CompareFile,
+    /// The folder of the Project panel.
+    ProjectFolder,
     /// One of the two folders of the Compare tool window.
     CompareFolder {
         first: bool,
@@ -189,6 +191,12 @@ impl XmlCraftApp {
         self.ask(ctx, PickFor::CompareFile, Ask::Open(dialog))
     }
 
+    /// Show the panel that chooses the project folder.
+    pub(crate) fn pick_project_folder(&mut self, ctx: &egui::Context) -> bool {
+        let dialog = rfd::AsyncFileDialog::new().set_title(crate::i18n::tl!("Open Folder"));
+        self.ask(ctx, PickFor::ProjectFolder, Ask::Folder(dialog))
+    }
+
     /// Show the panel that chooses one of the two folders to compare.
     pub(crate) fn pick_compare_folder(&mut self, ctx: &egui::Context, first: bool) -> bool {
         let dialog = rfd::AsyncFileDialog::new().set_title(if first {
@@ -311,6 +319,11 @@ impl XmlCraftApp {
         false
     }
 
+    pub(crate) fn pick_project_folder(&mut self, _ctx: &egui::Context) -> bool {
+        self.status = crate::i18n::tl!("Opening files is not available in the browser yet").to_owned();
+        false
+    }
+
     pub(crate) fn pick_compare_folder(&mut self, _ctx: &egui::Context, _first: bool) -> bool {
         self.status = crate::i18n::tl!("Opening files is not available in the browser yet").to_owned();
         false
@@ -411,6 +424,11 @@ impl XmlCraftApp {
                         self.picked_compare_file(path);
                     }
                 }
+                (PickFor::ProjectFolder, false) => {
+                    if let Some(path) = paths.first() {
+                        self.open_project_folder(path);
+                    }
+                }
                 (PickFor::CompareFolder { first }, false) => {
                     if let Some(path) = paths.first() {
                         self.picked_compare_folder(first, path);
@@ -457,6 +475,7 @@ impl XmlCraftApp {
                     | PickFor::InvoiceXml
                     | PickFor::SchemaExport { .. }
                     | PickFor::CompareFile
+                    | PickFor::ProjectFolder
                     | PickFor::CompareFolder { .. },
                     true,
                 ) => {}

@@ -237,8 +237,12 @@ impl XmlCraftApp {
             return false;
         }
         if self.search.folder.is_empty() {
-            self.search.folder =
-                self.document_folder().or_else(|| std::env::current_dir().ok()).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+            let project = self.project_folder().map(Path::to_path_buf);
+            self.search.folder = project
+                .or_else(|| self.document_folder())
+                .or_else(|| std::env::current_dir().ok())
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default();
         }
         if let Some(doc) = self.session.active_document() {
             let selection = doc.editor().primary();
@@ -259,6 +263,12 @@ impl XmlCraftApp {
         self.search.focus_replacement = false;
         self.search.replace_mode = !self.search.replacement.is_empty();
         true
+    }
+
+    /// Find in Files in `folder` (a folder of the Project panel).
+    pub(crate) fn open_search_in(&mut self, folder: &Path) -> bool {
+        self.search.folder = folder.to_string_lossy().into_owned();
+        self.open_search()
     }
 
     /// Replace in Files: Find in Files with the keyboard in the Replace field. False when the panel cannot be shown.

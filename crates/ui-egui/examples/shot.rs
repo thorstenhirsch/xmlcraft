@@ -4,7 +4,7 @@
 //! cargo run -p xmlcraft-ui-egui --example shot -- out.png [--size 1440x900] [--scale 2] [--theme light|dark|system]
 //!     [--tabs a.xml,b.xml] [--active 0] [--width 1200] [--open FILE.xml [--find TEXT] [--goto LINE:COL] [--command ID]]
 //!     [--panes outline,entry_helpers,problems,search] [--right entry_helpers] [--search TEXT [--search-in DIR]]
-//!     [--activate problems] [--also FILE]... [--type LABEL=TEXT]... [--click LABEL]... [--wait TEXT [--wait-secs N]] [--wait-before TEXT]...
+//!     [--activate problems] [--project DIR] [--also FILE]... [--type LABEL=TEXT]... [--click LABEL]... [--wait TEXT [--wait-secs N]] [--wait-before TEXT]...
 //! ```
 //! `--activate PANEL` makes that panel the shown tab of its group; `--click LABEL` (repeatable) clicks the widget with that accessible
 //! name once everything else is done (`--click "Collapse book b1"` collapses a row of the Outline). `--until LABEL::TEXT` (repeatable, after
@@ -16,6 +16,7 @@
 //! `--panes` shows exactly the panels named (the others are hidden), `--right` moves the panels named to a dock on the right edge.
 //! `--search TEXT` runs Find in Files for TEXT in the folder of the `--open` file (or the working directory) and waits for the hits.
 //! `--search-in DIR` searches DIR instead, as typed (`.` keeps the machine's paths out of the picture).
+//! `--project DIR` opens DIR as the project folder before any file is opened (use a synthetic folder).
 //! `--width N` downscales the image to N pixels wide (README screenshots). `--tabs` shows sample document tabs (the engine's
 //! documents replace them with milestone M1.12). `--open` reads a real file from disk and opens it (use a synthetic one), and `--find`,
 //! which needs `--open`, opens the find bar with that text; `--goto`, also with `--open`, puts the caret at a line and column (from 1), and `--command`, also with `--open`, runs a registered command (`edit.fold_all`) once the file has been analysed. Only synthetic names and files are ever shown.
@@ -65,6 +66,7 @@ fn main() -> Result<(), String> {
     let mut activate: Vec<Panel> = Vec::new();
     let mut clicks: Vec<String> = Vec::new();
     let mut also: Vec<std::path::PathBuf> = Vec::new();
+    let mut project: Option<std::path::PathBuf> = None;
     let mut types: Vec<(String, String)> = Vec::new();
     let mut waits: Vec<String> = Vec::new();
     let mut waits_before: Vec<String> = Vec::new();
@@ -86,6 +88,7 @@ fn main() -> Result<(), String> {
             Some("search") => search = Some(args.next().ok_or("--search needs the text to look for")?),
             Some("activate") => activate = panels(&args.next().ok_or("--activate needs panels")?)?,
             Some("also") => also.push(args.next().ok_or("--also needs a file")?.into()),
+            Some("project") => project = Some(args.next().ok_or("--project needs a folder")?.into()),
             Some("type") => {
                 let v = args.next().ok_or("--type needs LABEL=TEXT")?;
                 let (label, text) = v.split_once('=').ok_or("--type LABEL=TEXT")?;
@@ -162,6 +165,12 @@ fn main() -> Result<(), String> {
     });
     // Let fonts install and layout settle; hover and press washes ease for a moment.
     harness.run_steps(8);
+    if let Some(folder) = &project {
+        if !harness.state_mut().open_project_folder(folder) {
+            return Err(format!("could not open the folder {}", folder.display()));
+        }
+        harness.run_steps(4);
+    }
     for path in &also {
         if !harness.state_mut().open_path(path) {
             return Err(format!("could not open {}", path.display()));

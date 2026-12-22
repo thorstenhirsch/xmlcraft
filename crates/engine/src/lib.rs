@@ -10,6 +10,7 @@ pub mod business;
 pub mod catalog_edit;
 pub mod commands;
 pub mod compare;
+pub mod declarations;
 pub mod doc_kind;
 mod document;
 mod dtd_analysis;
