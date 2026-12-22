@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use xmlcraft_engine::xslt::stylesheet_of;
-use xmlcraft_query::{Limits, Param, ParamValue, XsltProfile, declared_params, transform_with, xslt_profile};
+use xmlcraft_query::{Limits, Param, ParamValue, XsltProfile, declared_params_from, transform_from, xslt_profile_from};
 use xmlcraft_text::Buffer;
 
 use crate::documents::{fail, json_result, position_json, source, source_properties};
@@ -89,7 +89,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             title: "Transform a document with XSLT",
             description: "Apply an XSLT stylesheet to an XML document and return the result as `text`, serialized as the stylesheet's xsl:output asks (method xml, html, xhtml or text; the length is `bytes`; `truncated` says if the answer was cut). \
                       The engine is `xee` (vendored and extended by XmlCraft), which implements much of XSLT 3.0: template rules and modes, named templates, xsl:param and xsl:with-param (tunnel too), global variables and parameters, \
-                      xsl:sort, for-each, for-each-group, choose, value-of, copy, element/attribute constructors and attribute sets, stylesheet functions, keys, xsl:number, xsl:message, xsl:strip-space, literal result elements and simplified stylesheets. What it does not implement (xsl:import, xsl:include, xsl:next-match, document(), xsl:analyze-string, …) \
+                      xsl:sort, for-each, for-each-group, choose, value-of, copy, element/attribute constructors and attribute sets, stylesheet functions, keys, xsl:number, xsl:message, xsl:strip-space, literal result elements, simplified stylesheets, xsl:include, xsl:import with xsl:apply-imports and xsl:next-match, and document(). Modules and documents are read relative to the stylesheet (or, for a node, to its document) from the open documents, the catalogs and files under the root, never from the web; a stylesheet given as `text` has no place to read from. What it does not implement (xsl:analyze-string, xsl:iterate, xsl:try, xsl:result-document, …) \
                       is an error that names it and its line, never a crash. `messages` lists what xsl:message said (`messages_dropped` counts those past the cap); `declared_params` lists the top-level `xsl:param`s with their `select`. Nothing is changed.",
             input_schema: json!({ "type": "object", "properties": properties, "additionalProperties": false }),
             read_only: true,
@@ -99,12 +99,14 @@ pub(crate) fn tools() -> Vec<ToolDef> {
     ]
 }
 
-pub(crate) fn stylesheet_text(a: &Automation, args: &Value, doc_text: &str, doc_path: Option<&Path>) -> Result<String> {
+/// The stylesheet's text, and its path when it is a file.
+pub(crate) fn stylesheet_text(a: &Automation, args: &Value, doc_text: &str, doc_path: Option<&Path>) -> Result<(String, Option<PathBuf>)> {
     if let Some(sheet) = args.get("stylesheet") {
         if !sheet.is_object() {
             return Err(ToolError::InvalidArgs("stylesheet is an object with an id, a path or text".into()));
         }
-        return Ok(source(a, sheet)?.text);
+        let found = source(a, sheet)?;
+        return Ok((found.text, found.path));
     }
     let Some(href) = stylesheet_of(doc_text) else {
         return fail("give `stylesheet`, or name one in the document with <?xml-stylesheet type=\"text/xsl\" href=\"…\"?>");
@@ -113,7 +115,8 @@ pub(crate) fn stylesheet_text(a: &Automation, args: &Value, doc_text: &str, doc_
         Some(dir) => dir.join(&href),
         None => PathBuf::from(&href),
     };
-    Ok(source(a, &json!({ "path": wanted.to_string_lossy() }))?.text)
+    let found = source(a, &json!({ "path": wanted.to_string_lossy() }))?;
+    Ok((found.text, found.path))
 }
 
 fn xslt_transform(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
@@ -121,10 +124,11 @@ fn xslt_transform(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
     if !document.language.is_xml() {
         return fail("xslt_transform reads XML documents");
     }
-    let sheet = stylesheet_text(a, args, &document.text, document.path.as_deref())?;
+    let (sheet, sheet_path) = stylesheet_text(a, args, &document.text, document.path.as_deref())?;
     let params = params_arg(args)?;
-    let declared: Vec<Value> = declared_params(&sheet).iter().map(|d| json!({ "name": d.name, "select": d.select })).collect();
-    match transform_with(&document.text, &sheet, &params) {
+    let sources = xmlcraft_engine::xslt::sources(crate::validate::schema_resolver(a), sheet_path.as_deref(), document.path.as_deref());
+    let declared: Vec<Value> = declared_params_from(&sheet, &sources).iter().map(|d| json!({ "name": d.name, "select": d.select })).collect();
+    match transform_from(&document.text, &sheet, &params, &sources) {
         Ok(done) => {
             let truncated = done.text.len() > MAX_ANSWER_BYTES;
             let mut end = done.text.len().min(MAX_ANSWER_BYTES);
@@ -180,14 +184,15 @@ fn xslt_profile_tool(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
     if !document.language.is_xml() {
         return fail("xslt_profile reads XML documents");
     }
-    let sheet = stylesheet_text(a, args, &document.text, document.path.as_deref())?;
+    let (sheet, sheet_path) = stylesheet_text(a, args, &document.text, document.path.as_deref())?;
     let params = params_arg(args)?;
+    let sources = xmlcraft_engine::xslt::sources(crate::validate::schema_resolver(a), sheet_path.as_deref(), document.path.as_deref());
     let top = usize::try_from(whole(args, "top", 20, MAX_TOP as u64)?).unwrap_or(20);
     let limits = Limits {
         max_instructions: whole(args, "max_instructions", Limits::default().max_instructions, MAX_INSTRUCTIONS)?,
         max_millis: Some(whole(args, "max_ms", 60_000, MAX_MS)?),
     };
-    let p = xslt_profile(&document.text, &sheet, &params, &limits);
+    let p = xslt_profile_from(&document.text, &sheet, &params, &sources, &limits);
     let buffer = Buffer::from_text(&sheet);
     let templates: Vec<Value> = p
         .templates

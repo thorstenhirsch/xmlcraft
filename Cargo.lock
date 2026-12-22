@@ -7545,6 +7545,7 @@ dependencies = [
  "xee-xpath-lexer",
  "xee-xslt-compiler",
  "xmlcraft-syntax",
+ "xmlcraft-text",
  "xmlcraft-xsd",
  "xot",
 ]

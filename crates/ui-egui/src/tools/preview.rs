@@ -28,8 +28,8 @@ const DEBOUNCE: f64 = 0.3;
 
 /// Where the stylesheet a document names is read from.
 enum Sheet {
-    /// An open document with that path: its text as it is in the editor.
-    Text(String),
+    /// An open document with that path: its text as it is in the editor, and the path.
+    Text(String, PathBuf),
     /// The file, read on the worker; and the `href` as written, for the warning when it cannot be read.
     File(PathBuf, String),
 }
@@ -136,7 +136,7 @@ impl XmlCraftApp {
             None => PathBuf::from(&href),
         };
         if let Some(open) = self.session.documents().iter().find(|d| d.path().is_some_and(|p| p == wanted)) {
-            return Some(Sheet::Text(open.editor().text()));
+            return Some(Sheet::Text(open.editor().text(), wanted));
         }
         Some(Sheet::File(wanted, href))
     }
@@ -146,12 +146,17 @@ impl XmlCraftApp {
         let Some(doc) = self.session.active_document() else { return };
         let (id, name, language, text) = (doc.id(), doc.name().to_owned(), doc.language(), doc.editor().text());
         let sheet = if language.is_xml() { self.preview_sheet(&text) } else { None };
+        // What the stylesheet includes, imports and reads is looked for from where it is.
+        let sources = sheet.as_ref().map(|sheet| {
+            let (Sheet::Text(_, path) | Sheet::File(path, _)) = sheet;
+            self.xslt_sources(Some(path), doc.path())
+        });
         let serial = self.next_http_serial();
         let started = self.spawn_http(move || {
             let mut warnings = Vec::new();
             let sheet = match sheet {
                 None => None,
-                Some(Sheet::Text(text)) => Some(text),
+                Some(Sheet::Text(text, _)) => Some(text),
                 Some(Sheet::File(path, href)) => match crate::tools::query::read_decoded(&path) {
                     Ok((_, text)) => Some(text),
                     Err(why) => {
@@ -161,7 +166,11 @@ impl XmlCraftApp {
                     }
                 },
             };
-            let input = if language == Language::Html { Input::Html(&text) } else { Input::Xml { text: &text, stylesheet: sheet.as_deref() } };
+            let input = if language == Language::Html {
+                Input::Html(&text)
+            } else {
+                Input::Xml { text: &text, stylesheet: sheet.as_deref(), sources: sources.as_ref() }
+            };
             let result = xmlcraft_engine::guard(|| prepare(input))
                 .map_err(|_| tl!("the preview failed (a bug); nothing was changed").to_owned())
                 .and_then(|made| made.map_err(|e| fmt(tl!("The document cannot be previewed: {why}"), &[("why", &e.to_string())])))

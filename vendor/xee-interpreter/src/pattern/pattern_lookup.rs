@@ -76,13 +76,21 @@ impl<V: Clone> PatternLookup<V> {
         self.patterns.extend(rules);
     }
 
+    // XmlCraft patch: the search can start further on (xsl:next-match) and says where it ended.
     pub(crate) fn lookup(
         &self,
-        mut matches: impl FnMut(&Pattern<function::InlineFunctionId>) -> bool,
-    ) -> Option<&V> {
+        start: usize,
+        mut matches: impl FnMut(&Pattern<function::InlineFunctionId>, &V) -> bool,
+    ) -> Option<(usize, &V)> {
         self.patterns
             .iter()
-            .find(|(pattern, _)| matches(pattern))
-            .map(|(_, value)| value)
+            .enumerate()
+            .skip(start)
+            .find(|(_, (pattern, value))| matches(pattern, value))
+            .map(|(index, (_, value))| (index, value))
+    }
+
+    pub(crate) fn get(&self, index: usize) -> Option<&V> {
+        self.patterns.get(index).map(|(_, value)| value)
     }
 }

@@ -683,7 +683,7 @@ impl<'a> Interpreter<'a> {
                             sequence::Item::Atomic(_) | sequence::Item::Function(_) => item.clone(),
                             sequence::Item::Node(node) => {
                                 self.count_copy(*node)?;
-                                let copied_node = self.state.xot.clone_node(*node);
+                                let copied_node = deep_copy(&mut self.state.xot, *node);
                                 sequence::Item::Node(copied_node)
                             }
                         };
@@ -1260,7 +1260,7 @@ impl<'a> Interpreter<'a> {
             _ => {}
         }
         copy_budget(xot, node)?;
-        let copy = xot.clone_node(node);
+        let copy = if replaces { deep_copy(xot, node) } else { xot.clone_node(node) };
         xot.any_append(parent_node, copy).map_err(|_| error::Error::XPTY0004)?;
         Ok(())
     }
@@ -1331,20 +1331,65 @@ impl<'a> Interpreter<'a> {
         position: usize,
         size: IBig,
     ) -> error::Result<Option<sequence::Sequence>> {
-        let function_id = self.lookup_pattern(mode, &item);
+        // XmlCraft patch: the rule is the current one while it runs, for xsl:next-match and xsl:apply-imports.
+        let program = self.runnable.program();
+        let found = program.declarations.mode_lookup.lookup(mode, 0, |pattern, _| self.matches(pattern, &item)).map(|(i, f)| (i, *f));
+        match found {
+            Some((index, function_id)) => {
+                let position: IBig = (position + 1).into();
+                self.apply_rule(mode, index, function_id, item, atomic::Atomic::from(position).into(), atomic::Atomic::from(size).into())
+                    .map(Some)
+            }
+            None => Ok(None),
+        }
+    }
 
-        if let Some(function_id) = function_id {
-            let position: IBig = (position + 1).into();
-            let arguments: Vec<sequence::Sequence> = vec![
-                item.into(),
-                atomic::Atomic::from(position).into(),
-                atomic::Atomic::from(size.clone()).into(),
-            ];
-            let function = function::InlineFunctionData::new(function_id, Vec::new()).into();
-            self.call_function_with_arguments(&function, &arguments)
-                .map(Some)
-        } else {
-            Ok(None)
+    fn apply_rule(
+        &mut self,
+        mode: pattern::ModeId,
+        index: usize,
+        function_id: function::InlineFunctionId,
+        item: sequence::Item,
+        position: sequence::Sequence,
+        size: sequence::Sequence,
+    ) -> error::Result<sequence::Sequence> {
+        let arguments: Vec<sequence::Sequence> = vec![item.into(), position, size];
+        let function = function::InlineFunctionData::new(function_id, Vec::new()).into();
+        self.xslt.enter_rule(mode, index);
+        let result = self.call_function_with_arguments(&function, &arguments);
+        self.xslt.leave_rule();
+        result
+    }
+
+    /// XmlCraft patch: `xsl:next-match` and `xsl:apply-imports`: the next rule after the current one that matches `item`, or
+    /// (`imports`) the next one of a module the current rule's level imports, the built-in rules being the last of either.
+    pub(crate) fn apply_next_rule(
+        &mut self,
+        item: sequence::Item,
+        position: sequence::Sequence,
+        size: sequence::Sequence,
+        imports: bool,
+    ) -> error::Result<sequence::Sequence> {
+        let program = self.runnable.program();
+        let declarations = &program.declarations;
+        let Some((mode, index)) = self.xslt.current_rule() else { return Ok(sequence::Sequence::default()) };
+        let Some(current) = declarations.mode_lookup.get(mode, index).copied() else { return Ok(sequence::Sequence::default()) };
+        let precedence_of = |f: &function::InlineFunctionId| declarations.rule_precedence.get(f).copied().unwrap_or((0, 0));
+        let (precedence, lowest) = precedence_of(&current);
+        let found = declarations
+            .mode_lookup
+            .lookup(mode, index.saturating_add(1), |pattern, f| {
+                // (The other branches of a union pattern are the same rule.)
+                let imported = !imports || {
+                    let p = precedence_of(f).0;
+                    p == 0 || (lowest..precedence).contains(&p)
+                };
+                *f != current && imported && self.matches(pattern, &item)
+            })
+            .map(|(i, f)| (i, *f));
+        match found {
+            Some((index, function_id)) => self.apply_rule(mode, index, function_id, item, position, size),
+            None => Ok(sequence::Sequence::default()),
         }
     }
 
@@ -1355,19 +1400,6 @@ impl<'a> Interpreter<'a> {
             Some(pattern) => self.matches(pattern, item),
             None => false,
         }
-    }
-
-    pub(crate) fn lookup_pattern(
-        &mut self,
-        mode: pattern::ModeId,
-        item: &sequence::Item,
-    ) -> Option<function::InlineFunctionId> {
-        self.runnable
-            .program()
-            .declarations
-            .mode_lookup
-            .lookup(mode, |pattern| self.matches(pattern, item))
-            .copied()
     }
 
     // The interpreter can return an error for any byte code, in any level of
@@ -1449,6 +1481,22 @@ fn flatten_content(
         }
     }
     Ok(())
+}
+
+// XmlCraft patch: a deep copy in a stylesheet keeps the namespaces in scope on the element (XSLT 3.0 §11.9.1,
+// `copy-namespaces="yes"`), as `shallow_copy_node` does, so that it serializes with the prefixes it had.
+fn deep_copy(xot: &mut xot::Xot, node: xot::Node) -> xot::Node {
+    let copy = xot.clone_node(node);
+    if xot.is_element(node) {
+        let xml = xot.xml_prefix();
+        let in_scope: Vec<(xot::PrefixId, xot::NamespaceId)> = xot.namespaces_in_scope(node).filter(|(p, _)| *p != xml).collect();
+        for (prefix, namespace) in in_scope {
+            if xot.namespaces(copy).get(prefix).is_none() {
+                xot.namespaces_mut(copy).insert(prefix, namespace);
+            }
+        }
+    }
+    copy
 }
 
 // XmlCraft patch: count the nodes and text of a deep copy of `node` against the build budget, when one is installed.

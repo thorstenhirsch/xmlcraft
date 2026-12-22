@@ -15,6 +15,8 @@ use xot::xmlname::NameStrInfo;
 pub struct XsltRewrite {
     /// The name of a function of the engine's own (`fn:xmlcraft-…`) the expression calls or names, which a stylesheet may not.
     pub hidden: Option<String>,
+    /// Whether the expression calls `document()`, which needs to know the stylesheet's modules.
+    pub document: bool,
 }
 
 /// The stylesheet's functions: (namespace, local name, arity) to the number of the compiled function.
@@ -24,10 +26,12 @@ pub type XsltFunctions = HashMap<(String, String, usize), usize>;
 ///
 /// * `current()` (XSLT 3.0 §20.4.1) is the variable `current`, which the compiler binds to the item that is the context item
 ///   outside the expression;
-/// * `key()`, `current-group()` and `current-grouping-key()` are the engine's run-time helpers;
+/// * `key()`, `current-group()`, `current-grouping-key()`, `document()`, `doc()`, `doc-available()` (which are told `module`, the
+///   number of the module the expression is in), `system-property()`, `element-available()` and `function-available()` are the
+///   engine's run-time helpers;
 /// * a call of (or reference to) a stylesheet function is a call of the compiled function.
-pub fn rewrite_for_xslt(xpath: &mut ast::XPath, current: &Name, functions: &XsltFunctions) -> XsltRewrite {
-    let mut rewriter = Rewriter { current: current.clone(), functions, found: XsltRewrite::default() };
+pub fn rewrite_for_xslt(xpath: &mut ast::XPath, current: &Name, functions: &XsltFunctions, module: usize) -> XsltRewrite {
+    let mut rewriter = Rewriter { current: current.clone(), functions, module, found: XsltRewrite::default() };
     rewriter.visit_xpath(xpath);
     rewriter.found
 }
@@ -35,6 +39,7 @@ pub fn rewrite_for_xslt(xpath: &mut ast::XPath, current: &Name, functions: &Xslt
 struct Rewriter<'a> {
     current: Name,
     functions: &'a XsltFunctions,
+    module: usize,
     found: XsltRewrite,
 }
 
@@ -96,9 +101,22 @@ impl AstVisitor for Rewriter<'_> {
                 ("key", 2 | 3) => "xmlcraft-xslt-key",
                 ("current-group", 0) => "xmlcraft-xslt-current-group",
                 ("current-grouping-key", 0) => "xmlcraft-xslt-current-grouping-key",
+                ("document", 1) => "xmlcraft-xslt-document",
+                ("document", 2) => "xmlcraft-xslt-document-at",
+                ("doc", 1) => "xmlcraft-xslt-doc",
+                ("doc-available", 1) => "xmlcraft-xslt-doc-available",
+                ("system-property", 1) => "xmlcraft-xslt-system-property",
+                ("element-available", 1) => "xmlcraft-xslt-element-available",
+                ("function-available", 1) => "xmlcraft-xslt-function-available",
+                ("function-available", 2) => "xmlcraft-xslt-function-available-arity",
                 _ => return,
             };
             call.name.value = helper(renamed);
+            if matches!(name.local_name(), "document" | "doc" | "doc-available") {
+                let module = ast::PrimaryExpr::Literal(ast::Literal::Integer(IBig::from(self.module)));
+                call.arguments.push(Spanned::new(expression!(module, span), span));
+                self.found.document = true;
+            }
             // `key` with two arguments looks in the whole document of the context item: `root(.)`.
             if name.local_name() == "key" && arity == 2 {
                 let context = expression!(ast::PrimaryExpr::ContextItem, span);

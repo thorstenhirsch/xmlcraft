@@ -28,7 +28,11 @@ use xee_xslt_compiler::markers::{Mark, decode};
 use xot::{SpanInfoKey, Xot};
 
 use crate::probe::excerpt;
-use crate::xslt::{Edit, Param, ParamValue, TransformError, XSLT_NAMESPACE, attribute, is_xpath_attribute, is_xslt, parameters};
+use crate::xslt::{
+    Compiled, Edit, Param, ParamValue, Parameters, TransformError, XSLT_NAMESPACE, attribute, compile_loaded, is_xpath_attribute, is_xslt, load,
+    parameters,
+};
+use crate::xslt_files::Sources;
 
 /// The most bytes of padding written into the engine's copy of the stylesheet.
 pub const MAX_PADDING: usize = 16 * 1024 * 1024;
@@ -44,6 +48,8 @@ pub(crate) const BUILT_IN_RULES: &[&str] = &["document-node()", "element()", "te
 /// elements are too).
 const INSTRUCTIONS: &[&str] = &[
     "apply-templates",
+    "apply-imports",
+    "next-match",
     "call-template",
     "message",
     "value-of",
@@ -188,16 +194,51 @@ fn span_of(span: Option<&xot::Span>) -> Option<Range<usize>> {
     span.map(|s| s.start..s.end)
 }
 
+/// The longest attribute value or text of a stylesheet module.
+fn longest_value(xot: &Xot, top: xot::Node) -> usize {
+    let mut longest = 0usize;
+    for node in xot.descendants(top) {
+        if let Some(text) = xot.text_str(node) {
+            longest = longest.max(text.len());
+        }
+        if xot.element(node).is_some() {
+            for (_, value) in xot.attributes(node).iter() {
+                longest = longest.max(value.len());
+            }
+        }
+    }
+    longest
+}
+
+/// What the debugger and the profiler run: the stylesheet prepared, and compiled with the marks they follow (its main module's
+/// instructions; those of the modules it includes and imports are not followed).
+pub(crate) fn prepare(xslt: &str, params: &[Param], sources: &Sources) -> Result<(Sheet, Compiled), TransformError> {
+    let written = load(xslt, sources)?;
+    let modules = written.stylesheet.modules();
+    let given = parameters(modules.iter().map(|(_, text, _)| *text), params)?;
+    let floor = modules
+        .iter()
+        .map(|(_, text, _)| {
+            let mut xot = Xot::new();
+            xot.parse(text).ok().and_then(|root| xot.document_element(root).ok()).map_or(0, |top| longest_value(&xot, top))
+        })
+        .max()
+        .unwrap_or(0);
+    // (A blanked DOCTYPE leaves every place where it was.)
+    let sheet = Sheet::new(&crate::without_doctype(xslt), given, floor)?;
+    let compiled = compile_loaded(load(&sheet.engine, sources)?, true)?;
+    Ok((sheet, compiled))
+}
+
 impl Sheet {
-    /// Prepare `xslt` with the values of its global parameters.
-    pub(crate) fn new(xslt: &str, params: &[Param]) -> Result<Sheet, TransformError> {
+    /// Prepare `xslt`, with the values of its global parameters; `floor`: the longest value of the modules that are not moved.
+    fn new(xslt: &str, parameters: Parameters, floor: usize) -> Result<Sheet, TransformError> {
         let mut xot = Xot::new();
         let (root, spans) = match xot.parse_with_span_info(xslt) {
             Ok(parsed) => parsed,
             Err(e) => return fail(format!("the stylesheet cannot be read: {e}")),
         };
         let top = xot.document_element(root).map_err(|_| TransformError { message: "the stylesheet has no element".to_owned() })?;
-        let parameters = parameters(&xot, top, params)?;
         let skipped: Vec<xot::Node> = Vec::new();
         // The elements, in the order of the text, with their XPath attributes as written (before the parameters are written in).
         let mut elements: Vec<Element> = Vec::new();
@@ -286,17 +327,7 @@ impl Sheet {
             elements.push(Element { span: start..end, start_tag, label, level, instruction, variable, parent, template, expressions: own });
         }
         // The base: past every value and text the stylesheet has, so that what is not moved stays below it.
-        let mut longest = 0usize;
-        for node in xot.descendants(top) {
-            if let Some(text) = xot.text_str(node) {
-                longest = longest.max(text.len());
-            }
-            if xot.element(node).is_some() {
-                for (_, value) in xot.attributes(node).iter() {
-                    longest = longest.max(value.len());
-                }
-            }
-        }
+        let longest = longest_value(&xot, top).max(floor);
         let base = longest.saturating_add(1).max(MIN_BASE);
         let mut offset = base;
         let mut padding = 0usize;
@@ -911,17 +942,25 @@ mod tests {
         ),
     ];
 
+    /// A stylesheet of one module prepared without parameters.
+    fn sheet_of(xslt: &str) -> Sheet {
+        Sheet::new(xslt, parameters(std::iter::once(xslt), &[]).expect("no parameters"), 0).expect("prepared")
+    }
+
     /// What a run of a compiled stylesheet gives: the written result, or the error.
     fn outcome(xml: &str, xslt: &str, marked: bool) -> Result<(String, usize), String> {
         std::panic::catch_unwind(|| outcome_of(xml, xslt, marked)).unwrap_or_else(|_| Err("the engine panicked".to_owned()))
     }
 
     fn outcome_of(xml: &str, xslt: &str, marked: bool) -> Result<(String, usize), String> {
-        let program = crate::xslt::compile_with(xslt, marked).map_err(|e| format!("compile: {}", e.message))?;
+        let sources = Sources::default();
+        let compiled = load(xslt, &sources).and_then(|l| compile_loaded(l, marked)).map_err(|e| format!("compile: {}", e.message))?;
+        let Compiled { program, declared, .. } = compiled;
         let mut xot = Xot::new();
-        let root = crate::xslt::read_source(&mut xot, xml, xslt).map_err(|e| e.message)?;
-        let sequence = crate::xslt::execute(&mut xot, root, &program, &[], None).map_err(|e| format!("run: {}", e.message))?;
-        crate::xslt::written(&sequence, &mut xot, xslt).map(|w| (w.text, w.items)).map_err(|e| e.message)
+        let root = crate::xslt::read_source(&mut xot, xml, &declared).map_err(|e| e.message)?;
+        let files = crate::xslt_files::run_files(&sources, root, &declared);
+        let sequence = crate::xslt::execute(&mut xot, root, &program, files, &[], None).map_err(|e| format!("run: {}", e.message))?;
+        crate::xslt::written(&sequence, &mut xot, &declared).map(|w| (w.text, w.items)).map_err(|e| e.message)
     }
 
     #[test]
@@ -938,8 +977,9 @@ mod tests {
     #[test]
     fn the_instruction_marks_name_the_elements_of_the_stylesheet() {
         let (_, xslt) = SHEETS[0];
-        let sheet = Sheet::new(xslt, &[]).expect("prepared");
-        let program = crate::xslt::compile_with(&sheet.engine, true).expect("compiles");
+        let sheet = sheet_of(xslt);
+        let program = load(&sheet.engine, &Sources::default()).and_then(|l| compile_loaded(l, true));
+        let program = program.expect("compiles").program;
         let mut marked: Vec<(Mark, usize)> = Vec::new();
         for function in &program.functions {
             for span in &function.spans {
@@ -1010,7 +1050,7 @@ mod tests {
 
     #[test]
     fn each_expression_gets_a_window_and_its_parts_map_back_to_the_text() {
-        let sheet = Sheet::new(SHEET, &[]).expect("prepares");
+        let sheet = sheet_of(SHEET);
         assert_eq!(sheet.templates.len(), 2);
         assert_eq!(sheet.templates[0].label, "match=\"/\"");
         let labels: Vec<&str> = sheet.expressions.iter().map(|e| e.label.as_str()).collect();
@@ -1039,6 +1079,6 @@ mod tests {
         assert_eq!(sheet.resolve(0), None, "the stylesheet element is not in a template");
         // The engine's copy keeps the param (the engine implements it) and compiles.
         assert!(sheet.engine.contains("xsl:param"));
-        assert!(crate::xslt::compile(&sheet.engine).is_ok());
+        assert!(crate::xslt::compile(&sheet.engine, &Sources::default()).is_ok());
     }
 }

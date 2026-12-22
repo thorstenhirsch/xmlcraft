@@ -16,8 +16,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
+use xmlcraft_query::{Sources, XsltFile, XsltFiles};
 use xmlcraft_xquery::{Check, Options, evaluate_and_check};
 use xot::{Node, Xot};
 
@@ -85,8 +87,26 @@ fn inside(suite: &Path, dir: &Path, relative: &str) -> Option<PathBuf> {
     out.starts_with(suite).then_some(out)
 }
 
-/// The context document of an environment, or why the test cannot run.
-fn environment(xot: &Xot, node: Node, suite: &Path, dir: &Path) -> Result<Option<String>, &'static str> {
+/// The files of the suite, for the modules and documents a test's stylesheet names (nothing outside it).
+struct SuiteFiles(PathBuf);
+
+impl XsltFiles for SuiteFiles {
+    fn read(&self, href: &str, base: &str) -> std::result::Result<XsltFile, String> {
+        let dir = Path::new(base).parent().unwrap_or(&self.0);
+        let path = inside(&self.0, dir, href).ok_or("it is outside the test suite")?;
+        let len = fs::metadata(&path).map_err(|e| e.to_string())?.len();
+        if len > MAX_FILE {
+            return Err("it is too large".to_owned());
+        }
+        let bytes = fs::read(&path).map_err(|e| e.to_string())?;
+        Ok(XsltFile { location: path.to_string_lossy().into_owned(), bytes })
+    }
+}
+
+/// The context document of an environment and its location (`set`, the test set's file, for one written in it), or why the test
+/// cannot run.
+fn environment(xot: &Xot, node: Node, suite: &Path, set: &Path) -> Result<Option<(String, PathBuf)>, &'static str> {
+    let dir = set.parent().unwrap_or(suite);
     let mut context = None;
     for c in elements(xot, node) {
         match local(xot, c) {
@@ -95,9 +115,9 @@ fn environment(xot: &Xot, node: Node, suite: &Path, dir: &Path) -> Result<Option
                     return Err("a validated source");
                 }
                 if let Some(content) = children(xot, c, "content").next() {
-                    context = Some(text_of(xot, content));
+                    context = Some((text_of(xot, content), set.to_path_buf()));
                 } else if let Some(file) = attr(xot, c, "file").and_then(|f| inside(suite, dir, &f)) {
-                    context = Some(read(&file).map_err(|_| "a source that cannot be read")?);
+                    context = Some((read(&file).map_err(|_| "a source that cannot be read")?, file));
                 } else {
                     return Err("a source with no file");
                 }
@@ -307,7 +327,9 @@ pub fn run(fetch: bool, write: bool, verbose: bool) -> Result<()> {
                 skip(format!("test {other}"));
                 continue;
             }
-            let sheets: Vec<Node> = children(&set_xot, test, "stylesheet").collect();
+            // (The others are modules the principal one includes or imports.)
+            let sheets: Vec<Node> =
+                children(&set_xot, test, "stylesheet").filter(|s| attr(&set_xot, *s, "role").is_none_or(|r| r != "secondary")).collect();
             let [sheet] = sheets.as_slice() else {
                 skip("several stylesheets".to_owned());
                 continue;
@@ -324,7 +346,7 @@ pub fn run(fetch: bool, write: bool, verbose: bool) -> Result<()> {
                 },
                 None => None,
             };
-            let context = match env.map(|e| environment(&set_xot, e, &suite, &set_dir)) {
+            let context = match env.map(|e| environment(&set_xot, e, &suite, &set_path)) {
                 Some(Err(why)) => {
                     skip(why.to_owned());
                     continue;
@@ -332,7 +354,7 @@ pub fn run(fetch: bool, write: bool, verbose: bool) -> Result<()> {
                 Some(Ok(c)) => c,
                 None => None,
             };
-            let Some(context) = context else {
+            let Some((context, context_path)) = context else {
                 skip("no context document".to_owned());
                 continue;
             };
@@ -345,7 +367,13 @@ pub fn run(fetch: bool, write: bool, verbose: bool) -> Result<()> {
             };
             let tally = tallies.entry(format!("{group}/{set_name}")).or_default();
             tally.run += 1;
-            let outcome: Outcome = match catch_unwind(AssertUnwindSafe(|| xmlcraft_query::transform_for_conformance(&context, &xslt, MAX_STEPS))) {
+            let sources = Sources {
+                stylesheet: sheet_path.to_string_lossy().into_owned(),
+                document: context_path.to_string_lossy().into_owned(),
+                files: Some(Arc::new(SuiteFiles(suite.clone()))),
+            };
+            let run = || xmlcraft_query::transform_for_conformance(&context, &xslt, MAX_STEPS, &sources);
+            let outcome: Outcome = match catch_unwind(AssertUnwindSafe(run)) {
                 Ok(Ok((t, tree))) => Ok((t.text, tree)),
                 Ok(Err(e)) => Err(e.message),
                 Err(_) => Err("PANIC".to_owned()),

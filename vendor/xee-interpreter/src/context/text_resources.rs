@@ -10,6 +10,20 @@ pub trait TextResources {
     /// The bytes of the resource `href` names, as the query wrote it (the embedder resolves it against the query's location), or
     /// why it cannot be read.
     fn read(&self, href: &str) -> Result<Vec<u8>, String>;
+
+    /// The XML document `href` names, read from the module or document at `base` (XSLT's `document()`): its location, by
+    /// which it is read only once, and its text.
+    fn document(&self, _href: &str, _base: &str) -> Result<(String, String), String> {
+        Err("no other documents are read here".to_string())
+    }
+
+    /// Make a parsed document ready, as the source document is (XSLT's `strip-space`).
+    fn prepare(&self, _xot: &mut xot::Xot, _root: xot::Node) {}
+
+    /// The location of a document that was not read through [`TextResources::document`] (the source document).
+    fn location(&self, _root: xot::Node) -> Option<String> {
+        None
+    }
 }
 
 /// A shared [`TextResources`].

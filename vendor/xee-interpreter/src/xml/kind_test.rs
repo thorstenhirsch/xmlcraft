@@ -104,9 +104,10 @@ fn element_or_attribute_test(
     }
 }
 
-fn type_annotation(_xot: &Xot, _node: xot::Node) -> Xs {
+fn type_annotation(xot: &Xot, node: xot::Node) -> Xs {
     // for now we don't know any types of nodes yet
-    Xs::UntypedAtomic
+    // XmlCraft patch: without a schema an element is annotated xs:untyped (XDM 3.1 §6.2.4), an attribute xs:untypedAtomic.
+    if xot.is_element(node) { Xs::Untyped } else { Xs::UntypedAtomic }
 }
 
 #[cfg(test)]

@@ -74,8 +74,8 @@ impl NameTest {
 #[derive(Clone, Debug, Default)]
 pub struct Declared {
     pub output: Output,
-    /// The white-space name tests in the order of the declarations: (strip, test).
-    space: Vec<(bool, NameTest)>,
+    /// The white-space name tests in the order of the declarations: (import precedence, strip, test).
+    space: Vec<(u32, bool, NameTest)>,
 }
 
 fn yes_no(value: &str, name: &str) -> Result<bool, TransformError> {
@@ -98,12 +98,20 @@ fn namespace_of(xot: &Xot, node: xot::Node, prefix: &str) -> Option<String> {
     xot.namespace_for_prefix(node, id).map(|ns| xot.namespace_str(ns).to_owned())
 }
 
-/// What the top-level declarations of `xslt` ask (none when it cannot be read: the engine says why).
-pub fn declared(xslt: &str) -> Result<Declared, TransformError> {
-    let mut xot = Xot::new();
-    let Ok(root) = xot.parse(xslt) else { return Ok(Declared::default()) };
-    let Ok(top) = xot.document_element(root) else { return Ok(Declared::default()) };
+/// What the top-level declarations of a stylesheet's modules ask, given in ascending import precedence with their precedence (a
+/// module that cannot be read asks nothing: the engine says why).
+pub fn declared<'a>(modules: impl IntoIterator<Item = (&'a str, u32)>) -> Result<Declared, TransformError> {
     let mut out = Declared::default();
+    for (xslt, precedence) in modules {
+        read_declarations(xslt, precedence, &mut out)?;
+    }
+    Ok(out)
+}
+
+fn read_declarations(xslt: &str, precedence: u32, out: &mut Declared) -> Result<(), TransformError> {
+    let mut xot = Xot::new();
+    let Ok(root) = xot.parse(xslt) else { return Ok(()) };
+    let Ok(top) = xot.document_element(root) else { return Ok(()) };
     for node in xot.children(top).collect::<Vec<_>>() {
         if is_xslt(&xot, node, "output") {
             if attribute(&xot, node, "name").is_some() {
@@ -117,6 +125,8 @@ pub fn declared(xslt: &str) -> Result<Declared, TransformError> {
             for token in elements.split_whitespace() {
                 let test = if token == "*" {
                     NameTest::Any
+                } else if let Some((ns, local)) = token.strip_prefix("Q{").and_then(|rest| rest.split_once('}')) {
+                    if local == "*" { NameTest::Namespace(ns.to_owned()) } else { NameTest::Name(ns.to_owned(), local.to_owned()) }
                 } else if let Some(prefix) = token.strip_suffix(":*") {
                     let ns = namespace_of(&xot, node, prefix)
                         .ok_or_else(|| TransformError { message: format!("the prefix of '{token}' is not declared (XTSE0280)") })?;
@@ -134,11 +144,11 @@ pub fn declared(xslt: &str) -> Result<Declared, TransformError> {
                     };
                     NameTest::Name(ns, local.to_owned())
                 };
-                out.space.push((strip, test));
+                out.space.push((precedence, strip, test));
             }
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 fn read_output(xot: &Xot, node: xot::Node, output: &mut Output) -> Result<(), TransformError> {
@@ -184,8 +194,9 @@ fn read_output(xot: &Xot, node: xot::Node, output: &mut Output) -> Result<(), Tr
                 }
                 output.encoding = Some(value.trim().to_owned());
             }
-            "doctype-public" => output.doctype_public = Some(value),
-            "doctype-system" => output.doctype_system = Some(value),
+            // (Empty identifiers ask for no document type declaration.)
+            "doctype-public" => output.doctype_public = Some(value).filter(|v| !v.is_empty()),
+            "doctype-system" => output.doctype_system = Some(value).filter(|v| !v.is_empty()),
             "media-type" => output.media_type = Some(value),
             "version" => output.version = Some(value),
             "item-separator" => output.item_separator = Some(value),
@@ -218,7 +229,7 @@ impl Declared {
     /// parent element matches a strip-space test better than a preserve-space one (the later one when they are equally good), unless
     /// an `xml:space="preserve"` is in effect.
     pub fn strip(&self, xot: &mut Xot, root: xot::Node) {
-        if !self.space.iter().any(|(strip, _)| *strip) {
+        if !self.space.iter().any(|(_, strip, _)| *strip) {
             return;
         }
         let xml_space = xot.add_name_ns("space", xot.xml_namespace());
@@ -235,10 +246,12 @@ impl Declared {
                 continue;
             }
             let (local, namespace) = xot.name_ns_str(element.name());
-            let mut best: Option<(i32, bool)> = None;
-            for (strip, test) in &self.space {
-                if test.matches(namespace, local) && best.is_none_or(|(p, _)| test.priority() >= p) {
-                    best = Some((test.priority(), *strip));
+            // (The higher import precedence, then the better test, then the later declaration.)
+            let mut best: Option<((u32, i32), bool)> = None;
+            for (precedence, strip, test) in &self.space {
+                let rank = (*precedence, test.priority());
+                if test.matches(namespace, local) && best.is_none_or(|(b, _)| rank >= b) {
+                    best = Some((rank, *strip));
                 }
             }
             if best.is_some_and(|(_, strip)| strip) {

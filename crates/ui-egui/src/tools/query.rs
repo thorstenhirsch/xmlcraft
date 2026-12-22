@@ -415,16 +415,15 @@ impl XmlCraftApp {
         }
     }
 
-    /// The text and name of the other document of a transformation, with the shown document (whose folder the named stylesheet is
-    /// relative to).
-    fn other_text(&self, other: &Other, shown: u64) -> Result<(String, String), String> {
+    /// The text, name and path (when it is a file) of the other document of a transformation, with the shown document (whose
+    /// folder the named stylesheet is relative to).
+    fn other_text(&self, other: &Other, shown: u64) -> Result<(String, String, Option<PathBuf>), String> {
+        let with_path = |path: &std::path::Path| read_decoded(path).map(|(name, text)| (name, text, Some(path.to_path_buf())));
+        let open = |d: &xmlcraft_engine::Document| (d.name().to_owned(), d.editor().text(), d.path().map(std::path::Path::to_path_buf));
         match other {
-            Other::Open(id) => self
-                .session
-                .position_of(*id)
-                .and_then(|i| self.session.document(i))
-                .map(|d| (d.name().to_owned(), d.editor().text()))
-                .ok_or_else(|| tl!("That document is gone.").to_owned()),
+            Other::Open(id) => {
+                self.session.position_of(*id).and_then(|i| self.session.document(i)).map(open).ok_or_else(|| tl!("That document is gone.").to_owned())
+            }
             Other::Named(href) => {
                 let base =
                     self.session.position_of(shown).and_then(|i| self.session.document(i)).and_then(|d| d.path().map(std::path::Path::to_path_buf));
@@ -434,12 +433,18 @@ impl XmlCraftApp {
                 };
                 // An open document with that path first (what is being edited), then the file.
                 if let Some(doc) = self.session.documents().iter().find(|d| d.path().is_some_and(|p| p == wanted)) {
-                    return Ok((doc.name().to_owned(), doc.editor().text()));
+                    return Ok(open(doc));
                 }
-                read_decoded(&wanted)
+                with_path(&wanted)
             }
-            Other::File(path) => read_decoded(path),
+            Other::File(path) => with_path(path),
         }
+    }
+
+    /// What reads the files a stylesheet names: the open documents first, then this computer's files and the catalogs.
+    pub(crate) fn xslt_sources(&self, stylesheet: Option<&std::path::Path>, document: Option<&std::path::Path>) -> xmlcraft_query::Sources {
+        let open = std::sync::Arc::new(xmlcraft_engine::validation::OpenDocuments::new(self.open_documents()));
+        xmlcraft_engine::xslt::sources(self.network.resolver(open), stylesheet, document)
     }
 
     /// Read the parameters the stylesheet declares into the table: when the stylesheet shown changed, or when asked.
@@ -452,7 +457,7 @@ impl XmlCraftApp {
         let text = if sheet_shown {
             self.session.active_document().map(|d| d.editor().text())
         } else {
-            self.query.xslt.other.clone().and_then(|o| self.other_text(&o, shown).ok()).map(|(_, text)| text)
+            self.query.xslt.other.clone().and_then(|o| self.other_text(&o, shown).ok()).map(|(_, text, _)| text)
         };
         let Some(text) = text else { return };
         if sheet_shown {
@@ -461,16 +466,17 @@ impl XmlCraftApp {
         self.query.xslt.fill_params(&xmlcraft_query::declared_params(&text));
     }
 
-    /// The document, the stylesheet, the name of the source and the parameters of a transformation (an error is said in the tab).
-    /// `sheet_shown`: the document being shown is the stylesheet.
-    fn transform_inputs(&mut self, sheet_shown: bool) -> Option<(String, String, String, Vec<xmlcraft_query::Param>)> {
+    /// The document, the stylesheet, the name of the source, the parameters of a transformation and where the two are (an error is
+    /// said in the tab). `sheet_shown`: the document being shown is the stylesheet.
+    fn transform_inputs(&mut self, sheet_shown: bool) -> Option<(String, String, String, Vec<xmlcraft_query::Param>, xmlcraft_query::Sources)> {
         let doc = self.session.active_document()?;
         let (shown, shown_name, shown_text) = (doc.id(), doc.name().to_owned(), doc.editor().text());
+        let shown_path = doc.path().map(std::path::Path::to_path_buf);
         let Some(other) = self.query.xslt.other.clone() else {
             self.query.xslt.error = Some(if sheet_shown { tl!("Choose the document to transform.") } else { tl!("Choose a stylesheet.") }.to_owned());
             return None;
         };
-        let (other_name, other_text) = match self.other_text(&other, shown) {
+        let (other_name, other_text, other_path) = match self.other_text(&other, shown) {
             Ok(found) => found,
             Err(why) => {
                 self.query.xslt.error = Some(why);
@@ -478,13 +484,17 @@ impl XmlCraftApp {
             }
         };
         let (xml, xslt, source_name) = if sheet_shown { (other_text, shown_text, other_name) } else { (shown_text, other_text, shown_name) };
+        let (xml_path, xslt_path) = if sheet_shown { (other_path, shown_path) } else { (shown_path, other_path) };
         if xml.len() > MAX_BYTES || xslt.len() > MAX_BYTES {
             let limit = (MAX_BYTES / (1024 * 1024)).to_string();
             self.query.xslt.error = Some(fmt(tl!("A document is larger than {limit} MB."), &[("limit", &limit)]));
             return None;
         }
         match self.query.xslt.to_params() {
-            Ok(params) => Some((xml, xslt, source_name, params)),
+            Ok(params) => {
+                let sources = self.xslt_sources(xslt_path.as_deref(), xml_path.as_deref());
+                Some((xml, xslt, source_name, params, sources))
+            }
             Err(why) => {
                 self.query.xslt.error = Some(why);
                 None
@@ -495,13 +505,13 @@ impl XmlCraftApp {
     /// Ask the worker to apply the stylesheet (with the profiler in the Profile mode). `sheet_shown`: the document being shown is the
     /// stylesheet.
     fn run_transform(&mut self, sheet_shown: bool) {
-        let Some((xml, xslt, source_name, params)) = self.transform_inputs(sheet_shown) else { return };
+        let Some((xml, xslt, source_name, params, sources)) = self.transform_inputs(sheet_shown) else { return };
         let (shown, version) = self.session.active_document().map_or((0, 0), |d| (d.id(), d.editor().version()));
         let profile = self.query.xslt.mode == Mode::Profile;
         self.generate_serial += 1;
         let serial = self.generate_serial;
         self.query.xslt.asked_on = (sheet_shown, shown, version, if profile { xslt.clone() } else { String::new() });
-        self.xslt.submit(XsltJob { serial, xml, xslt, params, profile });
+        self.xslt.submit(XsltJob { serial, xml, xslt, params, profile, sources });
         self.query.xslt.waiting = Some(serial);
         self.query.xslt.profiling = profile;
         self.query.xslt.result_for = source_name;
@@ -519,7 +529,7 @@ impl XmlCraftApp {
         }
         self.query.xslt.debug.state = None;
         self.query.xslt.debug.error = None;
-        let Some((xml, xslt, _, params)) = self.transform_inputs(sheet_shown) else { return };
+        let Some((xml, xslt, _, params, sources)) = self.transform_inputs(sheet_shown) else { return };
         let (shown, version) = self.session.active_document().map_or((0, 0), |d| (d.id(), d.editor().version()));
         let debug = &mut self.query.xslt.debug;
         debug.breakpoints.retain(|&b| b < xslt.len());
@@ -528,7 +538,7 @@ impl XmlCraftApp {
             stop_at_start: debug.breakpoints.is_empty(),
             ..xmlcraft_query::debug::Settings::default()
         };
-        match xmlcraft_query::debug::Debugger::start_xslt(&xml, &xslt, &params, settings) {
+        match xmlcraft_query::debug::Debugger::start_xslt_from(&xml, &xslt, &params, &sources, settings) {
             Ok(session) => {
                 debug.run = Some(Running(std::sync::Arc::new(session)));
                 (debug.doc, debug.version, debug.expression) = (shown, version, xslt);

@@ -179,7 +179,8 @@ fn xslt_debug_start(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
     if !document.language.is_xml() {
         return fail("xslt_debug_start reads XML documents");
     }
-    let sheet = stylesheet_text(a, args, &document.text, document.path.as_deref())?;
+    let (sheet, sheet_path) = stylesheet_text(a, args, &document.text, document.path.as_deref())?;
+    let sources = xmlcraft_engine::xslt::sources(crate::validate::schema_resolver(a), sheet_path.as_deref(), document.path.as_deref());
     let params = params_arg(args)?;
     let wait = wait_arg(args)?;
     let stop_at_start = match args.get("stop_at_start") {
@@ -190,7 +191,7 @@ fn xslt_debug_start(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
     let breakpoints = start_breakpoints(args, &sheet)?;
     a.xslt_debug.sessions.make_room("xslt_debug_stop")?;
     let settings = Settings { breakpoints, stop_at_start, ..Settings::default() };
-    let session = Debugger::start_xslt(&document.text, &sheet, &params, settings).map_err(|e| ToolError::Failed(error_text(&e)))?;
+    let session = Debugger::start_xslt_from(&document.text, &sheet, &params, &sources, settings).map_err(|e| ToolError::Failed(error_text(&e)))?;
     let state = session.wait(wait);
     let held = &mut a.xslt_debug;
     held.sessions.next = held.sessions.next.saturating_add(1);

@@ -5,13 +5,14 @@
 //! the instruction and its line, so a stylesheet that uses more than it has fails with that said and nothing is half-run. The result
 //! is serialized as the stylesheet's `xsl:output` asks ([`crate::xslt_output`]); a stylesheet's messages are kept for the caller.
 
-use xee_interpreter::context::{DecimalFormat, DecimalFormatError, StaticContext};
+use xee_interpreter::context::{DecimalFormat, DecimalFormatError, StaticContext, TextResourcesRef};
 use xee_name::{FN_NAMESPACE, Namespaces};
 use xee_xpath_ast::MAX_EXPRESSION_TOKENS;
 use xot::Xot;
 use xot::xmlname::OwnedName;
 
-use crate::xslt_output::Method as OutputMethod;
+use crate::xslt_files::{Sources, run_files};
+use crate::xslt_output::{Declared, Method as OutputMethod};
 
 pub(crate) const XSLT_NAMESPACE: &str = "http://www.w3.org/1999/XSL/Transform";
 
@@ -61,13 +62,28 @@ pub(crate) fn attribute(xot: &Xot, node: xot::Node, name: &str) -> Option<String
 /// The top-level `xsl:param`s of `xslt`, in order (none when it cannot be read).
 pub fn declared_params(xslt: &str) -> Vec<DeclaredParam> {
     let mut xot = Xot::new();
-    let Ok(root) = xot.parse(xslt) else { return Vec::new() };
+    let Ok(root) = xot.parse(&crate::without_doctype(xslt)) else { return Vec::new() };
     let Ok(top) = xot.document_element(root) else { return Vec::new() };
     xot.children(top)
         .filter(|c| is_xslt(&xot, *c, "param"))
         .filter_map(|c| Some(DeclaredParam { name: attribute(&xot, c, "name")?, select: attribute(&xot, c, "select") }))
         .take(MAX_PARAMS)
         .collect()
+}
+
+/// [`declared_params`] of the stylesheet and the modules it includes and imports, a name declared twice by its declaration of
+/// the highest precedence.
+pub fn declared_params_from(xslt: &str, sources: &Sources) -> Vec<DeclaredParam> {
+    let Ok(loaded) = load(xslt, sources) else { return declared_params(xslt) };
+    let mut found: Vec<DeclaredParam> = Vec::new();
+    for (_, text, _) in loaded.stylesheet.modules() {
+        for param in declared_params(text) {
+            found.retain(|p| p.name != param.name);
+            found.push(param);
+        }
+    }
+    found.truncate(MAX_PARAMS);
+    found
 }
 
 /// A literal the default of a parameter is written as (`'text'`, `12`, `true()`), as a value; none for an expression.
@@ -132,11 +148,16 @@ pub fn transform(xml: &str, xslt: &str) -> Result<Transformed, TransformError> {
 
 /// [`transform`] with values for the global parameters of the stylesheet (a parameter without a value has its default).
 pub fn transform_with(xml: &str, xslt: &str, params: &[Param]) -> Result<Transformed, TransformError> {
+    transform_from(xml, xslt, params, &Sources::default())
+}
+
+/// [`transform_with`] for a stylesheet and a document that have locations, reading the files they name through `sources`.
+pub fn transform_from(xml: &str, xslt: &str, params: &[Param], sources: &Sources) -> Result<Transformed, TransformError> {
     if params.len() > MAX_PARAMS {
         return fail(format!("at most {MAX_PARAMS} parameters are passed"));
     }
     // (The engine is early: it can panic on input it does not expect, so a panic is an error here, not a crash.)
-    match std::panic::catch_unwind(|| run(xml, xslt, params)) {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(xml, xslt, params, sources))) {
         Ok(done) => done,
         Err(_) => fail("the XSLT engine stopped on this input (it does not implement everything of XSLT); nothing was produced"),
     }
@@ -155,6 +176,7 @@ pub(crate) struct Edit {
 }
 
 /// The global parameters of a stylesheet and the values given for them.
+#[derive(Debug)]
 pub(crate) struct Parameters {
     /// The values given, by name.
     pub values: Vec<(String, ParamValue)>,
@@ -162,35 +184,40 @@ pub(crate) struct Parameters {
     pub shown: Vec<(String, ParamValue)>,
 }
 
-/// The values given for the top-level `xsl:param`s of the stylesheet under `top`: a value for a parameter the stylesheet does not
-/// declare is an error. The engine evaluates the defaults of the others.
-pub(crate) fn parameters(xot: &Xot, top: xot::Node, params: &[Param]) -> Result<Parameters, TransformError> {
+/// The values given for the top-level `xsl:param`s of the stylesheet's `modules` (in ascending import precedence): a value for a
+/// parameter the stylesheet does not declare is an error. The engine evaluates the defaults of the others.
+pub(crate) fn parameters<'a>(modules: impl IntoIterator<Item = &'a str>, params: &[Param]) -> Result<Parameters, TransformError> {
     if params.len() > MAX_PARAMS {
         return fail(format!("at most {MAX_PARAMS} parameters are passed"));
     }
-    let declared: Vec<xot::Node> = xot.children(top).filter(|c| is_xslt(xot, *c, "param")).collect();
-    let names: Vec<String> = declared.iter().filter_map(|n| attribute(xot, *n, "name")).collect();
-    if let Some(unknown) = params.iter().find(|p| !names.contains(&p.name)) {
+    // Each name by its declaration of the highest precedence: (name, required, literal default).
+    let mut declared: Vec<(String, bool, Option<ParamValue>)> = Vec::new();
+    for text in modules {
+        let mut xot = Xot::new();
+        let Ok(root) = xot.parse(text) else { continue };
+        let Ok(top) = xot.document_element(root) else { continue };
+        for node in xot.children(top).filter(|c| is_xslt(&xot, *c, "param")) {
+            let Some(name) = attribute(&xot, node, "name") else { continue };
+            let yes = |a: &str| attribute(&xot, node, a).is_some_and(|v| matches!(v.trim(), "yes" | "true" | "1"));
+            let required = yes("required") && !yes("static");
+            let default = attribute(&xot, node, "select").and_then(|s| literal_default(&s));
+            declared.retain(|(n, _, _)| *n != name);
+            declared.push((name, required, default));
+        }
+    }
+    if let Some(unknown) = params.iter().find(|p| !declared.iter().any(|(n, _, _)| *n == p.name)) {
         return fail(format!("the stylesheet declares no top-level xsl:param {}", unknown.name));
     }
     // A required parameter needs a value before the run starts, whether or not the run uses it (XTDE0050).
-    for node in &declared {
-        let yes = |a: &str| attribute(xot, *node, a).is_some_and(|v| matches!(v.trim(), "yes" | "true" | "1"));
-        if yes("required") && !yes("static") {
-            let name = attribute(xot, *node, "name").unwrap_or_default();
-            if !params.iter().any(|p| p.name == name) {
-                return fail(format!("XTDE0050: the required stylesheet parameter ${name} has no value"));
-            }
-        }
+    if let Some((name, _, _)) = declared.iter().find(|(name, required, _)| *required && !params.iter().any(|p| p.name == *name)) {
+        return fail(format!("XTDE0050: the required stylesheet parameter ${name} has no value"));
     }
     let values: Vec<(String, ParamValue)> = params.iter().map(|p| (p.name.clone(), p.value.clone())).collect();
     let mut shown = values.clone();
-    for node in &declared {
-        let Some(name) = attribute(xot, *node, "name") else { continue };
-        if shown.iter().any(|(n, _)| *n == name) {
-            continue;
-        }
-        if let Some(value) = attribute(xot, *node, "select").and_then(|s| literal_default(&s)) {
+    for (name, _, default) in declared {
+        if let Some(value) = default
+            && !shown.iter().any(|(n, _)| *n == name)
+        {
             shown.push((name, value));
         }
     }
@@ -252,8 +279,8 @@ impl Messages {
 /// (no declaration, no indentation, whatever the stylesheet's `xsl:output`), which is what a test's assertions about the result tree
 /// read. Not for the application: a run there is bounded by its own limits.
 #[doc(hidden)]
-pub fn transform_for_conformance(xml: &str, xslt: &str, max_steps: u64) -> Result<(Transformed, String), TransformError> {
-    match std::panic::catch_unwind(|| run_counted(xml, xslt, max_steps)) {
+pub fn transform_for_conformance(xml: &str, xslt: &str, max_steps: u64, sources: &Sources) -> Result<(Transformed, String), TransformError> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_counted(xml, xslt, max_steps, sources))) {
         Ok(done) => done,
         Err(_) => fail("the XSLT engine stopped on this input; nothing was produced"),
     }
@@ -276,15 +303,15 @@ impl xee_interpreter::interpreter::hook::Hook for Steps {
     }
 }
 
-fn run_counted(xml: &str, xslt: &str, max_steps: u64) -> Result<(Transformed, String), TransformError> {
-    let declared = crate::xslt_output::declared(xslt)?;
-    let program = compile(xslt)?;
+fn run_counted(xml: &str, xslt: &str, max_steps: u64, sources: &Sources) -> Result<(Transformed, String), TransformError> {
+    let Compiled { program, declared, .. } = compile(xslt, sources)?;
     let mut xot = Xot::new();
     let root = read_document(&mut xot, xml)?;
     declared.strip(&mut xot, root);
     let mut messages = Messages::default();
     let mut steps = Steps { left: max_steps };
-    let sequence = execute_with(&mut xot, root, &program, &[], Some(&mut steps), &mut messages)
+    let files = run_files(sources, root, &declared);
+    let sequence = execute_with(&mut xot, root, &program, files, &[], Some(&mut steps), &mut messages)
         .map_err(|e| TransformError { message: messages.told_with(e.message) })?;
     let items = sequence.len();
     let as_xml = crate::xslt_output::Output { method: Some(crate::xslt_output::Method::Xml), omit_xml_declaration: Some(true), ..Default::default() };
@@ -293,21 +320,15 @@ fn run_counted(xml: &str, xslt: &str, max_steps: u64) -> Result<(Transformed, St
     Ok((Transformed { text, method, items, messages: messages.kept, messages_dropped: messages.dropped }, tree))
 }
 
-fn run(xml: &str, xslt: &str, params: &[Param]) -> Result<Transformed, TransformError> {
-    let declared = crate::xslt_output::declared(xslt)?;
-    let mut xot = Xot::new();
-    if let Ok(root) = xot.parse(xslt)
-        && let Ok(top) = xot.document_element(root)
-    {
-        parameters(&xot, top, params)?;
-    }
-    let values: Vec<(String, ParamValue)> = params.iter().map(|p| (p.name.clone(), p.value.clone())).collect();
-    let program = compile(xslt)?;
+fn run(xml: &str, xslt: &str, params: &[Param], sources: &Sources) -> Result<Transformed, TransformError> {
+    let Compiled { program, declared, stylesheet } = compile(xslt, sources)?;
+    let given = parameters(stylesheet.modules().into_iter().map(|(_, text, _)| text), params)?;
     let mut xot = Xot::new();
     let root = read_document(&mut xot, xml)?;
     declared.strip(&mut xot, root);
     let mut messages = Messages::default();
-    let sequence = execute_with(&mut xot, root, &program, &values, None, &mut messages)
+    let files = run_files(sources, root, &declared);
+    let sequence = execute_with(&mut xot, root, &program, files, &given.values, None, &mut messages)
         .map_err(|e| TransformError { message: messages.told_with(e.message) })?;
     let items = sequence.len();
     let (text, method) = crate::xslt_output::serialize(&sequence, &mut xot, &declared.output, MAX_OUTPUT_BYTES)
@@ -315,33 +336,87 @@ fn run(xml: &str, xslt: &str, params: &[Param]) -> Result<Transformed, Transform
     Ok(Transformed { text, method, items, messages: messages.kept, messages_dropped: messages.dropped })
 }
 
-/// Compile a stylesheet as the engine is given it.
-pub(crate) fn compile(xslt: &str) -> Result<xee_interpreter::interpreter::Program, TransformError> {
-    compile_with(xslt, false)
+/// A stylesheet read with the modules it includes and imports, ready to be compiled.
+pub(crate) struct Loaded {
+    pub stylesheet: xee_xslt_compiler::Stylesheet,
+    /// The `xsl:decimal-format` declarations of each module that has some, by its location.
+    formats: Vec<(String, DecimalFormats)>,
+    /// What to size the stack for: the largest declaration, or the global declarations of all modules together.
+    units: usize,
 }
 
-/// [`compile`], with each instruction between the marks the XSLT debugger and profiler follow (`marked`; see
-/// `xee_xslt_compiler::markers`): the same results and errors, a few more engine instructions.
-pub(crate) fn compile_with(xslt: &str, marked: bool) -> Result<xee_interpreter::interpreter::Program, TransformError> {
-    let units = measure(xslt)?;
+/// A compiled stylesheet and what its declarations ask of the run.
+pub(crate) struct Compiled {
+    pub program: xee_interpreter::interpreter::Program,
+    /// `xsl:output` and `xsl:strip-space` of all modules.
+    pub declared: Declared,
+    pub stylesheet: xee_xslt_compiler::Stylesheet,
+}
+
+/// Whether the stylesheet includes or imports another module.
+fn has_modules(xslt: &str) -> bool {
+    let mut xot = Xot::new();
+    let Ok(root) = xot.parse(xslt) else { return false };
+    let Ok(top) = xot.document_element(root) else { return false };
+    xot.children(top).any(|c| is_xslt(&xot, c, "include") || is_xslt(&xot, c, "import"))
+}
+
+/// Read the stylesheet `xslt` and its modules, each measured before the engine reads it.
+pub(crate) fn load(xslt: &str, sources: &Sources) -> Result<Loaded, TransformError> {
+    // (A DOCTYPE is blanked, as the source document's is: an entity it declares is then not known.)
+    let xslt = &crate::without_doctype(xslt);
+    let mut size = measure(xslt)?;
+    let mut formats = Vec::new();
+    let (own, main) = decimal_formats(xslt)?;
+    if !own.is_empty() {
+        formats.push((sources.stylesheet.clone(), own));
+    }
+    // (`use-when` and static variables are evaluated while a module is read, and its size is not known before.)
+    let stack = if has_modules(xslt) && sources.files.is_some() { MAX_EXPRESSION_TOKENS } else { size.units() };
+    let mut read = |href: &str, base: &str| -> Result<xee_xslt_compiler::ModuleText, String> {
+        let (location, text) = sources.xml(href, base)?;
+        let text = crate::without_doctype(&text);
+        let module = measure(&text).map_err(|e| e.message)?;
+        size.add(module).map_err(|e| e.message)?;
+        let (own, text) = decimal_formats(&text).map_err(|e| e.message)?;
+        if !own.is_empty() {
+            formats.push((location.clone(), own));
+        }
+        Ok(xee_xslt_compiler::ModuleText { location, text })
+    };
+    let _limits = value_limits();
+    let stylesheet = crate::stack::with_stack_for(stack, || xee_xslt_compiler::Stylesheet::load(&main, &sources.stylesheet, &mut read))
+        .map_err(|e| cannot_be_used(&e))?;
+    let units = size.units();
+    Ok(Loaded { stylesheet, formats, units })
+}
+
+fn cannot_be_used(e: &xee_interpreter::error::SpannedError) -> TransformError {
+    TransformError { message: format!("the stylesheet cannot be used: {}", describe(e)) }
+}
+
+/// Compile a stylesheet as the engine is given it.
+pub(crate) fn compile(xslt: &str, sources: &Sources) -> Result<Compiled, TransformError> {
+    compile_loaded(load(xslt, sources)?, false)
+}
+
+/// Compile a stylesheet that was read; `marked`: with each instruction of its main module between the marks the XSLT debugger and
+/// profiler follow (`xee_xslt_compiler::markers`): the same results and errors, a few more engine instructions.
+pub(crate) fn compile_loaded(loaded: Loaded, marked: bool) -> Result<Compiled, TransformError> {
+    let Loaded { stylesheet, formats, units } = loaded;
+    let declared = crate::xslt_output::declared(stylesheet.modules().into_iter().map(|(_, text, p)| (text, p)))?;
+    let formats = merge_formats(&stylesheet, &formats)?;
     let namespaces = Namespaces::new(Namespaces::default_namespaces(), String::new(), FN_NAMESPACE.to_string());
+    let mut static_context = StaticContext::from_namespaces(namespaces);
+    for (name, format) in formats {
+        static_context.add_decimal_format(name, format);
+    }
+    let _limits = value_limits();
     // On a stack sized for the largest declaration (`stack`, #220): the engine compiles each template, function and the global
     // variables together into one chain of code as long as their instructions and expressions, and recurses through it.
-    let (formats, xslt) = decimal_formats(xslt)?;
-    let xslt = xslt.as_str();
-    let static_context = || {
-        let mut sc = StaticContext::from_namespaces(namespaces);
-        for (name, format) in formats {
-            sc.add_decimal_format(name, format);
-        }
-        sc
-    };
-    let parse = || {
-        if marked { xee_xslt_compiler::parse_with_markers(static_context(), xslt) } else { xee_xslt_compiler::parse(static_context(), xslt) }
-    };
-    // (`use-when` and static variables are evaluated while the stylesheet is compiled.)
-    let _limits = value_limits();
-    crate::stack::with_stack_for(units, parse).map_err(|e| TransformError { message: format!("the stylesheet cannot be used: {}", describe(&e)) })
+    let program = crate::stack::with_stack_for(units, || xee_xslt_compiler::compile_stylesheet(static_context, &stylesheet, marked))
+        .map_err(|e| cannot_be_used(&e))?;
+    Ok(Compiled { program, declared, stylesheet })
 }
 
 /// The limits of what one operation of a stylesheet may build, for as long as the guard lives.
@@ -353,14 +428,15 @@ fn value_limits() -> impl Sized {
     })
 }
 
-/// The `xsl:decimal-format` declarations of a stylesheet (XSLT 3.0 §21.2.2) for `format-number`: declarations of one name are merged,
-/// and a property given two values is an error (XTSE1290), as is a value that is not allowed (XTSE0020) or two properties with one
-/// character (XTSE1300). (A stylesheet that is not well-formed has none; the engine says what is wrong with it.)
+/// The `xsl:decimal-format` declarations of one module: (name, its properties and values).
+type DecimalFormats = Vec<(Option<OwnedName>, Vec<(String, String)>)>;
+
+/// The `xsl:decimal-format` declarations of a module (XSLT 3.0 §21.2.2), merged later with those of the other modules
+/// ([`merge_formats`]). (A module that is not well-formed has none; the engine says what is wrong with it.)
 ///
-/// Also the stylesheet as the engine is given it: the engine does not know the declaration, so each is blanked out with spaces (its
+/// Also the module as the engine is given it: the engine does not know the declaration, so each is blanked out with spaces (its
 /// line breaks kept), which keeps every other offset and line where it was.
-#[allow(clippy::type_complexity)]
-fn decimal_formats(xslt: &str) -> Result<(Vec<(Option<OwnedName>, DecimalFormat)>, String), TransformError> {
+fn decimal_formats(xslt: &str) -> Result<(DecimalFormats, String), TransformError> {
     const PROPERTIES: &[&str] = &[
         "decimal-separator",
         "grouping-separator",
@@ -378,7 +454,7 @@ fn decimal_formats(xslt: &str) -> Result<(Vec<(Option<OwnedName>, DecimalFormat)
     let Ok((doc, spans)) = xot.parse_with_span_info(xslt) else { return Ok((Vec::new(), xslt.to_owned())) };
     let Ok(top) = xot.document_element(doc) else { return Ok((Vec::new(), xslt.to_owned())) };
     let mut engine_text = xslt.to_owned();
-    let mut declared: Vec<(Option<OwnedName>, Vec<(String, String)>)> = Vec::new();
+    let mut declared: DecimalFormats = Vec::new();
     for node in xot.children(top).filter(|n| is_xslt(&xot, *n, "decimal-format")).collect::<Vec<_>>() {
         let name = match attribute(&xot, node, "name") {
             None => None,
@@ -402,26 +478,55 @@ fn decimal_formats(xslt: &str) -> Result<(Vec<(Option<OwnedName>, DecimalFormat)
             blank(&mut engine_text, start, end);
         }
         let properties: Vec<(String, String)> = PROPERTIES.iter().filter_map(|p| attribute(&xot, node, p).map(|v| ((*p).to_owned(), v))).collect();
-        match declared.iter_mut().find(|(n, _)| *n == name) {
-            Some((_, existing)) => {
-                for (p, v) in properties {
-                    match existing.iter().find(|(q, _)| *q == p) {
-                        Some((_, w)) if *w != v => {
-                            return Err(TransformError {
-                                message: format!("two xsl:decimal-format declarations give '{p}' different values (XTSE1290)"),
-                            });
-                        }
-                        Some(_) => {}
-                        None => existing.push((p, v)),
-                    }
+        declared.push((name, properties));
+    }
+    Ok((declared, engine_text))
+}
+
+/// The decimal formats of all modules for `format-number`: declarations of one name are merged, a property of a higher import
+/// precedence overrides, and two values of one precedence that nothing overrides are an error (XTSE1290), as is a value that is not
+/// allowed (XTSE0020) or two properties with one character (XTSE1300).
+fn merge_formats(
+    stylesheet: &xee_xslt_compiler::Stylesheet,
+    formats: &[(String, DecimalFormats)],
+) -> Result<Vec<(Option<OwnedName>, DecimalFormat)>, TransformError> {
+    /// A property: its value, the precedence that gave it, and whether that precedence gave another one too.
+    struct Property {
+        name: String,
+        value: String,
+        precedence: u32,
+        twice: bool,
+    }
+    let mut merged: Vec<(Option<OwnedName>, Vec<Property>)> = Vec::new();
+    // (In ascending precedence, a module that is there twice declaring the same again.)
+    for (location, _, precedence) in stylesheet.modules() {
+        let Some((_, declared)) = formats.iter().find(|(l, _)| l == location) else { continue };
+        for (name, properties) in declared {
+            let at = match merged.iter().position(|(n, _)| n == name) {
+                Some(at) => at,
+                None => {
+                    merged.push((name.clone(), Vec::new()));
+                    merged.len().saturating_sub(1)
+                }
+            };
+            let Some((_, existing)) = merged.get_mut(at) else { continue };
+            for (p, v) in properties {
+                let given = Property { name: p.clone(), value: v.clone(), precedence, twice: false };
+                match existing.iter_mut().find(|q| q.name == *p) {
+                    Some(old) if old.precedence == precedence => old.twice |= old.value != *v,
+                    Some(old) => *old = given,
+                    None => existing.push(given),
                 }
             }
-            None => declared.push((name, properties)),
         }
     }
-    let formats = declared
+    if let Some(property) = merged.iter().flat_map(|(_, properties)| properties).find(|p| p.twice) {
+        return Err(TransformError { message: format!("two xsl:decimal-format declarations give '{}' different values (XTSE1290)", property.name) });
+    }
+    merged
         .into_iter()
         .map(|(name, properties)| {
+            let properties: Vec<(String, String)> = properties.into_iter().map(|p| (p.name, p.value)).collect();
             DecimalFormat::from_properties(&properties).map(|f| (name, f)).map_err(|e| TransformError {
                 message: match e {
                     DecimalFormatError::Unknown(p) | DecimalFormatError::Invalid(p) => {
@@ -433,8 +538,7 @@ fn decimal_formats(xslt: &str) -> Result<(Vec<(Option<OwnedName>, DecimalFormat)
                 },
             })
         })
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok((formats, engine_text))
+        .collect()
 }
 
 /// Replace the element at `start..end` of `text` with spaces (line breaks kept), when that range is one element.
@@ -458,9 +562,9 @@ fn blank(text: &mut String, start: usize, end: usize) {
 /// has a value template (`{`). A top-level element is a declaration; the global variables and parameters count together (the engine
 /// binds them in one chain), with the root element. A stylesheet that is not well-formed is left to the engine, which says so (and
 /// builds no tree to recurse on).
-fn measure(xslt: &str) -> Result<usize, TransformError> {
+fn measure(xslt: &str) -> Result<Size, TransformError> {
     let mut xot = Xot::new();
-    let Ok(root) = xot.parse(xslt) else { return Ok(0) };
+    let Ok(root) = xot.parse(xslt) else { return Ok(Size::default()) };
     let mut depth = 0usize;
     // The units of the global variables (and the root element), and of the declaration being read when it is not one of those.
     let mut globals = 0usize;
@@ -510,7 +614,33 @@ fn measure(xslt: &str) -> Result<usize, TransformError> {
             ));
         }
     }
-    Ok(largest)
+    Ok(Size { largest, globals })
+}
+
+/// The units of one module, or of several together.
+#[derive(Clone, Copy, Debug, Default)]
+struct Size {
+    largest: usize,
+    globals: usize,
+}
+
+impl Size {
+    /// Another module of the same stylesheet: the global variables of all are bound in one chain.
+    fn add(&mut self, module: Size) -> Result<(), TransformError> {
+        self.largest = self.largest.max(module.largest);
+        self.globals = self.globals.saturating_add(module.globals);
+        if self.globals > MAX_EXPRESSION_TOKENS {
+            return fail(format!(
+                "the global variables of the stylesheet's modules together are too large to compile: more than \
+                 {MAX_EXPRESSION_TOKENS} instructions, attributes, texts and expression tokens"
+            ));
+        }
+        Ok(())
+    }
+
+    fn units(&self) -> usize {
+        self.largest.max(self.globals)
+    }
 }
 
 /// Read the document a stylesheet is applied to (its DOCTYPE blanked, see `Prepared::new`).
@@ -523,9 +653,8 @@ pub(crate) fn read_document(xot: &mut Xot, xml: &str) -> Result<xot::Node, Trans
 pub const MAX_BUILT_NODES: usize = 20_000_000;
 pub const MAX_BUILT_TEXT_BYTES: usize = 256 * 1024 * 1024;
 
-/// Read the document and strip the white space the stylesheet `xslt` asks to strip (`xsl:strip-space`).
-pub(crate) fn read_source(xot: &mut Xot, xml: &str, xslt: &str) -> Result<xot::Node, TransformError> {
-    let declared = crate::xslt_output::declared(xslt)?;
+/// Read the document and strip the white space the stylesheet asks to strip (`xsl:strip-space`).
+pub(crate) fn read_source(xot: &mut Xot, xml: &str, declared: &Declared) -> Result<xot::Node, TransformError> {
     let root = read_document(xot, xml)?;
     declared.strip(xot, root);
     Ok(root)
@@ -537,10 +666,11 @@ pub(crate) fn execute(
     xot: &mut Xot,
     root: xot::Node,
     program: &xee_interpreter::interpreter::Program,
+    files: TextResourcesRef,
     params: &[(String, ParamValue)],
     hook: Option<&mut dyn xee_interpreter::interpreter::hook::Hook>,
 ) -> Result<xee_interpreter::sequence::Sequence, TransformError> {
-    execute_with(xot, root, program, params, hook, &mut Messages::default())
+    execute_with(xot, root, program, files, params, hook, &mut Messages::default())
 }
 
 /// [`execute`], keeping what `xsl:message` said in `messages`. The run is bounded: strings, sequences and integers by the engine's
@@ -549,6 +679,7 @@ pub(crate) fn execute_with(
     xot: &mut Xot,
     root: xot::Node,
     program: &xee_interpreter::interpreter::Program,
+    files: TextResourcesRef,
     params: &[(String, ParamValue)],
     hook: Option<&mut dyn xee_interpreter::interpreter::hook::Hook>,
     messages: &mut Messages,
@@ -559,6 +690,7 @@ pub(crate) fn execute_with(
     let mut builder = program.dynamic_context_builder();
     builder.context_node(context_node);
     builder.documents(documents);
+    builder.text_resources(files.0);
     let mut variables = xee_interpreter::context::Variables::default();
     for (name, value) in params {
         variables.insert(OwnedName::new(name.clone(), String::new(), String::new()), param_sequence(value)?);
@@ -579,8 +711,7 @@ pub(crate) fn execute_with(
 }
 
 /// The result written as the stylesheet's `xsl:output` asks (see [`crate::xslt_output`]).
-pub(crate) fn written(sequence: &xee_interpreter::sequence::Sequence, xot: &mut Xot, xslt: &str) -> Result<Transformed, TransformError> {
-    let declared = crate::xslt_output::declared(xslt)?;
+pub(crate) fn written(sequence: &xee_interpreter::sequence::Sequence, xot: &mut Xot, declared: &Declared) -> Result<Transformed, TransformError> {
     let (text, method) = crate::xslt_output::serialize(sequence, xot, &declared.output, MAX_OUTPUT_BYTES)?;
     Ok(Transformed { text, method, items: sequence.len(), messages: Vec::new(), messages_dropped: 0 })
 }

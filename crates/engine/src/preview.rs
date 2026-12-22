@@ -48,12 +48,13 @@ pub const DOCUMENT_URL_WEBVIEW2: &str = "https://xmlcraft-preview.localhost/docu
 pub const DOCUMENT_PATH: &str = "/document";
 
 /// The document to preview.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 pub enum Input<'a> {
     /// An HTML document: shown as it is.
     Html(&'a str),
-    /// An XML document, and the text of the XSLT stylesheet to apply to it (the one it names, or one chosen), when there is one.
-    Xml { text: &'a str, stylesheet: Option<&'a str> },
+    /// An XML document, and the text of the XSLT stylesheet to apply to it (the one it names, or one chosen), when there is one,
+    /// with where they are and what reads the files the stylesheet names (`None`: none are read).
+    Xml { text: &'a str, stylesheet: Option<&'a str>, sources: Option<&'a xmlcraft_query::Sources> },
 }
 
 /// How the document is shown.
@@ -133,12 +134,13 @@ pub fn prepare(input: Input<'_>) -> Result<Prepared, PreviewError> {
             too_large(text)?;
             Ok(Prepared { body: text.to_owned(), media_type: HTML_MEDIA_TYPE, shown: Shown::Html, title: html_title(text), warnings: Vec::new() })
         }
-        Input::Xml { text, stylesheet } => {
+        Input::Xml { text, stylesheet, sources } => {
             too_large(text)?;
             let mut warnings = Vec::new();
             if let Some(sheet) = stylesheet {
                 too_large(sheet)?;
-                match crate::guard(|| xmlcraft_query::transform(text, sheet)) {
+                let nowhere = xmlcraft_query::Sources::default();
+                match crate::guard(|| xmlcraft_query::transform_from(text, sheet, &[], sources.unwrap_or(&nowhere))) {
                     Ok(Ok(done)) => match html_of_result(done.method, &done.text) {
                         Some(html) => {
                             too_large(&html)?;
@@ -610,7 +612,7 @@ mod tests {
     const BOOKS: &str = "<?xml-stylesheet type=\"text/xsl\" href=\"b.xsl\"?>\n<books><book>One</book><book>Two &amp; three</book></books>";
 
     fn tree(text: &str) -> Prepared {
-        prepare(Input::Xml { text, stylesheet: None }).expect("prepares")
+        prepare(Input::Xml { text, stylesheet: None, sources: None }).expect("prepares")
     }
 
     #[test]
@@ -627,15 +629,15 @@ mod tests {
     fn a_document_or_a_result_over_the_cap_is_refused() {
         let big = "x".repeat(MAX_BYTES + 1);
         assert_eq!(prepare(Input::Html(&big)), Err(PreviewError::TooLarge { bytes: MAX_BYTES + 1, limit: MAX_BYTES }));
-        assert!(prepare(Input::Xml { text: &big, stylesheet: None }).is_err());
-        assert!(prepare(Input::Xml { text: "<a/>", stylesheet: Some(&big) }).is_err());
+        assert!(prepare(Input::Xml { text: &big, stylesheet: None, sources: None }).is_err());
+        assert!(prepare(Input::Xml { text: "<a/>", stylesheet: Some(&big), sources: None }).is_err());
         assert!(prepare(Input::Html(&"x".repeat(MAX_BYTES))).is_ok(), "the cap itself is allowed");
         assert!(PreviewError::TooLarge { bytes: MAX_BYTES + 1, limit: MAX_BYTES }.to_string().contains("8.0 MB"));
     }
 
     #[test]
     fn a_stylesheet_that_writes_html_gives_its_result_with_non_void_elements_closed() {
-        let p = prepare(Input::Xml { text: BOOKS, stylesheet: Some(XSL_HTML) }).expect("prepares");
+        let p = prepare(Input::Xml { text: BOOKS, stylesheet: Some(XSL_HTML), sources: None }).expect("prepares");
         assert_eq!((p.shown, p.media_type), (Shown::Transformed, HTML_MEDIA_TYPE), "{p:?}");
         assert!(p.body.starts_with("<!DOCTYPE html>") && p.body.contains("<html>"), "{}", p.body);
         assert!(p.body.contains("<li>One</li>") && p.body.contains("<li>Two &amp; three</li>"), "{}", p.body);
@@ -646,13 +648,13 @@ mod tests {
     #[test]
     fn void_elements_stay_empty_and_only_tags_are_touched() {
         let sheet = "<xsl:stylesheet version=\"3.0\" xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\"><xsl:template match=\"/\"><html><body><br/><p title=\"a/>b\"/><img src=\"x\"/></body></html></xsl:template></xsl:stylesheet>";
-        let p = prepare(Input::Xml { text: "<r/>", stylesheet: Some(sheet) }).expect("prepares");
+        let p = prepare(Input::Xml { text: "<r/>", stylesheet: Some(sheet), sources: None }).expect("prepares");
         assert_eq!(p.shown, Shown::Transformed, "no output method and an html root: HTML");
         assert!(p.body.contains("<br>") && p.body.contains("<img src=\"x\">"), "{}", p.body);
         assert!(p.body.contains("<p title=\"a/&gt;b\"></p>") || p.body.contains("<p title=\"a/>b\"></p>"), "{}", p.body);
         // Written as XML, only an element that is not void in HTML gets an end tag, and a `/>` in a value is not one.
         let xml = sheet.replace("<xsl:template", "<xsl:output method=\"xml\"/><xsl:template");
-        let p = prepare(Input::Xml { text: "<r/>", stylesheet: Some(&xml) }).expect("prepares");
+        let p = prepare(Input::Xml { text: "<r/>", stylesheet: Some(&xml), sources: None }).expect("prepares");
         assert!(p.body.starts_with("<!DOCTYPE html>\n<html>"), "{}", p.body);
         assert!(p.body.contains("<br/>") && p.body.contains("<img src=\"x\"/>"), "{}", p.body);
         assert!(p.body.contains("<p title=\"a/&gt;b\"></p>") || p.body.contains("<p title=\"a/>b\"></p>"), "{}", p.body);
@@ -665,12 +667,12 @@ mod tests {
                 "<xsl:stylesheet version=\"3.0\" xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\"><xsl:output method=\"{method}\"/><xsl:template match=\"/\">{body}</xsl:template></xsl:stylesheet>"
             )
         };
-        let shown = |sheet: &str| prepare(Input::Xml { text: "<r/>", stylesheet: Some(sheet) }).expect("prepares").shown;
+        let shown = |sheet: &str| prepare(Input::Xml { text: "<r/>", stylesheet: Some(sheet), sources: None }).expect("prepares").shown;
         assert_eq!(shown(&with("xhtml", "<page/>")), Shown::Transformed);
         assert_eq!(shown(&with("xml", "<html xmlns=\"http://www.w3.org/1999/xhtml\"/>")), Shown::Transformed, "XHTML written as XML is a page");
         assert_eq!(shown(&with("xml", "<page/>")), Shown::Tree, "other XML is not");
         assert_eq!(shown(&with("text", "<html/>")), Shown::Tree);
-        let p = prepare(Input::Xml { text: "<r/>", stylesheet: Some(&with("xml", "<out/>")) }).expect("prepares");
+        let p = prepare(Input::Xml { text: "<r/>", stylesheet: Some(&with("xml", "<out/>")), sources: None }).expect("prepares");
         assert!(p.warnings.iter().any(|w| w.contains("does not write HTML")), "{:?}", p.warnings);
         // A named output is not the one the result is written with; another prefix for XSLT is still XSLT.
         let named = "<x:stylesheet version=\"3.0\" xmlns:x=\"http://www.w3.org/1999/XSL/Transform\"><x:output name=\"o\" method=\"xml\"/><x:output method=\"html\"/><x:template match=\"/\"><page/></x:template></x:stylesheet>";
@@ -679,7 +681,7 @@ mod tests {
 
     #[test]
     fn a_stylesheet_that_fails_leaves_the_tree_and_says_why() {
-        let p = prepare(Input::Xml { text: BOOKS, stylesheet: Some("<not-xslt/>") }).expect("prepares");
+        let p = prepare(Input::Xml { text: BOOKS, stylesheet: Some("<not-xslt/>"), sources: None }).expect("prepares");
         assert_eq!(p.shown, Shown::Tree);
         assert!(p.warnings.first().is_some_and(|w| w.contains("could not be applied")), "{:?}", p.warnings);
     }

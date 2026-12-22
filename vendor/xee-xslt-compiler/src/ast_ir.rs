@@ -15,6 +15,7 @@ use xee_xslt_ast::{ast, error::AttributeError, error::ElementError, parse_transf
 use xot::xmlname::{NameStrInfo, OwnedName};
 
 use crate::markers::{encode, Mark};
+use crate::modules::{Stylesheet, Unit};
 use crate::priority::default_priority;
 
 /// The namespace of the error codes of the W3C specifications.
@@ -71,8 +72,13 @@ struct Named {
 struct IrConverter<'a> {
     variables: Variables,
     static_context: &'a StaticContext,
-    /// The stylesheet's text (for the line of an error).
+    /// The text of the module being compiled (for the line of an error).
     text: &'a str,
+    // XmlCraft patch: the stylesheet's modules, and the one being compiled.
+    units: &'a [Unit],
+    unit: usize,
+    /// Whether an expression calls `document()`, which needs to know the modules.
+    uses_documents: bool,
     // XmlCraft patch: compile instruction marks (see `markers`) in the stylesheet's own declarations.
     marked: bool,
     marking: bool,
@@ -99,9 +105,14 @@ struct IrConverter<'a> {
     attribute_sets: HashMap<Name, Vec<usize>>,
 }
 
-fn compile(transform: ast::Transform, static_context: StaticContext, xslt: &str, marked: bool) -> error::SpannedResult<interpreter::Program> {
-    let mut ir_converter = IrConverter::new(&static_context, xslt, marked, &transform);
-    let declarations = ir_converter.transform(&transform)?;
+// XmlCraft patch: a stylesheet and its modules (see `modules`), compiled as one; `marked` marks the main module's instructions.
+pub fn compile_stylesheet(
+    static_context: StaticContext,
+    stylesheet: &Stylesheet,
+    marked: bool,
+) -> error::SpannedResult<interpreter::Program> {
+    let mut ir_converter = IrConverter::new(&static_context, &stylesheet.units, marked);
+    let declarations = ir_converter.transform(&stylesheet.order)?;
     compile_xslt(declarations, static_context)
 }
 
@@ -117,8 +128,27 @@ pub fn parse_with_markers(static_context: StaticContext, xslt: &str) -> error::S
 }
 
 fn parse_marked(static_context: StaticContext, xslt: &str, marked: bool) -> error::SpannedResult<interpreter::Program> {
-    let transform = parse_transform(xslt).map_err(|e| parse_error(xslt, &e))?;
-    compile(transform, static_context, xslt, marked)
+    let stylesheet = Stylesheet::load(xslt, "", &mut |_, _| Err("no other files are read here".to_string()))?;
+    compile_stylesheet(static_context, &stylesheet, marked)
+}
+
+/// An error of a stylesheet that has no place in one declaration.
+pub(crate) fn module_error(code: &str, message: String) -> error::SpannedError {
+    static_error(code, message)
+}
+
+/// `e`, saying that it is in the module at `location`.
+pub(crate) fn in_module(e: error::SpannedError, location: &str) -> error::SpannedError {
+    match e.error {
+        error::Error::Application(a) => error::SpannedError {
+            error: error::Error::Application(Box::new(error::ApplicationError::new(
+                a.qname().clone(),
+                format!("{} (in {location})", a.description()),
+            ))),
+            span: e.span,
+        },
+        other => error::SpannedError { error: other, span: e.span },
+    }
 }
 
 /// The namespaces declared on the stylesheet element, as (prefix, URI), for names given as strings at run time (`key('p:k', …)`).
@@ -130,6 +160,46 @@ fn root_namespaces(text: &str) -> Vec<(String, String)> {
         .into_iter()
         .map(|(prefix, namespace)| (xot.prefix_str(prefix).to_string(), xot.namespace_str(namespace).to_string()))
         .collect()
+}
+
+/// The declarations of one kind by name: of several, the one of the highest import precedence counts, and two of that precedence
+/// are an error. Declarations are given in ascending precedence.
+struct Winners<K, V> {
+    found: Vec<Winner<K, V>>,
+}
+
+struct Winner<K, V> {
+    name: K,
+    unit: usize,
+    value: V,
+    precedence: u32,
+    offset: usize,
+    twice: bool,
+}
+
+impl<K: PartialEq + Copy, V> Winners<K, V> {
+    fn new() -> Self {
+        Winners { found: Vec::new() }
+    }
+
+    fn declare(&mut self, name: K, value: V, unit: usize, precedence: u32, offset: usize) {
+        match self.found.iter_mut().find(|w| w.name == name) {
+            Some(winner) => {
+                let twice = winner.precedence == precedence;
+                *winner = Winner { name, unit, value, precedence, offset, twice };
+            }
+            None => self.found.push(Winner { name, unit, value, precedence, offset, twice: false }),
+        }
+    }
+
+    /// A name declared twice with no declaration that overrides both: the name, and the module and place of the second.
+    fn twice(&self) -> Option<(K, usize, usize)> {
+        self.found.iter().find(|w| w.twice).map(|w| (w.name, w.unit, w.offset))
+    }
+
+    fn into_values(self) -> Vec<(usize, V)> {
+        self.found.into_iter().map(|w| (w.unit, w.value)).collect()
+    }
 }
 
 /// The 1-based line of the byte `offset` of `text`.
@@ -161,7 +231,7 @@ fn static_error(code: &str, message: String) -> error::SpannedError {
 }
 
 /// What the parser of stylesheets found wrong, said with the line.
-fn parse_error(text: &str, e: &ElementError) -> error::SpannedError {
+pub(crate) fn parse_error(text: &str, e: &ElementError) -> error::SpannedError {
     let at = |offset: usize| format!("line {}", line_of(text, offset));
     match e {
         ElementError::Unexpected { span } => static_error(
@@ -273,14 +343,17 @@ fn display(name: &Name) -> String {
 }
 
 impl<'a> IrConverter<'a> {
-    fn new(static_context: &'a StaticContext, text: &'a str, marked: bool, transform: &ast::Transform) -> Self {
-        IrConverter {
+    fn new(static_context: &'a StaticContext, units: &'a [Unit], marked: bool) -> Self {
+        let mut converter = IrConverter {
             variables: Variables::new(),
             static_context,
-            text,
+            text: "",
+            units,
+            unit: 0,
+            uses_documents: false,
             marked,
             marking: false,
-            compat: transform.version < Decimal::from(2),
+            compat: false,
             current_name: Name::new("current".to_string(), XMLCRAFT_NAMESPACE.to_string(), String::new()),
             named: HashMap::new(),
             template_params: false,
@@ -291,7 +364,37 @@ impl<'a> IrConverter<'a> {
             functions: xpath_ast::XsltFunctions::default(),
             patterns: Vec::new(),
             attribute_sets: HashMap::new(),
+        };
+        converter.enter(0);
+        converter
+    }
+
+    /// Turn to module `unit`: its text (for lines), its version and whether its instructions are marked (the main module's only).
+    fn enter(&mut self, unit: usize) {
+        let units: &'a [Unit] = self.units;
+        if let Some(u) = units.get(unit) {
+            self.unit = unit;
+            self.text = &u.text;
+            self.compat = u.transform.version < Decimal::from(2);
         }
+    }
+
+    /// Whether what is compiled now is between instruction marks.
+    fn mark_here(&self) -> bool {
+        self.marked && self.unit == 0
+    }
+
+    /// `done`, its error saying which module it is in (but for the main one).
+    fn located<T>(&self, done: error::SpannedResult<T>) -> error::SpannedResult<T> {
+        done.map_err(|e| match self.units.get(self.unit) {
+            Some(unit) if self.unit != 0 => in_module(e, &unit.location),
+            _ => e,
+        })
+    }
+
+    /// The import precedence of module `unit` and the lowest of those its level imports.
+    fn precedence(&self, unit: usize) -> (u32, u32) {
+        self.units.get(unit).map_or((0, 0), |u| (u.precedence, u.lowest))
     }
 
     fn line(&self, offset: usize) -> usize {
@@ -395,119 +498,143 @@ impl<'a> IrConverter<'a> {
 
     // ---- the stylesheet ----
 
-    fn transform(&mut self, transform: &ast::Transform) -> error::SpannedResult<ir::Declarations> {
+    fn transform(&mut self, order: &[(usize, usize)]) -> error::SpannedResult<ir::Declarations> {
         use ast::Declaration::*;
-        // What is declared, before anything is compiled: globals, named templates and modes are referred to from everywhere.
-        let mut globals: Vec<(&Name, Option<&ast::Param>, Option<&ast::Variable>)> = Vec::new();
-        let mut named_templates: Vec<&ast::Template> = Vec::new();
-        let mut stylesheet_functions: Vec<&ast::Function> = Vec::new();
-        let mut keys: Vec<&ast::Key> = Vec::new();
-        let mut attribute_sets: Vec<&ast::AttributeSet> = Vec::new();
-        for declaration in &transform.declarations {
+        let units: &'a [Unit] = self.units;
+        // What is declared, before anything is compiled: globals, named templates, functions and modes are referred to from
+        // everywhere. The declarations come in ascending import precedence, so the winner of a name is the last one seen.
+        let mut globals: Winners<&'a Name, (Option<&'a ast::Param>, Option<&'a ast::Variable>)> = Winners::new();
+        let mut named_templates: Winners<&'a Name, &'a ast::Template> = Winners::new();
+        let mut stylesheet_functions: Winners<(&'a Name, usize), &'a ast::Function> = Winners::new();
+        let mut matched: Vec<(usize, &'a ast::Template)> = Vec::new();
+        let mut keys: Vec<(usize, &'a ast::Key)> = Vec::new();
+        let mut attribute_sets: Vec<(usize, &'a ast::AttributeSet)> = Vec::new();
+        for &(unit, index) in order {
+            let Some(declaration) = units.get(unit).and_then(|u| u.transform.declarations.get(index)) else { continue };
+            let precedence = self.precedence(unit).0;
+            self.enter(unit);
             match declaration {
-                Variable(variable) => {
-                    if globals.iter().any(|(n, _, _)| **n == variable.name) {
-                        return Err(static_error(
-                            "XTSE0630",
-                            format!("the global variable ${} (line {}) is declared twice", display(&variable.name), self.line(variable.span.start)),
-                        ));
-                    }
-                    globals.push((&variable.name, None, Some(variable)));
-                }
+                Variable(variable) => globals.declare(&variable.name, (None, Some(&**variable)), unit, precedence, variable.span.start),
                 Param(param) => {
-                    if globals.iter().any(|(n, _, _)| **n == param.name) {
-                        return Err(static_error(
-                            "XTSE0630",
-                            format!("the global variable ${} (line {}) is declared twice", display(&param.name), self.line(param.span.start)),
-                        ));
-                    }
                     if param.tunnel {
-                        return Err(static_error("XTSE0020", format!("a global parameter (line {}) cannot be a tunnel parameter", self.line(param.span.start))));
+                        let line = self.line(param.span.start);
+                        return self.located(Err(static_error("XTSE0020", format!("a global parameter (line {line}) cannot be a tunnel parameter"))));
                     }
-                    globals.push((&param.name, Some(param), None));
+                    globals.declare(&param.name, (Some(&**param), None), unit, precedence, param.span.start);
                 }
                 Template(template) => {
                     if !template.params.is_empty() {
                         self.template_params = true;
                     }
                     if let Some(name) = &template.name {
-                        if self.named.contains_key(name) {
-                            return Err(static_error(
-                                "XTSE0660",
-                                format!("two templates (line {}) are named {}", self.line(template.span.start), display(name)),
-                            ));
-                        }
-                        let params = template.params.iter().map(|p| (p.name.clone(), p.tunnel, p.required)).collect();
-                        self.named.insert(name.clone(), Named { index: named_templates.len(), params });
-                        named_templates.push(template);
+                        named_templates.declare(name, &**template, unit, precedence, template.span.start);
+                    }
+                    if template.match_.is_some() {
+                        matched.push((unit, template));
                     }
                 }
-                Mode(mode) => self.mode(mode)?,
-                Function(function) => stylesheet_functions.push(function),
-                Key(key) => keys.push(key),
-                AttributeSet(set) => attribute_sets.push(set),
+                Mode(mode) => {
+                    let done = self.mode(mode);
+                    self.located(done)?;
+                }
+                Function(function) => {
+                    let line = self.line(function.span.start);
+                    let name = &function.name;
+                    if name.namespace().is_empty() {
+                        return self.located(Err(static_error("XTSE0740", format!("the function {} (line {line}) needs a name with a prefix", display(name)))));
+                    }
+                    if name.namespace() == FN_NAMESPACE {
+                        return self.located(Err(static_error("XTSE0080", format!("the function {} (line {line}) is in a reserved namespace", display(name)))));
+                    }
+                    stylesheet_functions.declare((name, function.params.len()), &**function, unit, precedence, function.span.start);
+                }
+                Key(key) => keys.push((unit, key)),
+                AttributeSet(set) => attribute_sets.push((unit, set)),
+                // Followed when the stylesheet was read.
+                Include(_) | Import(_) => {}
                 // Applied by the embedder (serialization, the source document's white space).
                 Output(_) | StripSpace(_) | PreserveSpace(_) => {}
-                _ => return Err(self.element_not_implemented(declaration_offset(declaration))),
+                _ => {
+                    let done = Err(self.element_not_implemented(declaration_offset(declaration)));
+                    return self.located(done);
+                }
             }
         }
-        for (k, (name, _, _)) in globals.iter().enumerate() {
+        if let Some((name, unit, offset)) = globals.twice() {
+            self.enter(unit);
+            let message = format!("the global variable ${} (line {}) is declared twice", display(name), self.line(offset));
+            return self.located(Err(static_error("XTSE0630", message)));
+        }
+        if let Some((name, unit, offset)) = named_templates.twice() {
+            self.enter(unit);
+            let message = format!("two templates (line {}) are named {}", self.line(offset), display(name));
+            return self.located(Err(static_error("XTSE0660", message)));
+        }
+        if let Some(((name, arity), unit, offset)) = stylesheet_functions.twice() {
+            self.enter(unit);
+            let message = format!("two functions (line {}) are named {} with {arity} parameters", self.line(offset), display(name));
+            return self.located(Err(static_error("XTSE0770", message)));
+        }
+        let globals = globals.into_values();
+        let named_templates = named_templates.into_values();
+        let stylesheet_functions = stylesheet_functions.into_values();
+
+        for (index, (_, template)) in named_templates.iter().enumerate() {
+            let Some(name) = &template.name else { continue };
+            let params = template.params.iter().map(|p| (p.name.clone(), p.tunnel, p.required)).collect();
+            self.named.insert(name.clone(), Named { index, params });
+        }
+        for (k, (_, (param, variable))) in globals.iter().enumerate() {
+            let Some(name) = param.map(|p| &p.name).or(variable.map(|v| &v.name)) else { continue };
             let atom = self.static_function_atom("xmlcraft-xslt-global", 1)?;
             let call = ir::Expr::FunctionCall(ir::FunctionCall { atom: sp(atom), args: vec![integer_atom(k)] });
-            self.variables.set_global((*name).clone(), call);
+            self.variables.set_global(name.clone(), call);
         }
 
         // Every compiled function of the stylesheet has a number, known before anything is compiled: the named templates, then the
         // stylesheet functions, the values of the keys and the attribute sets.
-        for (i, function) in stylesheet_functions.iter().enumerate() {
-            let line = self.line(function.span.start);
-            let name = &function.name;
-            if name.namespace().is_empty() {
-                return Err(static_error("XTSE0740", format!("the function {} (line {line}) needs a name with a prefix", display(name))));
-            }
-            if name.namespace() == FN_NAMESPACE {
-                return Err(static_error("XTSE0080", format!("the function {} (line {line}) is in a reserved namespace", display(name))));
-            }
-            let slot = (name.namespace().to_string(), name.local_name().to_string(), function.params.len());
-            if self.functions.insert(slot, named_templates.len().saturating_add(i)).is_some() {
-                return Err(static_error(
-                    "XTSE0770",
-                    format!("two functions (line {line}) are named {} with {} parameters", display(name), function.params.len()),
-                ));
-            }
+        for (i, (_, function)) in stylesheet_functions.iter().enumerate() {
+            let slot = (function.name.namespace().to_string(), function.name.local_name().to_string(), function.params.len());
+            self.functions.insert(slot, named_templates.len().saturating_add(i));
         }
         let first_key = named_templates.len().saturating_add(stylesheet_functions.len());
         let first_set = first_key.saturating_add(keys.len());
-        for (i, set) in attribute_sets.iter().enumerate() {
+        for (i, (_, set)) in attribute_sets.iter().enumerate() {
             self.attribute_sets.entry(set.name.clone()).or_default().push(first_set.saturating_add(i));
         }
-        self.check_attribute_sets(&attribute_sets)?;
+        self.enter(0);
+        let sets: Vec<&ast::AttributeSet> = attribute_sets.iter().map(|(_, set)| *set).collect();
+        self.check_attribute_sets(&sets)?;
 
         // The rules: the built-in rules of the unnamed mode first (the profiler knows them as the first six), then the stylesheet's,
         // then the built-in rules of the named modes.
         let mut rules = Vec::new();
         self.built_in_rules(None, &mut rules)?;
-        self.marking = self.marked;
-        for declaration in &transform.declarations {
-            if let Template(template) = declaration {
-                if template.match_.is_some() {
-                    self.rule(template, &mut rules)?;
-                }
-            }
+        for &(unit, template) in &matched {
+            self.enter(unit);
+            self.marking = self.mark_here();
+            let done = self.rule(template, &mut rules);
+            self.located(done)?;
         }
         self.marking = false;
+        self.enter(0);
 
         // main: install the globals and the named templates, then apply templates to the document.
         let context_names = self.variables.push_context();
-        self.marking = self.marked;
         let mut global_atoms = Vec::new();
         let mut name_atoms = Vec::new();
         let mut bindings = Bindings::empty();
-        for (name, param, variable) in &globals {
+        for (unit, (param, variable)) in &globals {
+            self.enter(*unit);
+            self.marking = self.mark_here();
             let value = match (param, variable) {
-                (Some(param), _) => self.global_param(param)?,
+                (Some(param), _) => {
+                    let value = self.global_param(param);
+                    self.located(value)?
+                }
                 (_, Some(variable)) => {
-                    let value = self.variable_value(variable.select.as_ref(), &variable.sequence_constructor, variable.as_.as_ref())?;
+                    let value = self.variable_value(variable.select.as_ref(), &variable.sequence_constructor, variable.as_.as_ref());
+                    let value = self.located(value)?;
                     self.marked(variable.span.start, value)
                 }
                 _ => Bindings::empty(),
@@ -516,24 +643,34 @@ impl<'a> IrConverter<'a> {
             let (atom, b) = self.value(ir::Expr::FunctionDefinition(definition)).atom_bindings();
             bindings = bindings.concat(b);
             global_atoms.push(atom);
-            name_atoms.push(string_atom(&display(name)));
+            let name = param.map(|p| display(&p.name)).or(variable.map(|v| display(&v.name))).unwrap_or_default();
+            name_atoms.push(string_atom(&name));
         }
         let mut template_atoms = Vec::new();
-        for template in &named_templates {
-            let definition = self.template_function(template)?;
+        for (unit, template) in &named_templates {
+            self.enter(*unit);
+            self.marking = self.mark_here();
+            let definition = self.template_function(template);
+            let definition = self.located(definition)?;
             let (atom, b) = self.value(ir::Expr::FunctionDefinition(definition)).atom_bindings();
             bindings = bindings.concat(b);
             template_atoms.push(atom);
         }
-        for function in &stylesheet_functions {
-            let definition = self.stylesheet_function(function)?;
+        for (unit, function) in &stylesheet_functions {
+            self.enter(*unit);
+            self.marking = self.mark_here();
+            let definition = self.stylesheet_function(function);
+            let definition = self.located(definition)?;
             let (atom, b) = self.value(ir::Expr::FunctionDefinition(definition)).atom_bindings();
             bindings = bindings.concat(b);
             template_atoms.push(atom);
         }
         let mut key_specs = Vec::new();
-        for (i, key) in keys.iter().enumerate() {
-            let (definition, pattern) = self.key(key)?;
+        for (i, (unit, key)) in keys.iter().enumerate() {
+            self.enter(*unit);
+            self.marking = self.mark_here();
+            let done = self.key(key);
+            let (definition, pattern) = self.located(done)?;
             let (atom, b) = self.value(ir::Expr::FunctionDefinition(definition)).atom_bindings();
             bindings = bindings.concat(b);
             template_atoms.push(atom);
@@ -542,13 +679,17 @@ impl<'a> IrConverter<'a> {
             key_specs.push(string_atom(&first_key.saturating_add(i).to_string()));
             key_specs.push(string_atom(if key.composite { "yes" } else { "no" }));
         }
-        for set in &attribute_sets {
-            let definition = self.attribute_set(set)?;
+        for (unit, set) in &attribute_sets {
+            self.enter(*unit);
+            self.marking = self.mark_here();
+            let definition = self.attribute_set(set);
+            let definition = self.located(definition)?;
             let (atom, b) = self.value(ir::Expr::FunctionDefinition(definition)).atom_bindings();
             bindings = bindings.concat(b);
             template_atoms.push(atom);
         }
         self.marking = false;
+        self.enter(0);
         let (globals_array, b) = self.value(ir::Expr::ArrayConstructor(ir::ArrayConstructor::Square(global_atoms))).atom_bindings();
         bindings = bindings.concat(b);
         let (names, b) = self.comma(name_atoms).atom_bindings();
@@ -558,15 +699,39 @@ impl<'a> IrConverter<'a> {
         bindings = bindings.concat(b);
         let install = self.call("xmlcraft-xslt-install", vec![globals_array, names, templates_array])?;
         bindings = bindings.concat(install);
+        // What the run-time needs to know of the stylesheet itself: the namespaces its names are written with (the main module's
+        // first), its functions, and for `document()` where each module is and what it says.
+        let mut namespaces: Vec<ir::AtomS> = Vec::new();
+        for unit in units {
+            for (prefix, namespace) in root_namespaces(&unit.text) {
+                namespaces.push(string_atom(&prefix));
+                namespaces.push(string_atom(&namespace));
+            }
+        }
+        let (namespaces, b) = self.comma(namespaces).atom_bindings();
+        bindings = bindings.concat(b);
+        let mut functions: Vec<String> =
+            self.functions.keys().map(|(namespace, local, arity)| format!("{{{namespace}}}{local}#{arity}")).collect();
+        functions.sort_unstable();
+        let (functions, b) = self.comma(functions.iter().map(|f| string_atom(f)).collect()).atom_bindings();
+        bindings = bindings.concat(b);
+        let mut modules = Vec::new();
+        if self.uses_documents {
+            for unit in units {
+                modules.push(string_atom(&unit.location));
+                modules.push(string_atom(&unit.text));
+            }
+        }
+        let (modules, b) = self.comma(modules).atom_bindings();
+        bindings = bindings.concat(b);
+        let install = self.call("xmlcraft-xslt-stylesheet", vec![namespaces, functions, modules])?;
+        bindings = bindings.concat(install);
         if !key_specs.is_empty() {
             let (specs, b) = self.comma(key_specs).atom_bindings();
             bindings = bindings.concat(b);
-            let namespaces: Vec<ir::AtomS> = root_namespaces(self.text).iter().flat_map(|(p, u)| [string_atom(p), string_atom(u)]).collect();
-            let (namespaces, b) = self.comma(namespaces).atom_bindings();
-            bindings = bindings.concat(b);
             let (compat, b) = self.boolean(self.compat)?.atom_bindings();
             bindings = bindings.concat(b);
-            let install = self.call("xmlcraft-xslt-keys", vec![specs, namespaces, compat])?;
+            let install = self.call("xmlcraft-xslt-keys", vec![specs, compat])?;
             bindings = bindings.concat(install);
         }
         let root = xpath_ast::XPath::parse("/", &Namespaces::default(), &xee_name::VariableNames::new())
@@ -603,6 +768,21 @@ impl<'a> IrConverter<'a> {
             declarations.modes.insert(Some(mode.clone()), ir::Mode {});
         }
         Ok(declarations)
+    }
+
+    /// `xsl:next-match` and `xsl:apply-imports` (XSLT 3.0 §6.8): the context item given to the next rule after the current one, or
+    /// (`imports`) to the next one among the imported modules' rules, with the parameters named here.
+    fn apply_next(&mut self, with_params: &[&ast::WithParam], imports: bool) -> error::SpannedResult<Bindings> {
+        let mut args = self.context_args();
+        let (imports, bindings) = self.boolean(imports)?.atom_bindings();
+        args.push(imports);
+        let call = self.call("xmlcraft-xslt-apply-next", args)?;
+        let apply = bindings.concat(call);
+        if with_params.is_empty() && !self.template_params {
+            return Ok(apply);
+        }
+        let (normal, tunnel, param_bindings) = self.with_params(with_params)?;
+        self.with_pushed(normal, tunnel, param_bindings, apply)
     }
 
     /// A stylesheet function: its parameters as arguments, with no context item.
@@ -863,7 +1043,9 @@ impl<'a> IrConverter<'a> {
         }
         let mut compiled = compiled.into_iter();
         let Some((priority, pattern)) = compiled.next() else { return Ok(()) };
-        rules.push(ir::Rule { priority, modes, pattern, function_definition, alternatives: compiled.collect() });
+        // (The built-in rules are below every module's.)
+        let (precedence, lowest) = if self.in_built_in { (0, 0) } else { self.precedence(self.unit) };
+        rules.push(ir::Rule { priority, modes, pattern, function_definition, alternatives: compiled.collect(), precedence, lowest });
         Ok(())
     }
 
@@ -1094,6 +1276,21 @@ impl<'a> IrConverter<'a> {
             Message(message) => self.message(message),
             ForEachGroup(for_each_group) => self.for_each_group(for_each_group),
             Number(number) => self.number(number),
+            NextMatch(next_match) => {
+                let with_params: Vec<&ast::WithParam> = next_match
+                    .content
+                    .iter()
+                    .filter_map(|c| match c {
+                        ast::NextMatchContent::WithParam(w) => Some(w),
+                        ast::NextMatchContent::Fallback(_) => None,
+                    })
+                    .collect();
+                self.apply_next(&with_params, false)
+            }
+            ApplyImports(apply_imports) => {
+                let with_params: Vec<&ast::WithParam> = apply_imports.with_params.iter().collect();
+                self.apply_next(&with_params, true)
+            }
             // (Handled by `sequence_constructor_scoped`; never here.)
             Variable(variable) => Err(self.not_implemented("xsl:variable here", variable.span.start)),
             _ => Err(self.element_not_implemented(instruction_offset(instruction))),
@@ -1843,7 +2040,8 @@ impl<'a> IrConverter<'a> {
     /// An expression of the stylesheet: `current()` is the context item outside it, and the engine's own functions are refused.
     fn xpath_rewritten(&mut self, xpath: &xpath_ast::XPath) -> error::SpannedResult<Bindings> {
         let mut xpath = xpath.clone();
-        let found = xpath_ast::rewrite_for_xslt(&mut xpath, &self.current_name, &self.functions);
+        let found = xpath_ast::rewrite_for_xslt(&mut xpath, &self.current_name, &self.functions, self.unit);
+        self.uses_documents |= found.document;
         if let Some(hidden) = found.hidden {
             return Err(static_error("XPST0017", format!("the function {hidden} is not available to stylesheets")));
         }
@@ -1864,7 +2062,8 @@ impl<'a> IrConverter<'a> {
     fn pattern_predicate(&mut self, expr: &xpath_ast::ExprS) -> error::SpannedResult<ir::FunctionDefinition> {
         let context_names = self.variables.push_context();
         let mut xpath = xpath_ast::XPath(expr.clone());
-        let found = xpath_ast::rewrite_for_xslt(&mut xpath, &self.current_name, &self.functions);
+        let found = xpath_ast::rewrite_for_xslt(&mut xpath, &self.current_name, &self.functions, self.unit);
+        self.uses_documents |= found.document;
         let saved = self.variables.locals();
         self.variables.alias_local(&self.current_name.clone(), context_names.item.clone());
         let bindings = match found.hidden {

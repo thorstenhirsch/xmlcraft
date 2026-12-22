@@ -12,6 +12,8 @@ use xee_xpath_ast::pattern::transform_pattern;
 #[derive(Debug, Clone)]
 pub(crate) struct RuleBuilder {
     priority: Decimal,
+    // XmlCraft patch: the import precedence of the rule's module.
+    precedence: u32,
     declaration_order: i64,
     pattern: Pattern<function::InlineFunctionId>,
     function_id: function::InlineFunctionId,
@@ -118,9 +120,11 @@ impl<'a> DeclarationCompiler<'a> {
             alternatives.push((*priority, pattern));
         }
 
-        self.add_rule(&rule.modes, rule.priority, &pattern, function_id);
+        // XmlCraft patch: the import precedence, for the order of the rules and for xsl:apply-imports.
+        self.program.declarations.rule_precedence.insert(function_id, (rule.precedence, rule.lowest));
+        self.add_rule(&rule.modes, rule.precedence, rule.priority, &pattern, function_id);
         for (priority, pattern) in alternatives {
-            self.add_rule(&rule.modes, priority, &pattern, function_id);
+            self.add_rule(&rule.modes, rule.precedence, priority, &pattern, function_id);
         }
         Ok(())
     }
@@ -128,6 +132,7 @@ impl<'a> DeclarationCompiler<'a> {
     fn add_rule(
         &mut self,
         modes: &[ir::ModeValue],
+        precedence: u32,
         priority: Decimal,
         pattern: &Pattern<function::InlineFunctionId>,
         function_id: function::InlineFunctionId,
@@ -146,6 +151,7 @@ impl<'a> DeclarationCompiler<'a> {
                 .entry(mode.clone())
                 .or_default()
                 .push(RuleBuilder {
+                    precedence,
                     priority,
                     declaration_order,
                     pattern: pattern.clone(),
@@ -170,9 +176,9 @@ impl<'a> DeclarationCompiler<'a> {
         }
 
         for (mode, mut rule_builders) in self.rule_builders.drain() {
-            // higher priorities first, same priorities last declaration order wins
+            // higher precedence first, then higher priorities; of the same priority the last declaration wins
             rule_builders.sort_by_key(|rule_builder| {
-                (-rule_builder.priority, -rule_builder.declaration_order)
+                (std::cmp::Reverse(rule_builder.precedence), -rule_builder.priority, -rule_builder.declaration_order)
             });
             let rules = rule_builders
                 .drain(..)
