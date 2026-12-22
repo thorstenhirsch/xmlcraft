@@ -17,6 +17,7 @@ pub(crate) mod merge_tree;
 pub(crate) mod preview;
 pub(crate) mod query;
 pub(crate) mod query_assist;
+pub(crate) mod schema;
 pub(crate) mod search;
 pub(crate) mod side_by_side;
 pub(crate) mod soap;

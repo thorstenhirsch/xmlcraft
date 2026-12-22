@@ -655,6 +655,8 @@ impl Host for crate::XmlCraftApp {
             "preview": self.preview.state(),
             // The XBRL tool: its tab, whether it is reading, and what it shows (counts of facts, contexts, units, findings, rows listed).
             "xbrl": self.xbrl.state(),
+            // The Schema tool: the component and selection shown, the depth and zoom.
+            "schema": self.schema_tool.state(),
             "status": self.status,
         })
     }

@@ -37,6 +37,10 @@ pub(crate) enum PickFor {
     InvoiceOut,
     /// Where the E-Rechnung tool saves the XML of a PDF document.
     InvoiceXml,
+    /// Where the Schema tool writes the diagram (SVG) or the schema documentation.
+    SchemaExport {
+        what: crate::tools::schema::Export,
+    },
     /// A file to compare the shown document with, for the Compare tool window.
     CompareFile,
     /// One of the two folders of the Compare tool window.
@@ -158,6 +162,25 @@ impl XmlCraftApp {
             dialog = dialog.set_directory(dir);
         }
         self.ask(ctx, PickFor::InvoiceXml, Ask::Save(dialog))
+    }
+
+    /// Show the save panel for the schema diagram or documentation, starting at `name` in `directory`.
+    pub(crate) fn pick_schema_out(
+        &mut self,
+        ctx: &egui::Context,
+        what: crate::tools::schema::Export,
+        name: &str,
+        directory: Option<PathBuf>,
+    ) -> bool {
+        let (title, filter, extension) = match what {
+            crate::tools::schema::Export::Svg => (crate::i18n::tl!("Export the diagram"), "SVG", "svg"),
+            crate::tools::schema::Export::Documentation => (crate::i18n::tl!("Save the schema documentation"), "HTML", "html"),
+        };
+        let mut dialog = rfd::AsyncFileDialog::new().set_title(title).add_filter(filter, &[extension]).set_file_name(name);
+        if let Some(dir) = directory.filter(|d| d.is_dir()) {
+            dialog = dialog.set_directory(dir);
+        }
+        self.ask(ctx, PickFor::SchemaExport { what }, Ask::Save(dialog))
     }
 
     /// Show the panel that chooses a file to compare with (Compare ▸ Choose file…).
@@ -323,6 +346,17 @@ impl XmlCraftApp {
         false
     }
 
+    pub(crate) fn pick_schema_out(
+        &mut self,
+        _ctx: &egui::Context,
+        _what: crate::tools::schema::Export,
+        _name: &str,
+        _directory: Option<PathBuf>,
+    ) -> bool {
+        self.status = crate::i18n::tl!("Saving files is not available in the browser yet").to_owned();
+        false
+    }
+
     pub(crate) fn pick_save_as(&mut self, _ctx: &egui::Context, _id: u64, _then: Option<AfterClose>) -> bool {
         self.status = crate::i18n::tl!("Saving files is not available in the browser yet").to_owned();
         false
@@ -365,6 +399,11 @@ impl XmlCraftApp {
                 (PickFor::InvoiceXml, false) => {
                     if let Some(path) = paths.first() {
                         self.save_invoice_xml(path);
+                    }
+                }
+                (PickFor::SchemaExport { what }, false) => {
+                    if let Some(path) = paths.into_iter().next() {
+                        self.write_schema_export(ctx, what, path);
                     }
                 }
                 (PickFor::CompareFile, false) => {
@@ -416,6 +455,7 @@ impl XmlCraftApp {
                     | PickFor::InvoiceTemplate
                     | PickFor::InvoiceOut
                     | PickFor::InvoiceXml
+                    | PickFor::SchemaExport { .. }
                     | PickFor::CompareFile
                     | PickFor::CompareFolder { .. },
                     true,

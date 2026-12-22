@@ -221,6 +221,8 @@ pub struct XmlCraftApp {
     preview: tools::preview::PreviewTool,
     /// The XBRL tool window: the facts, contexts, units and findings of an instance.
     xbrl: tools::xbrl::XbrlTool,
+    /// The Schema tool window: the content-model diagram of the document's schema.
+    schema_tool: tools::schema::SchemaTool,
     /// Counts the requests the Generate dialogs make, so that an answer says which it is for.
     generate_serial: u64,
     /// Fetches the schema a document names (Load Schema, Schema Resolution), and the request being waited for.
@@ -407,6 +409,10 @@ impl XmlCraftApp {
             let repaint = repaint.clone();
             move || repaint.request_repaint()
         });
+        app.schema_tool.on_done({
+            let repaint = repaint.clone();
+            move || repaint.request_repaint()
+        });
         app.json_schemas.on_done(move || repaint.request_repaint());
         app
     }
@@ -465,6 +471,7 @@ impl XmlCraftApp {
             einvoice: tools::einvoice::EInvoiceTool::default(),
             preview: tools::preview::PreviewTool::default(),
             xbrl: tools::xbrl::XbrlTool::default(),
+            schema_tool: tools::schema::SchemaTool::new(resolvers()),
             generate_serial: 0,
             schema_fetcher: xmlcraft_engine::schema_fetch::SchemaFetcher::new(resolvers()),
             loading_schema: None,

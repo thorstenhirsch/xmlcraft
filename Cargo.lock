@@ -7734,6 +7734,7 @@ dependencies = [
  "xmlcraft-query",
  "xmlcraft-resolve",
  "xmlcraft-sample",
+ "xmlcraft-schema-view",
  "xmlcraft-syntax",
  "xmlcraft-text",
  "xmlcraft-xbrl",
