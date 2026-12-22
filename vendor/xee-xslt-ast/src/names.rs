@@ -109,6 +109,8 @@ impl SequenceConstructorName {
                 ast::SourceDocument::parse_sequence_constructor_item(attributes)
             }
             SequenceConstructorName::Text => ast::Text::parse_sequence_constructor_item(attributes),
+            // XmlCraft patch: xsl:perform-sort had no parser.
+            SequenceConstructorName::PerformSort => ast::PerformSort::parse_sequence_constructor_item(attributes),
             // XmlCraft patch: xsl:result-document had no parser.
             SequenceConstructorName::ResultDocument => ast::ResultDocument::parse_sequence_constructor_item(attributes),
             // XmlCraft patch: xsl:try had no parser.
@@ -122,9 +124,6 @@ impl SequenceConstructorName {
             SequenceConstructorName::WherePopulated => {
                 ast::WherePopulated::parse_sequence_constructor_item(attributes)
             }
-
-            // (The compiler names the element from its span.)
-            _ => Err(ElementError::NotImplemented { what: String::new(), span: attributes.span()? }),
         }
     }
 

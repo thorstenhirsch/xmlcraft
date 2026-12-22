@@ -25,6 +25,8 @@ const INSTRUCTIONS: &[&str] = &[
     "try",
     "catch",
     "result-document",
+    "perform-sort",
+    "document",
     "apply-imports",
     "apply-templates",
     "attribute",

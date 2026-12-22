@@ -298,3 +298,13 @@ fn copy_of_and_snapshot_copy_and_use_when_knows_the_processor() {
     );
     assert_eq!(run_on(xml, body).unwrap(), expected);
 }
+
+#[test]
+fn perform_sort_and_document() {
+    let body = r#"<xsl:variable name="sorted"><xsl:perform-sort select="3, 1, 2"><xsl:sort select="." data-type="number"/></xsl:perform-sort></xsl:variable>
+        <s><xsl:value-of select="$sorted"/></s>
+        <xsl:variable name="d" as="document-node()"><xsl:document><x/></xsl:document></xsl:variable>
+        <d k="{$d instance of document-node()}" n="{name($d/*)}"/>"#;
+    assert_eq!(run(body), r#"<o><s>1 2 3</s><d k="true" n="x"/></o>"#);
+    assert!(run_on("<r/>", r#"<xsl:perform-sort select="1"/>"#).unwrap_err().contains("xsl:perform-sort"));
+}

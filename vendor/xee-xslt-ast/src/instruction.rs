@@ -480,6 +480,21 @@ impl InstructionParser for ast::ResultDocument {
     }
 }
 
+static PERFORM_SORT_CONTENT: ContentParseLock<(Vec<ast::Sort>, ast::SequenceConstructor)> = OnceLock::new();
+
+// XmlCraft patch: `xsl:perform-sort` was not read.
+impl InstructionParser for ast::PerformSort {
+    fn parse(content: &Content, attributes: &Attributes) -> Result<Self> {
+        let names = &content.state.names;
+        let select = attributes.optional(names.select, attributes.xpath())?;
+        let span = content.span()?;
+        let parse = PERFORM_SORT_CONTENT
+            .get_or_init(|| children(instruction(names.xsl_sort).one_or_more().then(sequence_constructor())));
+        let (sorts, sequence_constructor) = parse(content)?;
+        Ok(ast::PerformSort { select, sorts, sequence_constructor, span })
+    }
+}
+
 static TRY_CONTENT: ContentParseLock<((ast::SequenceConstructor, ast::Catch), Vec<ast::TryCatchOrFallback>)> = OnceLock::new();
 
 // XmlCraft patch: `xsl:try` was not read. Its content ends at the first `xsl:catch`.

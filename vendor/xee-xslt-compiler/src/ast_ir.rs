@@ -1361,6 +1361,15 @@ impl<'a> IrConverter<'a> {
             AnalyzeString(analyze_string) => self.analyze_string(analyze_string),
             Try(try_) => self.try_(try_),
             ResultDocument(result_document) => self.result_document(result_document),
+            PerformSort(perform_sort) => self.perform_sort(perform_sort),
+            Document(document) => {
+                let line = self.line(document.span.start);
+                if document.type_.is_some() || matches!(document.validation, Some(ast::Validation::Strict)) {
+                    return Err(static_error("XTSE1660", format!("xsl:document (line {line}): there is no schema to validate with")));
+                }
+                let content = self.sequence_constructor(&document.sequence_constructor)?;
+                Ok(self.document_of(content))
+            }
             // (What to do if the parent is not implemented: here it is, XSLT 3.0 §24.2.3.)
             Fallback(_) => Ok(self.comma_or_empty(Vec::new())),
             Iterate(iterate) => self.iterate(iterate),
@@ -1926,6 +1935,22 @@ impl<'a> IrConverter<'a> {
         self.variables.pop_context();
         let return_bindings = return_bindings?;
         Ok(self.bind(bindings, ir::Expr::Map(ir::Map { context_names, var_atom, return_expr: Box::new(return_bindings.expr()) })))
+    }
+
+    /// `xsl:perform-sort` (XSLT 3.0 §13.2).
+    fn perform_sort(&mut self, instruction: &ast::PerformSort) -> error::SpannedResult<Bindings> {
+        let value = match &instruction.select {
+            Some(select) if instruction.sequence_constructor.is_empty() => self.expression(select)?,
+            Some(_) => {
+                let line = self.line(instruction.span.start);
+                return Err(static_error("XTSE1040", format!("xsl:perform-sort (line {line}) has both select and content")));
+            }
+            None => self.sequence_constructor(&instruction.sequence_constructor)?,
+        };
+        let (value, bindings) = value.atom_bindings();
+        let sorts: Vec<&ast::Sort> = instruction.sorts.iter().collect();
+        let sorted = self.sorted(value, &sorts, false)?;
+        Ok(bindings.concat(sorted))
     }
 
     /// `xsl:result-document` (XSLT 3.0 §25.1): the content and what is asked of its serialization go to the embedder.

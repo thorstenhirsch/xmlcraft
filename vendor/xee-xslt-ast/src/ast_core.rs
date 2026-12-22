@@ -828,6 +828,12 @@ pub struct Iterate {
 }
 
 // XmlCraft patch: the conversions the parser needs.
+impl From<PerformSort> for SequenceConstructorItem {
+    fn from(i: PerformSort) -> Self {
+        SequenceConstructorInstruction::PerformSort(Box::new(i)).into()
+    }
+}
+
 impl From<ResultDocument> for SequenceConstructorItem {
     fn from(i: ResultDocument) -> Self {
         SequenceConstructorInstruction::ResultDocument(Box::new(i)).into()
