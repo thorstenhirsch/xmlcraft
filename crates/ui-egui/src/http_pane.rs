@@ -77,6 +77,11 @@ pub(crate) enum Outcome {
         serial: u64,
         result: Result<xmlcraft_platform::search::Found, String>,
     },
+    /// What comparing two folders found.
+    Folders {
+        serial: u64,
+        result: Result<xmlcraft_platform::folder_compare::Comparison, String>,
+    },
     /// What Replace in Files did.
     Replaced {
         serial: u64,
@@ -365,6 +370,10 @@ impl XmlCraftApp {
             }
             if let Outcome::Files { serial, result } = outcome {
                 self.search_answered(serial, result);
+                continue;
+            }
+            if let Outcome::Folders { serial, result } = outcome {
+                self.folders_answered(serial, result);
                 continue;
             }
             if let Outcome::Replaced { serial, result } = outcome {

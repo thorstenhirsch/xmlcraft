@@ -13,6 +13,7 @@
 //!   and the request builders use (on the web `send` says it is not available).
 //! - [`files`]: reading a file with a size limit, writing it atomically (a crash or a full disk leaves the old file whole), and noticing
 //!   that something else changed or removed it.
+//! - [`folder_compare`]: two folders compared, file by file, as the Compare tool compares documents.
 //! - [`search`] and [`replace`]: Find and Replace in Files (the folder walked by [`walk`]); a file open in the editor is searched as it is
 //!   there, and its replacements come back as edits for its buffer instead of being written.
 
@@ -21,6 +22,7 @@ pub mod client;
 pub mod disk_cache;
 pub mod file_uri;
 pub mod files;
+pub mod folder_compare;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod http;
 pub mod network;

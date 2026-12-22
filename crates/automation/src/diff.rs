@@ -1,5 +1,5 @@
-//! `diff_compare`, `diff_hunks` and `diff_merge`: two documents compared (as a list of differences, or side by side in rows), and a base
-//! with two versions merged.
+//! `diff_compare`, `diff_hunks`, `diff_folders` and `diff_merge`: two documents compared (as a list of differences, or side by side in
+//! rows), two folders compared file by file, and a base with two versions merged.
 //!
 //! Each document is an open document (`id`), a file (`path`, through the root confinement) or `text`. Nothing is written: the merged
 //! text is returned for the caller to open or save.
@@ -8,7 +8,9 @@ use serde_json::{Value, json};
 use xmlcraft_diff::{
     Choice, Family, HunkKind, LineOptions, Row, TreeOptions, Whitespace, compare_mixed, diff_lines, diff_words, merge3, side_by_side,
 };
+use xmlcraft_engine::compare::{Ignore, Mode};
 use xmlcraft_engine::language::Language;
+use xmlcraft_platform::folder_compare::{Options as FolderOptions, Status, compare_folders};
 use xmlcraft_text::Buffer;
 
 use crate::documents::{fail, json_result, position_json, source};
@@ -79,6 +81,37 @@ pub(crate) fn tools() -> Vec<ToolDef> {
         }
     }
     vec![
+        ToolDef {
+            name: "diff_folders",
+            title: "Compare two folders",
+            description: "Compare the files under two folders (inside the root), matched by their place under each: `same` bytes, `equivalent` (other bytes, \
+                          but no difference that counts: another encoding or line endings, or what the options ignore), `different` (with how many \
+                          differences the documents have), `only_first`, `only_second` or `unread`. XML, HTML, JSON and YAML are compared as trees when both \
+                          read as one (`mode` as for diff_compare), other text line by line, the rest byte for byte. Folders that start with a dot, \
+                          node_modules and target are skipped and links are not followed. `entries` lists what is not the same (everything with `all`). \
+                          Nothing is changed.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "first": { "type": "string", "description": "The first folder" },
+                    "second": { "type": "string", "description": "The second folder" },
+                    "glob": { "type": "string", "description": "File name patterns separated by `;` (default: every file)" },
+                    "mode": { "type": "string", "enum": ["auto", "lines", "tree"], "description": "How two documents are compared (default auto)" },
+                    "whitespace": { "type": "string", "enum": ["exact", "collapse"], "description": "What counts as the same white space (default exact)" },
+                    "ignore_case": { "type": "boolean" },
+                    "ignore_comments": { "type": "boolean", "description": "Tree mode, XML" },
+                    "ignore_child_order": { "type": "boolean", "description": "Tree mode, XML" },
+                    "numbers_by_value": { "type": "boolean", "description": "Tree mode, JSON and YAML" },
+                    "ignore_prefixes": { "type": "boolean", "description": "Tree mode, XML" },
+                    "all": { "type": "boolean", "description": "List the files that are the same too" },
+                },
+                "required": ["first", "second"],
+                "additionalProperties": false,
+            }),
+            read_only: true,
+            destructive: false,
+            handler: diff_folders,
+        },
         ToolDef {
             name: "diff_compare",
             title: "Compare two documents",
@@ -209,6 +242,56 @@ fn place(buffer: &Buffer, offset: usize) -> Value {
 fn lines_json(first: usize, end: usize) -> Value {
     // 1-based, inclusive; an empty range (an addition) is null with the line it goes before.
     if end > first { json!({ "first": first + 1, "last": end }) } else { json!({ "first": null, "before": first + 1 }) }
+}
+
+/// The most files one `diff_folders` answer lists.
+const MAX_ENTRIES: usize = 2000;
+
+fn diff_folders(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
+    let folder = |key: &str| {
+        let named = args.get(key).and_then(Value::as_str).ok_or_else(|| ToolError::InvalidArgs(format!("`{key}` is required")))?;
+        crate::files_find::real_folder(a, named)
+    };
+    let (first, second) = (folder("first")?, folder("second")?);
+    let mode = match args.get("mode").and_then(Value::as_str).unwrap_or("auto") {
+        "auto" => Mode::Auto,
+        "tree" => Mode::Tree,
+        "lines" => Mode::Lines,
+        other => return Err(ToolError::InvalidArgs(format!("mode is auto, lines or tree, not {other:?}"))),
+    };
+    let ignore = Ignore {
+        whitespace: match args.get("whitespace").and_then(Value::as_str).unwrap_or("exact") {
+            "exact" => false,
+            "collapse" => true,
+            other => return Err(ToolError::InvalidArgs(format!("whitespace is exact or collapse, not {other:?}"))),
+        },
+        case: flag(args, "ignore_case")?,
+        comments: flag(args, "ignore_comments")?,
+        child_order: flag(args, "ignore_child_order")?,
+        numbers_by_value: flag(args, "numbers_by_value")?,
+        prefixes: flag(args, "ignore_prefixes")?,
+    };
+    let glob = args.get("glob").and_then(Value::as_str).unwrap_or_default().to_owned();
+    let all = flag(args, "all")?;
+    let found = compare_folders(&first, &second, &FolderOptions { glob, mode, ignore, ..FolderOptions::default() })
+        .map_err(|e| ToolError::Failed(e.to_string()))?;
+    let listed = || found.entries.iter().filter(|e| all || e.status != Status::Same);
+    let entries: Vec<Value> = listed()
+        .take(MAX_ENTRIES)
+        .map(|e| json!({ "path": e.path, "status": e.status.name(), "differences": e.differences, "note": e.note }))
+        .collect();
+    let count = |status| found.count(status);
+    json_result(json!({
+        "same": count(Status::Same),
+        "equivalent": count(Status::Equivalent),
+        "different": count(Status::Different),
+        "only_first": count(Status::OnlyFirst),
+        "only_second": count(Status::OnlySecond),
+        "unread": count(Status::Unread),
+        "truncated": found.truncated || listed().count() > MAX_ENTRIES,
+        "unreadable_folders": found.unreadable,
+        "entries": entries,
+    }))
 }
 
 fn diff_compare(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {

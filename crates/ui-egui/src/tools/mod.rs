@@ -10,6 +10,7 @@ use crate::kit;
 use crate::{Panel, XmlCraftApp, widgets};
 
 pub(crate) mod compare;
+pub(crate) mod compare_folders;
 pub(crate) mod einvoice;
 pub(crate) mod http;
 pub(crate) mod preview;

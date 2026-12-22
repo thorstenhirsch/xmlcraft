@@ -1712,11 +1712,11 @@ title = "Compare two folders"
 area = "J"
 tier = "P2"
 milestone = "M6"
-status = "planned"
-commands = []
-tools = []
-evidence = []
-notes = ""
+status = "partial"
+commands = ["file.compare_folders"]
+tools = ["diff_folders"]
+evidence = ["crates/platform/src/folder_compare.rs::files_are_matched_by_their_place_and_each_pair_is_judged", "crates/automation/tests/diff_folders.rs::folders_inside_the_root_are_compared_and_nothing_outside_is", "crates/ui-egui/tests/compare_folders.rs::folders_are_compared_and_a_file_of_both_opens_as_a_comparison"]
+notes = "File > Compare Folders… (the Folders tab of the Compare tool window) and `diff_folders` compare the files under two folders, matched by their place under each: identical bytes, equivalent (other bytes, but no difference that counts: encoding, line endings, attribute order, or what the options ignore), different (with the number of differences), only in one folder, or unreadable. Documents are compared as trees or by lines with the options of the Compare tab (an open document as it is in the editor), other files byte for byte; a click opens the two files and compares them. Folders that start with a dot, node_modules and target are skipped, links are not followed, at most 5000 files a folder. Missing: copying or merging files from one folder to the other, moves and renames, filters by status, a tree of folders, archives."
 
 [[feature]]
 id = "project.git"
