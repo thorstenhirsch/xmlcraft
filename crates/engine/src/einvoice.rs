@@ -18,6 +18,11 @@ const INVOICE_NAMESPACES: [&str; 5] = [
     "www.fatturapa.gov.it/export/fatturazione/sdi/fatturapa/",
 ];
 
+/// Whether the text names the namespace of an electronic invoice (said of a document too large for its rules to be run on).
+pub(crate) fn names_an_invoice_namespace(text: &str) -> bool {
+    INVOICE_NAMESPACES.iter().any(|ns| text.contains(ns))
+}
+
 /// Whether a recognised document is an electronic invoice the E-Rechnung tools work on: an invoice or a credit note in UBL, in
 /// UN/CEFACT CII (ZUGFeRD 1.0's too) or in FatturaPA, whatever standard it claims. Orders and the other business documents are not.
 pub fn is_einvoice(d: &xmlcraft_einvoice::Detection) -> bool {

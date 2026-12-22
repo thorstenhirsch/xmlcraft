@@ -171,6 +171,8 @@ pub enum Skipped {
     TooLarge,
     /// The analysis itself failed (a bug); the document is untouched.
     Failed,
+    /// Stopped by the person before the end (the validation of a large document).
+    Cancelled,
 }
 
 impl Analysis {

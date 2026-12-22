@@ -264,7 +264,15 @@ pub fn show(app: &mut XmlCraftApp, ui: &mut egui::Ui) {
             })
             .unwrap_or_default();
         let validation = app.active_validation().map(|v| (v.error_count(), v.is_valid()));
-        (path, grammar_chip(app), standing(app.active_analysis(), validation))
+        let standing_now = match app.validation_progress() {
+            Some(progress) => Standing {
+                tone: Tone::Neutral,
+                icon: "clock",
+                text: fmt(tl!("Validating… {percent}%"), &[("percent", &progress.percent().to_string())]),
+            },
+            None => standing(app.active_analysis(), validation),
+        };
+        (path, grammar_chip(app), standing_now)
     };
     let mut jump = None;
     let mut command: Option<&'static str> = None;

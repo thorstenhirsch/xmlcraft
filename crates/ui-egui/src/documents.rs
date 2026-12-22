@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use xmlcraft_code_editor::{CodeEditor, ViewState};
 use xmlcraft_engine::analysis::{Analysis, Skipped};
 use xmlcraft_engine::doc_kind::{DocKind, doc_kind};
-use xmlcraft_engine::validation::{Validation, Verdict};
+use xmlcraft_engine::validation::{Progress, Validation, Verdict};
 use xmlcraft_engine::xsd_definition::{Answer, Definition, Subject};
 use xmlcraft_engine::{Document, FileStamp, SaveError};
 use xmlcraft_platform::files::{self, DiskChange};
@@ -309,6 +309,7 @@ impl XmlCraftApp {
                 view.helpers = Default::default();
                 view.data_schema = Default::default();
                 view.sources = Default::default();
+                self.validator.forget(id);
                 view.validation = None;
                 view.auto = AutoValidation::default();
                 view.fixes = None;
@@ -319,6 +320,12 @@ impl XmlCraftApp {
                 view.requested = Some(version);
                 self.analyzer.submit(id, version, doc.editor().buffer(), doc.language());
             }
+        }
+        // While a large document is validated the window says how far it has come.
+        if self.validation_progress().is_some()
+            && let Some(ctx) = &self.ctx
+        {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
         self.pump_grammar_sources();
         self.request_schema();
@@ -422,12 +429,17 @@ impl XmlCraftApp {
         let count = plural(validation.error_count(), tl!("{count} validity error"), tl!("{count} validity errors"));
         self.status = match validation.verdict {
             Verdict::Valid => fmt(tl!("{name} is valid"), &[("name", &name)]),
+            Verdict::Invalid if validation.truncated => fmt(
+                tl!("{name}: {found} problems, of which {listed} are listed"),
+                &[("name", &name), ("found", &validation.found.to_string()), ("listed", &validation.problems.len().to_string())],
+            ),
             Verdict::Invalid => fmt(tl!("{name}: {count}"), &[("name", &name), ("count", &count)]),
             Verdict::NotWellFormed if !doc.language().says_well_formed() => {
                 fmt(tl!("{name} has syntax errors, so it cannot be validated"), &[("name", &name)])
             }
             Verdict::NotWellFormed => fmt(tl!("{name} is not well-formed, so it cannot be validated"), &[("name", &name)]),
             Verdict::Skipped(Skipped::TooLarge) => fmt(tl!("{name} is too large to validate"), &[("name", &name)]),
+            Verdict::Skipped(Skipped::Cancelled) => fmt(tl!("The validation of {name} was stopped: it is not checked"), &[("name", &name)]),
             Verdict::Skipped(Skipped::Failed) => fmt(tl!("Validating {name} failed. This is a bug; the document is unchanged."), &[("name", &name)]),
         };
         self.validate_pending = None;
@@ -510,12 +522,29 @@ impl XmlCraftApp {
         if !std::mem::take(&mut view.expired) {
             return;
         }
+        // (One the person stopped is not started again unasked.)
+        if view.validation.as_ref().is_some_and(|v| v.version == version && v.verdict == Verdict::Skipped(Skipped::Cancelled)) {
+            return;
+        }
         let shown = view.validation.as_ref().is_some_and(|v| v.version == version);
         if shown || view.auto.requested == Some(version) {
             let invoice_rules = view.auto.invoice_rules;
             self.submit_validation(invoice_rules);
         } else {
             view.auto.requested = None;
+        }
+    }
+
+    /// How far the validation of the large document being shown has come; none when none is running.
+    pub fn validation_progress(&self) -> Option<Progress> {
+        self.validator.progress(self.session.active_document()?.id())
+    }
+
+    /// Stop the validation of the large document being shown.
+    pub(crate) fn stop_validation(&mut self) {
+        let Some(id) = self.session.active_document().map(Document::id) else { return };
+        if self.validator.cancel(id) {
+            self.status = tl!("Stopping the validation…").to_owned();
         }
     }
 
@@ -574,6 +603,8 @@ impl XmlCraftApp {
         self.status = match analysis.skipped {
             Some(Skipped::TooLarge) => fmt(tl!("{name} is too large to check"), &[("name", &name)]),
             Some(Skipped::Failed) => fmt(tl!("Checking {name} failed. This is a bug; the document is unchanged."), &[("name", &name)]),
+            // (Only a validation is stopped by the person.)
+            Some(Skipped::Cancelled) => fmt(tl!("{name} is not checked"), &[("name", &name)]),
             None if analysis.error_count() == 0 && !analysis.language.says_well_formed() => {
                 fmt(tl!("{name} has no syntax errors"), &[("name", &name)])
             }
@@ -1060,6 +1091,7 @@ impl XmlCraftApp {
     fn close_index(&mut self, index: usize) {
         if let Some(closed) = self.session.close(index) {
             self.recovery_forget(closed.id());
+            self.validator.forget(closed.id());
             self.views.remove(&closed.id());
         }
     }
@@ -1385,8 +1417,15 @@ mod tests {
 
     #[test]
     fn a_validation_that_comes_late_does_not_replace_a_newer_one() {
-        let validation =
-            |version| Validation { version, verdict: Verdict::Valid, problems: Vec::new(), truncated: false, invoice: None, consulted: Vec::new() };
+        let validation = |version| Validation {
+            version,
+            verdict: Verdict::Valid,
+            problems: Vec::new(),
+            truncated: false,
+            found: 0,
+            invoice: None,
+            consulted: Vec::new(),
+        };
         let mut view = DocView::new(ThemeKind::Light);
         view.set_validation(validation(5));
         view.set_validation(validation(3));

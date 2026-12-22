@@ -280,6 +280,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("file.convert", "Convert…", DOCUMENT, None, Needs::Document, "arrow-left-right").sep(),
     c("xml.check", "Check Well-formedness", SCHEMA, Some(Shortcut::key("F7")), Needs::Document, "file-check"),
     c("xml.validate", "Validate", SCHEMA, Some(Shortcut::key("F8")), Needs::Document, "shield-check"),
+    c("xml.stop_validation", "Stop Validating", SCHEMA, None, Needs::Document, "circle-x"),
     c("xml.validate_invoice", "Validate Invoice", SCHEMA, None, Needs::Document, "file-check"),
     c("project.validate", "Validate Project", SCHEMA, Some(Shortcut::shift_key("F8")), Nothing, "shield-check"),
     c("xml.validate_typing", "Validate While Typing", SCHEMA, None, Nothing, "shield-check").toggle(),
@@ -520,6 +521,7 @@ mod tests {
             [
                 "xml.check",
                 "xml.validate",
+                "xml.stop_validation",
                 "xml.validate_invoice",
                 "project.validate",
                 "xml.validate_typing",

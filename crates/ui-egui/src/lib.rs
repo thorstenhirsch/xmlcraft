@@ -286,6 +286,8 @@ pub struct XmlCraftApp {
     problem_filter: problems::Filter,
     /// (the document's id, where in its text); a switch of tab leaves the other document's marker alone.
     problem_selected: Option<(u64, usize)>,
+    /// Line and column of the listed problems.
+    problem_places: std::cell::RefCell<problems::Places>,
     /// The find and replace bar.
     find: find_bar::FindBar,
     /// The text typed into Go to Line, and whether its field is still to be given the keyboard (once, when the dialog opens).
@@ -493,6 +495,7 @@ impl XmlCraftApp {
             outline_filter: String::new(),
             problem_filter: problems::Filter::All,
             problem_selected: None,
+            problem_places: Default::default(),
             find: find_bar::FindBar::default(),
             goto_input: String::new(),
             goto_focus: false,

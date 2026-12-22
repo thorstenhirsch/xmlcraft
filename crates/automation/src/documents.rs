@@ -812,7 +812,7 @@ pub(crate) fn analysis_of(source: &Source) -> Result<Analysis> {
     let analysis = analyze_as(source.language, &source.text, 0);
     match analysis.skipped {
         Some(Skipped::TooLarge) => fail("the text is too large to analyse"),
-        Some(Skipped::Failed) => fail("the analysis failed (a bug); nothing was changed"),
+        Some(Skipped::Failed | Skipped::Cancelled) => fail("the analysis failed (a bug); nothing was changed"),
         None => Ok(analysis),
     }
 }

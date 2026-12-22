@@ -1,13 +1,14 @@
 //! The Problems panel and moving between problems: what is wrong with the document as XML and, once it has been validated, as a document of
 //! its grammar. The panel filters by severity, groups by where a problem comes from, and the keys step from one to the next.
 
+use std::collections::HashMap;
 use std::ops::Range;
 
 use egui::{Align, Layout, Rect, Sense, vec2};
 use xmlcraft_engine::analysis::Skipped;
-use xmlcraft_engine::validation::DeclarationPlace;
+use xmlcraft_engine::validation::{DeclarationPlace, Verdict};
 use xmlcraft_syntax::Severity;
-use xmlcraft_text::Side;
+use xmlcraft_text::{Buffer, Position, Side};
 
 use crate::editor_view::SyntaxTokens;
 use crate::i18n::{fmt, tl};
@@ -24,6 +25,30 @@ pub(crate) enum Filter {
     All,
     Errors,
     Warnings,
+}
+
+/// Line and column of the places problems are listed at, kept while the text stands: finding one reads its line up to it, which for
+/// thousands of problems of a huge document is too much to do every frame.
+#[derive(Default)]
+pub(crate) struct Places {
+    /// The document and the version of its text the places are of.
+    of: (u64, u64),
+    at: HashMap<usize, Position>,
+}
+
+impl Places {
+    /// The places of `offsets` in `buffer`, the text of `of`.
+    fn find(&mut self, of: (u64, u64), buffer: &Buffer, mut offsets: Vec<usize>) -> &HashMap<usize, Position> {
+        if self.of != of {
+            self.of = of;
+            self.at.clear();
+        }
+        offsets.retain(|offset| !self.at.contains_key(offset));
+        offsets.sort_unstable();
+        offsets.dedup();
+        self.at.extend(offsets.iter().copied().zip(buffer.positions(&offsets)));
+        &self.at
+    }
 }
 
 /// Where a problem comes from, which is also how the panel groups them.
@@ -101,8 +126,13 @@ pub(crate) fn collect(app: &XmlCraftApp) -> Vec<Problem> {
     let buffer = doc.editor().buffer();
     // The places are those of the analysed text: where they are now is what is said and gone to.
     let shift = app.active_shift();
+    let now = |offset: usize| shift.map(offset, Side::After).min(buffer.len());
+    let in_document = app.active_validation().into_iter().flat_map(|v| v.problems.iter()).filter(|p| p.file.is_none());
+    let offsets = analysis.diagnostics.iter().map(|d| now(d.span.start)).chain(in_document.map(|p| now(p.diagnostic.span.start))).collect();
+    let mut places = app.problem_places.borrow_mut();
+    let places = places.find((doc.id(), doc.editor().version()), buffer, offsets);
     let at = |offset: usize| {
-        let position = buffer.position(shift.map(offset, Side::After).min(buffer.len()));
+        let position = places.get(&now(offset)).copied().unwrap_or_else(|| buffer.position(now(offset)));
         fmt(tl!("Ln {line}, Col {col}"), &[("line", &(position.line + 1).to_string()), ("col", &(position.col + 1).to_string())])
     };
     let mut rows: Vec<Problem> = analysis
@@ -258,38 +288,81 @@ fn lines(problems: &[Problem], filter: Filter) -> Vec<Line> {
     out
 }
 
+/// The validation of a large document as it runs: how far it has come, and a way to stop it.
+fn progress_strip(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
+    let Some(progress) = app.validation_progress() else { return };
+    let t = Tokens::get(ui.ctx());
+    let megabytes = |bytes: u64| (bytes >> 20).to_string();
+    let mut stop = false;
+    egui::Frame::NONE.inner_margin(egui::Margin { left: 14, right: 10, top: 0, bottom: 10 }).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let title = fmt(tl!("Validating… {percent}%"), &[("percent", &progress.percent().to_string())]);
+            ui.label(egui::RichText::new(title).font(theme::semibold(12.5)).color(t.text));
+            let read = fmt(tl!("{done} of {total} MB read"), &[("done", &megabytes(progress.done)), ("total", &megabytes(progress.total))]);
+            ui.label(egui::RichText::new(read).font(theme::regular(11.5)).color(t.text_muted));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                stop = kit::pill_sized(ui, kit::PillKind::Secondary, Some("circle-x"), tl!("Stop"), 24.0).clicked();
+            });
+        });
+        ui.add_space(4.0);
+        let (bar, response) = ui.allocate_exact_size(vec2(ui.available_width(), 4.0), Sense::hover());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ProgressIndicator, true, tl!("Validation progress")));
+        ui.painter().rect_filled(bar, 2.0, t.hover);
+        ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * progress.percent() as f32 / 100.0, bar.height())), 2.0, t.accent);
+    });
+    if stop {
+        app.stop_validation();
+    }
+}
+
+/// What the panel says when there is nothing to list.
+fn nothing_wrong(app: &XmlCraftApp, ui: &egui::Ui, analysis_large: bool, says_well_formed: bool) -> String {
+    if app.validation_progress().is_some() {
+        return tl!("What is wrong is listed when the validation ends.").to_owned();
+    }
+    let verdict = app.active_validation().map(|v| v.verdict);
+    if verdict == Some(Verdict::Skipped(Skipped::Cancelled)) {
+        return tl!("The validation was stopped: the document is not checked against a DTD or a schema.").to_owned();
+    }
+    let valid = verdict == Some(Verdict::Valid);
+    match (says_well_formed, valid) {
+        (true, true) => tl!("The document is well-formed and valid.").to_owned(),
+        (true, false) if analysis_large => fmt(
+            tl!("The document is well-formed. {validate} checks a file this large against its DTD or schema."),
+            &[("validate", &tip(ui, "xml.validate", tl!("Validate")))],
+        ),
+        (true, false) => tl!("The document is well-formed.").to_owned(),
+        (false, true) => tl!("The document has no syntax errors and is valid.").to_owned(),
+        (false, false) => tl!("The document has no syntax errors.").to_owned(),
+    }
+}
+
 pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
     let t = Tokens::get(ui.ctx());
     if app.session.active_document().is_none() {
         widgets::empty_state(ui, 6.0, tl!("No problems"), tl!("Syntax and validation results appear here."));
         return;
     }
+    progress_strip(ui, app);
     let Some(analysis) = app.active_analysis() else {
         widgets::empty_state(ui, 6.0, tl!("Checking…"), "");
         return;
     };
     match analysis.skipped {
         Some(Skipped::TooLarge) => return widgets::empty_state(ui, 6.0, tl!("Not checked"), tl!("The document is too large to check while typing.")),
-        Some(Skipped::Failed) => return widgets::empty_state(ui, 6.0, tl!("The check failed"), tl!("This is a bug. The document is unchanged.")),
+        Some(Skipped::Failed | Skipped::Cancelled) => {
+            return widgets::empty_state(ui, 6.0, tl!("The check failed"), tl!("This is a bug. The document is unchanged."));
+        }
         None => {}
     }
     let problems = collect(app);
     if problems.is_empty() {
-        let valid = app.active_validation().is_some_and(|v| v.is_valid());
-        widgets::empty_state(
-            ui,
-            6.0,
-            tl!("No problems"),
-            match (analysis.language.says_well_formed(), valid) {
-                _ if analysis.large => tl!("The document is well-formed. A file this large is not checked against a DTD or a schema."),
-                (true, true) => tl!("The document is well-formed and valid."),
-                (true, false) => tl!("The document is well-formed."),
-                (false, true) => tl!("The document has no syntax errors and is valid."),
-                (false, false) => tl!("The document has no syntax errors."),
-            },
-        );
+        let says = nothing_wrong(app, ui, analysis.large, analysis.language.says_well_formed());
+        widgets::empty_state(ui, 6.0, tl!("No problems"), &says);
         return;
     }
+    let cut = app.active_validation().filter(|v| v.truncated).map(|v| (v.problems.len(), v.found));
     let errors = problems.iter().filter(|p| p.severity == Severity::Error).count();
     let others = problems.len() - errors;
     // The filters, and the way from one problem to the next.
@@ -315,6 +388,15 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
             });
         });
     });
+    if let Some((listed, found)) = cut {
+        egui::Frame::NONE.inner_margin(egui::Margin { left: 14, right: 10, top: 0, bottom: 6 }).show(ui, |ui| {
+            let says = fmt(
+                tl!("Only {listed} of the {found} problems found are listed."),
+                &[("listed", &listed.to_string()), ("found", &found.to_string())],
+            );
+            ui.add(egui::Label::new(egui::RichText::new(says).font(theme::regular(11.5)).color(t.text_muted)).wrap());
+        });
+    }
     app.ensure_fixes();
     let lines = lines(&problems, app.problem_filter);
     if lines.is_empty() {

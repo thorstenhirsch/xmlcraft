@@ -60,6 +60,8 @@ impl XmlCraftApp {
             }
             // Nothing to close without a folder. (Validate Project and Find in Schemas then show the panel that offers to open one.)
             "file.close_folder" => enabled && self.project_folder().is_some(),
+            // Only while the validation of a large document runs.
+            "xml.stop_validation" => enabled && self.validation_progress().is_some(),
             _ => enabled,
         }
     }
@@ -196,6 +198,7 @@ impl XmlCraftApp {
             "edit.select_all_occurrences" => self.select_all_occurrences(),
             "xml.check" => self.check_now(),
             "xml.validate" => self.validate_now(),
+            "xml.stop_validation" => self.stop_validation(),
             "xml.pretty_print" => self.reformat(false),
             "xml.minify" => self.reformat(true),
             "file.sort_keys" => self.sort_keys(false, KeyOrder::CodePoint),
