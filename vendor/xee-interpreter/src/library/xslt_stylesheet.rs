@@ -111,7 +111,7 @@ fn xmlcraft_xslt_apply_next(
 }
 
 /// The expanded name `lexical` writes: (namespace, local), an unprefixed name being in `default`.
-fn expanded(stylesheet: &Stylesheet, lexical: &str, default: &str, code: &str) -> error::Result<(String, String)> {
+fn expanded(interpreter: &Interpreter, lexical: &str, default: &str, code: &str) -> error::Result<(String, String)> {
     let lexical = lexical.trim();
     let bad = || raise(code, format!("'{lexical}' is not a name"));
     if let Some(rest) = lexical.strip_prefix("Q{") {
@@ -122,7 +122,11 @@ fn expanded(stylesheet: &Stylesheet, lexical: &str, default: &str, code: &str) -
         None if lexical.is_empty() => Err(bad()),
         None => Ok((default.to_string(), lexical.to_string())),
         Some((prefix, local)) => {
-            let namespace = stylesheet.namespaces.iter().find(|(p, _)| p == prefix).map(|(_, n)| n.clone()).ok_or_else(bad)?;
+            // (In `use-when` the run has no stylesheet yet: the expression's own namespaces say.)
+            let declared = interpreter.xslt.stylesheet.namespaces.iter().find(|(p, _)| p == prefix).map(|(_, n)| n.clone());
+            let namespace = declared
+                .or_else(|| interpreter.runnable().static_context().namespaces().by_prefix(prefix).map(str::to_string))
+                .ok_or_else(bad)?;
             Ok((namespace, local.to_string()))
         }
     }
@@ -130,7 +134,7 @@ fn expanded(stylesheet: &Stylesheet, lexical: &str, default: &str, code: &str) -
 
 #[xpath_fn("fn:xmlcraft-xslt-system-property($name as xs:string) as xs:string")]
 fn xmlcraft_xslt_system_property(interpreter: &mut Interpreter, name: &str) -> error::Result<String> {
-    let (namespace, local) = expanded(&interpreter.xslt.stylesheet, name, "", "XTDE1390")?;
+    let (namespace, local) = expanded(interpreter, name, "", "XTDE1390")?;
     if namespace != XSL {
         return Ok(String::new());
     }
@@ -153,13 +157,13 @@ fn xmlcraft_xslt_system_property(interpreter: &mut Interpreter, name: &str) -> e
 fn xmlcraft_xslt_element_available(interpreter: &mut Interpreter, name: &str) -> error::Result<bool> {
     let stylesheet = &interpreter.xslt.stylesheet;
     let default = stylesheet.namespaces.iter().find(|(p, _)| p.is_empty()).map(|(_, n)| n.clone()).unwrap_or_default();
-    let (namespace, local) = expanded(stylesheet, name, &default, "XTDE1440")?;
+    let (namespace, local) = expanded(interpreter, name, &default, "XTDE1440")?;
     Ok(namespace == XSL && INSTRUCTIONS.contains(&local.as_str()))
 }
 
 fn function_exists(interpreter: &Interpreter, name: &str, arity: Option<u8>) -> error::Result<bool> {
     let stylesheet = &interpreter.xslt.stylesheet;
-    let (namespace, local) = expanded(stylesheet, name, FN, "XTDE1400")?;
+    let (namespace, local) = expanded(interpreter, name, FN, "XTDE1400")?;
     if namespace == FN {
         if let Some((_, arities)) = XSLT_FUNCTIONS.iter().find(|(n, _)| *n == local) {
             return Ok(arity.is_none_or(|a| arities.contains(&a)));

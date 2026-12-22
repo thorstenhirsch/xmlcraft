@@ -309,8 +309,7 @@ error/error-XPTY0020b
 expression/expression-0932
 expression/expression-0933
 expression/expression-4302
-extension-functions/extension-functions-0101
-extension-functions/extension-functions-0102
+extension-functions/extension-functions-0103
 extension-functions/extension-functions-0105
 extension-functions/extension-functions-0201
 for-each-group/for-each-group-012
@@ -957,7 +956,6 @@ string/string-125
 string/string-131
 strip-space/strip-space-019a
 strip-space/strip-space-028
-system-property/system-property-021
 system-property/system-property-022
 system-property/system-property-024
 transform/transform-009
@@ -986,13 +984,6 @@ type/type-0173
 type/type-0174
 type/type-0175
 unparsed-text/unparsed-text-2003
-use-when/use-when-0103
-use-when/use-when-0104
-use-when/use-when-0106
-use-when/use-when-0107
-use-when/use-when-0108
-use-when/use-when-0111
-use-when/use-when-0112
 use-when/use-when-0118
 use-when/use-when-0119
 use-when/use-when-0120
@@ -1001,9 +992,6 @@ use-when/use-when-0125
 use-when/use-when-0130
 use-when/use-when-0139
 use-when/use-when-0140
-use-when/use-when-0212
-use-when/use-when-0213
-use-when/use-when-0214
 use-when/use-when-0226
 use-when/use-when-0227
 use-when/use-when-0407a
@@ -1023,7 +1011,6 @@ variable/variable-0120
 variable/variable-0206
 variable/variable-4802
 version/version-001
-version/version-002
 version/version-004
 version/version-005
 version/version-007
@@ -1038,11 +1025,8 @@ version/version-021
 version/version-022
 version/version-023a
 version/version-024
-version/version-025
-version/version-027
 version/version-028
 version/version-029
-version/version-030
 version/version-032
 where-populated/coco-102
 whitespace/whitespace-019
