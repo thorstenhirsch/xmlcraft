@@ -95,6 +95,12 @@ struct IrConverter<'a> {
     current_mode: Option<ir::ApplyTemplatesModeValue>,
     /// Compiling where there is no current template rule (`for-each`, a function, a key, a global variable, …).
     no_rule: bool,
+    /// The parameters (name and type) of the `xsl:iterate` instructions being compiled, innermost last.
+    iterations: Vec<IterationParams>,
+    /// Whether what is compiled ends the content of an `xsl:iterate`, where `xsl:break` and `xsl:next-iteration` may stand.
+    tail: bool,
+    /// The item of a sequence constructor that is in that position (compared by address).
+    tail_item: Option<*const ast::SequenceConstructorItem>,
     /// The named modes the stylesheet uses, in order of first use.
     modes: Vec<OwnedName>,
     /// What each declared mode does with a node no rule matches (`None`: the unnamed mode).
@@ -106,6 +112,8 @@ struct IrConverter<'a> {
     /// The compiled functions of each attribute set, in declaration order.
     attribute_sets: HashMap<Name, Vec<usize>>,
 }
+
+type IterationParams = Vec<(Name, Option<xpath_ast::SequenceType>)>;
 
 // XmlCraft patch: a stylesheet and its modules (see `modules`), compiled as one; `marked` marks the main module's instructions.
 pub fn compile_stylesheet(
@@ -372,6 +380,9 @@ impl<'a> IrConverter<'a> {
             in_built_in: false,
             current_mode: None,
             no_rule: false,
+            iterations: Vec::new(),
+            tail: false,
+            tail_item: None,
             modes: Vec::new(),
             no_match: Vec::new(),
             functions: xpath_ast::XsltFunctions::default(),
@@ -1203,7 +1214,12 @@ impl<'a> IrConverter<'a> {
 
     fn sequence_constructor(&mut self, items: &[ast::SequenceConstructorItem]) -> error::SpannedResult<Bindings> {
         let saved = self.variables.locals();
+        // (The last item of a constructor in tail position is in tail position.)
+        let (tail, tail_item) = (self.tail, self.tail_item);
+        self.tail_item = if tail { items.last().map(std::ptr::from_ref) } else { None };
+        self.tail = false;
         let result = self.sequence_constructor_scoped(items);
+        (self.tail, self.tail_item) = (tail, tail_item);
         self.variables.restore_locals(saved);
         result
     }
@@ -1250,8 +1266,12 @@ impl<'a> IrConverter<'a> {
     fn sequence_constructor_item(&mut self, item: &ast::SequenceConstructorItem) -> error::SpannedResult<Bindings> {
         match item {
             ast::SequenceConstructorItem::Instruction(instruction) => {
-                let bindings = self.sequence_constructor_instruction(instruction)?;
-                Ok(self.marked(instruction_offset(instruction), bindings))
+                use ast::SequenceConstructorInstruction as I;
+                let passes = matches!(instruction, I::If(_) | I::Choose(_) | I::NextIteration(_) | I::Break(_));
+                let tail = std::mem::replace(&mut self.tail, passes && self.tail_item == Some(std::ptr::from_ref(item)));
+                let bindings = self.sequence_constructor_instruction(instruction);
+                self.tail = tail;
+                Ok(self.marked(instruction_offset(instruction), bindings?))
             }
             ast::SequenceConstructorItem::Content(content) => {
                 let bindings = self.sequence_constructor_content(content)?;
@@ -1308,6 +1328,10 @@ impl<'a> IrConverter<'a> {
             ProcessingInstruction(pi) => self.processing_instruction(pi),
             Message(message) => self.message(message),
             ForEachGroup(for_each_group) => self.for_each_group(for_each_group),
+            AnalyzeString(analyze_string) => self.analyze_string(analyze_string),
+            Iterate(iterate) => self.iterate(iterate),
+            NextIteration(next_iteration) => self.next_iteration(next_iteration),
+            Break(break_) => self.break_(break_),
             Number(number) => self.number(number),
             NextMatch(next_match) => {
                 let with_params: Vec<&ast::WithParam> = next_match
@@ -1868,6 +1892,187 @@ impl<'a> IrConverter<'a> {
         self.variables.pop_context();
         let return_bindings = return_bindings?;
         Ok(self.bind(bindings, ir::Expr::Map(ir::Map { context_names, var_atom, return_expr: Box::new(return_bindings.expr()) })))
+    }
+
+    /// `xsl:iterate` (XSLT 3.0 §7): the parameters' first values, then the loop.
+    fn iterate(&mut self, instruction: &ast::Iterate) -> error::SpannedResult<Bindings> {
+        let (items, bindings) = self.expression(&instruction.select)?.atom_bindings();
+        let saved = self.variables.locals();
+        let rest = self.iterate_params(instruction, 0, items, Vec::new());
+        self.variables.restore_locals(saved);
+        Ok(bindings.concat(rest?))
+    }
+
+    /// The first value of parameter `k`, with those before it in scope, and on to the loop.
+    fn iterate_params(
+        &mut self,
+        instruction: &ast::Iterate,
+        k: usize,
+        items: ir::AtomS,
+        mut first: Vec<ir::AtomS>,
+    ) -> error::SpannedResult<Bindings> {
+        let Some(param) = instruction.params.get(k) else { return self.iterate_loop(instruction, items, first) };
+        if instruction.params.iter().take(k).any(|p| p.name == param.name) {
+            let message = format!("xsl:iterate (line {}) has two parameters ${}", self.line(instruction.span.start), display(&param.name));
+            return Err(static_error("XTSE0580", message));
+        }
+        let value = self.variable_value(param.select.as_ref(), &param.sequence_constructor, param.as_.as_ref())?;
+        let name = self.variables.bind_local(&param.name);
+        first.push(sp(ir::Atom::Variable(name.clone())));
+        let rest = self.iterate_params(instruction, k.saturating_add(1), items, first)?;
+        let expr = ir::Expr::Let(ir::Let { name, var_expr: Box::new(value.expr()), return_expr: Box::new(rest.expr()) });
+        Ok(Bindings::new(self.variables.new_binding(expr, (0..0).into())))
+    }
+
+    /// The content and `xsl:on-completion` as functions, for the run-time to call.
+    fn iterate_loop(&mut self, instruction: &ast::Iterate, items: ir::AtomS, first: Vec<ir::AtomS>) -> error::SpannedResult<Bindings> {
+        let context_names = self.variables.push_context();
+        let saved = self.variables.locals();
+        let mut params = Self::context_params(&context_names);
+        for param in &instruction.params {
+            params.push(ir::Param { name: self.variables.bind_local(&param.name), type_: None });
+        }
+        self.iterations.push(instruction.params.iter().map(|p| (p.name.clone(), p.as_.clone())).collect());
+        let tail = std::mem::replace(&mut self.tail, true);
+        let body = self.without_rule(|c| c.sequence_constructor(&instruction.sequence_constructor));
+        self.tail = tail;
+        self.iterations.pop();
+        self.variables.restore_locals(saved);
+        self.variables.pop_context();
+        let body = ir::FunctionDefinition { params, return_type: None, body: Box::new(body?.expr()) };
+
+        self.variables.push_absent_context();
+        let saved = self.variables.locals();
+        let params: Vec<ir::Param> =
+            instruction.params.iter().map(|p| ir::Param { name: self.variables.bind_local(&p.name), type_: None }).collect();
+        let done = match &instruction.on_completion {
+            Some(completion) => match &completion.select {
+                Some(select) => self.expression(select),
+                None => self.without_rule(|c| c.sequence_constructor(&completion.sequence_constructor)),
+            },
+            None => Ok(self.comma_or_empty(Vec::new())),
+        };
+        self.variables.restore_locals(saved);
+        self.variables.pop_context();
+        let done = ir::FunctionDefinition { params, return_type: None, body: Box::new(done?.expr()) };
+
+        let (body, mut bindings) = self.value(ir::Expr::FunctionDefinition(body)).atom_bindings();
+        let (done, b) = self.value(ir::Expr::FunctionDefinition(done)).atom_bindings();
+        bindings = bindings.concat(b);
+        let (first, b) = self.value(ir::Expr::ArrayConstructor(ir::ArrayConstructor::Square(first))).atom_bindings();
+        bindings = bindings.concat(b);
+        let call = self.call("xmlcraft-xslt-iterate", vec![items, body, done, first])?;
+        Ok(bindings.concat(call))
+    }
+
+    /// `xsl:break` or `xsl:next-iteration` (`what`) stands only at the end of the content of an `xsl:iterate`.
+    fn in_loop_tail(&self, what: &str, offset: usize) -> error::SpannedResult<IterationParams> {
+        match self.iterations.last() {
+            Some(params) if self.tail => Ok(params.clone()),
+            _ => Err(static_error(
+                "XTSE3120",
+                format!("{what} (line {}) stands only as the last thing done in the content of an xsl:iterate", self.line(offset)),
+            )),
+        }
+    }
+
+    fn next_iteration(&mut self, instruction: &ast::NextIteration) -> error::SpannedResult<Bindings> {
+        let params = self.in_loop_tail("xsl:next-iteration", instruction.span.start)?;
+        let tail = std::mem::replace(&mut self.tail, false);
+        let mut bindings = Bindings::empty();
+        let mut which = Vec::new();
+        let mut values = Vec::new();
+        for with in &instruction.with_params {
+            let Some((number, (_, declared))) = params.iter().enumerate().find(|(_, (name, _))| *name == with.name) else {
+                let message = format!(
+                    "xsl:next-iteration (line {}) sets ${}, which the xsl:iterate has not",
+                    self.line(instruction.span.start),
+                    display(&with.name)
+                );
+                return Err(static_error("XTSE3130", message));
+            };
+            let value = self.variable_value(with.select.as_ref(), &with.sequence_constructor, with.as_.as_ref())?;
+            let value = match declared {
+                Some(type_) => self.convert(value, type_),
+                None => value,
+            };
+            let (value, b) = value.atom_bindings();
+            bindings = bindings.concat(b);
+            values.push(value);
+            which.push(integer_atom(number));
+        }
+        self.tail = tail;
+        let (which, b) = self.comma(which).atom_bindings();
+        bindings = bindings.concat(b);
+        let (values, b) = self.value(ir::Expr::ArrayConstructor(ir::ArrayConstructor::Square(values))).atom_bindings();
+        bindings = bindings.concat(b);
+        let call = self.call("xmlcraft-xslt-next-iteration", vec![which, values])?;
+        Ok(bindings.concat(call))
+    }
+
+    fn break_(&mut self, instruction: &ast::Break) -> error::SpannedResult<Bindings> {
+        self.in_loop_tail("xsl:break", instruction.span.start)?;
+        let tail = std::mem::replace(&mut self.tail, false);
+        let content = match &instruction.select {
+            Some(_) if !instruction.sequence_constructor.is_empty() => {
+                let message = format!("xsl:break (line {}) has both select and content", self.line(instruction.span.start));
+                return Err(static_error("XTSE3125", message));
+            }
+            Some(select) => self.expression(select)?,
+            None => self.sequence_constructor(&instruction.sequence_constructor)?,
+        };
+        self.tail = tail;
+        let stop = self.call("xmlcraft-xslt-break", Vec::new())?;
+        Ok(self.then(content, stop))
+    }
+
+    /// `xsl:analyze-string` (XSLT 3.0 §17): the content of `matching-substring` or `non-matching-substring` for each piece of the
+    /// input, the piece as the context item; there is no current template rule inside.
+    fn analyze_string(&mut self, instruction: &ast::AnalyzeString) -> error::SpannedResult<Bindings> {
+        if instruction.matching_substring.is_none() && instruction.non_matching_substring.is_none() {
+            return Err(static_error(
+                "XTSE1130",
+                format!(
+                    "xsl:analyze-string (line {}) has neither xsl:matching-substring nor xsl:non-matching-substring",
+                    self.line(instruction.span.start)
+                ),
+            ));
+        }
+        let (select, mut bindings) = self.expression(&instruction.select)?.atom_bindings();
+        let (regex, b) = self.attribute_value_template(&instruction.regex)?.atom_bindings();
+        bindings = bindings.concat(b);
+        let flags = match &instruction.flags {
+            Some(flags) => self.attribute_value_template(flags)?,
+            None => self.value(ir::Expr::Atom(string_atom(""))),
+        };
+        let (flags, b) = flags.atom_bindings();
+        bindings = bindings.concat(b);
+        let (pieces, b) = self.call("xmlcraft-xslt-analyze", vec![select, regex, flags])?.atom_bindings();
+        bindings = bindings.concat(b);
+        let context_names = self.variables.push_context();
+        let body = self.without_rule(|c| {
+            let matching = match &instruction.matching_substring {
+                Some(part) => c.sequence_constructor(&part.sequence_constructor)?,
+                None => c.comma_or_empty(Vec::new()),
+            };
+            let other = match &instruction.non_matching_substring {
+                Some(part) => c.sequence_constructor(&part.sequence_constructor)?,
+                None => c.comma_or_empty(Vec::new()),
+            };
+            let (is_matching, b) = c.call("xmlcraft-xslt-analyze-matching", Vec::new())?.atom_bindings();
+            Ok::<_, error::SpannedError>(c.bind(b, ir::Expr::If(ir::If { condition: is_matching, then: Box::new(matching.expr()), else_: Box::new(other.expr()) })))
+        });
+        self.variables.pop_context();
+        let body = body?;
+        let enter = self.call("xmlcraft-xslt-analyze-enter", vec![sp(ir::Atom::Variable(context_names.position.clone()))])?;
+        let body = self.then(enter, body);
+        let (result, b) =
+            self.value(ir::Expr::Map(ir::Map { context_names, var_atom: pieces, return_expr: Box::new(body.expr()) })).atom_bindings();
+        bindings = bindings.concat(b);
+        let end = self.call("xmlcraft-xslt-analyze-end", Vec::new())?;
+        let value = self.value(ir::Expr::Atom(result));
+        let done = self.after(end, value);
+        Ok(bindings.concat(done))
     }
 
     fn no_schema(&self, type_: &Option<Name>, validation: Option<&ast::Validation>, what: &str, offset: usize) -> error::SpannedResult<()> {

@@ -109,6 +109,7 @@ impl AstVisitor for Rewriter<'_> {
                 ("element-available", 1) => "xmlcraft-xslt-element-available",
                 ("function-available", 1) => "xmlcraft-xslt-function-available",
                 ("function-available", 2) => "xmlcraft-xslt-function-available-arity",
+                ("regex-group", 1) => "xmlcraft-xslt-regex-group",
                 _ => return,
             };
             call.name.value = helper(renamed);

@@ -40,6 +40,10 @@ pub(crate) struct XsltRuntime {
     /// Whether a stylesheet is running (its functions have been installed).
     running: bool,
     pub(crate) stylesheet: crate::library::xslt_stylesheet::Stylesheet,
+    /// The `xsl:analyze-string` instructions being run, innermost last.
+    pub(crate) analyses: Vec<crate::library::xslt_analyze::Analysis>,
+    /// The `xsl:iterate` loops being run, innermost last.
+    pub(crate) iterations: Vec<crate::library::xslt_iterate::Iteration>,
     /// The template rules being run, innermost last: (mode, place in the mode's rules).
     rules: Vec<(crate::pattern::ModeId, usize)>,
 }
@@ -621,5 +625,7 @@ pub(crate) fn static_function_descriptions() -> Vec<StaticFunctionDescription> {
     .into_iter()
     .chain(crate::library::xslt_tables::static_function_descriptions())
     .chain(crate::library::xslt_stylesheet::static_function_descriptions())
+    .chain(crate::library::xslt_analyze::static_function_descriptions())
+    .chain(crate::library::xslt_iterate::static_function_descriptions())
     .collect()
 }
