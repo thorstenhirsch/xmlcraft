@@ -560,6 +560,27 @@ fn a_restriction_that_allows_more_than_its_base_is_a_schema_error() {
     assert_eq!(keys, ["xsd.invalid-restriction"]);
 }
 
+/// After a child that may not come where it is, the children that follow are still checked for what they hold.
+#[test]
+fn what_follows_a_misplaced_child_is_still_checked() {
+    let schema = "<xs:element name=\"r\"><xs:complexType><xs:sequence>\
+        <xs:element name=\"author\" type=\"xs:string\"/><xs:element name=\"year\" type=\"xs:gYear\"/>\
+        <xs:element name=\"price\" type=\"xs:decimal\"/><xs:element name=\"id\" type=\"xs:ID\" minOccurs=\"0\"/>\
+        </xs:sequence></xs:complexType></xs:element>";
+    // `author` is missing: `year` cannot come first, and it and `price` are checked all the same.
+    assert_eq!(keys(schema, "<r><year>soon</year><price>cheap</price></r>"), ["cvc.child-not-allowed", "cvc.invalid-value", "cvc.invalid-value"]);
+    assert_eq!(keys(schema, "<r><year>2021</year><price>2</price></r>"), ["cvc.child-not-allowed"]);
+    // What the model does not declare says nothing more, and neither does what is in it.
+    assert_eq!(keys(schema, "<r><pages><price>cheap</price></pages><price>2</price></r>"), ["cvc.child-not-allowed"]);
+    assert_eq!(keys(schema, "<r><year>2021</year><pages>x</pages><price>cheap</price></r>"), ["cvc.child-not-allowed", "cvc.invalid-value"]);
+
+    // Two declarations of one name that fix different values: neither is applied to a child whose place is not known.
+    let twice = "<xs:element name=\"r\"><xs:complexType><xs:sequence>\
+        <xs:element name=\"a\" type=\"xs:string\" fixed=\"1\"/><xs:element name=\"b\" type=\"xs:string\"/>\
+        <xs:element name=\"a\" type=\"xs:string\" fixed=\"2\"/></xs:sequence></xs:complexType></xs:element>";
+    assert_eq!(keys(twice, "<r><b/><a>2</a></r>"), ["cvc.child-not-allowed"]);
+}
+
 /// Cases the W3C suite found: each of these was let through, or refused, against the specification.
 mod suite_findings {
     use super::*;
