@@ -1,5 +1,5 @@
-//! Entry Helpers: what the DTD allows at the caret (the elements that may come, the attributes of the element, the entities), and a
-//! double click that puts the choice in the text.
+//! Entry Helpers: what the DTD or XML Schema allows at the caret (the elements that may come, the attributes of the element, the
+//! entities), or what HTML does in a page that names neither, and a double click that puts the choice in the text.
 
 use std::sync::Arc;
 
@@ -9,6 +9,7 @@ use xmlcraft_complete::{
     xsd_attribute_snippet, xsd_choices_at, xsd_element_snippet,
 };
 use xmlcraft_engine::doc_kind::DocKind;
+use xmlcraft_engine::html_choices;
 use xmlcraft_engine::language::{JsonFlavor, Language};
 use xmlcraft_engine::schema::Schema;
 use xmlcraft_engine::xsd_schemas::{XsdAnswer, XsdSchema};
@@ -58,6 +59,7 @@ struct Cached {
     offset: usize,
     grammar_key: Option<u64>,
     xsd_key: Option<u64>,
+    html: bool,
     choices: Option<Choices>,
 }
 
@@ -114,14 +116,19 @@ impl HelperState {
     }
 
     /// The choices at `offset` of the text (version `version`), worked out again only when something they depend on changed. A DTD is
-    /// what a document with a DOCTYPE is answered from; a schema, when there is none.
-    fn choices(&mut self, version: u64, offset: usize, text: impl FnOnce() -> String) -> Option<&Choices> {
-        let key = (version, offset, self.grammar_key, self.xsd_key);
-        let found = self.cache.iter().position(|c| (c.version, c.offset, c.grammar_key, c.xsd_key) == key);
+    /// what a document with a DOCTYPE is answered from; a schema, when there is none; HTML itself for a page that names neither
+    /// (`html`, see [`plain_page`]).
+    fn choices(&mut self, version: u64, offset: usize, html: bool, text: impl FnOnce() -> String) -> Option<&Choices> {
+        let key = (version, offset, self.grammar_key, self.xsd_key, html);
+        let found = self.cache.iter().position(|c| (c.version, c.offset, c.grammar_key, c.xsd_key, c.html) == key);
         let index = match found {
             Some(i) => i,
             None => {
                 let choices = match (&self.grammar, &self.xsd) {
+                    _ if html => {
+                        let text = text();
+                        (text.len() <= MAX_TEXT_BYTES).then(|| html_choices::choices_at(&text, offset))
+                    }
                     (None, None) => None,
                     (grammar, xsd) => {
                         let text = text();
@@ -138,7 +145,7 @@ impl HelperState {
                 if self.cache.len() >= CACHED_PLACES {
                     self.cache.remove(0);
                 }
-                self.cache.push(Cached { version, offset, grammar_key: self.grammar_key, xsd_key: self.xsd_key, choices });
+                self.cache.push(Cached { version, offset, grammar_key: self.grammar_key, xsd_key: self.xsd_key, html, choices });
                 self.cache.len() - 1
             }
         };
@@ -158,8 +165,9 @@ impl XmlCraftApp {
     pub(crate) fn helper_choices_at(&mut self, offset: usize) -> Option<Choices> {
         let doc = self.session.active_document()?;
         let (id, version) = (doc.id(), doc.editor().version());
+        let html = self.views.get(&id).is_some_and(|view| plain_page(doc, view));
         let view = self.views.get_mut(&id)?;
-        view.helpers.choices(version, offset, || doc.editor().text()).cloned()
+        view.helpers.choices(version, offset, html, || doc.editor().text()).cloned()
     }
 
     /// Put an element at the caret, with what its declaration requires when the option is on. `scope` are the namespace declarations at
@@ -171,11 +179,18 @@ impl XmlCraftApp {
 
     /// What is written for `choice` at the caret: the element with what its declaration requires when the option is on.
     pub(crate) fn element_snippet_for(&self, choice: &ElementChoice, scope: &[Declaration]) -> Option<xmlcraft_complete::Snippet> {
+        if self.on_plain_page() {
+            return Some(html_choices::element_snippet(&choice.name));
+        }
         match (self.active_grammar(), self.active_xsd()) {
             (Some(grammar), _) => Some(element_snippet(&grammar, &choice.name, self.entry_mandatory)),
             (None, Some(schema)) => Some(xsd_element_snippet(&schema, scope, choice, self.entry_mandatory)),
             (None, None) => None,
         }
+    }
+
+    fn on_plain_page(&self) -> bool {
+        self.session.active_document().is_some_and(|doc| self.views.get(&doc.id()).is_some_and(|view| plain_page(doc, view)))
     }
 
     /// Put an entity reference at the caret.
@@ -194,8 +209,11 @@ impl XmlCraftApp {
     /// Add an attribute to the start tag of the element at `at` (the end of the name and the attributes already there), with the
     /// namespace declaration its name needs when it has one.
     pub(crate) fn insert_attribute(&mut self, name: &str, at: usize, first_value: Option<&str>, declare: Option<&Declaration>) {
+        let html = self.on_plain_page();
         let snippet = match declare {
             Some(_) => xsd_attribute_snippet(name, first_value, declare),
+            // (The values HTML lists for an attribute are suggestions: none is written for the person.)
+            None if html => html_choices::attribute_snippet(name),
             None => attribute_snippet(name, first_value),
         };
         let Some(doc) = self.session.active_document_mut() else { return };
@@ -342,17 +360,8 @@ fn waiting(ui: &mut egui::Ui, app: &XmlCraftApp, id: u64) -> bool {
         widgets::empty_state(ui, 24.0, tl!("Nothing to list here"), tl!("A DTD declares what XML documents may hold; this panel lists it in them."));
         return true;
     }
-    // A page needs no DTD or schema, and `<!DOCTYPE html>` names none.
-    if language.is_html() {
-        let names_a_dtd = view
-            .analysis
-            .as_ref()
-            .and_then(|a| a.doctype.as_ref().map(|range| view.styler.shift_for(doc.editor()).map_range(range)))
-            .is_some_and(|range| doc.editor().buffer().slice(range).is_ok_and(|text| !crate::header::is_bare_doctype(&text)));
-        if !names_a_dtd && view.analysis.as_ref().is_none_or(|a| a.schema_hints.is_empty()) {
-            widgets::empty_state(ui, 24.0, tl!("Nothing to list here"), tl!("This page names no DTD or schema."));
-            return true;
-        }
+    if plain_page(doc, view) {
+        return false;
     }
     let has_doctype = view.analysis.as_ref().is_some_and(|a| a.doctype.is_some());
     let has_hints = view.analysis.as_ref().is_some_and(|a| !a.schema_hints.is_empty());
@@ -388,6 +397,17 @@ fn waiting(ui: &mut egui::Ui, app: &XmlCraftApp, id: u64) -> bool {
         tl!("Add a DOCTYPE, or name a schema (Assign Schema… in the Schema menu), to see what the document allows."),
     );
     true
+}
+
+/// Whether the document is a page that names no DTD and no schema (`<!DOCTYPE html>` names none): HTML itself says what it may hold.
+fn plain_page(doc: &xmlcraft_engine::Document, view: &crate::documents::DocView) -> bool {
+    let names_a_dtd = || {
+        view.analysis
+            .as_ref()
+            .and_then(|a| a.doctype.as_ref().map(|range| view.styler.shift_for(doc.editor()).map_range(range)))
+            .is_some_and(|range| doc.editor().buffer().slice(range).is_ok_and(|text| !crate::header::is_bare_doctype(&text)))
+    };
+    doc.language().is_html() && !names_a_dtd() && view.analysis.as_ref().is_none_or(|a| a.schema_hints.is_empty())
 }
 
 /// One thing the panel offers.
@@ -520,9 +540,12 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
     if waiting(ui, app, id) {
         return;
     }
-    egui::Frame::NONE.inner_margin(egui::Margin::symmetric(MARGIN as i8, 4)).show(ui, |ui| {
-        ui.add(widgets::checkbox(&mut app.entry_mandatory, tl!("Insert required content")));
-    });
+    // (A page has no declarations that require content.)
+    if !app.on_plain_page() {
+        egui::Frame::NONE.inner_margin(egui::Margin::symmetric(MARGIN as i8, 4)).show(ui, |ui| {
+            ui.add(widgets::checkbox(&mut app.entry_mandatory, tl!("Insert required content")));
+        });
+    }
     let Some(choices) = app.helper_choices() else {
         widgets::empty_state(ui, 12.0, tl!("Nothing to show"), tl!("The document is too large for Entry Helpers."));
         return;
@@ -668,14 +691,14 @@ mod tests {
     #[test]
     fn the_choices_at_a_few_places_are_kept_so_that_two_askers_do_not_evict_each_other() {
         let mut state = HelperState::default();
-        let _ = state.choices(1, 0, String::new);
-        let _ = state.choices(1, 0, String::new);
+        let _ = state.choices(1, 0, false, String::new);
+        let _ = state.choices(1, 0, false, String::new);
         assert_eq!(state.cache.len(), 1, "the same place is worked out once");
-        let _ = state.choices(1, 5, String::new);
-        let _ = state.choices(1, 0, String::new);
+        let _ = state.choices(1, 5, false, String::new);
+        let _ = state.choices(1, 0, false, String::new);
         assert_eq!(state.cache.len(), 2, "two places are both kept");
         for offset in 10..20 {
-            let _ = state.choices(1, offset, String::new);
+            let _ = state.choices(1, offset, false, String::new);
         }
         assert_eq!(state.cache.len(), CACHED_PLACES, "and no more than a few");
     }
@@ -683,7 +706,7 @@ mod tests {
     #[test]
     fn asking_again_for_a_schema_forgets_the_choices_worked_out_from_the_old_one() {
         let mut state = HelperState::default();
-        let _ = state.choices(1, 0, String::new);
+        let _ = state.choices(1, 0, false, String::new);
         assert!(!state.cache.is_empty(), "the choices at this place are kept");
         state.forget_requests();
         assert!(state.cache.is_empty(), "the same key may now stand for other content: they are worked out again");

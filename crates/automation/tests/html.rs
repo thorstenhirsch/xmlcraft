@@ -56,3 +56,16 @@ fn a_page_is_formatted_and_a_page_whose_structure_is_in_doubt_is_refused() {
     let e = a.call("xml_format", &json!({ "text": "<p>a</p>", "language": "html", "minify": true })).expect_err("minify");
     assert!(e.to_string().contains("not minified"), "{e}");
 }
+
+#[test]
+fn entry_helpers_for_a_page_say_what_html_allows_at_a_place() {
+    let mut a = Automation::new();
+    let r = call(&mut a, "xml_entry_helpers", json!({ "text": "<!DOCTYPE html>\n<ul></ul>", "language": "html", "offset": 20 }));
+    assert_eq!((r["kind"].as_str(), r["parent"].as_str()), (Some("html"), Some("ul")), "{r}");
+    let names: Vec<&str> = r["elements"].as_array().expect("elements").iter().filter_map(|e| e["name"].as_str()).collect();
+    assert_eq!(names, ["li", "script", "template"]);
+    assert_eq!(r["elements"][0]["text"].as_str(), Some("<li></li>"));
+    // The same text as XML has no grammar.
+    let r = call(&mut a, "xml_entry_helpers", json!({ "text": "<ul></ul>", "offset": 4 }));
+    assert_eq!(r["grammar"].as_bool(), Some(false), "{r}");
+}

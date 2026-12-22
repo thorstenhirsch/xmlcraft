@@ -77,6 +77,13 @@ pub(crate) fn source_and_position_properties() -> Value {
     properties
 }
 
+/// [`source_and_position_properties`], for a tool that reads more than XML.
+pub(crate) fn language_source_and_position_properties() -> Value {
+    let mut properties = source_and_position_properties();
+    add_language(&mut properties);
+    properties
+}
+
 /// The properties that say what to search for.
 fn search_properties() -> Value {
     json!({
