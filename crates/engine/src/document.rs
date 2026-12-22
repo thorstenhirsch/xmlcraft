@@ -206,7 +206,7 @@ impl Document {
         }
         let encoding = sniff(bytes);
         let decoded = decode(bytes, &encoding);
-        let settings = settings_for(&decoded.text);
+        let settings = settings_for(&decoded.text, Language::of_name(&name));
         let mut editor = Editor::with_settings("", settings);
         editor.load(&decoded.text);
         let saved_encoding = (encoding.encoding, encoding.bom);
@@ -236,7 +236,7 @@ impl Document {
             .map_err(|e| OpenError::Invalid(format!("this BSON file cannot be shown as text ({})", e.message)))?;
         let originals = read.into_iter().map(|(d, range)| (d, bytes.get(range).unwrap_or_default().to_vec())).collect();
         let encoding = Detected::utf8();
-        let mut editor = Editor::with_settings("", settings_for(&text));
+        let mut editor = Editor::with_settings("", settings_for(&text, Language::Bson));
         editor.load(&text);
         editor.set_syntax(Syntax::Json);
         Ok(Self {
@@ -277,7 +277,7 @@ impl Document {
         let data = pdf.embedded_data(chosen).map_err(|e| OpenError::Invalid(format!("the embedded file {} cannot be read ({e})", chosen.name)))?;
         let encoding = sniff(&data);
         let decoded = decode(&data, &encoding);
-        let mut editor = Editor::with_settings("", settings_for(&decoded.text));
+        let mut editor = Editor::with_settings("", settings_for(&decoded.text, Language::Xml));
         editor.load(&decoded.text);
         editor.set_syntax(Syntax::Xml);
         let source = PdfSource {
@@ -788,34 +788,62 @@ fn version_end(head: &str) -> Option<usize> {
 }
 
 /// Editor settings for a text: its dominant line ending and its indentation.
-fn settings_for(text: &str) -> Settings {
+fn settings_for(text: &str, language: Language) -> Settings {
     let endings = LineEndings::count(text);
-    let (use_tabs, indent_size) = detect_indent(text);
+    let (use_tabs, indent_size) = detect_indent(text, language);
     Settings { eol: endings.dominant(), use_tabs, indent_size, ..Settings::default() }
 }
 
-/// Tabs or spaces, and how many spaces, judged from the first thousand lines: the most common step by which indentation deepens.
-fn detect_indent(text: &str) -> (bool, usize) {
+/// Tabs or spaces, and how many spaces, judged from the first thousand lines: the most common step by which indentation deepens,
+/// the smaller of two as common. Lines that only continue something say nothing about it and are left out: in XML and HTML the
+/// lines that do not start with `<` (an attribute lined up under its tag, the text of a comment), in YAML the lines of a block scalar.
+fn detect_indent(text: &str, language: Language) -> (bool, usize) {
     let (mut tabs, mut spaces) = (0usize, 0usize);
     let mut steps = [0usize; 9];
     let mut previous = 0usize;
+    // The indentation of the line that opened a block scalar, which lasts as long as lines are indented more.
+    let mut block: Option<usize> = None;
     for line in text.lines().take(1000) {
         if line.trim().is_empty() {
             continue;
         }
-        let leading = line.len() - line.trim_start_matches([' ', '\t']).len();
+        let body = line.trim_start_matches([' ', '\t']);
+        let leading = line.len() - body.len();
+        if block.is_some_and(|opened| leading > opened) {
+            continue;
+        }
+        block = (language == Language::Yaml && opens_block_scalar(body)).then_some(leading);
+        if matches!(language, Language::Xml | Language::Html) && !body.starts_with('<') {
+            continue;
+        }
         if line.starts_with('\t') {
             tabs += 1;
         } else if leading > 0 {
             spaces += 1;
-            if leading > previous && leading - previous <= 8 {
-                steps[leading - previous] += 1;
+            if leading > previous
+                && let Some(count) = steps.get_mut(leading - previous)
+            {
+                *count += 1;
             }
         }
         previous = if line.starts_with('\t') { 0 } else { leading };
     }
-    let best = steps.iter().enumerate().skip(1).max_by_key(|(_, count)| **count).filter(|(_, count)| **count > 0).map_or(2, |(size, _)| size);
+    let best = steps
+        .iter()
+        .enumerate()
+        .skip(1)
+        .filter(|(_, count)| **count > 0)
+        .max_by_key(|(size, count)| (**count, std::cmp::Reverse(*size)))
+        .map_or(2, |(size, _)| size);
     (tabs > spaces, best)
+}
+
+/// Whether a line of YAML ends with the indicator of a block scalar (`|`, `>`, with chomping and indentation).
+fn opens_block_scalar(line: &str) -> bool {
+    let code = line.split(" #").next().unwrap_or(line).trim_end();
+    let last = code.rsplit(' ').next().unwrap_or(code);
+    let mut chars = last.chars();
+    matches!(chars.next(), Some('|' | '>')) && chars.all(|c| c.is_ascii_digit() || c == '+' || c == '-')
 }
 
 #[cfg(test)]
@@ -1078,11 +1106,24 @@ mod tests {
 
     #[test]
     fn indentation_detection() {
-        assert_eq!(detect_indent("a\n  b\n    c\n  d\ne"), (false, 2));
-        assert_eq!(detect_indent("a\n   b\n      c\n"), (false, 3));
-        assert_eq!(detect_indent("a\n\tb\n\t\tc\n"), (true, 2));
-        assert_eq!(detect_indent(""), (false, 2));
-        assert_eq!(detect_indent("a\n b\n  c\n   d\n"), (false, 1));
+        let of = |text| detect_indent(text, Language::Dtd);
+        assert_eq!(of("a\n  b\n    c\n  d\ne"), (false, 2));
+        assert_eq!(of("a\n   b\n      c\n"), (false, 3));
+        assert_eq!(of("a\n\tb\n\t\tc\n"), (true, 2));
+        assert_eq!(of(""), (false, 2));
+        assert_eq!(of("a\n b\n  c\n   d\n"), (false, 1));
+        assert_eq!(of("a\n  b\nc\n    d\n"), (false, 2), "as common: the smaller");
+    }
+
+    #[test]
+    fn lines_that_continue_something_do_not_decide_the_indentation() {
+        let xml = |text| detect_indent(text, Language::Xml);
+        assert_eq!(xml("<r xmlns:a=\"a\"\n      xmlns:b=\"b\">\n  <c/>\n</r>"), (false, 2), "an attribute under its tag");
+        assert_eq!(xml("<r>\n<!--\n       art\n       more\n-->\n<a>\n    <b/>\n</a>\n</r>"), (false, 4), "a comment's text");
+        assert_eq!(xml("<r>\n\t<a>\n       words\n\t</a>\n</r>"), (true, 2));
+        let yaml = |text| detect_indent(text, Language::Yaml);
+        assert_eq!(yaml("a:\n  b:\n  - 1\nd: |\n       deep\n       down\ne: >2- # note\n     x\n"), (false, 2));
+        assert_eq!(yaml("k: |\n  text\na:\n    b: 1\n"), (false, 4), "what follows a block is counted again");
     }
 
     #[test]
