@@ -657,6 +657,7 @@ impl Host for crate::XmlCraftApp {
             "xbrl": self.xbrl.state(),
             // The Schema tool: the component and selection shown, the depth and zoom.
             "schema": self.schema_tool.state(),
+            "info": self.info_tool.state(),
             "status": self.status,
         })
     }

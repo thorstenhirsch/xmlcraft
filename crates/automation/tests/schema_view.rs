@@ -1,4 +1,4 @@
-//! `schema_diagram` and `schema_document`, end to end: a schema and a document that names it, from files under `--root`.
+//! `schema_diagram`, `schema_document` and `info_at`, end to end: a schema and a document that names it, from files under `--root`.
 
 use std::path::Path;
 
@@ -182,4 +182,43 @@ fn a_schema_outside_the_root_is_not_read() {
     let found = call(&mut a, "schema_diagram", json!({ "path": "reaching.xsd" })).expect("runs");
     assert!(!found.to_string().contains("urn:secret"), "{found}");
     assert_eq!(found["schema_documents"].as_array().map(Vec::len), Some(1), "{found}");
+}
+
+#[test]
+fn info_at_says_what_the_schema_says_about_the_place() {
+    let (_dir, mut a) = setup();
+    let at = ORDER.find("Ulysses").expect("text");
+    let found = call(&mut a, "info_at", json!({ "path": "order.xml", "offset": at })).expect("runs");
+    assert_eq!((&found["found"], &found["kind"], &found["name"]), (&json!(true), &json!("element"), &json!("book")), "{found}");
+    assert_eq!((&found["namespace"], &found["type"], &found["occurs"]), (&json!("urn:o"), &json!("xs:string"), &json!("1")));
+    assert_eq!(found["within"], "in a choice");
+    assert_eq!(found["bases"][0], json!({ "name": "xs:string", "builtin": true, "derivation": "restriction" }));
+    // The declaration is in the included file.
+    assert!(found["declaration"]["file"].as_str().is_some_and(|f| f.ends_with("types.xsd")), "{found}");
+    assert_eq!(found["declaration"]["line"], 4);
+    assert_eq!(found["diagram"]["component"], json!({ "kind": "element", "name": "order", "namespace": "urn:o" }));
+
+    // An element with content and attributes, by line and column.
+    let found = call(&mut a, "info_at", json!({ "path": "order.xml", "line": 2, "column": 2 })).expect("runs");
+    assert_eq!((&found["name"], &found["content"], &found["documentation"]), (&json!("order"), &json!("(item+)"), &json!("An <order>.")), "{found}");
+    assert_eq!(found["attributes"][0]["name"], "id");
+    assert_eq!((&found["attributes"][0]["type"], &found["attributes"][0]["required"]), (&json!("xs:ID"), &json!(true)));
+
+    // An attribute.
+    let at = ORDER.find("id=").expect("the attribute");
+    let found = call(&mut a, "info_at", json!({ "path": "order.xml", "offset": at })).expect("runs");
+    assert_eq!((&found["kind"], &found["name"], &found["element"]), (&json!("attribute"), &json!("id"), &json!("order")), "{found}");
+    assert_eq!((&found["occurs"], &found["type"]), (&json!("required"), &json!("xs:ID")));
+
+    // In the schema itself, and where it says nothing.
+    let at = types_schema().find("name=\"Item\"").expect("the type");
+    let found = call(&mut a, "info_at", json!({ "path": "types.xsd", "offset": at })).expect("runs");
+    assert_eq!((&found["kind"], &found["name"], &found["content"]), (&json!("complexType"), &json!("Item"), &json!("(book | box)")), "{found}");
+    let found = call(&mut a, "info_at", json!({ "path": "order.xml", "offset": 0 })).expect("runs");
+    assert_eq!((&found["found"], &found["reason"]), (&json!(false), &json!("the place is in no element")), "{found}");
+
+    assert!(call(&mut a, "info_at", json!({ "path": "order.xml" })).is_err(), "a place is needed");
+    assert!(call(&mut a, "info_at", json!({ "path": "order.xml", "line": 99, "column": 1 })).is_err());
+    assert!(call(&mut a, "info_at", json!({ "path": "/etc/hosts", "offset": 0 })).is_err(), "outside the root");
+    assert!(call(&mut a, "info_at", json!({ "path": "order.xml", "offset": 0, "schema": "/etc/hosts" })).is_err(), "outside the root");
 }

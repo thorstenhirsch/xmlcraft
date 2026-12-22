@@ -320,6 +320,59 @@ impl SimpleType {
         self.check(lexical, ns, Assertions::Check(host))
     }
 
+    /// Which restriction step's facet rejects `lexical`, of the kind `violation` that [`Self::validate`] gave: the step whose own
+    /// facets the value breaks, looked for in the order validation checks them (for a list, its item type's steps when an item is
+    /// what is wrong). `None` when no one facet rejects it: the value is not in the lexical space, no member of a union takes it, or
+    /// an assertion is what is wrong (see [`Self::only_assertion`]).
+    ///
+    /// This repeats part of the validation, so it is meant for a value that was already refused.
+    pub fn rejecting_step(&self, lexical: &str, ns: &dyn NamespaceContext, violation: ViolationKind) -> Option<&SimpleType> {
+        use ViolationKind as K;
+        if matches!(violation, K::Lexical | K::Union | K::Assertion | K::NotChecked) {
+            return None;
+        }
+        let steps = self.steps();
+        let pattern_step = |text: &str| steps.iter().rev().find(|s| s.facets.check_patterns(text).is_err()).copied();
+        let value_step = |value: &Value| steps.iter().rev().find(|s| s.facets.check_value(value).is_err_and(|v| v.kind == violation)).copied();
+        match &self.variety {
+            Variety::Atomic(primitive) => {
+                let normalised = self.whitespace().apply(lexical);
+                if violation == K::Pattern {
+                    return pattern_step(&normalised);
+                }
+                value_step(&parse_primitive(*primitive, &normalised, ns, self.version)?)
+            }
+            Variety::List(item) => {
+                let normalised = Whitespace::Collapse.apply(lexical);
+                if let Some(step) = pattern_step(&normalised) {
+                    return (violation == K::Pattern).then_some(step);
+                }
+                let mut values = Vec::new();
+                for part in normalised.split(' ').filter(|p| !p.is_empty()) {
+                    match item.check(part, ns, Assertions::Ignore) {
+                        Ok(value) => values.push(value),
+                        Err(_) => return item.rejecting_step(part, ns, violation),
+                    }
+                }
+                value_step(&Value::List(values))
+            }
+            Variety::Union(members) => {
+                if let Some(step) = pattern_step(lexical) {
+                    return (violation == K::Pattern).then_some(step);
+                }
+                value_step(&members.iter().find_map(|m| m.check(lexical, ns, Assertions::Ignore).ok())?)
+            }
+        }
+    }
+
+    /// The `assertion` facet of the type and the types it restricts, when there is exactly one (so that a failed assertion is known to
+    /// be that one).
+    pub fn only_assertion(&self) -> Option<&crate::assertion::XPathExpression> {
+        let mut all = self.steps().into_iter().flat_map(|s| s.facets.assertions.iter());
+        let first = all.next()?;
+        all.next().is_none().then_some(first.as_ref())
+    }
+
     /// Whether the type, its bases, item type or member types have an `assertion` facet (the walk is bounded).
     pub fn has_assertions(&self) -> bool {
         const MOST: usize = 4096;

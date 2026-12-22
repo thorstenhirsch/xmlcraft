@@ -286,6 +286,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("xml.next_problem", "Next Problem", SCHEMA, Some(Shortcut::key("F4")), Needs::Document, "chevron-down").sep(),
     c("xml.previous_problem", "Previous Problem", SCHEMA, Some(Shortcut::shift_key("F4")), Needs::Document, "chevron-up"),
     c("xml.go_to_definition", "Go to Definition", SCHEMA, Some(Shortcut::key("F12")), Needs::Document, "external-link"),
+    c("xml.go_to_declaration", "Go to Declaration", SCHEMA, Some(Shortcut::shift_key("F12")), Needs::Document, "book-open"),
     c("project.find_in_schemas", "Find in Schemas…", SCHEMA, None, Nothing, "search"),
     c("xml.assign_schema", "Assign Schema…", SCHEMA, None, Needs::Document, "book-open").sep(),
     c("xml.load_schema", "Load Schema", SCHEMA, None, Needs::Document, "external-link"),
@@ -340,6 +341,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("view.tool.preview", "Preview", VIEW, None, Nothing, "globe").toggle(),
     c("view.tool.xbrl", "XBRL", VIEW, None, Nothing, "rows-3").toggle(),
     c("view.tool.schema", "Schema", VIEW, None, Nothing, "book-open").toggle(),
+    c("view.tool.info", "Info", VIEW, None, Nothing, "info").toggle(),
     c("app.about", "About XmlCraft", HELP, None, Nothing, "circle-help"),
 ];
 
@@ -524,6 +526,7 @@ mod tests {
                 "xml.next_problem",
                 "xml.previous_problem",
                 "xml.go_to_definition",
+                "xml.go_to_declaration",
                 "project.find_in_schemas",
                 "xml.assign_schema",
                 "xml.load_schema",

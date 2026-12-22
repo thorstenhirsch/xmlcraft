@@ -19,6 +19,8 @@ use xmlcraft_xsd::{ResolvingLoader, SchemaLoader, XsdVersion, assemble, load_wit
 
 use crate::analysis::{MAX_ANALYSED_BYTES, Skipped};
 use crate::language::Language;
+pub use crate::rule_places::DeclarationPlace;
+use crate::rule_places::Recording;
 use crate::worker::Worker;
 
 /// The most problems kept.
@@ -31,6 +33,8 @@ pub struct ValidityProblem {
     pub diagnostic: Diagnostic,
     /// The external text of the DTD, or the schema document, the problem is in (where it was read from); none when it is in the document.
     pub file: Option<String>,
+    /// Where the rule that was broken is declared; none when that is not known, or the problem comes from no declaration.
+    pub declaration: Option<DeclarationPlace>,
 }
 
 /// How the validation of a document came out.
@@ -143,17 +147,29 @@ pub fn validate_with(
     if !has_doctype && let Some(schema) = implicit_schema(text) {
         return validate_with_schema(&root, parsed.diagnostics(), version, location, Some(&schema), schemas, options);
     }
-    let found = xmlcraft_validate::check(&root, text, parsed.diagnostics(), location, loader);
+    let mut loader = Recording::new(loader);
+    let found = xmlcraft_validate::check(&root, text, parsed.diagnostics(), location, &mut loader);
     let well_formed = found.well_formedness.iter().all(|p| p.diagnostic.severity() != Severity::Error);
     if !well_formed {
         return Validation { version, verdict: Verdict::NotWellFormed, problems: Vec::new(), truncated: false, invoice: None, consulted: Vec::new() };
     }
+    let declaration = |found_at: &Option<xmlcraft_validate::Declaration>| match found_at {
+        // A declaration of the internal subset is in the document.
+        Some(at) if at.document == 0 => Some(DeclarationPlace { file: None, range: at.range.clone(), text: None }),
+        _ => loader.place(found_at, &found.sources),
+    };
+    let declarations = found.declarations.iter().map(declaration).chain(std::iter::repeat(None));
     let problems: Vec<ValidityProblem> = found
         .validity
         .iter()
         // What is not an error in the well-formedness list (a part of the DTD that was not read) is worth saying.
         .chain(found.well_formedness.iter())
-        .map(|p| ValidityProblem { diagnostic: p.diagnostic.clone(), file: (p.source != 0).then(|| found.sources.get(p.source).cloned()).flatten() })
+        .zip(declarations)
+        .map(|(p, declaration)| ValidityProblem {
+            diagnostic: p.diagnostic.clone(),
+            file: (p.source != 0).then(|| found.sources.get(p.source).cloned()).flatten(),
+            declaration,
+        })
         .collect();
     finish(version, problems)
 }
@@ -188,7 +204,7 @@ pub fn check_dtd_file(text: &str, version: u64, location: &str, loader: &mut dyn
                 let start = diagnostic.span.start.min(text.len());
                 diagnostic.span = start..diagnostic.span.end.clamp(start, text.len());
             }
-            ValidityProblem { diagnostic, file }
+            ValidityProblem { diagnostic, file, declaration: None }
         })
         .collect();
     finish(version, problems)
@@ -211,7 +227,8 @@ pub fn check_schema_with(text: &str, version: u64, location: &str, schemas: &mut
     let parsed = parse(text);
     if parsed.diagnostics().iter().any(|d| d.severity() == Severity::Error) {
         // What is wrong with the syntax is the answer: a schema that is not well-formed is not assembled, but the reasons are kept.
-        let problems: Vec<ValidityProblem> = parsed.diagnostics().iter().map(|d| ValidityProblem { diagnostic: d.clone(), file: None }).collect();
+        let problems: Vec<ValidityProblem> =
+            parsed.diagnostics().iter().map(|d| ValidityProblem { diagnostic: d.clone(), file: None, declaration: None }).collect();
         let truncated = problems.len() > MAX_PROBLEMS;
         return Validation {
             version,
@@ -231,6 +248,7 @@ pub fn check_schema_with(text: &str, version: u64, location: &str, schemas: &mut
         .map(|found| ValidityProblem {
             diagnostic: found.diagnostic.clone(),
             file: (found.source != 0).then(|| documents.list.get(found.source).map(|d| d.location.clone())).flatten(),
+            declaration: None,
         })
         .collect();
     finish(version, problems)
@@ -267,7 +285,8 @@ fn validate_with_schema(
     schemas: &mut dyn SchemaLoader,
     options: &ValidationOptions,
 ) -> Validation {
-    let found = check_against_schema_with(root, syntax, location, explicit, schemas, options.xsd_version);
+    let mut schemas = Recording::new(schemas);
+    let found = check_against_schema_with(root, syntax, location, explicit, &mut schemas, options.xsd_version);
     match &found.outcome {
         SchemaOutcome::NotWellFormed => {
             Validation { version, verdict: Verdict::NotWellFormed, problems: Vec::new(), truncated: false, invoice: None, consulted: Vec::new() }
@@ -275,15 +294,22 @@ fn validate_with_schema(
         SchemaOutcome::NoSchema(why) => {
             // Where the schema is named: the root element's name.
             let span = root_name_span(root);
-            let problem = ValidityProblem { diagnostic: Diagnostic::new(Code::XsdSchemaUnavailable, span, vec![why.clone()]), file: None };
+            let diagnostic = Diagnostic::new(Code::XsdSchemaUnavailable, span, vec![why.clone()]);
+            let problem = ValidityProblem { diagnostic, file: None, declaration: None };
             finish(version, vec![problem])
         }
         SchemaOutcome::Validated => {
-            let own = found.validity.iter().chain(found.well_formedness.iter()).map(|d| ValidityProblem { diagnostic: d.clone(), file: None });
-            let schema = found
-                .schema_problems
-                .iter()
-                .map(|p| ValidityProblem { diagnostic: p.diagnostic.clone(), file: found.sources.get(p.source).cloned() });
+            let declarations = found.declarations.iter().map(|d| schemas.place(d, &found.sources)).chain(std::iter::repeat(None));
+            let own = found.validity.iter().chain(found.well_formedness.iter()).zip(declarations).map(|(d, declaration)| ValidityProblem {
+                diagnostic: d.clone(),
+                file: None,
+                declaration,
+            });
+            let schema = found.schema_problems.iter().map(|p| ValidityProblem {
+                diagnostic: p.diagnostic.clone(),
+                file: found.sources.get(p.source).cloned(),
+                declaration: None,
+            });
             finish(version, own.chain(schema).collect())
         }
     }
@@ -378,7 +404,8 @@ pub fn invoice_problems(report: &xmlcraft_einvoice::validate::Report) -> Vec<Val
             };
             let rule = f.rule.clone().unwrap_or_else(|| "rule".to_owned());
             let message = plain_message(&rule, &f.message);
-            Some(ValidityProblem { diagnostic: Diagnostic::new(code, f.span.clone(), vec![rule, message, source.to_owned()]), file: None })
+            let diagnostic = Diagnostic::new(code, f.span.clone(), vec![rule, message, source.to_owned()]);
+            Some(ValidityProblem { diagnostic, file: None, declaration: None })
         })
         .collect()
 }

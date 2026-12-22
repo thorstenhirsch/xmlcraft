@@ -319,7 +319,10 @@ impl<'a> Builder<'a> {
             spec.assertions = assertions.iter().map(|a| self.expression(doc, a)).collect();
             let namespaces = facets.first().map(|f| f.namespaces.clone()).unwrap_or_default();
             match restrict(&text, None, &spec, &Scope(&namespaces)) {
-                Ok(restricted) => text = restricted,
+                Ok(restricted) => {
+                    self.schema.add_simple_place(&restricted, Self::origin(doc, &def.span), facets);
+                    text = restricted;
+                }
                 Err(problems) => {
                     for problem in problems {
                         self.report(doc, Code::XsdFacetProblem, def.span.clone(), &[shown, &problem]);

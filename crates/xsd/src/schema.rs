@@ -11,7 +11,7 @@ use xmlcraft_datatypes::{SimpleType, Value, XPathExpression, XsdVersion};
 
 use crate::xdm::XPathHost;
 
-use crate::model::{DerivationMethod, DerivationSet, IdentityKind, NamespaceConstraint, OpenContentMode, ProcessContents, QName};
+use crate::model::{DerivationMethod, DerivationSet, FacetKind, IdentityKind, NamespaceConstraint, OpenContentMode, ProcessContents, QName};
 
 /// Where a component was written: the document (an index into [`Schema::documents`]) and the byte range.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -176,6 +176,19 @@ pub struct AttributeUse {
     pub value_constraint: Option<ValueConstraint>,
     /// XSD 1.1 `inheritable`: the attribute is seen by the type alternatives of the elements inside the element that has it.
     pub inheritable: bool,
+    /// Where the use is written (the `attribute` element of the type or the attribute group), which may be a reference to the
+    /// declaration.
+    pub origin: Option<Origin>,
+}
+
+/// Where a restriction of a simple type is written, and where its facets are.
+#[derive(Debug)]
+pub struct SimplePlace {
+    /// Held, so that the address the place is looked up by stays this type's.
+    pub type_: Arc<SimpleType>,
+    pub origin: Origin,
+    /// Each facet's kind and the range of its element in `origin`'s document, in the order written.
+    pub facets: Vec<(FacetKind, std::ops::Range<usize>)>,
 }
 
 #[derive(Clone, Debug)]
@@ -278,6 +291,8 @@ pub struct Schema {
     pub(crate) global_notations: HashMap<QName, usize>,
     /// How many types are built in (the first entries of [`Schema::types`]).
     pub(crate) builtin_count: usize,
+    /// Where each simple type made by a restriction in a schema document is written, by the address of the type.
+    pub(crate) simple_places: HashMap<usize, SimplePlace>,
     /// The compiled content model of each complex type with elements in it, by type number.
     pub(crate) models: Vec<Option<crate::compile::ContentModel>>,
     /// The version of XML Schema the documents were read by.
@@ -289,6 +304,17 @@ pub struct Schema {
 }
 
 impl Schema {
+    /// Where the restriction that made `type_` is written (`None` for a built-in type, a list, a union, or a type that was not made
+    /// from a schema document).
+    pub fn simple_place(&self, type_: &SimpleType) -> Option<&SimplePlace> {
+        self.simple_places.get(&std::ptr::from_ref(type_).addr())
+    }
+
+    pub(crate) fn add_simple_place(&mut self, type_: &Arc<SimpleType>, origin: Origin, facets: &[crate::model::FacetDef]) {
+        let facets = facets.iter().map(|f| (f.kind, f.span.clone())).collect();
+        self.simple_places.insert(Arc::as_ptr(type_).addr(), SimplePlace { type_: type_.clone(), origin, facets });
+    }
+
     pub fn type_by_name(&self, name: &QName) -> Option<TypeId> {
         self.global_types.get(name).copied()
     }
@@ -467,6 +493,7 @@ pub(crate) fn with_builtins(documents: Vec<String>, version: XsdVersion) -> Sche
         global_attributes: HashMap::new(),
         global_notations: HashMap::new(),
         builtin_count: 0,
+        simple_places: HashMap::new(),
         models: Vec::new(),
         version,
         unsupported: Vec::new(),

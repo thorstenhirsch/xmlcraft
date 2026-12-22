@@ -5,6 +5,7 @@ use std::ops::Range;
 
 use egui::{Align, Layout, Rect, Sense, vec2};
 use xmlcraft_engine::analysis::Skipped;
+use xmlcraft_engine::validation::DeclarationPlace;
 use xmlcraft_syntax::Severity;
 use xmlcraft_text::Side;
 
@@ -64,6 +65,8 @@ pub(crate) struct Problem {
     pub jump: Option<Range<usize>>,
     /// The code of the diagnostic (what, with where it starts, tells it from another problem at the same place).
     pub code: &'static str,
+    /// Where the rule that was broken is declared, when that is known.
+    pub declaration: Option<DeclarationPlace>,
 }
 
 impl Filter {
@@ -112,6 +115,7 @@ pub(crate) fn collect(app: &XmlCraftApp) -> Vec<Problem> {
             place: at(d.span.start),
             jump: Some(shift.map_range(&d.span)),
             code: d.code.key(),
+            declaration: None,
         })
         .collect();
     rows.extend(app.active_validation().into_iter().flat_map(|v| v.problems.iter()).map(|p| Problem {
@@ -129,6 +133,11 @@ pub(crate) fn collect(app: &XmlCraftApp) -> Vec<Problem> {
         },
         jump: jump_for(p.file.as_deref(), &p.diagnostic.span).map(|span| shift.map_range(&span)),
         code: p.diagnostic.code.key(),
+        // A declaration in the document moves with its text (and is gone when it is edited).
+        declaration: p.declaration.as_ref().and_then(|d| match d.file {
+            None => shift.map_span(&d.range).map(|range| DeclarationPlace { range, ..d.clone() }),
+            Some(_) => Some(d.clone()),
+        }),
     }));
     rows
 }
@@ -186,7 +195,7 @@ impl XmlCraftApp {
     }
 
     /// Where the problem last gone to starts, in the document being shown (None when it was gone to in another document).
-    fn selected_problem(&self) -> Option<usize> {
+    pub(crate) fn selected_problem(&self) -> Option<usize> {
         let id = self.session.active_document()?.id();
         self.problem_selected.filter(|(doc, _)| *doc == id).map(|(_, start)| start)
     }
@@ -314,6 +323,7 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
     let syntax = SyntaxTokens::for_kind(t.kind);
     let mut clicked = None;
     let mut fix_clicked: Option<xmlcraft_engine::quickfix::QuickFix> = None;
+    let mut declaration_clicked: Option<(Option<Range<usize>>, DeclarationPlace)> = None;
     let selected = app.selected_problem();
     let xml = app.session.active_document().is_none_or(|d| d.language().says_well_formed());
     egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, ROW, lines.len(), |ui, range| {
@@ -390,6 +400,22 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
                         }
                         text_right = pill.left() - 8.0;
                     }
+                    // A problem of a rule that is declared somewhere has a button that goes there.
+                    if let Some(declaration) = &problem.declaration {
+                        let area = Rect::from_min_size(egui::pos2(text_right - 20.0, rect.center().y - 10.0), vec2(20.0, 20.0));
+                        let button = ui.interact(area, response.id.with("declaration"), Sense::click());
+                        let label = fmt(tl!("Go to declaration ({place})"), &[("place", &problem.place)]);
+                        button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label.clone()));
+                        let lit = button.hovered() || button.has_focus();
+                        if lit {
+                            ui.painter().rect_filled(area, 5.0, t.accent_soft);
+                        }
+                        icons::paint(ui, area.shrink(3.0), "book-open", 14.0, if lit { t.accent_text } else { t.text_muted });
+                        if theme::hand(button).on_hover_text(tip(ui, "xml.go_to_declaration", tl!("Go to declaration"))).clicked() {
+                            declaration_clicked = Some((problem.jump.clone(), declaration.clone()));
+                        }
+                        text_right = area.left() - 6.0;
+                    }
                     let text_area = Rect::from_min_max(rect.min, egui::pos2(text_right, rect.max.y));
                     ui.painter().with_clip_rect(text_area).text(
                         rect.left_center() + vec2(38.0, 0.0),
@@ -398,6 +424,13 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
                         theme::regular(12.5),
                         t.text,
                     );
+                    response.context_menu(|ui| {
+                        let go = egui::Button::new(tl!("Go to declaration"));
+                        if ui.add_enabled(problem.declaration.is_some(), go).clicked() {
+                            declaration_clicked = problem.declaration.clone().map(|d| (problem.jump.clone(), d));
+                            ui.close();
+                        }
+                    });
                     // A problem in another file cannot be gone to: no pointer for it.
                     let response = if problem.jump.is_some() { theme::hand(response) } else { response };
                     if response.clicked() {
@@ -412,6 +445,15 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
     }
     if let Some(fix) = fix_clicked {
         app.apply_quick_fix(&fix);
+        return;
+    }
+    if let Some((jump, declaration)) = declaration_clicked {
+        // The caret is left on the problem, for the way back.
+        if let Some(span) = jump {
+            app.select_problem(span.start);
+            app.jump_to(span);
+        }
+        app.show_declaration(&declaration);
         return;
     }
     if let Some((Some(span), _)) = clicked {
@@ -433,7 +475,7 @@ mod tests {
     use super::*;
 
     fn problem(severity: Severity, group: Group, start: usize) -> Problem {
-        Problem { severity, group, message: format!("m{start}"), place: String::new(), jump: Some(start..start + 1), code: "test" }
+        Problem { severity, group, message: format!("m{start}"), place: String::new(), jump: Some(start..start + 1), code: "test", declaration: None }
     }
 
     #[test]

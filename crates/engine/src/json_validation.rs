@@ -275,10 +275,15 @@ pub fn validate_data(text: &str, language: Language, version: u64, location: &st
     }
     let Some((span, reference)) = instance.reference else { return finish(version, Vec::new()) };
     if let Some(why) = instance.note {
-        return finish(version, vec![ValidityProblem { diagnostic: Diagnostic::new(Code::JsonSchemaInvalid, span, vec![why]), file: None }]);
+        let diagnostic = Diagnostic::new(Code::JsonSchemaInvalid, span, vec![why]);
+        return finish(version, vec![ValidityProblem { diagnostic, file: None, declaration: None }]);
     }
     let documents = Documents { resolver, budget: RefCell::new(Budget::default()), failed: RefCell::new(Vec::new()) };
-    let own = |code: Code, span: Range<usize>, args: Vec<String>| ValidityProblem { diagnostic: Diagnostic::new(code, span, args), file: None };
+    let own = |code: Code, span: Range<usize>, args: Vec<String>| ValidityProblem {
+        diagnostic: Diagnostic::new(code, span, args),
+        file: None,
+        declaration: None,
+    };
     let (schema_location, root) = match load_schema(&documents, &reference, location) {
         Ok(found) => found,
         Err(why) => return finish(version, vec![own(Code::JsonSchemaUnavailable, span, vec![reference, why])]),
@@ -290,7 +295,11 @@ pub fn validate_data(text: &str, language: Language, version: u64, location: &st
         .map(|p| {
             let at = if p.document.is_empty() { root.span_of_pointer(&p.pointer).unwrap_or(0..0) } else { 0..0 };
             let named = if p.document.is_empty() { schema_location.clone() } else { p.document.clone() };
-            ValidityProblem { diagnostic: Diagnostic::new(Code::JsonSchemaInvalid, at, vec![p.message.clone()]), file: Some(named) }
+            ValidityProblem {
+                diagnostic: Diagnostic::new(Code::JsonSchemaInvalid, at, vec![p.message.clone()]),
+                file: Some(named),
+                declaration: None,
+            }
         })
         .collect();
     // A document the schema refers to that could not be read is a problem of the schema, said once at its start; what then cannot be
@@ -300,6 +309,7 @@ pub fn validate_data(text: &str, language: Language, version: u64, location: &st
         problems.push(ValidityProblem {
             diagnostic: Diagnostic::new(Code::JsonSchemaRefUnavailable, 0..0, vec![uri.clone(), why.clone()]),
             file: Some(schema_location.clone()),
+            declaration: None,
         });
     }
     let mut truncated = false;

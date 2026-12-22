@@ -9,6 +9,9 @@ Content-model diagrams and documentation of XML Schemas. Layer L4: no UI, no fil
 - `build(set, roots, state)` makes a `Diagram`: elements, attributes, sequence, choice and all, group references, base types,
   wildcards and types, each with its occurrence, type, facet summary, documentation and places (where it is declared and used).
 - `reveal(set, roots, state, path)` opens the way to the element a path of names points at (for following a document).
+- `info(set, component, state, key, xsi_type)` says what the schema says about one node: the type and what it is derived from, the
+  facets of every step, allowed values, content model, attributes, documentation and places; `attribute_info` and
+  `attribute_written_at` the same for an attribute. The walk up a type is bounded, so a type derived from itself has an answer.
 - `layout::layout` places the boxes of a tree from left to right; `svg::to_svg` draws them (light, dark or as the viewer
   prefers). `documentation` writes one HTML file about a whole schema.
 

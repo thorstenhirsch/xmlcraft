@@ -7,6 +7,7 @@
 //! - [`build`] makes a [`Diagram`] of some of them: elements, attributes, compositors, groups, wildcards and types, with their
 //!   occurrences, types, facets, documentation and places. It is lazy and bounded ([`ViewState`]): recursive types are the normal
 //!   case and nothing is expanded without end.
+//! - [`info`] says what a schema says about one element, attribute or type, for an information pane.
 //! - [`layout::layout`] places the boxes from left to right and [`svg::to_svg`] draws them.
 //! - [`documentation`] writes one HTML file about a whole schema.
 
@@ -19,6 +20,7 @@ mod set;
 pub mod svg;
 pub mod text;
 
+pub use build::info::{AttributeAnswer, AttributeInfo, Facet, Info, TypeStep, attribute_info, attribute_written_at, info};
 pub use build::{MAX_LEVELS, MAX_NODES, ViewState, build, default_roots, reveal, root_key};
 pub use doc::{DocOptions, Documentation, documentation};
 pub use model::{Diagram, Expansion, Flags, Node, NodeKind, Place};

@@ -160,6 +160,31 @@ impl SchemaTool {
         })
     }
 
+    /// The document the diagram (and the Info window) is kept on while schema documents of its schema are looked at.
+    pub(crate) fn keep(&mut self, source: u64) {
+        self.source = Some(source);
+    }
+
+    /// The schema read for the document `source`, or why it could not be: none while it is being read.
+    pub(crate) fn model_of(&self, source: u64) -> Option<&Result<Arc<SchemaModel>, String>> {
+        self.shown.as_ref().filter(|s| s.doc == source).map(|s| &s.model)
+    }
+
+    /// Show `component` with the node `key` selected, opening what `state` opens (asked for from the Info window). `caret` is where the
+    /// caret is, so that following it does not turn away at once.
+    pub(crate) fn show_node(&mut self, component: ComponentId, state: &ViewState, key: &str, caret: Option<(u64, u64, usize)>) {
+        self.set_root_id(component, true);
+        for opened in &state.opened {
+            self.state.closed.remove(opened);
+            self.state.opened.insert(opened.clone());
+        }
+        self.drawn = None;
+        self.selected = Some(key.to_owned());
+        self.reveal = true;
+        self.seen_caret = caret;
+        self.caret_due = None;
+    }
+
     fn model(&self) -> Option<&Arc<SchemaModel>> {
         self.shown.as_ref().and_then(|s| s.model.as_ref().ok())
     }
@@ -295,7 +320,7 @@ impl XmlCraftApp {
     }
 
     /// The document the diagram is to be of: the one shown, unless that is one of the documents of the schema of another.
-    fn schema_source(&self) -> Option<u64> {
+    pub(crate) fn schema_source(&self) -> Option<u64> {
         let active = self.session.active_document()?;
         let kept = self.schema_tool.source.filter(|&s| s != active.id() && self.session.position_of(s).is_some());
         if let Some(source) = kept
@@ -310,7 +335,7 @@ impl XmlCraftApp {
     }
 
     /// Ask for the model of `source` when what it is made of changed, and take the answers that arrived.
-    fn update_schema_model(&mut self, ctx: &egui::Context, source: u64) {
+    pub(crate) fn update_schema_model(&mut self, ctx: &egui::Context, source: u64) {
         let now = ctx.input(|i| i.time);
         for (_, answer) in self.schema_tool.models.poll() {
             if self.schema_tool.requested == Some(answer.key) {
@@ -621,7 +646,7 @@ impl XmlCraftApp {
 }
 
 /// Whether the schema location `location` is the file at `path`.
-fn same_location(location: &str, path: &Path) -> bool {
+pub(crate) fn same_location(location: &str, path: &Path) -> bool {
     let normal = xmlcraft_resolve::normalized(location);
     normal == xmlcraft_resolve::normalized(&path.to_string_lossy())
         || std::fs::canonicalize(location).is_ok_and(|a| std::fs::canonicalize(path).is_ok_and(|b| a == b))
@@ -1390,7 +1415,7 @@ fn tooltip(ui: &mut egui::Ui, node: &Node) {
 }
 
 /// `why` (an error's words) with its first letter a capital.
-fn sentence(why: &str) -> String {
+pub(crate) fn sentence(why: &str) -> String {
     let mut letters = why.chars();
     letters.next().map(|first| first.to_uppercase().chain(letters).collect()).unwrap_or_default()
 }

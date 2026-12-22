@@ -5,6 +5,8 @@
 //! node ([`ViewState::opened`]). Elements are expanded level by level, so that when the node limit is reached the upper levels are
 //! complete rather than one branch being deep and its siblings missing.
 
+pub(crate) mod info;
+
 use std::collections::{BTreeSet, HashSet, VecDeque};
 
 use xmlcraft_xsd::model::{
@@ -95,7 +97,7 @@ pub fn reveal(set: &SchemaSet, roots: &[ComponentId], state: &mut ViewState, pat
 
 /// What the builder keeps of a node besides what the node says.
 #[derive(Clone, Copy, Default)]
-struct Meta {
+struct Meta<'s> {
     /// The element level: of an element or a root its own, of what is between elements that of the element above.
     level: usize,
     depth: usize,
@@ -103,6 +105,8 @@ struct Meta {
     path: Option<usize>,
     /// The components whose content is under this node, to know when a child leads back to them.
     expands: [Option<ComponentId>; 2],
+    /// For an element node, what declares it (the global declaration of a `ref`) and the document it is in.
+    element: Option<(usize, &'s ElementDecl)>,
 }
 
 /// A complex type definition and where it is.
@@ -155,7 +159,7 @@ struct Builder<'s, 'v> {
     state: &'v ViewState,
     reveal: &'v [QName],
     diagram: Diagram,
-    meta: Vec<Meta>,
+    meta: Vec<Meta<'s>>,
     /// The elements whose content is still to be built.
     queue: VecDeque<(usize, Complex<'s>)>,
 }
@@ -266,15 +270,20 @@ impl<'s, 'v> Builder<'s, 'v> {
 
     /// The diagram, and for each node the path element it matched.
     fn run(mut self, roots: &[ComponentId]) -> (Diagram, Vec<Option<usize>>) {
+        self.fill(roots);
+        let reveal = !self.reveal.is_empty();
+        let matched = self.meta.iter().zip(&self.diagram.nodes).map(|(m, n)| m.path.filter(|_| reveal && n.kind == NodeKind::Element)).collect();
+        (self.diagram, matched)
+    }
+
+    /// Build the nodes of the diagram of `roots`.
+    fn fill(&mut self, roots: &[ComponentId]) {
         for &root in roots {
             self.root(root);
         }
         while let Some((index, complex)) = self.queue.pop_front() {
             self.complex_content(index, complex);
         }
-        let reveal = !self.reveal.is_empty();
-        let matched = self.meta.iter().zip(&self.diagram.nodes).map(|(m, n)| m.path.filter(|_| reveal && n.kind == NodeKind::Element)).collect();
-        (self.diagram, matched)
     }
 
     fn limit(&self) -> usize {
@@ -293,12 +302,12 @@ impl<'s, 'v> Builder<'s, 'v> {
             Some((above, above_meta)) => {
                 node.key = format!("{}/{}", above.key, above.children.len());
                 above.children.push(index);
-                Meta { level: above_meta.level + usize::from(element), depth: above_meta.depth + 1, path: above_meta.path, expands }
+                Meta { level: above_meta.level + usize::from(element), depth: above_meta.depth + 1, path: above_meta.path, expands, element: None }
             }
             // A root brings its own key.
             None => {
                 self.diagram.roots.push(index);
-                Meta { level: 0, depth: 0, path: None, expands }
+                Meta { level: 0, depth: 0, path: None, expands, element: None }
             }
         };
         node.parent = parent;
@@ -392,10 +401,16 @@ impl<'s, 'v> Builder<'s, 'v> {
                 node.component = Some(id);
                 node.flags.abstract_ = def.abstract_ == Some(true);
                 let has = self.has_content(complex);
-                if let Some(index) = self.push(None, node, [Some(id), None])
-                    && self.expansion(index, has)
-                {
-                    self.queue.push_back((index, complex));
+                if let Some(index) = self.push(None, node, [Some(id), None]) {
+                    // For [`reveal`], a type at the root stands for the element that has it: the first of the path.
+                    if !self.reveal.is_empty()
+                        && let Some(meta) = self.meta.get_mut(index)
+                    {
+                        meta.path = Some(0);
+                    }
+                    if self.expansion(index, has) {
+                        self.queue.push_back((index, complex));
+                    }
                 }
             }
             Item::SimpleType(def) => {
@@ -633,6 +648,7 @@ impl<'s, 'v> Builder<'s, 'v> {
         let index = self.push(parent, node, [component, type_of_content])?;
         if let Some(meta) = self.meta.get_mut(index) {
             meta.path = path;
+            meta.element = (!missing).then_some((at, declared));
         }
         let has = view.complex.is_some_and(|c| self.has_content(c));
         if self.expansion(index, has)

@@ -407,3 +407,31 @@ fn qualified_name_types_use_the_namespaces_in_scope_when_they_are_validated() {
     assert!(ok(&code, "ABC") && !ok(&code, "ABCD") && !ok(&code, "abc"));
     assert_eq!(kind(&code, "a b"), Some(ViolationKind::Lexical), "the lexical space of NCName comes first");
 }
+
+#[test]
+fn the_step_that_rejects_a_value_is_found() {
+    let base = make(&builtin("integer"), FacetSpec { min_inclusive: s("0"), ..FacetSpec::default() });
+    let top = make(&base, FacetSpec { max_inclusive: s("10"), ..FacetSpec::default() });
+    let rejects = |t: &SimpleType, lexical: &str, kind: ViolationKind| t.rejecting_step(lexical, &NoNamespaces, kind).map(std::ptr::from_ref);
+    assert_eq!(rejects(&top, "11", ViolationKind::MaxInclusive), Some(Arc::as_ptr(&top)));
+    assert_eq!(rejects(&top, "-1", ViolationKind::MinInclusive), Some(Arc::as_ptr(&base)));
+    assert_eq!(rejects(&top, "x", ViolationKind::Lexical), None, "no facet makes a value not an integer");
+    assert_eq!(rejects(&top, "5", ViolationKind::MaxInclusive), None, "a valid value has no rejecting step");
+
+    let letters = make(&builtin("string"), FacetSpec { patterns: vec!["[a-z]+".into()], ..FacetSpec::default() });
+    let short = make(&letters, FacetSpec { max_length: s("3"), ..FacetSpec::default() });
+    assert_eq!(rejects(&short, "A", ViolationKind::Pattern), Some(Arc::as_ptr(&letters)));
+    assert_eq!(rejects(&short, "abcd", ViolationKind::MaxLength), Some(Arc::as_ptr(&short)));
+
+    // A list: its own facets, or the facets of its item type.
+    let list = list_of(&base, None).unwrap_or_else(|e| panic!("{e:?}"));
+    let two = make(&list, FacetSpec { length: s("2"), ..FacetSpec::default() });
+    assert_eq!(rejects(&two, "1 2 3", ViolationKind::Length), Some(Arc::as_ptr(&two)));
+    assert_eq!(rejects(&two, "1 -2", ViolationKind::MinInclusive), Some(Arc::as_ptr(&base)));
+
+    // A union: its own facets; a value no member takes has none.
+    let either = union_of(&[base.clone(), letters.clone()], None).unwrap_or_else(|e| panic!("{e:?}"));
+    let one = make(&either, FacetSpec { enumeration: vec!["7".into()], ..FacetSpec::default() });
+    assert_eq!(rejects(&one, "8", ViolationKind::Enumeration), Some(Arc::as_ptr(&one)));
+    assert_eq!(rejects(&one, "?", ViolationKind::Union), None);
+}

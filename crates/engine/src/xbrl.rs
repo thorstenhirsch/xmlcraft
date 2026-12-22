@@ -139,7 +139,7 @@ pub fn problems(text: &str, location: &str, resolver: &Resolver) -> Vec<Validity
             };
             // A finding about the whole document (no schemaRef) is shown at the start of the root element.
             let span: Range<usize> = if f.span.is_empty() { 0..1 } else { f.span.start..f.span.start.saturating_add(1) };
-            ValidityProblem { diagnostic: Diagnostic::new(code, span, vec![f.message]), file: None }
+            ValidityProblem { diagnostic: Diagnostic::new(code, span, vec![f.message]), file: None, declaration: None }
         })
         .collect()
 }

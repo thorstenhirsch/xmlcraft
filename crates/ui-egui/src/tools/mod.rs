@@ -13,6 +13,7 @@ pub(crate) mod compare;
 pub(crate) mod compare_folders;
 pub(crate) mod einvoice;
 pub(crate) mod http;
+pub(crate) mod info;
 pub(crate) mod merge_tree;
 pub(crate) mod preview;
 pub(crate) mod project;

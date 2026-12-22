@@ -497,3 +497,58 @@ fn the_xsd_version_is_the_one_the_schema_asks_for_or_the_one_given() {
     }
     assert!(call(&mut a, json!({ "text": doc, "schema": plain, "xsd_version": 1.1 })).is_err(), "a number is not a version name");
 }
+
+/// The `declaration` of each problem, as (code, file name, line, column); a problem with none has `("", 0, 0)`.
+fn declarations(result: &Value) -> Vec<(String, String, u64, u64)> {
+    result["problems"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|p| {
+            let at = &p["declaration"];
+            let file = at["file"].as_str().and_then(|f| Path::new(f).file_name()).map(|n| n.to_string_lossy().into_owned());
+            let code = p["code"].as_str().unwrap_or_default().to_owned();
+            (code, file.unwrap_or_default(), at["line"].as_u64().unwrap_or(0), at["column"].as_u64().unwrap_or(0))
+        })
+        .collect()
+}
+
+#[test]
+fn a_problem_says_where_in_the_schema_its_rule_is_declared() {
+    let dir = tempfile::tempdir().expect("dir");
+    write(
+        dir.path(),
+        "types.xsd",
+        "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\">\n <xs:simpleType name=\"Qty\">\n  <xs:restriction base=\"xs:int\">\n   <xs:maxInclusive value=\"9\"/>\n  </xs:restriction>\n </xs:simpleType>\n</xs:schema>\n",
+    );
+    write(
+        dir.path(),
+        "order.xsd",
+        "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\">\n <xs:include schemaLocation=\"types.xsd\"/>\n <xs:element name=\"order\">\n  <xs:complexType>\n   <xs:sequence>\n    <xs:element name=\"qty\" type=\"Qty\"/>\n   </xs:sequence>\n  </xs:complexType>\n </xs:element>\n</xs:schema>\n",
+    );
+    let doc = write(dir.path(), "order.xml", "<order><qty>10</qty><other/></order>");
+    let mut a = Automation::new();
+    let result = call(&mut a, json!({ "path": doc, "schema": "order.xsd" })).expect("runs");
+    assert_eq!(
+        declarations(&result),
+        [("cvc.invalid-value".to_owned(), "types.xsd".to_owned(), 4, 4), ("cvc.child-not-allowed".to_owned(), "order.xsd".to_owned(), 4, 3),],
+        "{result}"
+    );
+    // A problem that no declaration says has none.
+    let none = call(&mut a, json!({ "text": "<other/>", "schema": dir.path().join("order.xsd").to_str().expect("utf-8") })).expect("runs");
+    assert_eq!(declarations(&none), [("cvc.element-not-declared".to_owned(), String::new(), 0, 0)], "{none}");
+}
+
+#[test]
+fn a_dtd_problem_says_where_it_is_declared_in_the_document_or_the_dtd_file() {
+    let mut a = Automation::new();
+    let internal = "<!DOCTYPE r [\n <!ELEMENT r EMPTY>\n]>\n<r>x</r>";
+    let result = call(&mut a, json!({ "text": internal })).expect("runs");
+    assert_eq!(declarations(&result), [("vc.empty-element-has-content".to_owned(), String::new(), 2, 2)], "{result}");
+    assert_eq!(result["problems"][0]["declaration"]["file"], Value::Null, "the document itself");
+    let dir = tempfile::tempdir().expect("dir");
+    write(dir.path(), "r.dtd", "<!ELEMENT r (a)>\n<!ELEMENT a EMPTY>\n");
+    let doc = write(dir.path(), "doc.xml", "<!DOCTYPE r SYSTEM \"r.dtd\"><r><a>x</a></r>");
+    let result = call(&mut a, json!({ "path": doc })).expect("runs");
+    assert_eq!(declarations(&result), [("vc.empty-element-has-content".to_owned(), "r.dtd".to_owned(), 2, 1)], "{result}");
+}

@@ -13,13 +13,15 @@ use std::sync::Arc;
 use xmlcraft_datatypes::{NamespaceContext, SimpleType, Value, XsdVersion, collapse};
 use xmlcraft_grammar::Name;
 use xmlcraft_syntax::{Code, Diagnostic, is_xml_space};
-use xmlcraft_xsd::model::{DerivationSet, ProcessContents, QName};
+use xmlcraft_xsd::model::{ProcessContents, QName};
 use xmlcraft_xsd::schema::{
     AttributeDecl, AttributeUse, ConstraintId, ContentType, ElementDecl, ElementId, NamespaceSet, Schema, TypeId, TypeKind, ValueConstraint, Wildcard,
 };
 use xmlcraft_xsd::xdm::{TreeAttribute, Typed, TypedAtomic, XPathExpression, XPathHost};
 use xmlcraft_xsd::{ContentModel, ModelState, Symbol};
 
+use crate::declaration::Declaration;
+use crate::xsd_declarations::{of_element, of_origin};
 use crate::xsd_identity::{RowRef, Run};
 use crate::xsd_xpath::Recorder;
 
@@ -71,6 +73,8 @@ pub(crate) struct Frame<'s> {
     pub(crate) constraints: &'s [ConstraintId],
     /// The type that governs the element, when it has one.
     pub(crate) type_id: Option<TypeId>,
+    /// The declaration of the element, when it has one.
+    pub(crate) decl: Option<&'s ElementDecl>,
     /// The attribute uses and the wildcard of the type, to find the type of an attribute.
     pub(crate) uses: Option<(&'s [AttributeUse], Option<&'s Wildcard>)>,
     pub(crate) runs: Vec<Run>,
@@ -109,6 +113,8 @@ struct Binding {
     element: Option<usize>,
     /// Where the ID was first written.
     range: Range<usize>,
+    /// Where the attribute or element that has it is declared.
+    declared: Option<Declaration>,
 }
 
 /// What a child element is matched to.
@@ -162,13 +168,15 @@ pub struct XsdValidator<'s> {
     ids: HashMap<String, Range<usize>>,
     /// XSD 1.1: the IDs, each with the element it is bound to.
     bindings: HashMap<String, Binding>,
-    idrefs: Vec<(String, Range<usize>)>,
+    idrefs: Vec<(String, Range<usize>, Option<Declaration>)>,
     /// How many elements have started (the ordinal of the last one).
     started: usize,
     /// XSD 1.1: the unparsed entities the document's DTD declares, which an `ENTITY` value must name; none when that is not known (no
     /// DTD is not "not known": it declares none).
     unparsed_entities: Option<HashSet<String>>,
     diagnostics: Vec<Diagnostic>,
+    /// Where the rule each of the `diagnostics` is about is declared, in the same order.
+    declarations: Vec<Option<Declaration>>,
     limit_reported: bool,
     /// That the schema uses XSD 1.1 that is not checked has been said.
     unsupported_reported: bool,
@@ -196,6 +204,7 @@ impl<'s> XsdValidator<'s> {
             started: 0,
             unparsed_entities: None,
             diagnostics: Vec::new(),
+            declarations: Vec::new(),
             limit_reported: false,
             unsupported_reported: false,
             xpath: schema.xpath.as_deref(),
@@ -230,11 +239,19 @@ impl<'s> XsdValidator<'s> {
         if more > 0 {
             listed.push_str(&format!(" and {more} more"));
         }
-        self.report(Code::CvcUnsupported11, range.clone(), &[&listed]);
+        let declared = self.schema.unsupported.first().and_then(|(_, origin)| of_origin(origin));
+        self.report_at(Code::CvcUnsupported11, range.clone(), &[&listed], declared);
     }
 
+    /// Report a problem that comes from no declaration of the schema.
     pub(crate) fn report(&mut self, code: Code, range: Range<usize>, args: &[&str]) {
+        self.report_at(code, range, args, None);
+    }
+
+    /// Report a problem with the rule that is declared at `declared`.
+    pub(crate) fn report_at(&mut self, code: Code, range: Range<usize>, args: &[&str], declared: Option<Declaration>) {
         self.diagnostics.push(Diagnostic::new(code, range, args.iter().map(|a| (*a).to_owned()).collect()));
+        self.declarations.push(declared);
     }
 
     fn push(&mut self, name: &QName, shown: &str, range: &Range<usize>, content: Content<'s>) {
@@ -246,6 +263,7 @@ impl<'s> XsdValidator<'s> {
             constraints: &[],
             uses: None,
             type_id: None,
+            decl: None,
             runs: Vec::new(),
             targets: Vec::new(),
             tables: HashMap::new(),
@@ -304,7 +322,7 @@ impl<'s> XsdValidator<'s> {
         let schema = self.schema;
         let Some(decl) = schema.element(id) else { return self.push(name, shown, &range, Content::Skip) };
         if decl.abstract_ {
-            self.report(Code::CvcAbstractElement, range.clone(), &[shown]);
+            self.report_at(Code::CvcAbstractElement, range.clone(), &[shown], of_element(Some(decl)));
         }
         // XSD 1.1 conditional type assignment: the type table selects the type, which an `xsi:type` must then be derived from.
         let selected = match &decl.type_table {
@@ -315,11 +333,11 @@ impl<'s> XsdValidator<'s> {
             None => decl.type_id,
         };
         if self.is_error_type(selected) {
-            self.report(Code::CvcErrorType, range.clone(), &[shown]);
+            self.report_at(Code::CvcErrorType, range.clone(), &[shown], of_element(Some(decl)));
             return self.push(name, shown, &range, Content::Skip);
         }
         let type_id = match xsi("type") {
-            Some(a) => match self.xsi_type(Some((selected, decl.block)), a, shown, ns) {
+            Some(a) => match self.xsi_type(Some((selected, decl)), a, shown, ns) {
                 Some(t) => t,
                 // The type it names cannot be used; nothing is known of what the element should be, so nothing more is said of it.
                 None => return self.push(name, shown, &range, Content::Skip),
@@ -354,16 +372,17 @@ impl<'s> XsdValidator<'s> {
         let Some(entry) = schema.type_entry(type_id) else { return self.push(name, shown, &range, Content::Skip) };
         let content = match &entry.kind {
             TypeKind::Simple(t) => {
-                let types = self.attributes(shown, &range, &[], None, attributes, ns);
+                let types = self.attributes(shown, &range, &[], None, (type_id, decl), attributes, ns);
                 self.pending_attribute_types = types;
                 if nil { Content::Empty } else { Content::Simple(t.clone()) }
             }
             TypeKind::Complex(c) => {
                 if c.abstract_ {
                     let type_name = entry.name.as_ref().map_or_else(|| "(anonymous type)".to_owned(), ToString::to_string);
-                    self.report(Code::CvcAbstractType, range.clone(), &[shown, &type_name]);
+                    let declared = self.of_content(Some(type_id), decl);
+                    self.report_at(Code::CvcAbstractType, range.clone(), &[shown, &type_name], declared);
                 }
-                let types = self.attributes(shown, &range, &c.attributes, c.attribute_wildcard.as_ref(), attributes, ns);
+                let types = self.attributes(shown, &range, &c.attributes, c.attribute_wildcard.as_ref(), (type_id, decl), attributes, ns);
                 self.pending_attribute_types = types;
                 if nil {
                     Content::Empty
@@ -392,6 +411,7 @@ impl<'s> XsdValidator<'s> {
             frame.constraint = decl.and_then(|d| d.value_constraint.as_ref());
             frame.constraints = decl.map_or(&[], |d| &d.identity_constraints);
             frame.type_id = Some(type_id);
+            frame.decl = decl;
             frame.uses = match &entry.kind {
                 TypeKind::Complex(c) => Some((&c.attributes, c.attribute_wildcard.as_ref())),
                 TypeKind::Simple(_) => None,
@@ -419,6 +439,7 @@ impl<'s> XsdValidator<'s> {
             };
         };
         let parent_shown = parent.shown.clone();
+        let (parent_type, parent_decl) = (parent.type_id, parent.decl);
         match &mut parent.content {
             Content::Skip => Selected::Skip,
             Content::Lax => {
@@ -430,20 +451,20 @@ impl<'s> XsdValidator<'s> {
                 let nil = parent.nil;
                 if first {
                     if nil {
-                        self.report(Code::CvcNilContent, range.clone(), &[&parent_shown, &format!("it contains the element '{shown}'")]);
+                        let why = format!("it contains the element '{shown}'");
+                        self.report_at(Code::CvcNilContent, range.clone(), &[&parent_shown, &why], of_element(parent_decl));
                     } else {
-                        self.report(Code::CvcChildNotAllowed, range.clone(), &[shown, &format!("'{parent_shown}' must be empty")]);
+                        let declared = self.of_content(parent_type, parent_decl);
+                        self.report_at(Code::CvcChildNotAllowed, range.clone(), &[shown, &format!("'{parent_shown}' must be empty")], declared);
                     }
                 }
                 Selected::Skip
             }
             Content::Simple(_) => {
                 if !std::mem::replace(&mut parent.reported, true) {
-                    self.report(
-                        Code::CvcChildNotAllowed,
-                        range.clone(),
-                        &[shown, &format!("'{parent_shown}' has a simple type, so it contains text only")],
-                    );
+                    let declared = self.of_content(parent_type, parent_decl);
+                    let why = format!("'{parent_shown}' has a simple type, so it contains text only");
+                    self.report_at(Code::CvcChildNotAllowed, range.clone(), &[shown, &why], declared);
                 }
                 Selected::Skip
             }
@@ -461,7 +482,8 @@ impl<'s> XsdValidator<'s> {
                         if gave_up {
                             let why =
                                 "its content model can have read the children so far in too many ways, so their counts are not checked from here on";
-                            self.report(Code::XsdLimitReached, range.clone(), &[&parent_shown, why]);
+                            let declared = self.of_content(parent_type, parent_decl);
+                            self.report_at(Code::XsdLimitReached, range.clone(), &[&parent_shown, why], declared);
                         }
                         match symbol {
                             Symbol::Element(id) => Selected::Declared(*id),
@@ -472,7 +494,8 @@ impl<'s> XsdValidator<'s> {
                                 (_, None) if has_type => Selected::ByType { by_wildcard: true },
                                 (ProcessContents::Lax, None) => Selected::Lax,
                                 (ProcessContents::Strict, None) => {
-                                    self.report(Code::CvcWildcardNotDeclared, range.clone(), &[shown]);
+                                    let declared = self.of_content(parent_type, parent_decl);
+                                    self.report_at(Code::CvcWildcardNotDeclared, range.clone(), &[shown], declared);
                                     Selected::Skip
                                 }
                             },
@@ -482,7 +505,8 @@ impl<'s> XsdValidator<'s> {
                         parent.reported = true;
                         let at = state.clone();
                         let expected = self.describe_expected(model, &at);
-                        self.report(Code::CvcChildNotAllowed, range.clone(), &[shown, &expected]);
+                        let declared = self.of_content(parent_type, parent_decl);
+                        self.report_at(Code::CvcChildNotAllowed, range.clone(), &[shown, &expected], declared);
                         declared_in(schema, model, name).map_or(Selected::Skip, Selected::Declared)
                     }
                 }
@@ -498,7 +522,7 @@ impl<'s> XsdValidator<'s> {
         if schema.version != XsdVersion::V1_1 {
             return;
         }
-        let Some(parent) = self.stack.last().and_then(|f| f.type_id) else { return };
+        let Some((parent, parent_decl)) = self.stack.last().and_then(|f| Some((f.type_id?, f.decl))) else { return };
         let Some(local) = schema.locally_declared_type(parent, name) else { return };
         if schema.substitutable(governing, local) {
             return;
@@ -511,7 +535,8 @@ impl<'s> XsdValidator<'s> {
             shown_type(governing),
             shown_type(local)
         );
-        self.report(Code::CvcChildNotAllowed, range.clone(), &[shown, &why]);
+        let declared = self.of_content(Some(parent), parent_decl);
+        self.report_at(Code::CvcChildNotAllowed, range.clone(), &[shown, &why], declared);
     }
 
     fn describe(&self, symbol: &Symbol) -> String {
@@ -552,7 +577,7 @@ impl<'s> XsdValidator<'s> {
     /// `xsi:type`: the type it names, if the element may have it.
     fn xsi_type(
         &mut self,
-        declared: Option<(TypeId, DerivationSet)>,
+        declared: Option<(TypeId, &ElementDecl)>,
         attribute: &XsdAttribute<'_>,
         shown: &str,
         ns: &dyn NamespaceContext,
@@ -572,12 +597,11 @@ impl<'s> XsdValidator<'s> {
             self.report(Code::CvcXsiType, attribute.range.clone(), &[shown, &format!("there is no type '{name}'")]);
             return None;
         };
-        if declared.is_some_and(|(selected, block)| !self.schema.xsi_type_allowed(type_id, selected, block)) {
-            self.report(
-                Code::CvcXsiType,
-                attribute.range.clone(),
-                &[shown, &format!("'{name}' is not derived from the type of the element, or the derivation is blocked")],
-            );
+        if let Some((selected, decl)) = declared
+            && !self.schema.xsi_type_allowed(type_id, selected, decl.block)
+        {
+            let why = format!("'{name}' is not derived from the type of the element, or the derivation is blocked");
+            self.report_at(Code::CvcXsiType, attribute.range.clone(), &[shown, &why], of_element(Some(decl)));
             return None;
         }
         Some(type_id)
@@ -587,14 +611,15 @@ impl<'s> XsdValidator<'s> {
     fn xsi_nil(&mut self, decl: &ElementDecl, attribute: &XsdAttribute<'_>, shown: &str) -> bool {
         // (Element Locally Valid (Element) 3.1: without {nillable} there is no `xsi:nil` at all, `false` either.)
         if !decl.nillable {
-            self.report(Code::CvcNotNillable, attribute.range.clone(), &[shown]);
+            self.report_at(Code::CvcNotNillable, attribute.range.clone(), &[shown], of_element(Some(decl)));
             return false;
         }
         let nil = match collapse(attribute.value).as_str() {
             "true" | "1" => true,
             "false" | "0" => false,
             _ => {
-                self.report(Code::CvcBadNil, attribute.range.clone(), &[shown, &format!("'{}' is not true or false", attribute.value)]);
+                let why = format!("'{}' is not true or false", attribute.value);
+                self.report_at(Code::CvcBadNil, attribute.range.clone(), &[shown, &why], of_element(Some(decl)));
                 return false;
             }
         };
@@ -602,18 +627,20 @@ impl<'s> XsdValidator<'s> {
             return false;
         }
         if let Some(c) = decl.value_constraint.as_ref().filter(|c| c.fixed) {
-            self.report(Code::CvcNilFixed, attribute.range.clone(), &[shown, &c.lexical]);
+            self.report_at(Code::CvcNilFixed, attribute.range.clone(), &[shown, &c.lexical], of_element(Some(decl)));
         }
         true
     }
 
     /// The attributes of an element against the uses its type has and the wildcard it allows; the typed value of each (in order).
+    #[allow(clippy::too_many_arguments)]
     fn attributes(
         &mut self,
         shown: &str,
         name_range: &Range<usize>,
         uses: &'s [AttributeUse],
         wildcard: Option<&'s Wildcard>,
+        owner: (TypeId, Option<&'s ElementDecl>),
         attributes: &[XsdAttribute<'_>],
         ns: &dyn NamespaceContext,
     ) -> Vec<Typed> {
@@ -632,7 +659,7 @@ impl<'s> XsdValidator<'s> {
                 }
                 if let Some(u) = uses.get(index)
                     && let Some(decl) = schema.attribute(u.attribute)
-                    && let Some(value) = self.attribute_value(attribute, decl, u.value_constraint.as_ref(), ns)
+                    && let Some(value) = self.attribute_value(attribute, decl, Some(u), ns)
                     && let Some(t) = typed
                 {
                     *t = Typed::Atomics(value);
@@ -650,9 +677,15 @@ impl<'s> XsdValidator<'s> {
                         }
                     }
                     (ProcessContents::Lax, None) => {}
-                    (ProcessContents::Strict, None) => self.report(Code::CvcAttributeNotDeclared, attribute.range.clone(), &[shown, attribute.shown]),
+                    (ProcessContents::Strict, None) => {
+                        let declared = self.of_content(Some(owner.0), owner.1);
+                        self.report_at(Code::CvcAttributeNotDeclared, attribute.range.clone(), &[shown, attribute.shown], declared);
+                    }
                 },
-                None => self.report(Code::CvcAttributeNotAllowed, attribute.range.clone(), &[shown, attribute.shown]),
+                None => {
+                    let declared = self.of_content(Some(owner.0), owner.1);
+                    self.report_at(Code::CvcAttributeNotAllowed, attribute.range.clone(), &[shown, attribute.shown], declared);
+                }
             }
         }
         for (u, here) in uses.iter().zip(&present) {
@@ -660,7 +693,8 @@ impl<'s> XsdValidator<'s> {
                 && !here
                 && let Some(decl) = schema.attribute(u.attribute)
             {
-                self.report(Code::CvcAttributeRequired, name_range.clone(), &[shown, &decl.name.to_string()]);
+                let declared = u.origin.as_ref().and_then(of_origin).or_else(|| of_origin(&decl.origin));
+                self.report_at(Code::CvcAttributeRequired, name_range.clone(), &[shown, &decl.name.to_string()], declared);
             }
             // An attribute that is not there but has a default or fixed value has it, an ID too.
             if !here
@@ -670,9 +704,9 @@ impl<'s> XsdValidator<'s> {
                 if schema.version == XsdVersion::V1_1 {
                     let atoms = decl.type_.atomize(&c.value, &c.lexical, ns);
                     let what = format!("the attribute '{}' of '{shown}'", decl.name);
-                    self.bind_ids(&atoms, Some(self.started), name_range, &what);
+                    self.bind_ids(&atoms, Some(self.started), name_range, &what, of_origin(&decl.origin));
                 } else {
-                    self.track_ids(&decl.type_, &c.lexical, name_range);
+                    self.track_ids(&decl.type_, &c.lexical, name_range, of_origin(&decl.origin));
                 }
             }
         }
@@ -684,27 +718,32 @@ impl<'s> XsdValidator<'s> {
         &mut self,
         attribute: &XsdAttribute<'_>,
         decl: &AttributeDecl,
-        use_constraint: Option<&ValueConstraint>,
+        used: Option<&AttributeUse>,
         ns: &dyn NamespaceContext,
     ) -> Option<Vec<TypedAtomic>> {
         let what = format!("the attribute '{}'", attribute.shown);
         match decl.type_.validate_with(attribute.value, ns, self.xpath.map(|x| x as &dyn xmlcraft_datatypes::AssertionHost)) {
             Err(violation) => {
-                self.report_violation(&what, attribute.range.clone(), &violation);
+                let declared = self.of_value(&decl.type_, attribute.value, ns, &violation, of_origin(&decl.origin));
+                self.report_violation(&what, attribute.range.clone(), &violation, declared);
                 None
             }
             Ok(value) => {
-                if let Some(fixed) = use_constraint.or(decl.value_constraint.as_ref()).filter(|c| c.fixed)
+                let used_constraint = used.and_then(|u| u.value_constraint.as_ref());
+                if let Some(fixed) = used_constraint.or(decl.value_constraint.as_ref()).filter(|c| c.fixed)
                     && !value.equals(&fixed.value)
                 {
-                    self.report(Code::CvcFixedValue, attribute.range.clone(), &[&what, &fixed.lexical]);
+                    // Where the value is fixed: the use that fixes it, else the declaration.
+                    let at_use = used.filter(|u| u.value_constraint.is_some()).and_then(|u| u.origin.as_ref()).and_then(of_origin);
+                    let declared = at_use.or_else(|| of_origin(&decl.origin));
+                    self.report_at(Code::CvcFixedValue, attribute.range.clone(), &[&what, &fixed.lexical], declared);
                 }
                 let atoms = decl.type_.atomize(&value, attribute.value, ns);
                 if self.schema.version == XsdVersion::V1_1 {
                     // The attribute is of the element being opened.
-                    self.bind_ids(&atoms, Some(self.started), &attribute.range, &what);
+                    self.bind_ids(&atoms, Some(self.started), &attribute.range, &what, of_origin(&decl.origin));
                 } else {
-                    self.track_ids(&decl.type_, attribute.value, &attribute.range);
+                    self.track_ids(&decl.type_, attribute.value, &attribute.range, of_origin(&decl.origin));
                 }
                 Some(atoms)
             }
@@ -713,22 +752,28 @@ impl<'s> XsdValidator<'s> {
 
     /// A value that is not valid: a violation of a facet, or (XSD 1.1) an assertion that could not be evaluated, which is said as not
     /// checked.
-    pub(crate) fn report_violation(&mut self, what: &str, range: Range<usize>, violation: &xmlcraft_datatypes::Violation) {
+    pub(crate) fn report_violation(
+        &mut self,
+        what: &str,
+        range: Range<usize>,
+        violation: &xmlcraft_datatypes::Violation,
+        declared: Option<Declaration>,
+    ) {
         if violation.kind == xmlcraft_datatypes::ViolationKind::NotChecked {
-            self.report(Code::CvcNotChecked, range, &[&format!("The value of {what}"), &violation.message]);
+            self.report_at(Code::CvcNotChecked, range, &[&format!("The value of {what}"), &violation.message], declared);
         } else {
-            self.report(Code::CvcInvalidValue, range, &[what, &format!("{}: {}", violation.kind.code(), violation.message)]);
+            self.report_at(Code::CvcInvalidValue, range, &[what, &format!("{}: {}", violation.kind.code(), violation.message)], declared);
         }
     }
 
     /// The IDs and the references to them in the content of the element that has just ended (its frame is popped): in XSD 1.1 an ID
     /// there identifies the element's parent.
-    fn content_ids(&mut self, ty: &SimpleType, lexical: &str, atoms: &[TypedAtomic], at: &Range<usize>, what: &str) {
+    fn content_ids(&mut self, ty: &SimpleType, lexical: &str, atoms: &[TypedAtomic], at: &Range<usize>, what: &str, declared: Option<Declaration>) {
         if self.schema.version == XsdVersion::V1_1 {
             let parent = self.stack.last().map(|f| f.ordinal);
-            self.bind_ids(atoms, parent, at, what);
+            self.bind_ids(atoms, parent, at, what, declared);
         } else {
-            self.track_ids(ty, lexical, at);
+            self.track_ids(ty, lexical, at, declared);
         }
     }
 
@@ -736,26 +781,26 @@ impl<'s> XsdValidator<'s> {
     /// be a list or a union of them. Each ID is bound to `element`; an ID that two different elements have is a duplicate, while one
     /// element may have the same ID more than once (two ID attributes, a list, an attribute and a child). An `ENTITY` among them must
     /// name an unparsed entity (Datatypes 1.1 §3.4.11), when those are known; `what` is the value's owner, for that message.
-    fn bind_ids(&mut self, atoms: &[TypedAtomic], element: Option<usize>, range: &Range<usize>, what: &str) {
+    fn bind_ids(&mut self, atoms: &[TypedAtomic], element: Option<usize>, range: &Range<usize>, what: &str, declared: Option<Declaration>) {
         for atom in atoms {
             match atom.type_name {
                 "ID" => match self.bindings.entry(atom.lexical.clone()) {
                     Entry::Vacant(free) => {
-                        free.insert(Binding { element, range: range.clone() });
+                        free.insert(Binding { element, range: range.clone(), declared: declared.clone() });
                     }
                     Entry::Occupied(mut taken) => match (taken.get().element, element) {
                         (Some(first), Some(this)) if first != this => {
                             let id = taken.key().clone();
-                            self.report(Code::CvcDuplicateId, range.clone(), &[&id]);
+                            self.report_at(Code::CvcDuplicateId, range.clone(), &[&id], declared.clone());
                         }
                         (None, Some(_)) => taken.get_mut().element = element,
                         _ => {}
                     },
                 },
-                "IDREF" => self.idrefs.push((atom.lexical.clone(), range.clone())),
+                "IDREF" => self.idrefs.push((atom.lexical.clone(), range.clone(), declared.clone())),
                 "ENTITY" if self.unparsed_entities.as_ref().is_some_and(|known| !known.contains(&atom.lexical)) => {
                     let why = format!("'{}' is not the name of an unparsed entity the DTD declares", atom.lexical);
-                    self.report(Code::CvcInvalidValue, range.clone(), &[what, &why]);
+                    self.report_at(Code::CvcInvalidValue, range.clone(), &[what, &why], declared.clone());
                 }
                 _ => {}
             }
@@ -763,23 +808,23 @@ impl<'s> XsdValidator<'s> {
     }
 
     /// XSD 1.0: remember the IDs and the references to them.
-    fn track_ids(&mut self, ty: &SimpleType, lexical: &str, range: &Range<usize>) {
+    fn track_ids(&mut self, ty: &SimpleType, lexical: &str, range: &Range<usize>, declared: Option<Declaration>) {
         if ty.is_derived_from_builtin("ID") {
             let id = collapse(lexical);
             match self.ids.entry(id) {
                 Entry::Occupied(taken) => {
                     let id = taken.key().clone();
-                    self.report(Code::CvcDuplicateId, range.clone(), &[&id]);
+                    self.report_at(Code::CvcDuplicateId, range.clone(), &[&id], declared);
                 }
                 Entry::Vacant(free) => {
                     free.insert(range.clone());
                 }
             }
         } else if ty.is_derived_from_builtin("IDREF") {
-            self.idrefs.push((collapse(lexical), range.clone()));
+            self.idrefs.push((collapse(lexical), range.clone(), declared));
         } else if ty.is_derived_from_builtin("IDREFS") {
             for token in lexical.split(is_xml_space).filter(|t| !t.is_empty()) {
-                self.idrefs.push((token.to_owned(), range.clone()));
+                self.idrefs.push((token.to_owned(), range.clone(), declared.clone()));
             }
         }
     }
@@ -788,6 +833,7 @@ impl<'s> XsdValidator<'s> {
     pub fn characters(&mut self, text: &str, range: Range<usize>) {
         self.record_text(text);
         let Some(frame) = self.stack.last_mut() else { return };
+        let (type_id, decl) = (frame.type_id, frame.decl);
         match &frame.content {
             Content::Skip | Content::Lax => {}
             Content::Simple(_) => frame.text.push_str(text),
@@ -795,16 +841,18 @@ impl<'s> XsdValidator<'s> {
                 if !std::mem::replace(&mut frame.reported, true) {
                     let shown = frame.shown.clone();
                     if frame.nil {
-                        self.report(Code::CvcNilContent, range, &[&shown, "it contains text"]);
+                        self.report_at(Code::CvcNilContent, range, &[&shown, "it contains text"], of_element(decl));
                     } else {
-                        self.report(Code::CvcTextNotAllowed, range, &[&shown, "its content must be empty"]);
+                        let declared = self.of_content(type_id, decl);
+                        self.report_at(Code::CvcTextNotAllowed, range, &[&shown, "its content must be empty"], declared);
                     }
                 }
             }
             Content::Elements { mixed: false, .. } => {
                 if !text.chars().all(is_xml_space) && !std::mem::replace(&mut frame.reported, true) {
                     let shown = frame.shown.clone();
-                    self.report(Code::CvcTextNotAllowed, range, &[&shown, "it has element content only"]);
+                    let declared = self.of_content(type_id, decl);
+                    self.report_at(Code::CvcTextNotAllowed, range, &[&shown, "it has element content only"], declared);
                 }
             }
             // Kept when a fixed value has to be compared with it.
@@ -850,10 +898,11 @@ impl<'s> XsdValidator<'s> {
                     && let Err(violation) = ty.validate_with(&c.lexical, ns, self.xpath.map(|x| x as &dyn xmlcraft_datatypes::AssertionHost))
                 {
                     let what = format!("the value '{}' the element '{}' takes", c.lexical, frame.shown);
-                    self.report_violation(&what, frame.range.clone(), &violation);
+                    let declared = self.of_value(ty, &c.lexical, ns, &violation, of_element(frame.decl));
+                    self.report_violation(&what, frame.range.clone(), &violation, declared);
                     return Typed::Untyped;
                 }
-                match self.simple_content(&frame.shown, &frame.text, ty, frame.constraint, &frame.range, ns) {
+                match self.simple_content(&frame.shown, &frame.text, ty, frame.decl, frame.constraint, &frame.range, ns) {
                     Some(value) => Typed::Atomics(value),
                     None => Typed::Untyped,
                 }
@@ -864,7 +913,8 @@ impl<'s> XsdValidator<'s> {
                     && !model.is_accepting(state)
                 {
                     let expected = self.describe_expected(model, state);
-                    self.report(Code::CvcContentIncomplete, close.clone(), &[&frame.shown, &expected]);
+                    let declared = self.of_content(frame.type_id, frame.decl);
+                    self.report_at(Code::CvcContentIncomplete, close.clone(), &[&frame.shown, &expected], declared);
                 }
                 // Element Locally Valid (Element) 5.2.2: with a fixed value there are no element children, and the text of mixed
                 // content is that value.
@@ -876,7 +926,7 @@ impl<'s> XsdValidator<'s> {
                     let what = format!("the element '{}'", frame.shown);
                     let has_children = self.started > frame.ordinal;
                     if has_children || (!frame.text.is_empty() && frame.text != c.lexical) {
-                        self.report(Code::CvcFixedValue, frame.range.clone(), &[&what, &c.lexical]);
+                        self.report_at(Code::CvcFixedValue, frame.range.clone(), &[&what, &c.lexical], of_element(frame.decl));
                     }
                 }
                 if *mixed { Typed::Untyped } else { Typed::Absent }
@@ -908,11 +958,13 @@ impl<'s> XsdValidator<'s> {
 
     /// The text of an element with a simple type (or simple content); problems are reported at `at`, the name of the element. The
     /// typed value when it is valid.
+    #[allow(clippy::too_many_arguments)]
     fn simple_content(
         &mut self,
         shown: &str,
         text: &str,
         ty: &SimpleType,
+        decl: Option<&ElementDecl>,
         constraint: Option<&ValueConstraint>,
         at: &Range<usize>,
         ns: &dyn NamespaceContext,
@@ -924,48 +976,53 @@ impl<'s> XsdValidator<'s> {
             && let Some(c) = constraint
         {
             let atoms = ty.atomize(&c.value, &c.lexical, ns);
-            self.content_ids(ty, &c.lexical, &atoms, at, &what);
+            self.content_ids(ty, &c.lexical, &atoms, at, &what, of_element(decl));
             return Some(atoms);
         }
         match ty.validate_with(text, ns, self.xpath.map(|x| x as &dyn xmlcraft_datatypes::AssertionHost)) {
             Err(violation) => {
-                self.report_violation(&what, at.clone(), &violation);
+                let declared = self.of_value(ty, text, ns, &violation, of_element(decl));
+                self.report_violation(&what, at.clone(), &violation, declared);
                 None
             }
             Ok(value) => {
                 if let Some(fixed) = constraint.filter(|c| c.fixed)
                     && !value.equals(&fixed.value)
                 {
-                    self.report(Code::CvcFixedValue, at.clone(), &[&what, &fixed.lexical]);
+                    self.report_at(Code::CvcFixedValue, at.clone(), &[&what, &fixed.lexical], of_element(decl));
                 }
                 let atoms = ty.atomize(&value, text, ns);
-                self.content_ids(ty, text, &atoms, at, &what);
+                self.content_ids(ty, text, &atoms, at, &what, of_element(decl));
                 Some(atoms)
             }
         }
     }
 
     /// The end of the document: the references to IDs that nobody has.
-    pub fn finish(mut self) -> Vec<Diagnostic> {
-        if self.schema.version == XsdVersion::V1_1 {
+    pub fn finish(self) -> Vec<Diagnostic> {
+        self.finish_linked().0
+    }
+
+    /// [`Self::finish`] with, for each problem, where the rule it is about is declared (none when that is not known).
+    pub fn finish_linked(mut self) -> (Vec<Diagnostic>, Vec<Option<Declaration>>) {
+        type Missing = (String, Range<usize>, Option<Declaration>);
+        let missing: Vec<Missing> = if self.schema.version == XsdVersion::V1_1 {
             // Validation Root Valid (ID/IDREF), §3.3.4.5: no ID or IDREF value is bound to no element.
             let bound = |id: &str| self.bindings.get(id).is_some_and(|b| b.element.is_some());
-            let mut missing: Vec<(String, Range<usize>)> = self.idrefs.iter().filter(|(id, _)| !bound(id)).cloned().collect();
-            let mut rootless: Vec<_> =
-                self.bindings.iter().filter(|(_, b)| b.element.is_none()).map(|(id, b)| (id.clone(), b.range.clone())).collect();
+            let mut missing: Vec<Missing> = self.idrefs.iter().filter(|(id, ..)| !bound(id)).cloned().collect();
+            let mut rootless: Vec<Missing> =
+                self.bindings.iter().filter(|(_, b)| b.element.is_none()).map(|(id, b)| (id.clone(), b.range.clone(), b.declared.clone())).collect();
             // The map's order changes from run to run; the IDs of one list share their range.
             rootless.sort_by(|a, b| a.0.cmp(&b.0));
             missing.extend(rootless);
-            missing.sort_by_key(|(_, range)| (range.start, range.end));
-            for (id, range) in missing {
-                self.report(Code::CvcIdrefNotFound, range, &[&id]);
-            }
-            return self.diagnostics;
+            missing.sort_by_key(|(_, range, _)| (range.start, range.end));
+            missing
+        } else {
+            self.idrefs.iter().filter(|(id, ..)| !self.ids.contains_key(id)).cloned().collect()
+        };
+        for (id, range, declared) in missing {
+            self.report_at(Code::CvcIdrefNotFound, range, &[&id], declared);
         }
-        let missing: Vec<(String, Range<usize>)> = self.idrefs.iter().filter(|(id, _)| !self.ids.contains_key(id)).cloned().collect();
-        for (id, range) in missing {
-            self.report(Code::CvcIdrefNotFound, range, &[&id]);
-        }
-        self.diagnostics
+        (self.diagnostics, self.declarations)
     }
 }

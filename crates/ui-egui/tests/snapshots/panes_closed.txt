@@ -20,6 +20,7 @@ Button "Toggle E-Rechnung" [toggled=false]
 Button "Toggle Preview" [toggled=false]
 Button "Toggle XBRL" [toggled=false]
 Button "Toggle Schema" [toggled=false]
+Button "Toggle Info" [toggled=false]
 Button "Open Preferences" [toggled=false]
 Button "Hide Rail Labels" [toggled=false]
 Image

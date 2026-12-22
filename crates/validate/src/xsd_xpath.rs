@@ -338,7 +338,8 @@ impl<'s> XsdValidator<'s> {
             match host.evaluate(assertion, &tree, value) {
                 Truth::True => {}
                 Truth::False => {
-                    self.report(Code::CvcAssertion, frame.range.clone(), &[&shown, &assertion.test]);
+                    let declared = self.of_assertion(assertion);
+                    self.report_at(Code::CvcAssertion, frame.range.clone(), &[&shown, &assertion.test], declared);
                 }
                 Truth::NotChecked(why) => {
                     self.not_checked(&format!("The assertion '{}' of '{shown}'", assertion.test), frame.range.clone(), &why);
