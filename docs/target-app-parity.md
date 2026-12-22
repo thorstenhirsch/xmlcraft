@@ -1,6 +1,6 @@
 # XmlCraft parity with the leading commercial XML editors
 
-> **Last reviewed:** 2026-12-22 · **Last updated:** 2026-12-22 · **Change:** written XML keeps tabs and line breaks as character references (W3C XSLT 3.0 77.2%, QT3 95.0%) · **Target:** the leading commercial XML editors, 2026 (public documentation)
+> **Last reviewed:** 2026-12-22 · **Last updated:** 2026-12-22 · **Change:** folder comparison (`project.diff-directories` planned → partial); written XML keeps tabs and line breaks as character references (W3C XSLT 3.0 77.2%, QT3 95.0%) · **Target:** the leading commercial XML editors, 2026 (public documentation)
 
 The authoritative assessment of how close XmlCraft is to the leading commercial XML editors. [ROADMAP.md](../ROADMAP.md) summarizes it and [gaps.md](gaps.md) lists every shortfall.
 
@@ -10,7 +10,7 @@ The authoritative assessment of how close XmlCraft is to the leading commercial 
 
 | | Value | Kind |
 |---|---|---|
-| **Feature breadth**, unweighted | **12.0%** shipped, 47.7% with partial counted half (23 shipped + 137 partial of 192 counted; 63 P0, 64 P1, 56 P2, 9 P3) | measured (`cargo xtask parity` arithmetic, 2026-12-19) |
+| **Feature breadth**, unweighted | **12.0%** shipped, 47.9% with partial counted half (23 shipped + 138 partial of 192 counted; 63 P0, 64 P1, 56 P2, 9 P3) | measured (`cargo xtask parity` arithmetic, 2026-12-22) |
 | Must-have (P0) features | 22.2% shipped, 59.5% weighted (14 shipped + 47 partial of 63) | measured |
 | W3C xmlconf, not-well-formed | **100%** (1017 of 1017 applicable tests) | measured (`cargo xtask conformance xmlconf`, 2026-10-28) |
 | W3C xmlconf, valid and invalid | **100%** (721 of 721 valid, 227 of 227 invalid): a valid document has no well-formedness or validity error, an invalid one is well-formed and has at least one validity error (which one is not compared; 73 of the 227 are documents with no DOCTYPE, invalid because there is nothing to validate against) | measured (same run) |
@@ -185,6 +185,7 @@ The baseline is empty. How the 359 not-well-formed tests that needed the DTD clo
 
 ## Revision history
 
+- 2026-12-22: `project.diff-directories` planned → partial (Compare Folders, `diff_folders`); 23 shipped and 138 partial of 192 counted, 47.7% → 47.9% weighted.
 - 2026-12-20: XPath and XQuery Functions 3.1 (vendored patches 19–23): QT3 91.29% → 94.78% (18,896 of 20,699 → 19,751 of 20,839; 1,803 → 1,088 known failures; 140 tests newly in scope from resource support, 37 of them failing), measured per step in the QT3 section; the headline row.
 - 2026-12-19: content models: xsdtests 99.20% → 99.33% (309 → 256 known failures) and xsdtests11 99.26% → 99.39% (307 → 251), measured. Copies of one counted particle no longer compete for Unique Particle Attribution (26 and 27 tests); counts too large to unroll are counted (27 and 30 tests). One 1.1 test, `particlesZ033_g`, now fails: it passed only because its model was refused as too large; read as 1.1 its schema is valid (an element particle and a wildcard may compete, §3.8.6.4), while the suite gives the 1.0 verdict (invalid, for that competition). The 1.1 contributor table had not been updated since M10.15 and now has the measured numbers.
 - 2026-12-19: M9.22: KoSIT's XRechnung testsuite 82 → 86 of 86 valid (the rule levels of KoSIT's validator configuration per profile: extension, CVD, plain), unit tests unchanged (952 of 954 fire, 839 of 839 quiet); time per testsuite invoice 0.35 s → 0.27 s on one thread of the dev build.

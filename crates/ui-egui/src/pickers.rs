@@ -35,6 +35,10 @@ pub(crate) enum PickFor {
     InvoiceXml,
     /// A file to compare the shown document with, for the Compare tool window.
     CompareFile,
+    /// One of the two folders of the Compare tool window.
+    CompareFolder {
+        first: bool,
+    },
     /// Save the document with this id under the chosen name; afterwards do `then`.
     SaveAs {
         id: u64,
@@ -158,6 +162,16 @@ impl XmlCraftApp {
         self.ask(ctx, PickFor::CompareFile, Ask::Open(dialog))
     }
 
+    /// Show the panel that chooses one of the two folders to compare.
+    pub(crate) fn pick_compare_folder(&mut self, ctx: &egui::Context, first: bool) -> bool {
+        let dialog = rfd::AsyncFileDialog::new().set_title(if first {
+            crate::i18n::tl!("Choose the first folder")
+        } else {
+            crate::i18n::tl!("Choose the second folder")
+        });
+        self.ask(ctx, PickFor::CompareFolder { first }, Ask::Folder(dialog))
+    }
+
     /// Show the panel that chooses a catalog for Preferences ▸ Schemas.
     pub(crate) fn pick_catalog(&mut self, ctx: &egui::Context) -> bool {
         // No extension filter: a catalog is often called just `catalog`.
@@ -197,6 +211,10 @@ impl XmlCraftApp {
             Ask::Open(dialog) => {
                 let pick = dialog.pick_files();
                 self.spawn_waiter(ctx, what, async move { pick.await.unwrap_or_default().into_iter().map(|h| h.path().to_path_buf()).collect() })
+            }
+            Ask::Folder(dialog) => {
+                let pick = dialog.pick_folder();
+                self.spawn_waiter(ctx, what, async move { one(pick.await) })
             }
             Ask::Save(dialog) => {
                 let pick = dialog.save_file();
@@ -250,6 +268,11 @@ impl XmlCraftApp {
     }
 
     pub(crate) fn pick_xquery_context(&mut self, _ctx: &egui::Context) -> bool {
+        self.status = crate::i18n::tl!("Opening files is not available in the browser yet").to_owned();
+        false
+    }
+
+    pub(crate) fn pick_compare_folder(&mut self, _ctx: &egui::Context, _first: bool) -> bool {
         self.status = crate::i18n::tl!("Opening files is not available in the browser yet").to_owned();
         false
     }
@@ -323,6 +346,11 @@ impl XmlCraftApp {
                         self.picked_compare_file(path);
                     }
                 }
+                (PickFor::CompareFolder { first }, false) => {
+                    if let Some(path) = paths.first() {
+                        self.picked_compare_folder(first, path);
+                    }
+                }
                 (PickFor::Catalog, false) => {
                     if let Some(path) = paths.first() {
                         match path.to_str() {
@@ -350,7 +378,8 @@ impl XmlCraftApp {
                     | PickFor::InvoiceTemplate
                     | PickFor::InvoiceOut
                     | PickFor::InvoiceXml
-                    | PickFor::CompareFile,
+                    | PickFor::CompareFile
+                    | PickFor::CompareFolder { .. },
                     true,
                 ) => {}
             }
@@ -362,4 +391,5 @@ impl XmlCraftApp {
 enum Ask {
     Open(rfd::AsyncFileDialog),
     Save(rfd::AsyncFileDialog),
+    Folder(rfd::AsyncFileDialog),
 }

@@ -278,7 +278,7 @@ impl XmlCraftApp {
     }
 
     /// The documents open in the editor whose files are under `folder`, as they are now: searched and replaced in instead of their files.
-    fn open_texts(&self, folder: &Path) -> Vec<OpenText> {
+    pub(super) fn open_texts(&self, folder: &Path) -> Vec<OpenText> {
         // By real paths: a document is the file the search walks to, however either path is spelled.
         let real = real_path(folder);
         self.session

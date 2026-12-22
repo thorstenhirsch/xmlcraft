@@ -13,16 +13,19 @@
 //! result (found in its text again whenever it changes, `xmlcraft_diff::conflicts_in`) are listed with their parts and settled one
 //! by one: Take ours, theirs, both or base replaces that conflict's marked lines, as one undoable edit.
 //!
+//! **Folders**: two folders compared file by file ([`super::compare_folders`]); a file of both opens as a comparison of the two.
+//!
 //! The other documents are the open ones, listed again at every frame. Only the copy and Take buttons change a document.
 
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use xmlcraft_diff::{ChangeKind, Choice, Family, LineOptions, MarkedConflict, Side, Whitespace, conflicts_in, merge3};
 use xmlcraft_engine::compare::{CompareJob, Compared, Ignore, Mode, family_of};
 use xmlcraft_engine::language::Language;
 
+use super::compare_folders::{self, FolderClick, FoldersForm};
 use super::side_by_side::{self, Action, Permits, Texts, ViewState};
 use crate::editor_view::Colouring;
 use crate::i18n::{fmt, tl};
@@ -41,6 +44,7 @@ const ROW: f32 = 22.0;
 pub(crate) enum Tab {
     #[default]
     Compare,
+    Folders,
     Merge,
 }
 
@@ -165,6 +169,7 @@ pub(crate) struct CompareTool {
     /// The comparison is made again when this document has this version (after a copy).
     again: Option<(u64, u64)>,
     merge: MergeForm,
+    folders: FoldersForm,
 }
 
 impl CompareTool {
@@ -176,6 +181,19 @@ impl CompareTool {
     /// Whether the differences are shown side by side (saved in the preferences).
     pub(crate) fn side_by_side(&self) -> bool {
         self.view == View::SideBySide
+    }
+
+    pub(super) fn show_folders(&mut self) {
+        self.tab = Tab::Folders;
+    }
+
+    pub(super) fn folders_mut(&mut self) -> &mut FoldersForm {
+        &mut self.folders
+    }
+
+    /// How documents are to be compared.
+    pub(super) fn how(&self) -> (Mode, Ignore) {
+        (self.mode, self.ignore)
     }
 }
 
@@ -194,6 +212,7 @@ impl Default for CompareTool {
             answer: None,
             again: None,
             merge: MergeForm::default(),
+            folders: FoldersForm::default(),
         }
     }
 }
@@ -284,6 +303,26 @@ impl XmlCraftApp {
             Err(e) => self.status = fmt(tl!("The file cannot be read: {why}"), &[("why", &e)]),
         }
         self.compare.tab = Tab::Compare;
+        self.show_tool(Panel::Compare);
+    }
+
+    /// Open two files and compare the first (shown) with the second on the Compare tab.
+    pub(super) fn compare_files(&mut self, first: &Path, second: &Path) {
+        if !self.open_path(second) {
+            return;
+        }
+        let Some(second_id) = self.session.active_document().map(|d| d.id()) else { return };
+        // (Opening the first last leaves it in front.)
+        if !self.open_path(first) {
+            return;
+        }
+        let Some(bound) = tools::bound(self) else { return };
+        self.compare.tab = Tab::Compare;
+        self.compare.second = Some(second_id);
+        self.compare.use_file = false;
+        if bound.id != second_id {
+            self.run_compare(&bound, Second::Doc(second_id));
+        }
         self.show_tool(Panel::Compare);
     }
 
@@ -533,7 +572,12 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
     let second = if app.compare.use_file && app.compare.file.is_some() { Some(Second::File) } else { second_doc.map(Second::Doc) };
     let base = pick(app.compare.merge.base, &others, None);
     let theirs = pick(app.compare.merge.theirs, &others, base);
+    if app.compare.tab == Tab::Folders {
+        folders_body(ui, app);
+        return;
+    }
     let (primary, can, why_not) = match app.compare.tab {
+        Tab::Folders => ("", false, ""),
         Tab::Compare => (
             tl!("Compare Documents"),
             bound.is_some() && second.is_some() && app.compare.waiting.is_none(),
@@ -578,7 +622,7 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
         choose_file = chose;
     } else {
         kit::tool_body(ui, false, |ui| {
-            kit::segmented(ui, &mut app.compare.tab, &[(Tab::Compare, tl!("Compare")), (Tab::Merge, tl!("Merge"))]);
+            tabs(ui, &mut app.compare.tab);
             ui.add_space(kit::GAP);
             let Some(bound) = &shown else {
                 tools::needs(ui, tl!("Compare needs a document"), tl!("Open two documents to compare them, or three to merge."));
@@ -587,6 +631,7 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
             tools::bound_line(ui, &bound.name);
             ui.add_space(kit::GAP);
             match app.compare.tab {
+                Tab::Folders => {}
                 Tab::Compare => {
                     let (chose, clicked) = tools::columns(
                         ui,
@@ -637,6 +682,7 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
         && let Some(bound) = &bound
     {
         match app.compare.tab {
+            Tab::Folders => {}
             Tab::Compare => {
                 if let Some(second) = second {
                     app.run_compare(bound, second);
@@ -644,6 +690,66 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
             }
             Tab::Merge => app.run_merge(bound, base, theirs),
         }
+    }
+}
+
+/// The parts of the tool (folders are only there in the desktop app).
+fn tabs(ui: &mut egui::Ui, tab: &mut Tab) {
+    if cfg!(target_arch = "wasm32") {
+        kit::segmented(ui, tab, &[(Tab::Compare, tl!("Compare")), (Tab::Merge, tl!("Merge"))]);
+    } else {
+        kit::segmented(ui, tab, &[(Tab::Compare, tl!("Compare")), (Tab::Folders, tl!("Folders")), (Tab::Merge, tl!("Merge"))]);
+    }
+}
+
+/// The Folders tab, which needs no open document.
+fn folders_body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
+    let wide = !kit::narrow(ui);
+    let primary = tl!("Compare Folders");
+    let can = app.compare.folders.can_run();
+    let mut run = !wide && kit::tool_footer(ui, primary, Some("git-compare"), can, tl!("Choose two folders."));
+    let mut click = None;
+    kit::tool_body(ui, false, |ui| {
+        let tool = &mut app.compare;
+        ui.horizontal_wrapped(|ui| {
+            tabs(ui, &mut tool.tab);
+            let on = ignored(tool) + usize::from(tool.mode != Mode::Auto);
+            options_button(ui, on, |ui| {
+                caption(ui, tl!("Compare documents as"));
+                kit::segmented(
+                    ui,
+                    &mut tool.mode,
+                    &[(Mode::Auto, tl!("Automatic")), (Mode::Tree, tl!("Elements and members")), (Mode::Lines, tl!("Lines"))],
+                );
+                ui.add_space(4.0);
+                caption(ui, tl!("Do not count as a difference"));
+                ignore_options(ui, tool);
+            });
+            if wide {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let pill =
+                        ui.add_enabled_ui(can, |ui| kit::pill_sized(ui, kit::PillKind::Primary, Some("git-compare"), primary, kit::TOOL_CONTROL));
+                    run |= pill.inner.clicked();
+                });
+            }
+        });
+        ui.add_space(4.0);
+        let (asked, enter) = compare_folders::form(ui, &mut app.compare.folders, wide);
+        click = asked;
+        run |= enter;
+        ui.add_space(4.0);
+        let picked = compare_folders::results(ui, &mut app.compare.folders);
+        click = picked.or(click.take());
+    });
+    match click {
+        Some(FolderClick::Choose(first)) => {
+            app.pick_compare_folder(ui.ctx(), first);
+        }
+        Some(FolderClick::Open(entry)) => app.open_folder_entry(&entry),
+        None => {}
+    }
+    if run {
+        app.run_compare_folders();
     }
 }
 
@@ -764,7 +870,7 @@ fn wide_body(
     let (mut click, mut run, mut choose, mut merged) = (None, false, false, None);
     kit::tool_body(ui, false, |ui| {
         let Some(bound) = shown else {
-            kit::segmented(ui, &mut app.compare.tab, &[(Tab::Compare, tl!("Compare")), (Tab::Merge, tl!("Merge"))]);
+            tabs(ui, &mut app.compare.tab);
             tools::needs(ui, tl!("Compare needs a document"), tl!("Open two documents to compare them, or three to merge."));
             return;
         };
@@ -786,9 +892,10 @@ fn wide_body(
         ui.allocate_ui(egui::vec2(width, kit::TOOL_CONTROL), |ui| {
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
             ui.horizontal_wrapped(|ui| {
-                kit::segmented(ui, &mut app.compare.tab, &[(Tab::Compare, tl!("Compare")), (Tab::Merge, tl!("Merge"))]);
+                tabs(ui, &mut app.compare.tab);
                 ui.label(egui::RichText::new(format!("→ {}", bound.name)).font(crate::theme::medium(12.0)).color(t.text_muted));
                 match app.compare.tab {
+                    Tab::Folders => {}
                     Tab::Compare => {
                         caption(ui, tl!("with"));
                         if others.is_empty() && app.compare.file.is_none() {
@@ -837,6 +944,7 @@ fn wide_body(
         });
         ui.add_space(4.0);
         match app.compare.tab {
+            Tab::Folders => {}
             Tab::Compare => click = compare_results(ui, &mut app.compare, bound.id, fresh, true),
             Tab::Merge if others.len() >= 2 || result_name.is_some() => {
                 if let Some(message) = &app.compare.merge.error {

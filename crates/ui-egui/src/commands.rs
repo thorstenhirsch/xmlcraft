@@ -221,6 +221,7 @@ impl XmlCraftApp {
             "file.convert" => self.open_convert(),
             "file.compare" => self.open_compare(),
             "file.merge" => self.open_merge(),
+            "file.compare_folders" => self.open_compare_folders(),
             "xml.xpath" => self.open_xpath(),
             "xml.transform" => self.open_transform(),
             "xml.xquery" => self.open_xquery(),
