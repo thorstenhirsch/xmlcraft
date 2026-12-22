@@ -41,6 +41,7 @@ pub mod rest;
 pub mod schema;
 pub mod schema_fetch;
 pub mod schema_link;
+pub mod schema_view;
 pub mod schemastore;
 pub mod schematron;
 pub mod selfcheck;

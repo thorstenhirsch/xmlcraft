@@ -16,6 +16,7 @@ xmlcraft-text = { workspace = true }
 xmlcraft-editor = { workspace = true }
 xmlcraft-dtd = { workspace = true }
 xmlcraft-xsd = { workspace = true }
+xmlcraft-schema-view = { workspace = true }
 xmlcraft-infer = { workspace = true }
 xmlcraft-sample = { workspace = true }
 xmlcraft-resolve = { workspace = true }

@@ -2,7 +2,9 @@
 //! through a [`SchemaLoader`], assembled, and the document validated against it.
 
 use xmlcraft_syntax::{Diagnostic, Severity, SyntaxNode};
-use xmlcraft_xsd::{Assembly, LoadKind, LoadRequest, Loaded, SchemaLoader, SourcedDiagnostic, XSD_NAMESPACE, XsdVersion, assemble, load_with};
+use xmlcraft_xsd::{
+    Assembly, Documents, LoadKind, LoadRequest, Loaded, SchemaLoader, SourcedDiagnostic, XSD_NAMESPACE, XsdVersion, assemble, load_with,
+};
 
 use crate::xsd_document::{SchemaHint, schema_hints, validate_against_schema};
 
@@ -107,22 +109,34 @@ pub fn load_hinted_with(
     loader: &mut dyn SchemaLoader,
     version: Option<XsdVersion>,
 ) -> Result<LoadedSchema, NoSchema> {
-    let documents = match hints.as_slice() {
-        [] => {
-            let why = "the document names no schema (xsi:schemaLocation or xsi:noNamespaceSchemaLocation) and none was given".to_owned();
-            return Err(NoSchema { why, hints });
-        }
+    let documents = hinted_documents(&hints, location, loader, version).map_err(|why| NoSchema { why, hints: hints.clone() })?;
+    let mut assembly = assemble(&documents);
+    let mut problems: Vec<SourcedDiagnostic> = documents.diagnostics.clone();
+    problems.append(&mut assembly.diagnostics);
+    let sources = documents.list.iter().map(|d| d.location.clone()).collect();
+    Ok(LoadedSchema { assembly, problems, sources, hints })
+}
+
+/// The schema documents `hints` ask for, loaded and not assembled (for what shows a schema as it is written). The error says why
+/// there are none.
+pub fn hinted_documents(
+    hints: &[SchemaHint],
+    location: &str,
+    loader: &mut dyn SchemaLoader,
+    version: Option<XsdVersion>,
+) -> Result<Documents, String> {
+    match hints {
+        [] => Err("the document names no schema (xsi:schemaLocation or xsi:noNamespaceSchemaLocation) and none was given".to_owned()),
         // One schema is the root of the load.
         [only] => {
             let request =
                 LoadRequest { kind: LoadKind::Include, namespace: only.namespace.as_deref(), location: Some(&only.location), base: location };
             match loader.load(&request) {
-                Ok(loaded) => load_with(&loaded.text, &loaded.location, loader, version),
+                Ok(loaded) => Ok(load_with(&loaded.text, &loaded.location, loader, version)),
                 Err(why) => {
                     // (A hint with no location is a namespace to be looked up.)
                     let name = if only.location.is_empty() { only.namespace.as_deref().unwrap_or_default() } else { only.location.as_str() };
-                    let why = format!("the schema '{name}' could not be loaded: {why}");
-                    return Err(NoSchema { why, hints });
+                    Err(format!("the schema '{name}' could not be loaded: {why}"))
                 }
             }
         }
@@ -141,14 +155,9 @@ pub fn load_hinted_with(
             let mut replay = Replay { inner: loader, seen: Vec::new() };
             let first = load_with(&wrapper, location, &mut replay, version);
             let asks_for_1_1 = version.is_none() && first.list.iter().skip(1).any(|d| d.asks_for == XsdVersion::V1_1);
-            if asks_for_1_1 { load_with(&wrapper, location, &mut replay, Some(XsdVersion::V1_1)) } else { first }
+            Ok(if asks_for_1_1 { load_with(&wrapper, location, &mut replay, Some(XsdVersion::V1_1)) } else { first })
         }
-    };
-    let mut assembly = assemble(&documents);
-    let mut problems: Vec<SourcedDiagnostic> = documents.diagnostics.clone();
-    problems.append(&mut assembly.diagnostics);
-    let sources = documents.list.iter().map(|d| d.location.clone()).collect();
-    Ok(LoadedSchema { assembly, problems, sources, hints })
+    }
 }
 
 /// A loader that remembers what it was asked and what it answered, so that a second reading of the same schema asks the loader
