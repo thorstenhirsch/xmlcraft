@@ -9,6 +9,8 @@
 //! `--activate PANEL` makes that panel the shown tab of its group; `--click LABEL` (repeatable) clicks the widget with that accessible
 //! name once everything else is done (`--click "Collapse book b1"` collapses a row of the Outline). `--until LABEL::TEXT` (repeatable, after
 //! the waits) clicks the first widget whose name contains LABEL until a label contains TEXT (stepping a debugger to a place).
+//! `--caret TEXT` puts the caret, once all of that is done, after the first character of TEXT in the document then shown (a result
+//! that a click made), or else in the first open document that has TEXT, which is then shown.
 //! `--also FILE` (repeatable) opens another file before `--open` (which stays in front). `--type LABEL=TEXT` types TEXT into the field with
 //! that accessible name, `--wait TEXT` waits (ten seconds at most, `--wait-secs N` for longer work such as the rules of an invoice) until a label contains TEXT; both run around the clicks. `--wait-before TEXT` waits the same way before the typing and the clicks (for a control that appears once a worker has answered).
 //! `--panes` shows exactly the panels named (the others are hidden), `--right` moves the panels named to a dock on the right edge.
@@ -68,6 +70,7 @@ fn main() -> Result<(), String> {
     let mut waits_before: Vec<String> = Vec::new();
     let mut wait_secs: u64 = 10;
     let mut untils: Vec<(String, String)> = Vec::new();
+    let mut caret: Option<String> = None;
     while let Some(a) = args.next() {
         match a.strip_prefix("--") {
             Some("size") => {
@@ -98,6 +101,7 @@ fn main() -> Result<(), String> {
             }
             Some("click") => clicks.push(args.next().ok_or("--click needs an accessible name")?),
             Some("search-in") => search_in = Some(args.next().ok_or("--search-in needs a folder")?),
+            Some("caret") => caret = Some(args.next().ok_or("--caret needs a text of the document")?),
             Some("goto") => {
                 let v = args.next().unwrap_or_default();
                 let (line, column) = v.split_once(':').ok_or("--goto LINE:COL")?;
@@ -301,6 +305,22 @@ fn main() -> Result<(), String> {
     }
     if !clicks.is_empty() || !types.is_empty() || !waits.is_empty() || !untils.is_empty() || !waits_before.is_empty() {
         harness.hover_at(egui::pos2(1.0, 1.0));
+    }
+    if let Some(text) = &caret {
+        let session = &mut harness.state_mut().session;
+        let has = |d: &xmlcraft_engine::Document| d.editor().text().contains(text.as_str());
+        if !session.active_document().is_some_and(has)
+            && let Some(index) = session.documents().iter().position(has)
+        {
+            session.set_active(Some(index));
+        }
+        // (Frames first, so that the app has seen where the caret was.)
+        harness.run_steps(4);
+        let Some(doc) = harness.state_mut().session.active_document_mut() else { return Err("--caret: no document is shown".into()) };
+        let Some(at) = doc.editor().text().find(text.as_str()) else { return Err(format!("--caret: {text:?} is not in the document")) };
+        let at = at + text.chars().next().map_or(0, char::len_utf8);
+        doc.editor_mut().set_selection(at, at);
+        harness.run_steps(6);
     }
     std::thread::sleep(Duration::from_millis(250));
     harness.run_steps(4);

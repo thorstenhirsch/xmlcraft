@@ -627,6 +627,12 @@ impl XmlCraftApp {
         self.views.get(&id)?.styler.tag_match().cloned()
     }
 
+    /// The places an XSLT back-mapping marks in the document being shown.
+    pub fn marked_origins(&self) -> Vec<std::ops::Range<usize>> {
+        let view = self.session.active_document().and_then(|d| self.views.get(&d.id()));
+        view.map(|v| v.styler.origins().to_vec()).unwrap_or_default()
+    }
+
     /// The analysis of the document being shown, if there is one.
     pub(crate) fn active_analysis(&self) -> Option<&Analysis> {
         let id = self.session.active_document()?.id();
@@ -949,6 +955,9 @@ impl XmlCraftApp {
         }
         view.styler.set_matches(matches);
         view.styler.set_tag_match(Self::matching_tag_names(view, doc.editor()));
+        // The places a mapped XSLT transformation marks, while its card is up.
+        let shown = self.workbench.is_visible(crate::Panel::Query);
+        view.styler.set_origins(crate::tools::query::origin_marks(&mut self.query, shown, doc));
         Self::link_tag_names(view, doc.editor_mut());
         let salt = egui::Id::unique(("xmlcraft-editor", id));
         if focus {
@@ -960,6 +969,11 @@ impl XmlCraftApp {
             .soft_wrap(soft_wrap)
             .styler(&mut view.styler)
             .show(ui);
+        if output.response.clicked() || output.selection_changed {
+            // (The marks are worked out from the caret before the editor is drawn: the next frame shows them.)
+            crate::tools::query::origin_clicked(&mut self.query, id, output.response.clicked());
+            ui.ctx().request_repaint();
+        }
         // The mark of something that can be folded was clicked: fold it, knowing how far it goes from the analysis of the text as it is.
         if let Some(line) = output.fold_clicked {
             self.when_analysed(Then::FoldLine(line));

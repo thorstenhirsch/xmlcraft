@@ -25,6 +25,7 @@ pub(crate) mod transform;
 pub(crate) mod xbrl;
 pub(crate) mod xpath_lab;
 pub(crate) mod xquery_tab;
+pub(crate) mod xslt_origins;
 
 /// The document a tool follows: the one being shown.
 #[derive(Clone, Debug, PartialEq, Eq)]
