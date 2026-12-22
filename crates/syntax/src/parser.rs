@@ -68,42 +68,82 @@ pub fn parse_with(text: &str, limits: &Limits) -> Parse {
         tree.start(SyntaxKind::Document);
         return Parse { green: tree.into_green(), diagnostics: vec![Diagnostic::new(Code::TooLarge, 0..0, Vec::new())] };
     }
-    let mut parser = Parser::new(text, limits);
+    let mut parser = Parser::new(text, limits, Tree::new());
     parser.run();
     parser.finish()
 }
 
-/// `GreenNodeBuilder` panics on unbalanced calls; this keeps count so that cannot happen.
-struct Tree {
+/// The nodes and tokens of a text as the parser reads it, in the order of the text: what the tree is built from, for a reader that keeps
+/// no tree. Every `start` has its `finish`, and the tokens one after the other are the text.
+pub trait Events {
+    fn start(&mut self, kind: SyntaxKind);
+    fn finish(&mut self);
+    fn token(&mut self, kind: SyntaxKind, text: &str);
+}
+
+/// Read `text` as [`parse_with`] does, reporting to `events` instead of building a tree (which would not fit in memory for a very large
+/// text): the diagnostics are the same. A text over [`Limits::max_bytes`] is not read, and its one diagnostic says so.
+pub fn read_events(text: &str, limits: &Limits, events: &mut dyn Events) -> Vec<Diagnostic> {
+    if text.len() > limits.max_bytes {
+        return vec![Diagnostic::new(Code::TooLarge, 0..0, Vec::new())];
+    }
+    let mut parser = Parser::new(text, limits, Tree::reporting(events));
+    parser.run();
+    parser.tree.close();
+    parser.diags
+}
+
+/// Where the parser puts what it reads. `GreenNodeBuilder` panics on unbalanced calls; this keeps count so that cannot happen.
+struct Tree<'e> {
     inner: GreenNodeBuilder<'static>,
+    /// Told what is read, in place of the builder.
+    events: Option<&'e mut dyn Events>,
     depth: usize,
 }
 
-impl Tree {
+impl<'e> Tree<'e> {
     fn new() -> Self {
-        Self { inner: GreenNodeBuilder::new(), depth: 0 }
+        Self { inner: GreenNodeBuilder::new(), events: None, depth: 0 }
+    }
+
+    fn reporting(events: &'e mut dyn Events) -> Self {
+        Self { inner: GreenNodeBuilder::new(), events: Some(events), depth: 0 }
     }
 
     fn start(&mut self, kind: SyntaxKind) {
-        self.inner.start_node(rowan::SyntaxKind(kind as u16));
+        match &mut self.events {
+            Some(events) => events.start(kind),
+            None => self.inner.start_node(rowan::SyntaxKind(kind as u16)),
+        }
         self.depth += 1;
     }
 
     fn finish(&mut self) {
         if self.depth > 0 {
-            self.inner.finish_node();
+            match &mut self.events {
+                Some(events) => events.finish(),
+                None => self.inner.finish_node(),
+            }
             self.depth -= 1;
         }
     }
 
     fn token(&mut self, kind: SyntaxKind, text: &str) {
-        self.inner.token(rowan::SyntaxKind(kind as u16), text);
+        match &mut self.events {
+            Some(events) => events.token(kind, text),
+            None => self.inner.token(rowan::SyntaxKind(kind as u16), text),
+        }
     }
 
-    fn into_green(mut self) -> GreenNode {
+    /// Finish what is still open.
+    fn close(&mut self) {
         while self.depth > 0 {
             self.finish();
         }
+    }
+
+    fn into_green(mut self) -> GreenNode {
+        self.close();
         self.inner.finish()
     }
 }
@@ -137,11 +177,11 @@ enum TagEnd {
     Unterminated,
 }
 
-struct Parser<'a> {
+struct Parser<'a, 'e> {
     src: &'a str,
     lexer: Lexer<'a>,
     ahead: VecDeque<Token>,
-    tree: Tree,
+    tree: Tree<'e>,
     diags: Vec<Diagnostic>,
     limits: &'a Limits,
     open: Vec<Open>,
@@ -158,13 +198,13 @@ struct Parser<'a> {
     last_end: usize,
 }
 
-impl<'a> Parser<'a> {
-    fn new(src: &'a str, limits: &'a Limits) -> Self {
+impl<'a, 'e> Parser<'a, 'e> {
+    fn new(src: &'a str, limits: &'a Limits, tree: Tree<'e>) -> Self {
         Self {
             src,
             lexer: Lexer::new(src),
             ahead: VecDeque::new(),
-            tree: Tree::new(),
+            tree,
             diags: Vec::new(),
             limits,
             open: Vec::new(),

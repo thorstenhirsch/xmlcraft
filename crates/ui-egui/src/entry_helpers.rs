@@ -163,7 +163,8 @@ impl XmlCraftApp {
     /// What the grammar allows at `offset` of the document being shown (not only at the caret: completion asks about the place of the `<`
     /// that was typed, which is where the element goes, while the caret is inside what is not yet a tag).
     pub(crate) fn helper_choices_at(&mut self, offset: usize) -> Option<Choices> {
-        let doc = self.session.active_document()?;
+        // (The text of a large document is not copied to find that it is too large.)
+        let doc = self.session.active_document().filter(|doc| doc.editor().buffer().len() <= MAX_TEXT_BYTES)?;
         let (id, version) = (doc.id(), doc.editor().version());
         let html = self.views.get(&id).is_some_and(|view| plain_page(doc, view));
         let view = self.views.get_mut(&id)?;

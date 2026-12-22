@@ -453,8 +453,12 @@ fn what_can_be_folded_is_listed_and_folding_it_hides_lines() {
     // Opening everything needs no analysis: it works on a text that is too large to have one, where folding says why it cannot.
     let huge = ok(&mut a, "doc_new", json!({ "text": "x\n".repeat(17_000_000) }))["id"].as_u64().expect("id");
     assert_eq!(ok(&mut a, "doc_fold", json!({ "id": huge, "action": "unfold_all" }))["changed"], false);
-    assert!(err(&mut a, "doc_fold", json!({ "id": huge, "action": "fold_all" })).contains("too large"));
+    // An XML text that large is read in large-file mode (nothing in this one can be folded); a YAML text is not read at all.
+    assert_eq!(ok(&mut a, "doc_fold", json!({ "id": huge, "action": "fold_all" }))["changed"], false);
+    assert_eq!(ok(&mut a, "xml_wellformed", json!({ "id": huge }))["large"], true);
     ok(&mut a, "doc_close", json!({ "id": huge, "discard": true }));
+    let text = "a: 1\n".repeat(7_000_000);
+    assert!(err(&mut a, "xml_folds", json!({ "text": text, "language": "yaml" })).contains("too large"));
     // Bad arguments say what is wrong.
     assert!(err(&mut a, "doc_fold", json!({ "id": id, "action": "fold", "line": 2 })).contains("go together"));
     assert!(err(&mut a, "doc_fold", json!({ "id": id, "action": "level" })).contains("level is missing"));

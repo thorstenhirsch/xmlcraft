@@ -28,6 +28,7 @@ pub(crate) fn analyze_html(text: &str, version: u64) -> Analysis {
         schema_hints: Vec::new(),
         root_namespace: None,
         skipped: None,
+        large: false,
     }
 }
 

@@ -231,6 +231,8 @@ pub(crate) fn standing(analysis: Option<&Analysis>, validation: Option<(usize, b
             }
             Some((_, true)) => plain(Tone::Good, "circle-check", tl!("Valid")),
             _ if analysis.is_some_and(|a| !a.language.says_well_formed()) => plain(Tone::Good, "check", tl!("No syntax errors")),
+            // (A large document is not checked against a DTD or a schema.)
+            _ if analysis.is_some_and(|a| a.large) => plain(Tone::Good, "check", tl!("Well-formed (large file)")),
             _ => plain(Tone::Good, "check", tl!("Well-formed")),
         },
     }
@@ -525,6 +527,10 @@ mod tests {
         let bad = analysis("<a>");
         assert_eq!(standing(Some(&bad), Some((0, true))).tone, Tone::Bad, "a text that is not well-formed is not valid whatever a validation said");
         assert_eq!(standing(Some(&bad), None).text, "1 error");
+        // Large-file mode checks the form of the text only, and says so.
+        let mut large = analysis("<a/>");
+        large.large = true;
+        assert_eq!(standing(Some(&large), None).text, "Well-formed (large file)");
         // A check that was not made, or that failed, is not a verdict.
         let mut skipped = analysis("<a/>");
         skipped.skipped = Some(Skipped::TooLarge);

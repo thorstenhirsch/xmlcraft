@@ -107,6 +107,7 @@ fn analyze_json_as(text: &str, version: u64, flavor: JsonFlavor, language: Langu
         schema_hints: Vec::new(),
         root_namespace: None,
         skipped: None,
+        large: false,
     }
 }
 
