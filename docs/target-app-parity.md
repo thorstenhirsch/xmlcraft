@@ -10,7 +10,7 @@ The authoritative assessment of how close XmlCraft is to the leading commercial 
 
 | | Value | Kind |
 |---|---|---|
-| **Feature breadth**, unweighted | **12.0%** shipped, 47.9% with partial counted half (23 shipped + 138 partial of 192 counted; 63 P0, 64 P1, 56 P2, 9 P3) | measured (`cargo xtask parity` arithmetic, 2026-12-22) |
+| **Feature breadth**, unweighted | **12.0%** shipped, 48.2% with partial counted half (23 shipped + 139 partial of 192 counted; 63 P0, 64 P1, 56 P2, 9 P3) | measured (`cargo xtask parity` arithmetic, 2026-12-22) |
 | Must-have (P0) features | 22.2% shipped, 59.5% weighted (14 shipped + 47 partial of 63) | measured |
 | W3C xmlconf, not-well-formed | **100%** (1017 of 1017 applicable tests) | measured (`cargo xtask conformance xmlconf`, 2026-10-28) |
 | W3C xmlconf, valid and invalid | **100%** (721 of 721 valid, 227 of 227 invalid): a valid document has no well-formedness or validity error, an invalid one is well-formed and has at least one validity error (which one is not compared; 73 of the 227 are documents with no DOCTYPE, invalid because there is nothing to validate against) | measured (same run) |
@@ -207,6 +207,7 @@ The baseline is empty. How the 359 not-well-formed tests that needed the DTD clo
 ## Revision history
 
 - 2026-12-22: prefixes that a result needs and nothing declares are numbered in the order they are used, past those the result declares, and the `xml` namespace gets none (XQuery wrote `xml:lang` as an undeclared `n0:lang`): QT3 19,806 → 19,826; no test that passed fails.
+- 2026-12-22: `editor.ime` planned → partial; 23 shipped and 139 partial of 192 counted, 47.9% → 48.2% weighted.
 - 2026-12-22: XSD findings from the W3C suite: xsdtests 99.33% → 99.58% (256 → 161 known failures), xsdtests11 99.39% → 99.66% (251 → 140), measured. XSD 1.1 restriction is checked on the compiled content models.
 - 2026-12-22: `project.diff-directories` planned → partial (Compare Folders, `diff_folders`); 23 shipped and 138 partial of 192 counted, 47.7% → 47.9% weighted.
 - 2026-12-20: XPath and XQuery Functions 3.1 (vendored patches 19–23): QT3 91.29% → 94.78% (18,896 of 20,699 → 19,751 of 20,839; 1,803 → 1,088 known failures; 140 tests newly in scope from resource support, 37 of them failing), measured per step in the QT3 section; the headline row.

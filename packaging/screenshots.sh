@@ -10,7 +10,7 @@ shot() {
     shift
     cargo run -q -p xmlcraft-ui-egui --example shot -- "$out/$name.png" --size 1440x900 --scale 2 --width 1200 "$@"
 }
-shot editor --theme light --open "$fix/library.xml" --goto 7:5
+shot editor --theme light --open "$fix/library.xml" --goto 7:3
 shot validation --theme dark --open "$fix/library-errors.xml" --command xml.validate
 shot generate-schema --theme light --open "$fix/library.xml" --command xml.generate_schema
 shot new-from-template --theme light --open "$fix/library.xml" --command file.new_from_template
