@@ -24,8 +24,8 @@ struct Commit {
     email: String,
     date: String,
     subject: String,
-    /// The names in `Co-Authored-By` trailers.
-    co_authors: Vec<String>,
+    /// The name and the e-mail (in lower case) of each `Co-Authored-By` trailer.
+    co_authors: Vec<(String, String)>,
     added: u64,
     deleted: u64,
     binary_added: u64,
@@ -58,8 +58,9 @@ fn parse_log(text: &str) -> Vec<Commit> {
             let co_authors = trailers
                 .split('\x1d')
                 .filter_map(|t| {
-                    let name = t.split('<').next()?.trim();
-                    (!name.is_empty()).then(|| name.to_owned())
+                    let (name, rest) = t.split_once('<').unwrap_or((t, ""));
+                    let email = rest.split('>').next().unwrap_or("").trim().to_lowercase();
+                    (!name.trim().is_empty()).then(|| (name.trim().to_owned(), email))
                 })
                 .collect();
             let (mut added, mut deleted, mut binary_added, mut binary_deleted) = (0u64, 0u64, 0u64, 0u64);
@@ -117,8 +118,9 @@ fn aggregate(commits: &[Commit], login_of: &dyn Fn(&str) -> Option<String>) -> (
     let mut models: BTreeMap<String, u64> = BTreeMap::new();
     let mut unattributed = 0;
     for commit in commits {
-        // An automation account is neither a contributor nor a model (`dependabot[bot]` is both an author and a co-author).
-        for model in commit.co_authors.iter().filter(|name| !is_bot(name)) {
+        // An automation account is neither a contributor nor a model (`dependabot[bot]` is both an author and a co-author), and a
+        // co-author with the address of an author is a person (a squash merge adds those who committed to the pull request).
+        for (model, _) in commit.co_authors.iter().filter(|(name, email)| !is_bot(name) && login_of(email).is_none()) {
             *models.entry(model.clone()).or_default() += 1;
         }
         let Some(login) = login_of(&commit.email) else {
@@ -245,6 +247,25 @@ fn github_login(repository: &str, sha: &str) -> Option<String> {
     (!login.is_empty()).then_some(login)
 }
 
+/// The most commits of one address GitHub is asked about: the newest may not be pushed yet.
+const ASKED_PER_ADDRESS: u32 = 10;
+
+/// The username of each author's e-mail: a `noreply` address says it, any other is asked (`ask`, of a commit's hash) until one of
+/// its commits tells.
+fn logins_of(commits: &[Commit], ask: &dyn Fn(&str) -> Option<String>) -> BTreeMap<String, Option<String>> {
+    let mut logins: BTreeMap<String, Option<String>> = BTreeMap::new();
+    let mut asked: BTreeMap<&str, u32> = BTreeMap::new();
+    for commit in commits {
+        let login = logins.entry(commit.email.clone()).or_insert_with(|| login_of_noreply(&commit.email));
+        let times = asked.entry(commit.email.as_str()).or_default();
+        if login.is_none() && *times < ASKED_PER_ADDRESS {
+            *times += 1;
+            *login = ask(&commit.sha);
+        }
+    }
+    logins
+}
+
 pub fn run(args: &[String]) -> Result<()> {
     let write = args.iter().any(|a| a == "--write");
     let offline = args.iter().any(|a| a == "--no-github");
@@ -254,13 +275,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let repository = repository()?;
     let log = git(&["log", "--no-merges", "--numstat", LOG_FORMAT])?;
     let commits = parse_log(&log);
-    // The username of each e-mail: a `noreply` address says it, any other is asked of GitHub with one of its commits.
-    let mut logins: BTreeMap<String, Option<String>> = BTreeMap::new();
-    for commit in &commits {
-        logins
-            .entry(commit.email.clone())
-            .or_insert_with(|| login_of_noreply(&commit.email).or_else(|| if offline { None } else { github_login(&repository, &commit.sha) }));
-    }
+    let logins = logins_of(&commits, &|sha| if offline { None } else { github_login(&repository, sha) });
     let login_of = |email: &str| logins.get(&email.to_lowercase()).cloned().flatten();
     let (people, models, unattributed) = aggregate(&commits, &login_of);
 
@@ -334,7 +349,7 @@ mod tests {
             email: email.to_owned(),
             date: date.to_owned(),
             subject: subject.to_owned(),
-            co_authors: co.iter().map(|s| (*s).to_owned()).collect(),
+            co_authors: co.iter().map(|s| ((*s).to_owned(), "noreply@ai".to_owned())).collect(),
             added,
             deleted,
             binary_added: 0,
@@ -358,7 +373,8 @@ mod tests {
         let commits = parse_log(log);
         assert_eq!(commits.len(), 2);
         assert_eq!(commits[0].email, "a@example.org", "e-mails are compared in lower case");
-        assert_eq!(commits[0].co_authors, ["Claude Sonnet 5.5", "Other Model"]);
+        let co_authors = [("Claude Sonnet 5.5", "noreply@anthropic.com"), ("Other Model", "x@y")];
+        assert_eq!(commits[0].co_authors, co_authors.map(|(n, e)| (n.to_owned(), e.to_owned())));
         assert_eq!((commits[0].added, commits[0].deleted, commits[0].binary_added), (13, 1, 1));
         assert!(commits[1].co_authors.is_empty());
         assert!(parse_log("").is_empty() && parse_log("\x1e\n").is_empty());
@@ -396,9 +412,37 @@ mod tests {
         assert_eq!((models["Model A"], models["Model B"]), (3, 1), "a model is counted even when the author is not known");
         // An automation account is credited as neither.
         let bots = [commit("bot@x", "2026-10-05T00:00:00Z", "bump (#3)", &["dependabot[bot]", "Model A"], 1, 1)];
-        let (people, models, unattributed) = aggregate(&bots, &|_| Some("dependabot[bot]".to_owned()));
+        let (people, models, unattributed) = aggregate(&bots, &|email| (email == "bot@x").then(|| "dependabot[bot]".to_owned()));
         assert!(people.is_empty() && unattributed == 0);
         assert_eq!(models.keys().map(String::as_str).collect::<Vec<_>>(), ["Model A"]);
+    }
+
+    #[test]
+    fn a_co_author_with_the_address_of_an_author_is_not_a_model() {
+        let mut squashed = commit("bot@x", "2026-10-05T00:00:00Z", "bump (#3)", &["Model A"], 1, 1);
+        squashed.co_authors.push(("Alice A".to_owned(), "a@x".to_owned()));
+        let login_of = |email: &str| (email == "a@x").then(|| "alice".to_owned());
+        let (_, models, _) = aggregate(&[squashed], &login_of);
+        assert_eq!(models.keys().map(String::as_str).collect::<Vec<_>>(), ["Model A"]);
+    }
+
+    #[test]
+    fn an_address_is_known_by_an_older_commit_when_the_newest_is_not_pushed() {
+        let commit = |sha: &str, email: &str| {
+            let mut c = commit(email, "2026-10-01T00:00:00Z", "one", &[], 1, 1);
+            c.sha = sha.to_owned();
+            c
+        };
+        let mut commits = vec![commit("new", "a@x"), commit("old", "a@x")];
+        commits.extend((0..30).map(|i| commit(&i.to_string(), "nobody@x")));
+        let asked = std::cell::RefCell::new(Vec::new());
+        let logins = logins_of(&commits, &|sha| {
+            asked.borrow_mut().push(sha.to_owned());
+            (sha == "old").then(|| "alice".to_owned())
+        });
+        assert_eq!(logins["a@x"].as_deref(), Some("alice"));
+        assert_eq!(logins["nobody@x"], None);
+        assert_eq!(asked.borrow().len(), 12, "two for the first address, and no more than ten for the second");
     }
 
     #[test]
