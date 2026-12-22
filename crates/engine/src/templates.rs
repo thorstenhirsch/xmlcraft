@@ -46,10 +46,10 @@ pub const TEMPLATES: &[Template] = &[
     },
     Template {
         id: "xslt",
-        title: "XSLT 1.0 stylesheet",
+        title: "XSLT 3.0 stylesheet",
         description: "A stylesheet that copies its input and has a place for the templates that change it.",
         name: "stylesheet.xsl",
-        text: "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<xsl:stylesheet version=\"1.0\" xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\">\n  <xsl:output method=\"xml\" indent=\"yes\"/>\n\n  <xsl:template match=\"@*|node()\">\n    <xsl:copy>\n      <xsl:apply-templates select=\"@*|node()\"/>\n    </xsl:copy>\n  </xsl:template>\n</xsl:stylesheet>\n",
+        text: "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<xsl:stylesheet version=\"3.0\" xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\">\n  <xsl:output method=\"xml\" indent=\"yes\"/>\n\n  <!-- What no template here matches is copied as it is. -->\n  <xsl:mode on-no-match=\"shallow-copy\"/>\n</xsl:stylesheet>\n",
     },
     Template {
         id: "xquery",
@@ -146,6 +146,16 @@ mod tests {
         ] {
             assert_eq!(Language::of_name(name), language);
             assert!(TEMPLATES.iter().any(|t| Language::of_name(t.name) == language), "none for {name}");
+        }
+    }
+
+    #[test]
+    fn the_stylesheet_template_copies_what_it_is_given() {
+        let stylesheet = template("xslt").expect("there").text;
+        let input = "<a x=\"1\"><!-- c --><b>t</b></a>";
+        let out = xmlcraft_query::transform(input, stylesheet).expect("runs").text;
+        for kept in ["<a x=\"1\">", "<!-- c -->", "<b>t</b>", "</a>"] {
+            assert!(out.contains(kept), "{kept} in {out}");
         }
     }
 
