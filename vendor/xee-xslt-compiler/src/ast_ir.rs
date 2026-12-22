@@ -3,7 +3,7 @@
 // result elements with their namespaces, backwards-compatible behaviour for XSLT 1.0 stylesheets, and an error that names the
 // instruction and its line for everything the engine does not implement, instead of ignoring it.
 
-use ahash::{HashMap, HashMapExt, HashSetExt};
+use ahash::{HashMap, HashMapExt, HashSet, HashSetExt};
 use ibig::IBig;
 use rust_decimal::Decimal;
 use xee_name::{Name, Namespaces, FN_NAMESPACE};
@@ -23,6 +23,7 @@ const ERR_NAMESPACE: &str = "http://www.w3.org/2005/xqt-errors";
 const XMLCRAFT_NAMESPACE: &str = "http://xmlcraft.org/ns/xslt";
 /// The priority of the built-in rules: below every rule of a stylesheet (they have the lowest import precedence).
 const BUILT_IN_PRIORITY: &str = "-1000000";
+const CODEPOINT_COLLATION: &str = "http://www.w3.org/2005/xpath-functions/collation/codepoint";
 
 /// What the engine does for a node no rule of a mode matches (XSLT 3.0 §6.7, `xsl:mode on-no-match`).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -90,6 +91,12 @@ struct IrConverter<'a> {
     modes: Vec<OwnedName>,
     /// What each declared mode does with a node no rule matches (`None`: the unnamed mode).
     no_match: Vec<(Option<OwnedName>, NoMatch)>,
+    /// The stylesheet's functions by name and arity, to the number of the compiled function.
+    functions: xpath_ast::XsltFunctions,
+    /// The patterns the run-time helpers match nodes against (keys, numbering, grouping).
+    patterns: Vec<xee_xpath_ast::Pattern<ir::FunctionDefinition>>,
+    /// The compiled functions of each attribute set, in declaration order.
+    attribute_sets: HashMap<Name, Vec<usize>>,
 }
 
 fn compile(transform: ast::Transform, static_context: StaticContext, xslt: &str, marked: bool) -> error::SpannedResult<interpreter::Program> {
@@ -112,6 +119,17 @@ pub fn parse_with_markers(static_context: StaticContext, xslt: &str) -> error::S
 fn parse_marked(static_context: StaticContext, xslt: &str, marked: bool) -> error::SpannedResult<interpreter::Program> {
     let transform = parse_transform(xslt).map_err(|e| parse_error(xslt, &e))?;
     compile(transform, static_context, xslt, marked)
+}
+
+/// The namespaces declared on the stylesheet element, as (prefix, URI), for names given as strings at run time (`key('p:k', …)`).
+fn root_namespaces(text: &str) -> Vec<(String, String)> {
+    let mut xot = xot::Xot::new();
+    let Ok(root) = xot.parse(text) else { return Vec::new() };
+    let Ok(top) = xot.document_element(root) else { return Vec::new() };
+    xot.prefixes(top)
+        .into_iter()
+        .map(|(prefix, namespace)| (xot.prefix_str(prefix).to_string(), xot.namespace_str(namespace).to_string()))
+        .collect()
 }
 
 /// The 1-based line of the byte `offset` of `text`.
@@ -270,6 +288,9 @@ impl<'a> IrConverter<'a> {
             current_mode: None,
             modes: Vec::new(),
             no_match: Vec::new(),
+            functions: xpath_ast::XsltFunctions::default(),
+            patterns: Vec::new(),
+            attribute_sets: HashMap::new(),
         }
     }
 
@@ -379,6 +400,9 @@ impl<'a> IrConverter<'a> {
         // What is declared, before anything is compiled: globals, named templates and modes are referred to from everywhere.
         let mut globals: Vec<(&Name, Option<&ast::Param>, Option<&ast::Variable>)> = Vec::new();
         let mut named_templates: Vec<&ast::Template> = Vec::new();
+        let mut stylesheet_functions: Vec<&ast::Function> = Vec::new();
+        let mut keys: Vec<&ast::Key> = Vec::new();
+        let mut attribute_sets: Vec<&ast::AttributeSet> = Vec::new();
         for declaration in &transform.declarations {
             match declaration {
                 Variable(variable) => {
@@ -419,6 +443,9 @@ impl<'a> IrConverter<'a> {
                     }
                 }
                 Mode(mode) => self.mode(mode)?,
+                Function(function) => stylesheet_functions.push(function),
+                Key(key) => keys.push(key),
+                AttributeSet(set) => attribute_sets.push(set),
                 // Applied by the embedder (serialization, the source document's white space).
                 Output(_) | StripSpace(_) | PreserveSpace(_) => {}
                 _ => return Err(self.element_not_implemented(declaration_offset(declaration))),
@@ -429,6 +456,32 @@ impl<'a> IrConverter<'a> {
             let call = ir::Expr::FunctionCall(ir::FunctionCall { atom: sp(atom), args: vec![integer_atom(k)] });
             self.variables.set_global((*name).clone(), call);
         }
+
+        // Every compiled function of the stylesheet has a number, known before anything is compiled: the named templates, then the
+        // stylesheet functions, the values of the keys and the attribute sets.
+        for (i, function) in stylesheet_functions.iter().enumerate() {
+            let line = self.line(function.span.start);
+            let name = &function.name;
+            if name.namespace().is_empty() {
+                return Err(static_error("XTSE0740", format!("the function {} (line {line}) needs a name with a prefix", display(name))));
+            }
+            if name.namespace() == FN_NAMESPACE {
+                return Err(static_error("XTSE0080", format!("the function {} (line {line}) is in a reserved namespace", display(name))));
+            }
+            let slot = (name.namespace().to_string(), name.local_name().to_string(), function.params.len());
+            if self.functions.insert(slot, named_templates.len().saturating_add(i)).is_some() {
+                return Err(static_error(
+                    "XTSE0770",
+                    format!("two functions (line {line}) are named {} with {} parameters", display(name), function.params.len()),
+                ));
+            }
+        }
+        let first_key = named_templates.len().saturating_add(stylesheet_functions.len());
+        let first_set = first_key.saturating_add(keys.len());
+        for (i, set) in attribute_sets.iter().enumerate() {
+            self.attribute_sets.entry(set.name.clone()).or_default().push(first_set.saturating_add(i));
+        }
+        self.check_attribute_sets(&attribute_sets)?;
 
         // The rules: the built-in rules of the unnamed mode first (the profiler knows them as the first six), then the stylesheet's,
         // then the built-in rules of the named modes.
@@ -472,6 +525,29 @@ impl<'a> IrConverter<'a> {
             bindings = bindings.concat(b);
             template_atoms.push(atom);
         }
+        for function in &stylesheet_functions {
+            let definition = self.stylesheet_function(function)?;
+            let (atom, b) = self.value(ir::Expr::FunctionDefinition(definition)).atom_bindings();
+            bindings = bindings.concat(b);
+            template_atoms.push(atom);
+        }
+        let mut key_specs = Vec::new();
+        for (i, key) in keys.iter().enumerate() {
+            let (definition, pattern) = self.key(key)?;
+            let (atom, b) = self.value(ir::Expr::FunctionDefinition(definition)).atom_bindings();
+            bindings = bindings.concat(b);
+            template_atoms.push(atom);
+            key_specs.push(string_atom(&clark(&key.name)));
+            key_specs.push(string_atom(&pattern.to_string()));
+            key_specs.push(string_atom(&first_key.saturating_add(i).to_string()));
+            key_specs.push(string_atom(if key.composite { "yes" } else { "no" }));
+        }
+        for set in &attribute_sets {
+            let definition = self.attribute_set(set)?;
+            let (atom, b) = self.value(ir::Expr::FunctionDefinition(definition)).atom_bindings();
+            bindings = bindings.concat(b);
+            template_atoms.push(atom);
+        }
         self.marking = false;
         let (globals_array, b) = self.value(ir::Expr::ArrayConstructor(ir::ArrayConstructor::Square(global_atoms))).atom_bindings();
         bindings = bindings.concat(b);
@@ -482,6 +558,17 @@ impl<'a> IrConverter<'a> {
         bindings = bindings.concat(b);
         let install = self.call("xmlcraft-xslt-install", vec![globals_array, names, templates_array])?;
         bindings = bindings.concat(install);
+        if !key_specs.is_empty() {
+            let (specs, b) = self.comma(key_specs).atom_bindings();
+            bindings = bindings.concat(b);
+            let namespaces: Vec<ir::AtomS> = root_namespaces(self.text).iter().flat_map(|(p, u)| [string_atom(p), string_atom(u)]).collect();
+            let (namespaces, b) = self.comma(namespaces).atom_bindings();
+            bindings = bindings.concat(b);
+            let (compat, b) = self.boolean(self.compat)?.atom_bindings();
+            bindings = bindings.concat(b);
+            let install = self.call("xmlcraft-xslt-keys", vec![specs, namespaces, compat])?;
+            bindings = bindings.concat(install);
+        }
         let root = xpath_ast::XPath::parse("/", &Namespaces::default(), &xee_name::VariableNames::new())
             .map_err(|_| static_error("XTSE0010", "the initial template cannot be compiled".to_string()))?;
         let (select, select_bindings) = self.xpath(&root.0)?.atom_bindings();
@@ -510,11 +597,170 @@ impl<'a> IrConverter<'a> {
 
         let mut declarations = ir::Declarations::new(main);
         declarations.rules = rules;
+        declarations.patterns = std::mem::take(&mut self.patterns);
         declarations.modes.insert(None, ir::Mode {});
         for mode in &self.modes {
             declarations.modes.insert(Some(mode.clone()), ir::Mode {});
         }
         Ok(declarations)
+    }
+
+    /// A stylesheet function: its parameters as arguments, with no context item.
+    fn stylesheet_function(&mut self, function: &ast::Function) -> error::SpannedResult<ir::FunctionDefinition> {
+        self.variables.push_absent_context();
+        let saved = self.variables.locals();
+        let mut params = Vec::new();
+        let mut problem = None;
+        for param in &function.params {
+            if param.select.is_some() || !param.sequence_constructor.is_empty() {
+                problem = Some(static_error(
+                    "XTSE0760",
+                    format!("the parameter ${} of a function (line {}) cannot have a default", display(&param.name), self.line(param.span.start)),
+                ));
+            }
+            params.push(ir::Param { name: self.variables.bind_local(&param.name), type_: param.as_.clone() });
+        }
+        let body = self.sequence_constructor(&function.sequence_constructor).map(|body| match &function.as_ {
+            Some(as_) => self.convert(body, as_),
+            None => body,
+        });
+        self.variables.restore_locals(saved);
+        self.variables.pop_context();
+        if let Some(problem) = problem {
+            return Err(problem);
+        }
+        Ok(ir::FunctionDefinition { params, return_type: None, body: Box::new(body?.expr()) })
+    }
+
+    /// The pattern as one the run-time helpers can match, and its number.
+    fn pattern(&mut self, pattern: &ast::Pattern, offset: usize) -> error::SpannedResult<usize> {
+        if rooted(&pattern.pattern) {
+            return Err(self.not_implemented("a pattern that starts with a variable or a function (id(), key(), doc(), root())", offset));
+        }
+        let compiled = transform_pattern(&pattern.pattern, |expr| self.pattern_predicate(expr))?;
+        self.patterns.push(compiled);
+        Ok(self.patterns.len().saturating_sub(1))
+    }
+
+    /// The function that gives a key's values for a node, and the number of the key's pattern.
+    fn key(&mut self, key: &ast::Key) -> error::SpannedResult<(ir::FunctionDefinition, usize)> {
+        let offset = key.span.start;
+        if key.collation.as_ref().is_some_and(|c| c.as_str() != CODEPOINT_COLLATION) {
+            return Err(self.not_implemented("xsl:key collation", offset));
+        }
+        if key.use_.is_some() != key.sequence_constructor.is_empty() {
+            return Err(static_error("XTSE1205", format!("xsl:key (line {}) needs a use attribute or content, not both", self.line(offset))));
+        }
+        let pattern = self.pattern(&key.match_, offset)?;
+        let context_names = self.variables.push_context();
+        let saved = self.variables.locals();
+        let body = match &key.use_ {
+            Some(use_) => self.expression(use_),
+            None => self.sequence_constructor(&key.sequence_constructor),
+        };
+        self.variables.restore_locals(saved);
+        self.variables.pop_context();
+        let definition = ir::FunctionDefinition { params: Self::context_params(&context_names), return_type: None, body: Box::new(body?.expr()) };
+        Ok((definition, pattern))
+    }
+
+    /// Refuse attribute sets that use each other in a circle (XTSE0720), and names no set has (XTSE0710).
+    fn check_attribute_sets(&self, sets: &[&ast::AttributeSet]) -> error::SpannedResult<()> {
+        let mut done = HashSet::new();
+        for set in sets {
+            // A depth-first walk with its own stack: (name, whether its uses have been walked).
+            let mut path = HashSet::new();
+            let mut stack = vec![(set.name.clone(), false)];
+            while let Some((name, walked)) = stack.pop() {
+                if walked {
+                    path.remove(&name);
+                    done.insert(name);
+                    continue;
+                }
+                if done.contains(&name) {
+                    continue;
+                }
+                if !path.insert(name.clone()) {
+                    return Err(static_error("XTSE0720", format!("the attribute set {} uses itself", display(&name))));
+                }
+                stack.push((name.clone(), true));
+                if !self.attribute_sets.contains_key(&name) {
+                    return Err(static_error("XTSE0710", format!("no attribute set is named {}", display(&name))));
+                }
+                for used in sets.iter().filter(|s| s.name == name).flat_map(|s| s.use_attribute_sets.iter().flatten()) {
+                    stack.push((used.clone(), false));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The function of one `xsl:attribute-set` declaration: the attributes of the sets it uses, then its own.
+    fn attribute_set(&mut self, set: &ast::AttributeSet) -> error::SpannedResult<ir::FunctionDefinition> {
+        let context_names = self.variables.push_context();
+        let saved = self.variables.locals();
+        let body = self.attribute_set_body(set);
+        self.variables.restore_locals(saved);
+        self.variables.pop_context();
+        Ok(ir::FunctionDefinition { params: Self::context_params(&context_names), return_type: None, body: Box::new(body?.expr()) })
+    }
+
+    fn attribute_set_body(&mut self, set: &ast::AttributeSet) -> error::SpannedResult<Bindings> {
+        let used = set.use_attribute_sets.clone().unwrap_or_default();
+        let mut body = self.used_attribute_sets(&used, set.span.start)?;
+        for attribute in &set.attributes {
+            let next = self.attribute(attribute)?;
+            body = Some(match body {
+                Some(body) => self.then(body, next),
+                None => next,
+            });
+        }
+        Ok(body.unwrap_or_else(|| self.comma_or_empty(Vec::new())))
+    }
+
+    /// The sequence of the atoms, `()` when there are none.
+    fn comma_or_empty(&mut self, atoms: Vec<ir::AtomS>) -> Bindings {
+        if atoms.is_empty() {
+            self.value(ir::Expr::Atom(empty_atom()))
+        } else {
+            self.comma(atoms)
+        }
+    }
+
+    /// The context item, position and size of the instruction, as the arguments of a compiled function (absent stays absent).
+    fn context_args(&self) -> Vec<ir::AtomS> {
+        match self.variables.current_context_names() {
+            Some(names) => vec![sp(ir::Atom::Variable(names.item)), sp(ir::Atom::Variable(names.position)), sp(ir::Atom::Variable(names.last))],
+            None => vec![empty_atom(), empty_atom(), empty_atom()],
+        }
+    }
+
+    /// The attributes of the attribute sets named, in order (`None` when none is named).
+    fn used_attribute_sets(&mut self, names: &[Name], offset: usize) -> error::SpannedResult<Option<Bindings>> {
+        let mut all: Option<Bindings> = None;
+        for name in names {
+            let Some(functions) = self.attribute_sets.get(name).cloned() else {
+                return Err(static_error("XTSE0710", format!("no attribute set is named {} (line {})", display(name), self.line(offset))));
+            };
+            for k in functions {
+                let (function, call) = self.call("xmlcraft-xslt-template", vec![integer_atom(k)])?.atom_bindings();
+                let args = self.context_args();
+                let next = self.bind(call, ir::Expr::FunctionCall(ir::FunctionCall { atom: function, args }));
+                all = Some(match all {
+                    Some(all) => self.then(all, next),
+                    None => next,
+                });
+            }
+        }
+        Ok(all)
+    }
+
+    /// `bindings` with the attributes of the sets named put on `element`.
+    fn with_attribute_sets(&mut self, bindings: Bindings, element: ir::AtomS, names: &[Name], offset: usize) -> error::SpannedResult<Bindings> {
+        let Some(attributes) = self.used_attribute_sets(names, offset)? else { return Ok(bindings) };
+        let (attributes, attribute_bindings) = attributes.atom_bindings();
+        let append = self.bind(attribute_bindings, ir::Expr::XmlAppend(ir::XmlAppend { parent: element, child: attributes }));
+        Ok(bindings.concat(append))
     }
 
     fn mode(&mut self, mode: &ast::Mode) -> error::SpannedResult<()> {
@@ -846,6 +1092,8 @@ impl<'a> IrConverter<'a> {
             Comment(comment) => self.comment(comment),
             ProcessingInstruction(pi) => self.processing_instruction(pi),
             Message(message) => self.message(message),
+            ForEachGroup(for_each_group) => self.for_each_group(for_each_group),
+            Number(number) => self.number(number),
             // (Handled by `sequence_constructor_scoped`; never here.)
             Variable(variable) => Err(self.not_implemented("xsl:variable here", variable.span.start)),
             _ => Err(self.element_not_implemented(instruction_offset(instruction))),
@@ -902,6 +1150,7 @@ impl<'a> IrConverter<'a> {
             let append = self.bind(namespace_bindings, ir::Expr::XmlAppend(ir::XmlAppend { parent: element_atom.clone(), child: namespace }));
             bindings = bindings.concat(append);
         }
+        bindings = self.with_attribute_sets(bindings, element_atom.clone(), &element_node.use_attribute_sets, element_node.span.start)?;
         for (name, value) in &element_node.attributes {
             let (value_atom, value_bindings) = self.attribute_value_template(value)?.atom_bindings();
             let (attribute_name_atom, attribute_bindings) = self.static_name(name).atom_bindings();
@@ -989,7 +1238,7 @@ impl<'a> IrConverter<'a> {
         let (select_atom, bindings) = if sorts.is_empty() {
             (select_atom, bindings)
         } else {
-            let sorted = self.sorted(select_atom, &sorts)?;
+            let sorted = self.sorted(select_atom, &sorts, false)?;
             bindings.concat(sorted).atom_bindings()
         };
         let mode = match &apply_templates.mode {
@@ -1050,26 +1299,24 @@ impl<'a> IrConverter<'a> {
         let (normal, tunnel, bindings) = self.with_params(&with_params)?;
         // The template, called with the context item, position and size of the call (an absent focus stays absent).
         let (function, call) = self.call("xmlcraft-xslt-template", vec![integer_atom(index)])?.atom_bindings();
-        let args = match self.variables.current_context_names() {
-            Some(names) => vec![
-                sp(ir::Atom::Variable(names.item)),
-                sp(ir::Atom::Variable(names.position)),
-                sp(ir::Atom::Variable(names.last)),
-            ],
-            None => vec![empty_atom(), empty_atom(), empty_atom()],
-        };
+        let args = self.context_args();
         let call = self.bind(call, ir::Expr::FunctionCall(ir::FunctionCall { atom: function, args }));
         self.with_pushed(normal, tunnel, bindings, call)
     }
 
     /// The items of `select` in the order of the sort keys (XSLT 3.0 §13): each item with its keys, computed with the item as the
-    /// context item (and its position in `select`), given to the engine's sort.
-    fn sorted(&mut self, select: ir::AtomS, sorts: &[&ast::Sort]) -> error::SpannedResult<Bindings> {
+    /// context item (and its position in `select`), given to the engine's sort. For `grouping` the items are the first of each group:
+    /// the keys are computed with that group as the current one, and the result is the numbers of the groups in order.
+    fn sorted(&mut self, select: ir::AtomS, sorts: &[&ast::Sort], grouping: bool) -> error::SpannedResult<Bindings> {
         let context_names = self.variables.push_context();
         let saved = self.variables.locals();
         let mut row = Bindings::empty();
-        let mut atoms = vec![sp(ir::Atom::Variable(context_names.item.clone()))];
+        let sorted_item = if grouping { context_names.position.clone() } else { context_names.item.clone() };
+        let mut atoms = vec![sp(ir::Atom::Variable(sorted_item))];
         let mut failure = None;
+        if grouping {
+            row = self.call("xmlcraft-xslt-group-enter", vec![sp(ir::Atom::Variable(context_names.position.clone()))])?;
+        }
         for sort in sorts {
             let key = match (&sort.select, sort.sequence_constructor.is_empty()) {
                 (Some(select), _) => self.expression(select),
@@ -1235,13 +1482,155 @@ impl<'a> IrConverter<'a> {
         Ok(self.bind(bindings, ir::Expr::If(ir::If { condition, then: Box::new(then.expr()), else_: Box::new(else_expr) })))
     }
 
+    /// `xsl:for-each-group` (XSLT 3.0 §14): the groups are made by the run-time, and the body runs with the first item of each as
+    /// the context item.
+    fn for_each_group(&mut self, instruction: &ast::ForEachGroup) -> error::SpannedResult<Bindings> {
+        let offset = instruction.span.start;
+        let ways = [
+            instruction.group_by.is_some(),
+            instruction.group_adjacent.is_some(),
+            instruction.group_starting_with.is_some(),
+            instruction.group_ending_with.is_some(),
+        ];
+        if ways.iter().filter(|w| **w).count() != 1 {
+            return Err(static_error(
+                "XTSE1080",
+                format!(
+                    "xsl:for-each-group (line {}) needs one of group-by, group-adjacent, group-starting-with and group-ending-with",
+                    self.line(offset)
+                ),
+            ));
+        }
+        if let Some(collation) = &instruction.collation {
+            let codepoint = matches!(collation.template.as_slice(), [ast::ValueTemplateItem::String { text, .. }] if text == CODEPOINT_COLLATION);
+            if !codepoint {
+                return Err(self.not_implemented("xsl:for-each-group collation", offset));
+            }
+        }
+        let (select, mut bindings) = self.expression(&instruction.select)?.atom_bindings();
+        let firsts = match (&instruction.group_by, &instruction.group_adjacent) {
+            (Some(key), _) | (None, Some(key)) => {
+                let context_names = self.variables.push_context();
+                let saved = self.variables.locals();
+                let value = self.expression(key);
+                self.variables.restore_locals(saved);
+                self.variables.pop_context();
+                let (value, value_bindings) = value?.atom_bindings();
+                let item = sp(ir::Atom::Variable(context_names.item.clone()));
+                let row = self.bind(value_bindings, ir::Expr::ArrayConstructor(ir::ArrayConstructor::Square(vec![item, value])));
+                let rows = self.value(ir::Expr::Map(ir::Map { context_names, var_atom: select, return_expr: Box::new(row.expr()) }));
+                let (rows, rows_bindings) = rows.atom_bindings();
+                bindings = bindings.concat(rows_bindings);
+                let (composite, b) = self.boolean(instruction.composite)?.atom_bindings();
+                bindings = bindings.concat(b);
+                let by = instruction.group_by.is_some();
+                self.call(if by { "xmlcraft-xslt-group-by" } else { "xmlcraft-xslt-group-adjacent" }, vec![rows, composite])?
+            }
+            (None, None) => {
+                let ending = instruction.group_ending_with.is_some();
+                let Some(pattern) = instruction.group_starting_with.as_ref().or(instruction.group_ending_with.as_ref()) else {
+                    return Err(static_error("XTSE1080", "xsl:for-each-group has no way to group".to_string()));
+                };
+                let pattern = self.pattern(pattern, offset)?;
+                let (ending, b) = self.boolean(ending)?.atom_bindings();
+                bindings = bindings.concat(b);
+                self.call("xmlcraft-xslt-group-pattern", vec![select, integer_atom(pattern), ending])?
+            }
+        };
+        let (mut firsts, b) = firsts.atom_bindings();
+        bindings = bindings.concat(b);
+        if !instruction.sort.is_empty() {
+            let sorts: Vec<&ast::Sort> = instruction.sort.iter().collect();
+            let (order, b) = self.sorted(firsts, &sorts, true)?.atom_bindings();
+            bindings = bindings.concat(b);
+            let (ordered, b) = self.call("xmlcraft-xslt-group-order", vec![order])?.atom_bindings();
+            bindings = bindings.concat(b);
+            firsts = ordered;
+        }
+        let context_names = self.variables.push_context();
+        let body = self.sequence_constructor(&instruction.sequence_constructor);
+        self.variables.pop_context();
+        let body = body?;
+        let enter = self.call("xmlcraft-xslt-group-enter", vec![sp(ir::Atom::Variable(context_names.position.clone()))])?;
+        let body = self.then(enter, body);
+        let (result, b) =
+            self.value(ir::Expr::Map(ir::Map { context_names, var_atom: firsts, return_expr: Box::new(body.expr()) })).atom_bindings();
+        bindings = bindings.concat(b);
+        let end = self.call("xmlcraft-xslt-group-end", Vec::new())?;
+        let value = self.value(ir::Expr::Atom(result));
+        let done = self.after(end, value);
+        Ok(bindings.concat(done))
+    }
+
+    /// `xsl:number` (XSLT 3.0 §12): the numbers of `value`, or counted from the place of a node, written as `format` asks.
+    fn number(&mut self, number: &ast::Number) -> error::SpannedResult<Bindings> {
+        let offset = number.span.start;
+        let (numbers, mut bindings) = match &number.value {
+            Some(value) => {
+                if number.select.is_some() || number.count.is_some() || number.from.is_some() || number.level.is_some() {
+                    return Err(static_error(
+                        "XTSE0975",
+                        format!("xsl:number (line {}) has value and also select, level, count or from", self.line(offset)),
+                    ));
+                }
+                let (value, bindings) = self.expression(value)?.atom_bindings();
+                let (compat, b) = self.boolean(self.compat)?.atom_bindings();
+                let bindings = bindings.concat(b);
+                let call = self.call("xmlcraft-xslt-number-values", vec![value, compat])?;
+                bindings.concat(call).atom_bindings()
+            }
+            None => {
+                let (node, bindings) = match &number.select {
+                    Some(select) => self.expression(select)?.atom_bindings(),
+                    None => self.variables.context_item((0..0).into())?.atom_bindings(),
+                };
+                let level = match number.level {
+                    Some(ast::NumberLevel::Multiple) => "multiple",
+                    Some(ast::NumberLevel::Any) => "any",
+                    Some(ast::NumberLevel::Single) | None => "single",
+                };
+                let mut patterns = [None, None];
+                for (slot, pattern) in patterns.iter_mut().zip([&number.count, &number.from]) {
+                    if let Some(pattern) = pattern {
+                        *slot = Some(self.pattern(pattern, offset)?);
+                    }
+                }
+                let [count, from] = patterns.map(|p| match p {
+                    Some(k) => integer_atom(k),
+                    None => sp(ir::Atom::Const(ir::Const::Integer(IBig::from(-1)))),
+                });
+                let call = self.call("xmlcraft-xslt-number-of", vec![node, string_atom(level), count, from])?;
+                bindings.concat(call).atom_bindings()
+            }
+        };
+        let mut args = vec![numbers];
+        let templates = [
+            (number.format.as_ref().map(|t| &t.template), "1"),
+            (number.grouping_separator.as_ref().map(|t| &t.template), ""),
+            (number.grouping_size.as_ref().map(|t| &t.template), ""),
+            (number.ordinal.as_ref().map(|t| &t.template), ""),
+            (number.start_at.as_ref().map(|t| &t.template), ""),
+        ];
+        for (template, default) in templates {
+            let (atom, b) = match template {
+                Some(items) => self.value_template_items(items)?.atom_bindings(),
+                None => (string_atom(default), Bindings::empty()),
+            };
+            bindings = bindings.concat(b);
+            args.push(atom);
+        }
+        let (text, b) = self.call("xmlcraft-xslt-number-format", args)?.atom_bindings();
+        bindings = bindings.concat(b);
+        Ok(self.bind(bindings, ir::Expr::XmlText(ir::XmlText { value: text })))
+    }
+
     fn for_each(&mut self, for_each: &ast::ForEach) -> error::SpannedResult<Bindings> {
         let (var_atom, bindings) = self.expression(&for_each.select)?.atom_bindings();
         let (var_atom, bindings) = if for_each.sort.is_empty() {
             (var_atom, bindings)
         } else {
             let sorts: Vec<&ast::Sort> = for_each.sort.iter().collect();
-            let sorted = self.sorted(var_atom, &sorts)?;
+            let sorted = self.sorted(var_atom, &sorts, false)?;
             bindings.concat(sorted).atom_bindings()
         };
         let context_names = self.variables.push_context();
@@ -1265,9 +1654,6 @@ impl<'a> IrConverter<'a> {
     fn copy(&mut self, copy: &ast::Copy) -> error::SpannedResult<Bindings> {
         let offset = copy.span.start;
         self.no_schema(&copy.type_, Some(&copy.validation), "xsl:copy", offset)?;
-        if copy.use_attribute_sets.as_ref().is_some_and(|s| !s.is_empty()) {
-            return Err(self.not_implemented("xsl:copy use-attribute-sets", offset));
-        }
         if !copy.copy_namespaces {
             return Err(self.not_implemented("xsl:copy copy-namespaces=\"no\"", offset));
         }
@@ -1296,9 +1682,21 @@ impl<'a> IrConverter<'a> {
             }),
         });
         let (is_document, bindings) = self.bind(bindings, document).atom_bindings();
-        let either = ir::Expr::Binary(ir::Binary { left: is_element, op: ir::BinaryOperator::Or, right: is_document });
+        let either = ir::Expr::Binary(ir::Binary { left: is_element.clone(), op: ir::BinaryOperator::Or, right: is_document });
         let (is_parent, bindings) = self.bind(bindings, either).atom_bindings();
-        let then = self.append_content(copy_atom.clone(), &copy.sequence_constructor)?;
+        let used = copy.use_attribute_sets.clone().unwrap_or_default();
+        let content = self.append_content(copy_atom.clone(), &copy.sequence_constructor)?;
+        // (Attribute sets give an element its attributes; for another node they are ignored.)
+        let then = match self.used_attribute_sets(&used, offset)? {
+            None => content,
+            Some(attributes) => {
+                let none = self.comma_or_empty(Vec::new());
+                let chosen = self.value(ir::Expr::If(ir::If { condition: is_element, then: Box::new(attributes.expr()), else_: Box::new(none.expr()) }));
+                let (chosen, chosen_bindings) = chosen.atom_bindings();
+                let append = self.bind(chosen_bindings, ir::Expr::XmlAppend(ir::XmlAppend { parent: copy_atom.clone(), child: chosen }));
+                append.concat(content)
+            }
+        };
         Ok(self.bind(
             bindings,
             ir::Expr::If(ir::If {
@@ -1352,15 +1750,14 @@ impl<'a> IrConverter<'a> {
     fn element(&mut self, element: &ast::Element) -> error::SpannedResult<Bindings> {
         let offset = element.span.start;
         self.no_schema(&element.type_, element.validation.as_ref(), "xsl:element", offset)?;
-        if element.use_attribute_sets.as_ref().is_some_and(|s| !s.is_empty()) {
-            return Err(self.not_implemented("xsl:element use-attribute-sets", offset));
-        }
         if !element.inherit_namespaces {
             return Err(self.not_implemented("xsl:element inherit-namespaces=\"no\"", offset));
         }
         let name_bindings = self.dynamic_name(&element.name, element.namespace.as_ref(), &element.namespaces, true)?;
         let (name_atom, bindings) = name_bindings.atom_bindings();
         let (element_atom, bindings) = self.bind(bindings, ir::Expr::XmlElement(ir::XmlElement { name: name_atom })).atom_bindings();
+        let used = element.use_attribute_sets.clone().unwrap_or_default();
+        let bindings = self.with_attribute_sets(bindings, element_atom.clone(), &used, offset)?;
         let content = self.append_content(element_atom, &element.sequence_constructor)?;
         Ok(bindings.concat(content))
     }
@@ -1446,7 +1843,7 @@ impl<'a> IrConverter<'a> {
     /// An expression of the stylesheet: `current()` is the context item outside it, and the engine's own functions are refused.
     fn xpath_rewritten(&mut self, xpath: &xpath_ast::XPath) -> error::SpannedResult<Bindings> {
         let mut xpath = xpath.clone();
-        let found = xpath_ast::rewrite_for_xslt(&mut xpath, &self.current_name);
+        let found = xpath_ast::rewrite_for_xslt(&mut xpath, &self.current_name, &self.functions);
         if let Some(hidden) = found.hidden {
             return Err(static_error("XPST0017", format!("the function {hidden} is not available to stylesheets")));
         }
@@ -1467,7 +1864,7 @@ impl<'a> IrConverter<'a> {
     fn pattern_predicate(&mut self, expr: &xpath_ast::ExprS) -> error::SpannedResult<ir::FunctionDefinition> {
         let context_names = self.variables.push_context();
         let mut xpath = xpath_ast::XPath(expr.clone());
-        let found = xpath_ast::rewrite_for_xslt(&mut xpath, &self.current_name);
+        let found = xpath_ast::rewrite_for_xslt(&mut xpath, &self.current_name, &self.functions);
         let saved = self.variables.locals();
         self.variables.alias_local(&self.current_name.clone(), context_names.item.clone());
         let bindings = match found.hidden {
@@ -1496,6 +1893,7 @@ fn declaration_offset(declaration: &ast::Declaration) -> usize {
     use ast::Declaration::*;
     match declaration {
         Accumulator(d) => d.span.start,
+        AttributeSet(d) => d.span.start,
         CharacterMap(d) => d.span.start,
         DecimalFormat(d) => d.span.start,
         Function(d) => d.span.start,

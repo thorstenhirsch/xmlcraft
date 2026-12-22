@@ -1,7 +1,7 @@
 //! XSLT: a stylesheet applied to a document, on the `xee` engine and its XSLT compiler (vendored and largely rewritten by XmlCraft).
 //!
-//! The engine implements the core of XSLT 3.0 (template rules and modes, named templates and parameters, global variables and
-//! parameters, `xsl:sort`, `xsl:message`, literal result elements, …) and reports what it does not implement as an error that names
+//! The engine implements much of XSLT 3.0 (template rules and modes, named templates and functions, parameters and global
+//! variables, keys, sorting, grouping, numbering, attribute sets, …) and reports what it does not implement as an error that names
 //! the instruction and its line, so a stylesheet that uses more than it has fails with that said and nothing is half-run. The result
 //! is serialized as the stylesheet's `xsl:output` asks ([`crate::xslt_output`]); a stylesheet's messages are kept for the caller.
 

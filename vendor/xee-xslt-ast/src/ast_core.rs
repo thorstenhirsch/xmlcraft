@@ -1782,6 +1782,8 @@ pub struct ElementNode {
     // here except the XSLT namespace, an extension namespace and the excluded ones, as (prefix, URI); "" is the default namespace.
     pub namespaces: Vec<(String, String)>,
     pub attributes: Vec<(Name, ValueTemplate<String>)>,
+    // XmlCraft patch: the attribute sets named by xsl:use-attribute-sets.
+    pub use_attribute_sets: Vec<Name>,
     pub sequence_constructor: SequenceConstructor,
     pub span: Span,
 }
@@ -1806,6 +1808,8 @@ impl From<ElementNode> for SequenceConstructorItem {
 #[strum_discriminants(name(DeclarationName))]
 pub enum Declaration {
     Accumulator(Box<Accumulator>),
+    // XmlCraft patch: xsl:attribute-set is a declaration.
+    AttributeSet(Box<AttributeSet>),
     CharacterMap(Box<CharacterMap>),
     DecimalFormat(Box<DecimalFormat>),
     Function(Box<Function>),

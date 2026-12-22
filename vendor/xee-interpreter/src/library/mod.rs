@@ -22,6 +22,8 @@ mod misc31;
 pub mod hidden_xquery;
 mod hidden_xslt;
 pub(crate) mod xslt_runtime;
+// XmlCraft patch: keys, grouping and numbering of XmlCraft's XSLT compiler.
+mod xslt_tables;
 mod hof;
 mod id;
 mod json;

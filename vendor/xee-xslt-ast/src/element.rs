@@ -1,3 +1,4 @@
+use std::str::FromStr;
 use std::sync::OnceLock;
 
 use xee_xpath_ast::XPathParserContext;
@@ -9,7 +10,7 @@ use crate::attributes::Attributes;
 use crate::combinator::{multi, one, NodeParser, OneParser};
 use crate::content::Content;
 use crate::context::Context;
-use crate::error::ElementError;
+use crate::error::{AttributeError, ElementError};
 use crate::instruction::{DeclarationParser, InstructionParser, SequenceConstructorParser};
 use crate::state::State;
 use crate::value_template::{ValueTemplateItem, ValueTemplateTokenizer};
@@ -33,6 +34,37 @@ pub(crate) struct XsltParser<'a> {
 impl<'a> XsltParser<'a> {
     pub(crate) fn new(state: &'a State) -> Self {
         Self { state }
+    }
+
+    /// XmlCraft patch: the literal result element `node` as the template rule for the document.
+    pub(crate) fn parse_simplified(&self, node: Node, version: &str) -> Result<ast::Transform, ElementError> {
+        let span = self.state.span(node).ok_or(ElementError::Internal)?;
+        let context = Context::empty();
+        let version = rust_decimal::Decimal::from_str(version.trim()).map_err(|_| {
+            ElementError::Attribute(AttributeError::Invalid { value: version.to_string(), span })
+        })?;
+        let sequence_constructor = sequence_constructor().parse(Some(node), self.state, &context)?;
+        let pattern = context.parser_context(self.state).parse_pattern("/").map_err(|_| ElementError::Internal)?;
+        let template = ast::Template {
+            match_: Some(ast::Pattern { pattern, span }),
+            name: None,
+            priority: None,
+            mode: vec![ast::ModeValue::Unnamed],
+            as_: None,
+            visibility: None,
+            context_item: None,
+            params: Vec::new(),
+            sequence_constructor,
+            span,
+        };
+        Ok(ast::Transform {
+            version,
+            id: None,
+            input_type_annotations: None,
+            extension_element_prefixes: None,
+            declarations: vec![ast::Declaration::Template(Box::new(template))],
+            span,
+        })
     }
 
     pub(crate) fn parse_transform(&self, node: Node) -> Result<ast::Transform, ElementError> {
@@ -107,18 +139,23 @@ pub(crate) fn sequence_constructor() -> impl NodeParser<ast::SequenceConstructor
 }
 
 fn declarations() -> impl NodeParser<ast::Declarations> {
-    one(|content| {
+    multi(|content| {
         match content.state.xot.value(content.node) {
-            Value::Element(element) => content.parse_element(element, |attributes| {
-                ast::Declaration::parse_declaration(attributes)
-            }),
+            Value::Element(element) => {
+                // XmlCraft patch: an element of another namespace at top level is user data (XSLT 3.0 §3.5): it is not read here.
+                let namespace = content.state.xot.namespace_str(content.state.xot.namespace_for_name(element.name()));
+                if !namespace.is_empty() && namespace != "http://www.w3.org/1999/XSL/Transform" {
+                    return Ok(Vec::new());
+                }
+                content.parse_element(element, |attributes| Ok(vec![ast::Declaration::parse_declaration(attributes)?]))
+            }
             _ => Err(ElementError::Unexpected {
                 // TODO: get span right
                 span: Span::new(0, 0),
             }),
         }
     })
-    .many()
+    .flatten()
 }
 
 fn text_value_template(

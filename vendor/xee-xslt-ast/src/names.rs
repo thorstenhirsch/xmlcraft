@@ -135,6 +135,7 @@ impl DeclarationName {
     pub(crate) fn parse(&self, attributes: &Attributes) -> Result<ast::Declaration, ElementError> {
         match self {
             DeclarationName::Accumulator => Ok(ast::Declaration::Accumulator(Box::new(ast::Accumulator::parse_and_validate(attributes)?))),
+            DeclarationName::AttributeSet => Ok(ast::Declaration::AttributeSet(Box::new(ast::AttributeSet::parse_and_validate(attributes)?))),
             DeclarationName::CharacterMap => Ok(ast::Declaration::CharacterMap(Box::new(ast::CharacterMap::parse_and_validate(attributes)?))),
             DeclarationName::DecimalFormat => Ok(ast::Declaration::DecimalFormat(Box::new(ast::DecimalFormat::parse_and_validate(attributes)?))),
             DeclarationName::Function => Ok(ast::Declaration::Function(Box::new(ast::Function::parse_and_validate(attributes)?))),

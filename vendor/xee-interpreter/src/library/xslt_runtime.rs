@@ -33,8 +33,19 @@ type Pairs = Rc<Vec<(String, sequence::Sequence)>>;
 pub(crate) struct XsltRuntime {
     globals: Vec<Global>,
     names: Vec<String>,
+    /// The compiled functions of the stylesheet, by number: named templates, stylesheet functions, key values, attribute sets.
     templates: Vec<function::Function>,
     frames: Vec<Frame>,
+    pub(super) stage2: crate::library::xslt_tables::Tables,
+    /// Whether a stylesheet is running (its functions have been installed).
+    running: bool,
+}
+
+impl XsltRuntime {
+    /// Whether this run is a transformation: its content rules differ from XQuery's (XSLT 3.0 §5.7.1).
+    pub(crate) fn is_running(&self) -> bool {
+        self.running
+    }
 }
 
 /// The parameters a template is called with: the non-tunnel ones of this call, and the tunnel ones in effect.
@@ -66,7 +77,7 @@ fn string_of(item: &sequence::Item) -> error::Result<String> {
     Ok(item.to_atomic()?.string_value())
 }
 
-fn strings(sequence: &sequence::Sequence) -> error::Result<Vec<String>> {
+pub(super) fn strings(sequence: &sequence::Sequence) -> error::Result<Vec<String>> {
     sequence.iter().map(|item| string_of(&item)).collect()
 }
 
@@ -101,6 +112,7 @@ fn xmlcraft_xslt_install(
         functions.push(item.to_function()?);
     }
     let runtime = &mut interpreter.xslt;
+    runtime.running = true;
     runtime.globals = slots;
     runtime.names = strings(names)?;
     runtime.templates = functions;
@@ -315,7 +327,7 @@ enum DataType {
 }
 
 /// A number as `number()` reads a string (NaN when it is not one).
-fn number_of(atomic: &atomic::Atomic) -> f64 {
+pub(super) fn number_of(atomic: &atomic::Atomic) -> f64 {
     let s = atomic.string_value();
     let t = s.trim_matches(|c: char| matches!(c, ' ' | '\t' | '\n' | '\r'));
     match t {
@@ -551,6 +563,11 @@ fn xmlcraft_xslt_qname_ns(lexical: &str, namespaces: &sequence::Sequence, defaul
     Err(raise("XTDE0830", format!("the prefix '{prefix}' of '{lexical}' is not declared")))
 }
 
+/// The compiled function number `k` of the stylesheet.
+pub(super) fn compiled(interpreter: &Interpreter, k: usize) -> error::Result<function::Function> {
+    interpreter.xslt.templates.get(k).cloned().ok_or(error::Error::XPTY0004)
+}
+
 pub(crate) fn static_function_descriptions() -> Vec<StaticFunctionDescription> {
     vec![
         wrap_xpath_fn!(xmlcraft_xslt_install),
@@ -569,4 +586,7 @@ pub(crate) fn static_function_descriptions() -> Vec<StaticFunctionDescription> {
         wrap_xpath_fn!(xmlcraft_xslt_qname_prefix),
         wrap_xpath_fn!(xmlcraft_xslt_qname_ns),
     ]
+    .into_iter()
+    .chain(crate::library::xslt_tables::static_function_descriptions())
+    .collect()
 }
