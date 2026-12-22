@@ -58,6 +58,7 @@ pub mod xsd_definition;
 pub mod xsd_schemas;
 pub mod xslt;
 pub mod xslt_complete;
+pub mod xslt_definition;
 mod yaml_analysis;
 mod yaml_assist;
 mod yaml_quickfix;

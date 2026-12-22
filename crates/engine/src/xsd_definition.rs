@@ -27,9 +27,17 @@ pub enum DefinitionKind {
     AttributeGroup,
     /// What a `$ref` of a JSON or YAML document points to (see `json_definition`).
     Reference,
-    /// A function or a variable of an XQuery module (see `xquery_assist`).
+    /// A function or a variable of an XQuery module (see `xquery_assist`) or of a stylesheet (see `xslt_definition`).
     Function,
     Variable,
+    /// What a stylesheet names: a template, a mode, a key, an attribute set, a character map, an output format or a module.
+    Template,
+    Mode,
+    Key,
+    AttributeSet,
+    CharacterMap,
+    Output,
+    Module,
 }
 
 impl DefinitionKind {
@@ -43,6 +51,13 @@ impl DefinitionKind {
             Self::Reference => "reference",
             Self::Function => "function",
             Self::Variable => "variable",
+            Self::Template => "template",
+            Self::Mode => "mode",
+            Self::Key => "key",
+            Self::AttributeSet => "attribute_set",
+            Self::CharacterMap => "character_map",
+            Self::Output => "output",
+            Self::Module => "module",
         }
     }
 }
@@ -407,15 +422,20 @@ impl DefinitionFinder {
     }
 }
 
+/// Go to definition in a document of any language that has it: an XML Schema or a stylesheet, `$ref` in JSON and YAML, XQuery.
+fn definition_for(language: Language, text: &str, location: &str, offset: usize, resolver: &Resolver) -> Result<Option<Definition>, String> {
+    match language {
+        language if language.is_data() => crate::json_definition::definition(language, text, location, offset, resolver),
+        language if language.is_xquery() => crate::xquery_assist::definition(text, location, offset, resolver),
+        _ if crate::xslt_complete::xslt_prefix(text).is_some() => crate::xslt_definition::definition(text, location, offset, resolver),
+        _ => definition(text, location, offset, resolver),
+    }
+}
+
 fn run(resolvers: &ResolverFactory, request: Request) -> Answer {
     let resolver = resolvers(Arc::new(OpenDocuments::new(request.open)));
     let text = request.text.text();
-    let outcome = crate::guard(|| match request.language {
-        language if language.is_data() => crate::json_definition::definition(language, &text, &request.location, request.offset, &resolver),
-        language if language.is_xquery() => crate::xquery_assist::definition(&text, &request.location, request.offset, &resolver),
-        _ => definition(&text, &request.location, request.offset, &resolver),
-    })
-    .unwrap_or_else(|message| {
+    let outcome = crate::guard(|| definition_for(request.language, &text, &request.location, request.offset, &resolver)).unwrap_or_else(|message| {
         log::error!("finding a definition failed: {message}");
         Err("finding the definition failed (a bug)".to_owned())
     });

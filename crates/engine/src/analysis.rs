@@ -339,12 +339,14 @@ fn outline_of(root: &xmlcraft_syntax::SyntaxNode, text: &str) -> (Vec<OutlineIte
     let mut items: Vec<OutlineItem> = Vec::new();
     let mut depth = 0usize;
     let mut truncated = false;
+    // (A template rule of a stylesheet is known by what it matches.)
+    let template = crate::xslt_complete::xslt_prefix(text).map(|p| if p.is_empty() { "template".to_owned() } else { format!("{p}:template") });
     for event in root.preorder() {
         match event {
             WalkEvent::Enter(node) if node.kind() == SyntaxKind::Element => {
                 if items.len() >= MAX_OUTLINE_ITEMS {
                     truncated = true;
-                } else if let Some(item) = item_of(&node, text, depth) {
+                } else if let Some(item) = item_of(&node, text, depth, template.as_deref()) {
                     items.push(item);
                 }
                 depth += 1;
@@ -360,25 +362,29 @@ fn range_of(node: &xmlcraft_syntax::SyntaxNode) -> Range<usize> {
     usize::from(node.text_range().start())..usize::from(node.text_range().end())
 }
 
-fn item_of(node: &xmlcraft_syntax::SyntaxNode, text: &str, depth: usize) -> Option<OutlineItem> {
+fn item_of(node: &xmlcraft_syntax::SyntaxNode, text: &str, depth: usize, template: Option<&str>) -> Option<OutlineItem> {
     let range = range_of(node);
     let tag = node.children().find(|n| n.kind() == SyntaxKind::StartTag)?;
     let name_token = tag.children_with_tokens().filter_map(|e| e.into_token()).find(|t| t.kind() == SyntaxKind::Name)?;
     let name_range = usize::from(name_token.text_range().start())..usize::from(name_token.text_range().end());
-    let mut label = None;
-    for attribute in tag.children().filter(|n| n.kind() == SyntaxKind::Attribute) {
-        let Some(name) = attribute.children_with_tokens().filter_map(|e| e.into_token()).find(|t| t.kind() == SyntaxKind::Name) else { continue };
-        if !matches!(name.text(), "id" | "name" | "key") {
-            continue;
-        }
-        if let Some(value) = attribute.children().find(|n| n.kind() == SyntaxKind::AttrValue) {
-            let r = usize::from(value.text_range().start())..usize::from(value.text_range().end());
-            let inner = text.get(r.start..r.end).unwrap_or_default().trim_matches(['"', '\'']);
-            if !inner.is_empty() {
-                label = Some(inner.chars().take(40).collect());
-                break;
+    let value_of = |wanted: &[&str]| {
+        tag.children().filter(|n| n.kind() == SyntaxKind::Attribute).find_map(|attribute| {
+            let name = attribute.children_with_tokens().filter_map(|e| e.into_token()).find(|t| t.kind() == SyntaxKind::Name)?;
+            if !wanted.contains(&name.text()) {
+                return None;
             }
-        }
+            let value = attribute.children().find(|n| n.kind() == SyntaxKind::AttrValue)?;
+            let r = usize::from(value.text_range().start())..usize::from(value.text_range().end());
+            let inner = text.get(r)?.trim_matches(['"', '\'']);
+            (!inner.is_empty()).then(|| inner.chars().take(40).collect::<String>())
+        })
+    };
+    let mut label = value_of(&["id", "name", "key"]);
+    if label.is_none() && template == Some(name_token.text()) {
+        label = value_of(&["match"]).map(|pattern| match value_of(&["mode"]) {
+            Some(mode) => format!("{pattern} ({mode})"),
+            None => pattern,
+        });
     }
     let end = node.children().find(|n| n.kind() == SyntaxKind::EndTag);
     let end_tag = end.as_ref().map(range_of);
@@ -697,6 +703,22 @@ mod tests {
         assert!(a.error_count() >= 2, "an unclosed element and a second root");
         let warned = analyze("<?xml version=\"1.1\"?><a/>", 1);
         assert_eq!((warned.error_count(), warned.warning_count(), warned.is_well_formed()), (0, 1, true));
+    }
+
+    #[test]
+    fn a_template_rule_of_a_stylesheet_is_known_by_what_it_matches() {
+        let labels = |text: &str| -> Vec<Option<String>> { analyze(text, 1).outline.iter().skip(1).map(|i| i.label.clone()).collect() };
+        let sheet = |prefix: &str, ns: &str| {
+            format!(
+                "<{prefix}:stylesheet xmlns:{prefix}=\"{ns}\" version=\"3.0\"><{prefix}:template match=\"item\"/><{prefix}:template match=\"a|b\" mode=\"toc\"/><{prefix}:template name=\"t\" match=\"c\"/></{prefix}:stylesheet>"
+            )
+        };
+        let xslt = "http://www.w3.org/1999/XSL/Transform";
+        let wanted = [Some("item".to_owned()), Some("a|b (toc)".to_owned()), Some("t".to_owned())];
+        assert_eq!(labels(&sheet("xsl", xslt)), wanted);
+        assert_eq!(labels(&sheet("x", xslt)), wanted, "whatever the prefix");
+        // Elsewhere `match` says nothing about an element.
+        assert_eq!(labels(&sheet("xsl", "urn:other")), [None, None, Some("t".to_owned())]);
     }
 
     #[test]
