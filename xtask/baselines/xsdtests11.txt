@@ -178,7 +178,6 @@ saxonMeta/All.testSet#all237
 saxonMeta/Assert.testSet#assert-simple003/assert-simple003.v1.xml
 saxonMeta/Assert.testSet#assert-simple004/assert-simple004.v1.xml
 saxonMeta/Assert.testSet#assert013/assert013.v1.xml
-saxonMeta/CTA.testSet#cta0018/cta0018.v01
 saxonMeta/CTA.testSet#cta0021/cta0021.v01
 saxonMeta/CTA.testSet#cta0022/cta0022.v01
 saxonMeta/CTA.testSet#cta0024/cta0024.v01
