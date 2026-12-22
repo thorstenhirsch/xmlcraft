@@ -12,10 +12,11 @@
 //!
 //! With `--as xpath|xquery|xslt` the inputs are expressions, queries or stylesheets run over a sample document
 //! (`check-one --as`): seeds are synthetic ones plus the queries of the QT3 suite and the stylesheets of the XSLT 3.0 suite when they
-//! are fetched. Nothing a mutated input says can read or write a file.
+//! are fetched. With `--as xsd` they are schema documents, compiled by both versions, sampled and validated against; seeds are synthetic
+//! ones plus the schemas of the W3C XML Schema suites. Nothing a mutated input says can read or write a file.
 //!
 //! ```text
-//! cargo xtask fuzz [--as xpath|xquery|xslt] [--time 300] [--iterations N] [--seed 1] [--jobs 8] [--timeout 10]
+//! cargo xtask fuzz [--as xpath|xquery|xslt|xsd] [--time 300] [--iterations N] [--seed 1] [--jobs 8] [--timeout 10]
 //! ```
 //! It exits non-zero when it finds a crash (hangs are reported but do not fail the run).
 
@@ -48,6 +49,7 @@ enum Target {
     XPath,
     XQuery,
     Xslt,
+    Xsd,
 }
 
 impl Target {
@@ -58,6 +60,7 @@ impl Target {
             Self::XPath => Some("xpath"),
             Self::XQuery => Some("xquery"),
             Self::Xslt => Some("xslt"),
+            Self::Xsd => Some("xsd"),
         }
     }
 
@@ -67,13 +70,14 @@ impl Target {
             Self::XPath => "xpath",
             Self::XQuery => "xq",
             Self::Xslt => "xsl",
+            Self::Xsd => "xsd",
         }
     }
 
     /// The bytes that matter to the syntax.
     fn syntax(self) -> &'static [u8] {
         match self {
-            Self::Xml => SYNTAX,
+            Self::Xml | Self::Xsd => SYNTAX,
             _ => b"()[]{}<>/\\*+-=!|?.,;:$@'\"#&% \n0123456789eE",
         }
     }
@@ -84,6 +88,7 @@ impl Target {
             Self::Xml => TOKENS,
             Self::XPath | Self::XQuery => QUERY_TOKENS,
             Self::Xslt => XSLT_TOKENS,
+            Self::Xsd => XSD_TOKENS,
         }
     }
 }
@@ -98,7 +103,9 @@ impl Options {
         while let Some(name) = rest.next() {
             let name = name.as_str();
             if !matches!(name, "--as" | "--time" | "--iterations" | "--seed" | "--jobs" | "--timeout") {
-                bail!("unknown option {name}: fuzz takes [--as xpath|xquery|xslt] [--time S] [--iterations N] [--seed N] [--jobs N] [--timeout S]");
+                bail!(
+                    "unknown option {name}: fuzz takes [--as xpath|xquery|xslt|xsd] [--time S] [--iterations N] [--seed N] [--jobs N] [--timeout S]"
+                );
             }
             let Some(value) = rest.next() else { bail!("{name} needs a value") };
             if given.insert(name, value).is_some() {
@@ -120,7 +127,8 @@ impl Options {
             Some(&"xpath") => Target::XPath,
             Some(&"xquery") => Target::XQuery,
             Some(&"xslt") => Target::Xslt,
-            Some(other) => bail!("--as is xpath, xquery or xslt, not {other:?}"),
+            Some(&"xsd") => Target::Xsd,
+            Some(other) => bail!("--as is xpath, xquery, xslt or xsd, not {other:?}"),
         };
         Ok(Self {
             target,
@@ -407,12 +415,74 @@ const XSLT_TOKENS: &[&[u8]] = &[
     b"</o>",
 ];
 
+/// Pieces of schemas.
+const XSD_TOKENS: &[&[u8]] = &[
+    b"<xs:element name=\"e\"/>",
+    b"<xs:element ref=\"a\"/>",
+    b"<xs:complexType name=\"t\">",
+    b"</xs:complexType>",
+    b"<xs:simpleType>",
+    b"</xs:simpleType>",
+    b"<xs:sequence>",
+    b"</xs:sequence>",
+    b"<xs:choice>",
+    b"</xs:choice>",
+    b"<xs:all>",
+    b"</xs:all>",
+    b"<xs:group ref=\"g\"/>",
+    b"<xs:group name=\"g\">",
+    b"</xs:group>",
+    b"<xs:complexContent>",
+    b"</xs:complexContent>",
+    b"<xs:simpleContent>",
+    b"</xs:simpleContent>",
+    b"<xs:restriction base=\"t\">",
+    b"</xs:restriction>",
+    b"<xs:extension base=\"t\">",
+    b"</xs:extension>",
+    b"<xs:any processContents=\"lax\"/>",
+    b"<xs:any namespace=\"##other\" notQName=\"##defined\"/>",
+    b"<xs:openContent mode=\"interleave\"><xs:any/></xs:openContent>",
+    b"<xs:anyAttribute/>",
+    b"<xs:attribute name=\"a\" type=\"xs:ID\"/>",
+    b"<xs:pattern value=\"(a|b)*[c-[d]]{2,}\"/>",
+    b"<xs:enumeration value=\"a\"/>",
+    b"<xs:assert test=\"count(*) lt 3\"/>",
+    b"<xs:assertion test=\"$value\"/>",
+    b"<xs:alternative test=\"@a\" type=\"xs:error\"/>",
+    b"<xs:key name=\"k\"><xs:selector xpath=\".//a\"/><xs:field xpath=\"@a\"/></xs:key>",
+    b"<xs:keyref name=\"r\" refer=\"k\">",
+    b"<xs:include schemaLocation=\"a.xsd\"/>",
+    b"<xs:redefine schemaLocation=\"a.xsd\">",
+    b"<xs:override schemaLocation=\"a.xsd\">",
+    b" minOccurs=\"0\"",
+    b" maxOccurs=\"unbounded\"",
+    b" maxOccurs=\"1000000\"",
+    b" substitutionGroup=\"e\"",
+    b" abstract=\"true\"",
+    b" mixed=\"true\"",
+    b" nillable=\"true\"",
+    b" default=\"1\"",
+    b" fixed=\"a\"",
+    b" type=\"t\"",
+    b" type=\"xs:anyType\"",
+    b" block=\"#all\"",
+    b" final=\"restriction\"",
+    b" targetNamespace=\"urn:t\"",
+    b" xmlns:t=\"urn:t\"",
+    b" vc:minVersion=\"1.1\" xmlns:vc=\"http://www.w3.org/2007/XMLSchema-versioning\"",
+    b"<",
+    b">",
+    b"/>",
+    b"\"",
+];
+
 fn mutate(rng: &mut Rng, target: Target, seed: &[u8], other: &[u8]) -> Vec<u8> {
     let mut d = seed.to_vec();
     let rounds = 1 + rng.below(4);
     for _ in 0..rounds {
         if d.is_empty() {
-            d.extend_from_slice(if target == Target::Xml { b"<a/>" } else { b"1" });
+            d.extend_from_slice(if matches!(target, Target::Xml | Target::Xsd) { b"<a/>" } else { b"1" });
         }
         let at = rng.below(d.len());
         match rng.below(8) {
@@ -487,7 +557,7 @@ fn synthetic_seeds() -> Vec<Vec<u8>> {
     out
 }
 
-/// Synthetic expressions, queries and stylesheets.
+/// Synthetic expressions, queries, stylesheets and schemas.
 fn query_seeds(target: Target) -> Vec<Vec<u8>> {
     const XPATH: &[&str] = &[
         "count(//item)",
@@ -523,11 +593,19 @@ fn query_seeds(target: Target) -> Vec<Vec<u8>> {
         "<xsl:output method=\"html\" indent=\"yes\" use-character-maps=\"c\"/><xsl:character-map name=\"c\"><xsl:output-character character=\"-\" string=\"=\"/></xsl:character-map><xsl:template match=\"/\"><html><body><xsl:analyze-string select=\"'a-1'\" regex=\"([0-9])\"><xsl:matching-substring><b><xsl:value-of select=\"regex-group(1)\"/></b></xsl:matching-substring><xsl:non-matching-substring><xsl:value-of select=\".\"/></xsl:non-matching-substring></xsl:analyze-string></body></html><xsl:result-document href=\"r.xml\" method=\"text\">x</xsl:result-document></xsl:template>",
         "<xsl:strip-space elements=\"*\"/><xsl:mode on-no-match=\"shallow-copy\"/><xsl:attribute-set name=\"s\"><xsl:attribute name=\"a\">1</xsl:attribute></xsl:attribute-set><xsl:template match=\"item[1]\" priority=\"2\"><w xsl:use-attribute-sets=\"s\"><xsl:next-match/></w></xsl:template>",
     ];
+    const SCHEMA: &str = "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\">";
+    const XSD: &[&str] = &[
+        "<xs:element name=\"r\"><xs:complexType><xs:sequence><xs:element name=\"a\" type=\"xs:int\" maxOccurs=\"3\"/><xs:choice minOccurs=\"0\"><xs:element name=\"b\"/><xs:element name=\"c\" type=\"xs:date\"/></xs:choice><xs:any namespace=\"##other\" processContents=\"lax\" minOccurs=\"0\"/></xs:sequence><xs:attribute name=\"id\" type=\"xs:ID\" use=\"required\"/></xs:complexType></xs:element>",
+        "<xs:complexType name=\"base\"><xs:sequence><xs:element name=\"x\" minOccurs=\"0\" maxOccurs=\"9\"/><xs:any processContents=\"skip\" minOccurs=\"0\"/></xs:sequence></xs:complexType><xs:element name=\"r\"><xs:complexType><xs:complexContent><xs:restriction base=\"base\"><xs:sequence><xs:element name=\"x\" minOccurs=\"2\" maxOccurs=\"4\"/></xs:sequence></xs:restriction></xs:complexContent></xs:complexType></xs:element>",
+        "<xs:simpleType name=\"s\"><xs:restriction base=\"xs:string\"><xs:pattern value=\"[a-z]{2,4}\\d?\"/><xs:maxLength value=\"5\"/></xs:restriction></xs:simpleType><xs:element name=\"r\"><xs:complexType><xs:all><xs:element name=\"a\" type=\"s\" default=\"ab\"/><xs:element name=\"b\" minOccurs=\"0\"><xs:simpleType><xs:list itemType=\"xs:decimal\"/></xs:simpleType></xs:element></xs:all></xs:complexType><xs:key name=\"k\"><xs:selector xpath=\"a\"/><xs:field xpath=\".\"/></xs:key></xs:element>",
+        "<xs:element name=\"head\" abstract=\"true\"/><xs:element name=\"m\" substitutionGroup=\"head\" type=\"xs:boolean\" nillable=\"true\"/><xs:element name=\"r\"><xs:complexType mixed=\"true\"><xs:sequence><xs:element ref=\"head\" maxOccurs=\"unbounded\"/></xs:sequence><xs:assert test=\"count(*) ge 1\"/></xs:complexType></xs:element>",
+    ];
     match target {
         Target::Xml => synthetic_seeds(),
         Target::XPath => XPATH.iter().map(|s| s.as_bytes().to_vec()).collect(),
         Target::XQuery => XQUERY.iter().chain(XPATH).map(|s| s.as_bytes().to_vec()).collect(),
         Target::Xslt => XSLT.iter().map(|body| format!("{SHEET}{body}</xsl:stylesheet>").into_bytes()).collect(),
+        Target::Xsd => XSD.iter().map(|body| format!("{SCHEMA}{body}</xs:schema>").into_bytes()).collect(),
     }
 }
 
@@ -565,7 +643,22 @@ fn suite_queries(out: &mut Vec<(String, Vec<u8>)>) {
 fn seeds(target: Target) -> Vec<(String, Vec<u8>)> {
     if target != Target::Xml {
         let mut out: Vec<(String, Vec<u8>)> = query_seeds(target).into_iter().enumerate().map(|(i, b)| (format!("synthetic-{i}"), b)).collect();
-        if target == Target::Xslt {
+        if target == Target::Xsd {
+            let mut files = Vec::new();
+            for prefix in ["xmlschema", "xsdtests-"] {
+                if let Some(dir) = suite(prefix) {
+                    collect(&dir, "xsd", 0, &mut files);
+                }
+            }
+            files.sort();
+            for file in files {
+                if let Ok(bytes) = std::fs::read(&file)
+                    && bytes.len() <= 8 * 1024
+                {
+                    out.push((file.file_name().unwrap_or_default().to_string_lossy().into_owned(), bytes));
+                }
+            }
+        } else if target == Target::Xslt {
             let mut files = Vec::new();
             if let Some(dir) = suite("xslt30-test-") {
                 collect(&dir.join("tests"), "xsl", 0, &mut files);
@@ -932,7 +1025,7 @@ mod tests {
             for round in 0..200u64 {
                 let (mut a, mut b) = (Rng(round * 7 + i as u64 + 1), Rng(round * 7 + i as u64 + 1));
                 let other = seeds.get((round as usize) % seeds.len()).map(Vec::as_slice).unwrap_or_default();
-                for target in [Target::Xml, Target::XPath, Target::Xslt] {
+                for target in [Target::Xml, Target::XPath, Target::Xslt, Target::Xsd] {
                     assert_eq!(mutate(&mut a, target, seed, other), mutate(&mut b, target, seed, other));
                 }
             }
@@ -950,12 +1043,26 @@ mod tests {
     }
 
     #[test]
+    fn the_schema_seeds_are_kept_by_the_self_check_and_assemble() {
+        use xmlcraft_engine::selfcheck::{InputKind, check_as};
+        for (i, seed) in query_seeds(Target::Xsd).iter().enumerate() {
+            check_as(InputKind::Xsd, seed).unwrap_or_else(|e| panic!("schema seed {i}: {e}"));
+            // And it is a working one: a seed that does not assemble teaches the fuzzer little.
+            let text = String::from_utf8_lossy(seed);
+            let documents = xmlcraft_xsd::load_with(&text, "s.xsd", &mut xmlcraft_xsd::NoLoader, Some(xmlcraft_xsd::XsdVersion::V1_1));
+            let problems: Vec<String> =
+                documents.diagnostics.iter().chain(&xmlcraft_xsd::assemble(&documents).diagnostics).map(|d| d.diagnostic.message()).collect();
+            assert_eq!(problems, Vec::<String>::new(), "schema seed {i}");
+        }
+    }
+
+    #[test]
     fn the_query_seeds_are_kept_by_the_self_check_and_run() {
-        use xmlcraft_engine::selfcheck::{QUERY_DOCUMENT, QueryKind, check_query};
+        use xmlcraft_engine::selfcheck::{InputKind, QUERY_DOCUMENT, check_as};
         for target in [Target::XPath, Target::XQuery, Target::Xslt] {
-            let kind = target.name().and_then(QueryKind::from_name).expect("a kind the self-check knows");
+            let kind = target.name().and_then(InputKind::from_name).expect("a kind the self-check knows");
             for (i, seed) in query_seeds(target).iter().enumerate() {
-                check_query(kind, seed).unwrap_or_else(|e| panic!("{target:?} seed {i}: {e}"));
+                check_as(kind, seed).unwrap_or_else(|e| panic!("{target:?} seed {i}: {e}"));
                 // And it is a working one: a seed that only fails to compile teaches the fuzzer nothing.
                 let text = String::from_utf8_lossy(seed);
                 let failed = match target {
@@ -996,7 +1103,7 @@ mod tests {
             ("--what 3", "unknown option --what"),
             ("3", "unknown option 3"),
             ("--seed 1 --seed 2", "given twice"),
-            ("--as cobol", "--as is xpath"),
+            ("--as cobol", "--as is xpath, xquery, xslt or xsd"),
         ] {
             let err = options(line).expect_err(line).to_string();
             assert!(err.contains(needle), "{line:?}: {err}");

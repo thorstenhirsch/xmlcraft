@@ -17,6 +17,7 @@ use std::ops::Range;
 use xmlcraft_editor::find::{Matcher, Query};
 use xmlcraft_editor::{Editor, Motion};
 use xmlcraft_text::Buffer;
+use xmlcraft_xsd::{NoLoader, XsdVersion, assemble, load_with};
 
 use crate::Document;
 use crate::analysis::{Analysis, analyze};
@@ -25,21 +26,24 @@ use crate::folding::{FoldAction, apply};
 /// How many editing steps `edit` mode takes.
 const STEPS: usize = 160;
 
-/// What [`check_query`] takes the input to be.
+/// What [`check_as`] takes the input to be.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum QueryKind {
+pub enum InputKind {
     XPath,
     XQuery,
     /// A stylesheet, applied to [`QUERY_DOCUMENT`].
     Xslt,
+    /// An XML Schema document.
+    Xsd,
 }
 
-impl QueryKind {
+impl InputKind {
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
             "xpath" => Some(Self::XPath),
             "xquery" => Some(Self::XQuery),
             "xslt" => Some(Self::Xslt),
+            "xsd" => Some(Self::Xsd),
             _ => None,
         }
     }
@@ -51,9 +55,10 @@ pub const QUERY_DOCUMENT: &str = "<shop xmlns:x=\"urn:x\"><item id=\"a\" n=\"1\"
 /// How many instructions a fuzzed run may take: a longer run is stopped, not a finding.
 const QUERY_STEPS: u64 = 300_000;
 
-/// Run `bytes` (read as text) as an expression, a query or a stylesheet over [`QUERY_DOCUMENT`], and hold the answer to what it
-/// promises: an error says what it is and points inside the text, and a profiled transformation gives what a plain one gives.
-pub fn check_query(kind: QueryKind, bytes: &[u8]) -> Result<(), String> {
+/// Run `bytes` (read as text) as an expression, a query or a stylesheet over [`QUERY_DOCUMENT`], or as a schema, and hold the answer
+/// to what it promises: an error says what it is and points inside the text, and a profiled transformation gives what a plain one
+/// gives.
+pub fn check_as(kind: InputKind, bytes: &[u8]) -> Result<(), String> {
     let text = String::from_utf8_lossy(bytes);
     let limits = xmlcraft_query::Limits { max_instructions: QUERY_STEPS, max_millis: Some(5_000) };
     let placed = |what: &str, message: &str, span: Option<&Range<usize>>| {
@@ -63,14 +68,15 @@ pub fn check_query(kind: QueryKind, bytes: &[u8]) -> Result<(), String> {
         span.map_or(Ok(()), |span| in_text(&text, "the place of an error", span))
     };
     match kind {
-        QueryKind::XPath => {
+        InputKind::Xsd => check_schema_text(&text),
+        InputKind::XPath => {
             let done = xmlcraft_query::profile(QUERY_DOCUMENT, &text, &xmlcraft_query::Options::default(), &limits);
             match done.result {
                 Ok(_) => Ok(()),
                 Err(e) => placed("expression", &e.message, e.span.as_ref()),
             }
         }
-        QueryKind::XQuery => {
+        InputKind::XQuery => {
             let options = xmlcraft_xquery::Options {
                 serialize: Some(xmlcraft_xquery::Serialization::Xml),
                 max_steps: QUERY_STEPS,
@@ -81,7 +87,7 @@ pub fn check_query(kind: QueryKind, bytes: &[u8]) -> Result<(), String> {
                 Err(e) => placed("query", &e.message, None),
             }
         }
-        QueryKind::Xslt => {
+        InputKind::Xslt => {
             let done = xmlcraft_query::xslt_profile(QUERY_DOCUMENT, &text, &[], &limits);
             if let Err(e) = &done.profile.result {
                 return placed("stylesheet", &e.message, None);
@@ -104,6 +110,33 @@ pub fn check_query(kind: QueryKind, bytes: &[u8]) -> Result<(), String> {
             }
         }
     }
+}
+
+/// Read `text` as a schema by both versions of XML Schema (nothing it refers to is loaded), generate a document from it and validate
+/// that document and the schema's own text against it: every problem of the schema says something and points inside the text.
+fn check_schema_text(text: &str) -> Result<(), String> {
+    crate::validation::install_schema_xpath();
+    for version in [XsdVersion::V1_0, XsdVersion::V1_1] {
+        let documents = load_with(text, "schema.xsd", &mut NoLoader, Some(version));
+        let assembly = assemble(&documents);
+        for found in documents.diagnostics.iter().chain(&assembly.diagnostics) {
+            if found.diagnostic.message().is_empty() {
+                return Err("a problem of the schema says nothing".to_owned());
+            }
+            if found.source == 0 {
+                in_text(text, "the place of a problem of the schema", &found.diagnostic.span)?;
+            }
+        }
+        let options = xmlcraft_sample::Options { repeat: 2, ..xmlcraft_sample::Options::default() };
+        let sample = xmlcraft_sample::sample_from_schema(&assembly.schema, None, &options).map(|s| s.text);
+        for instance in sample.iter().map(String::as_str).chain([text]) {
+            let parsed = xmlcraft_syntax::parse(instance);
+            for diagnostic in xmlcraft_validate::validate_against_schema(&parsed.syntax(), &assembly.schema) {
+                in_text(instance, "the place of a validity problem", &diagnostic.span)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Check `bytes`; with `edit`, edit the document too (up to 64 KiB of text). `Err` says which promise was broken; a document too large
@@ -370,6 +403,15 @@ mod tests {
         // Found by the fuzzer: mixed line endings, which pretty-printing used to change twice.
         b"<?l?><!--\r\n\r\n\r\n\r\n\r\n-->\n<foo xmlns:a=\"r\">\n\n<a a=\"\"/>\n\n</foo>",
     ];
+
+    #[test]
+    fn a_schema_is_compiled_sampled_and_validated() {
+        let schema = "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\"><xs:element name=\"r\"><xs:complexType><xs:sequence>\
+            <xs:element name=\"a\" type=\"xs:int\" maxOccurs=\"3\"/></xs:sequence></xs:complexType></xs:element></xs:schema>";
+        for text in [schema, "<xs:schema", "", "not XML"] {
+            assert_eq!(check_as(InputKind::Xsd, text.as_bytes()), Ok(()), "{text}");
+        }
+    }
 
     #[test]
     fn the_samples_keep_every_promise_with_and_without_editing() {
