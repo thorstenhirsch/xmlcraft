@@ -163,6 +163,7 @@ impl Lifecycle {
 
 /// What the view's protocol serves: the page, what its document allows, and the folder of the document.
 #[derive(Clone, Debug, Default)]
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))] // read by the native view's protocol handler only
 pub(crate) struct Current {
     pub page: Option<Arc<Prepared>>,
     pub allow: Allow,
