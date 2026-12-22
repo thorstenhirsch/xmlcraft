@@ -230,7 +230,7 @@ fn f8_checks_a_document_against_the_schema_it_names() {
     open(&mut h, &file(dir.path(), "bad.xml", &order("seven")));
     validate(&mut h);
     assert_eq!(h.state().validity(), Some((1, 0)));
-    assert!(h.query_by_label("1 validity errors").is_some());
+    assert!(h.query_by_label("1 validity error").is_some());
     assert!(h.query_by_label_contains("'seven' is not a valid integer").is_some(), "the problem is listed with the datatype's own words");
 }
 
@@ -293,7 +293,7 @@ fn a_document_that_names_a_grammar_is_validated_when_it_is_left_alone_without_a_
     wait(&mut h, "the validation while typing", |app| app.validity().is_some());
     assert_eq!(h.state().validity(), Some((1, 0)), "F8 was never pressed");
     assert_eq!(h.state().status, before, "no word about it in the status bar");
-    assert!(h.query_by_label("1 validity errors").is_some(), "the badge says so");
+    assert!(h.query_by_label("1 validity error").is_some(), "the badge says so");
     assert!(!h.state().underlined().is_empty(), "the problem is underlined");
     assert_eq!(h.state().validations_requested(), 1);
 }

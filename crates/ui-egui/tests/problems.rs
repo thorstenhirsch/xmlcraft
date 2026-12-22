@@ -146,7 +146,7 @@ fn the_count_on_the_rail_includes_what_the_validation_found() {
     let (errors, _) = h.state().validity().expect("validated");
     assert!(errors >= 1);
     assert!(h.query_by_label(&format!("Toggle Problems, {errors} problems")).is_some(), "the rail counts the validity errors");
-    assert!(h.query_all_by_label_contains(&format!("{errors} validity errors")).next().is_some(), "and so does the pill of the header");
+    assert!(h.query_all_by_label_contains(&format!("{errors} validity error")).next().is_some(), "and so does the pill of the header");
 }
 
 #[test]

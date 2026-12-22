@@ -38,6 +38,11 @@ pub fn fmt(template: &str, values: &[(&str, &str)]) -> String {
     out
 }
 
+/// The text for `n` of something: `one` for 1, else `many`, with `{count}` filled in.
+pub fn plural(n: usize, one: &str, many: &str) -> String {
+    fmt(if n == 1 { one } else { many }, &[("count", &n.to_string())])
+}
+
 /// `tl!("Open")`: the interface text for an English string.
 macro_rules! tl {
     ($s:expr) => {
@@ -64,6 +69,15 @@ mod tests {
         assert_eq!(fmt("}{", &[]), "}{");
         assert_eq!(fmt("é{é}é", &[("é", "ü")]), "éüé");
         assert_eq!(fmt("", &[]), "");
+    }
+
+    #[test]
+    fn one_of_something_is_said_in_the_singular() {
+        assert_eq!(plural(1, "{count} error", "{count} errors"), "1 error");
+        assert_eq!(
+            (plural(0, "{count} error", "{count} errors"), plural(2, "{count} error", "{count} errors")),
+            ("0 errors".to_owned(), "2 errors".to_owned())
+        );
     }
 
     #[test]

@@ -4,7 +4,7 @@
 
 use crate::XmlCraftApp;
 use crate::chrome::StatusChoice;
-use crate::i18n::{fmt, tl};
+use crate::i18n::{fmt, plural, tl};
 
 impl XmlCraftApp {
     pub(crate) fn apply_status_choice(&mut self, choice: StatusChoice) {
@@ -15,7 +15,8 @@ impl XmlCraftApp {
                 self.status = if changed == 0 {
                     fmt(tl!("Line breaks are written as {eol} from now on"), &[("eol", eol.label())])
                 } else {
-                    fmt(tl!("Converted {n} line breaks to {eol}"), &[("n", &changed.to_string()), ("eol", eol.label())])
+                    let breaks = plural(changed, tl!("{count} line break"), tl!("{count} line breaks"));
+                    fmt(tl!("Converted {breaks} to {eol}"), &[("breaks", &breaks), ("eol", eol.label())])
                 };
             }
             StatusChoice::Indent { tabs, size } => {
@@ -26,7 +27,7 @@ impl XmlCraftApp {
                 self.status = if tabs {
                     tl!("New lines are indented with tabs").to_owned()
                 } else {
-                    fmt(tl!("New lines are indented with {n} spaces"), &[("n", &size.to_string())])
+                    plural(size, tl!("New lines are indented with {count} space"), tl!("New lines are indented with {count} spaces"))
                 };
             }
             StatusChoice::Encoding(encoding, bom) => {

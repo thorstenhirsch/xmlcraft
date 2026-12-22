@@ -11,7 +11,7 @@ use xmlcraft_editor::find::{Direction, MAX_MATCHES, Matcher, Query, QueryError, 
 
 use crate::XmlCraftApp;
 use crate::editor_view::Matches;
-use crate::i18n::{fmt, tl};
+use crate::i18n::{fmt, plural, tl};
 use crate::kit;
 use crate::theme::{self, Tokens};
 use crate::{icons, widgets};
@@ -176,7 +176,7 @@ impl XmlCraftApp {
         let Some(doc) = self.session.active_document_mut() else { return };
         self.status = match doc.editor_mut().replace_all(&matcher, &replacement, false) {
             Ok(0) => fmt(tl!("No matches for “{text}”"), &[("text", &self.find.query)]),
-            Ok(n) => fmt(tl!("Replaced {n} matches"), &[("n", &n.to_string())]),
+            Ok(n) => plural(n, tl!("Replaced {count} match"), tl!("Replaced {count} matches")),
             Err(refused) => refused_text(&refused),
         };
     }

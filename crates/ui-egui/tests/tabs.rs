@@ -79,7 +79,7 @@ fn a_tab_menu_closes_the_others_but_leaves_unsaved_work_open() {
     h.run_steps(3);
     assert_eq!(order(&h), ["a.xml", "b.xml"], "c.xml closed, b.xml still has unsaved changes");
     assert_eq!(h.state().session.active_document().map(|d| d.name().to_owned()).as_deref(), Some("a.xml"));
-    assert!(h.state().status.contains("Left 1 other tabs open"), "{}", h.state().status);
+    assert!(h.state().status.contains("Left 1 other tab open"), "{}", h.state().status);
 }
 
 #[test]

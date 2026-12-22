@@ -3,7 +3,7 @@
 //! effect at once; there is nothing to apply or cancel.
 
 use crate::XmlCraftApp;
-use crate::i18n::{fmt, tl};
+use crate::i18n::{fmt, plural, tl};
 use crate::kit::{self, PillKind};
 use crate::theme::ThemePreference;
 use crate::widgets;
@@ -56,7 +56,7 @@ impl XmlCraftApp {
     /// Delete the downloaded schemas; they are downloaded again when a document names one.
     pub fn clear_download_cache(&mut self) {
         let removed = self.network.clear_cache();
-        self.status = fmt(tl!("Deleted {n} downloaded files"), &[("n", &removed.to_string())]);
+        self.status = plural(removed, tl!("Deleted {count} downloaded file"), tl!("Deleted {count} downloaded files"));
         self.forget_schema_requests();
     }
 
@@ -153,7 +153,8 @@ impl XmlCraftApp {
             let stats = self.network.cache_stats();
             kit::row(ui, tl!("Downloaded files"), tl!("Schemas and DTDs kept so that they are not downloaded again."), |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(fmt(tl!("{n} files, {size}"), &[("n", &stats.entries.to_string()), ("size", &human_size(stats.bytes))]));
+                    let files = plural(stats.entries, tl!("{count} file"), tl!("{count} files"));
+                    ui.label(fmt(tl!("{files}, {size}"), &[("files", &files), ("size", &human_size(stats.bytes))]));
                     ui.add_enabled_ui(stats.entries > 0, |ui| {
                         if kit::pill(ui, PillKind::Secondary, Some("trash-2"), tl!("Clear Cache")).clicked() {
                             self.clear_download_cache();
