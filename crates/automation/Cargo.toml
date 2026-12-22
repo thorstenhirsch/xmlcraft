@@ -56,4 +56,5 @@ craft-atomic = { workspace = true }
 getrandom = "0.4"
 
 [dev-dependencies]
+xmlcraft-avro = { workspace = true }
 tempfile = "3"

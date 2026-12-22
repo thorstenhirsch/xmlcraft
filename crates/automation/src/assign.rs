@@ -24,7 +24,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
     vec![ToolDef {
         name: "xml_assign_schema",
         title: "Assign a schema or a DTD to a document",
-        description: "Say which schema or DTD a document is to be checked against, as a minimal edit (for a JSON document a root `$schema` member, for a YAML document the \
+        description: "Say which schema or DTD a document is to be checked against, as a minimal edit (for a JSON document a root `$schema` member, for a single BSON document the member is then a field of its data, for a YAML document the \
                       first-line `# yaml-language-server: $schema=` modeline: `schema` is then the JSON Schema's location, `kind` and `namespace` do not apply): a DTD is `<!DOCTYPE root SYSTEM \"location\">` before \
                       the root element (an existing DOCTYPE keeps its name and internal subset); an XML Schema is `xsi:noNamespaceSchemaLocation` or \
                       `xsi:schemaLocation` on the root element, with the declaration of the `xsi` prefix when it is not there, or the location changed when \

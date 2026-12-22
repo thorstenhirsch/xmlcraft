@@ -1,0 +1,18 @@
+[package]
+name = "xmlcraft-avro"
+description = "XmlCraft's Avro codec: reads Apache Avro object container files as JSON Lines and writes them back, with bounds on size and nesting"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+xmlcraft-json-syntax = { workspace = true }
+miniz_oxide = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }

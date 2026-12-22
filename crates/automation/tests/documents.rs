@@ -852,6 +852,29 @@ fn bson_files_are_read_by_their_text_and_saved_as_bytes() {
 }
 
 #[test]
+fn avro_files_are_read_as_their_records_and_saved_as_avro() {
+    let dir = tempfile::tempdir().expect("dir");
+    let text = "{\"avro.schema\": {\"type\": \"record\", \"name\": \"R\", \"fields\": [{\"name\": \"n\", \"type\": \"int\"}]}}\n{\"n\": 7}\n";
+    let bytes = xmlcraft_avro::write(text, None).expect("writes");
+    let path = file(dir.path(), "x.avro", &bytes);
+    let mut a = Automation::new();
+    let outline = ok(&mut a, "xml_outline", json!({ "path": path }));
+    assert!(outline["items"].as_array().is_some_and(|i| !i.is_empty()), "{outline}");
+    let id = ok(&mut a, "doc_open", json!({ "path": path }))["id"].as_u64().expect("an id");
+    assert_eq!(ok(&mut a, "doc_text", json!({ "id": id }))["text"].as_str(), Some(text));
+    ok(&mut a, "doc_set_text", json!({ "id": id, "text": text.replace("7}", "9}") }));
+    ok(&mut a, "doc_save", json!({ "id": id }));
+    let back = xmlcraft_avro::read(&std::fs::read(&path).expect("reads")).expect("reads");
+    assert_eq!(back.text(), text.replace("7}", "9}"));
+    ok(&mut a, "doc_set_text", json!({ "id": id, "text": text.replace("7}", "\"seven\"}") }));
+    let e = err(&mut a, "doc_save", json!({ "id": id }));
+    assert!(e.contains("line 2"), "{e}");
+    assert_eq!(xmlcraft_avro::read(&std::fs::read(&path).expect("reads")).expect("still valid").text(), text.replace("7}", "9}"));
+    let fake = file(dir.path(), "fake.avro", b"nope");
+    assert!(err(&mut a, "doc_open", json!({ "path": fake })).contains("Avro"));
+}
+
+#[test]
 fn yaml_is_read_by_the_same_tools_as_xml_and_json() {
     let mut a = Automation::new();
     let text = "name: x\nitems:\n  - id: 1\n  - id: 2\n";

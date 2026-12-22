@@ -11,6 +11,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+chrono = { workspace = true }
 xmlcraft-text = { workspace = true }
 xmlcraft-editor = { workspace = true }
 xmlcraft-dtd = { workspace = true }
@@ -26,6 +27,7 @@ xmlcraft-json = { workspace = true }
 xmlcraft-schemas = { workspace = true }
 xmlcraft-catalog = { workspace = true }
 xmlcraft-json-syntax = { workspace = true }
+xmlcraft-avro = { workspace = true }
 xmlcraft-bson = { workspace = true }
 serde_json = { workspace = true }
 xmlcraft-convert = { workspace = true }

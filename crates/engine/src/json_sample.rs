@@ -1,8 +1,9 @@
 //! A sample JSON, YAML or BSON value made from a JSON Schema: the work behind Generate Sample JSON… and the tool `json_sample`.
 //!
 //! The sample follows the names the schema declares (the required ones, and the others when `optional` is on), the first value it offers
-//! (`enum`, `const`, a default or an example), and the kind of each place: an object from `properties`, one item from `items`, a string,
-//! a number, a boolean or null. A recursive schema is cut at `max_depth`, and a sample of more than [`MAX_VALUES`] values is refused (a
+//! (`enum`, `const`, a default or an example), and the kind of each place: an object from `properties`, an item from `items` (as many
+//! as `minItems` asks, at most [`MAX_ITEMS`]), a string that fits the `format`, the `pattern` and the lengths where a simple one does, a
+//! number within its bounds, a boolean or null. A recursive schema is cut at `max_depth`, and a sample of more than [`MAX_VALUES`] values is refused (a
 //! schema whose objects refer to themselves through several names grows by their number at every level); a place the schema says
 //! nothing about is null. The sample is not promised to validate, but it shows the shape the schema describes.
 
@@ -21,6 +22,8 @@ use crate::worker::Worker;
 pub const MAX_DEPTH: usize = 32;
 /// The most properties one object in a sample has.
 pub const MAX_PROPERTIES: usize = 100;
+/// The most items made for an array that asks for more than one.
+pub const MAX_ITEMS: usize = 20;
 /// The most values one sample has, all of its objects, arrays and scalars together.
 pub const MAX_VALUES: usize = 10_000;
 
@@ -114,16 +117,29 @@ impl Maker<'_> {
         }
         self.path.push(Segment::Index(0));
         let array = types.iter().any(|t| t == "array") || (types.is_empty() && self.schema.describe_at(&self.path).is_some());
-        let items = if !array || depth >= self.max_depth { Ok(None) } else { self.value(depth.saturating_add(1)) };
         self.path.pop();
         if array {
-            return Ok(Some(empty(Data::Array(items?.into_iter().collect()))));
+            let mut items = Vec::new();
+            if depth < self.max_depth {
+                // (Each item has its place, so that `prefixItems` gives each its own shape.)
+                for index in 0..self.schema.limits_at(&self.path).min_items.unwrap_or(1).clamp(1, MAX_ITEMS) {
+                    self.path.push(Segment::Index(index));
+                    let item = if self.schema.describe_at(&self.path).is_some() { self.value(depth.saturating_add(1)) } else { Ok(None) };
+                    self.path.pop();
+                    match item? {
+                        Some(item) => items.push(item),
+                        None => break,
+                    }
+                }
+            }
+            return Ok(Some(empty(Data::Array(items))));
         }
+        let limits = self.schema.limits_at(&self.path);
         let chosen = types.iter().find(|t| t.as_str() != "null").or_else(|| types.first());
         Ok(Some(match chosen.map(String::as_str) {
             Some("boolean") => empty(Data::Bool(true)),
-            Some("integer" | "number") => empty(Data::Number("0".to_owned())),
-            Some("string") => empty(Data::String("string".to_owned())),
+            Some(kind @ ("integer" | "number")) => empty(Data::Number(limits.number(kind == "integer").unwrap_or_else(|| "0".to_owned()))),
+            Some("string") => empty(Data::String(limits.string().unwrap_or_else(|| "string".to_owned()))),
             Some("object") => empty(Data::Object(Vec::new())),
             Some("array") => empty(Data::Array(Vec::new())),
             _ => empty(Data::Null),
@@ -232,6 +248,29 @@ mod tests {
         let made = sample(&schema, &Options::default()).expect("a sample");
         let value: serde_json::Value = serde_json::from_str(&made.text).expect("JSON");
         assert_eq!(value, serde_json::json!({ "color": "red", "size": 3, "flag": false }));
+    }
+
+    /// The sample of a schema is checked against that schema: whatever is made has to be valid where a simple value is.
+    #[test]
+    fn a_sample_fits_the_formats_bounds_lengths_and_patterns_of_its_schema() {
+        let text = r#"{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","required":["when","day","mail","id","site","code","pin","word","long","short","age","price","step","low","high","tags","pair"],"properties":{
+            "when":{"type":"string","format":"date-time"},"day":{"type":"string","format":"date"},"mail":{"type":"string","format":"email"},
+            "id":{"type":"string","format":"uuid"},"site":{"type":"string","format":"uri"},"code":{"type":"string","pattern":"^[A-Z]{3}$"},
+            "pin":{"type":"string","pattern":"^[0-9]{4}$"},"word":{"type":"string","pattern":"^[a-z]+$"},"long":{"type":"string","minLength":15},
+            "short":{"type":"string","maxLength":2},"age":{"type":"integer","minimum":18,"maximum":99},
+            "price":{"type":"number","exclusiveMinimum":0,"exclusiveMaximum":1},"step":{"type":"integer","minimum":7,"multipleOf":5},
+            "low":{"type":"integer","maximum":-3},"high":{"type":"number","exclusiveMinimum":100},
+            "tags":{"type":"array","minItems":3,"items":{"type":"string"}},
+            "pair":{"type":"array","prefixItems":[{"type":"string","format":"date"},{"type":"integer","minimum":2}],"minItems":2}}}"#;
+        let schema = set(text);
+        let made = sample(&schema, &Options::default()).expect("a sample");
+        let value = parse(&made.text, &JsonOptions::default()).root.expect("JSON");
+        let found = schema.validate(&value);
+        assert!(found.violations.is_empty(), "{}: {:?}", made.text, found.violations);
+        let value: serde_json::Value = serde_json::from_str(&made.text).expect("JSON");
+        assert_eq!(value["pin"], "1234");
+        assert_eq!(value["tags"].as_array().map(Vec::len), Some(3));
+        assert_eq!(value["step"], 10);
     }
 
     #[test]

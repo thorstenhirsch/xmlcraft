@@ -197,10 +197,9 @@ fn grammar_chip(app: &XmlCraftApp) -> Option<GrammarChip> {
         return None;
     }
     // Where a data file has no place for Assign Schema to write one, the chip is no button.
+    // (A BSON file of several documents is refused by the dialog: telling which one this is would read all of it every frame.)
     let (clickable, tip) = match language {
-        Language::Bson | Language::Json(JsonFlavor::Lines) => {
-            (false, tl!("This file names no schema. A \"$schema\" member in its first object names one."))
-        }
+        Language::Json(JsonFlavor::Lines) => (false, tl!("This file names no schema. A \"$schema\" member in its first object names one.")),
         _ if language.is_data() => (true, tl!("This document names no schema. Click to assign one.")),
         _ => (true, tl!("This document follows no DTD or schema. Click to assign one.")),
     };

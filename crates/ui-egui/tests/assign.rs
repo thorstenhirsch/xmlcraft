@@ -334,6 +334,16 @@ fn a_json_schema_is_assigned_to_json_and_yaml_documents_and_then_f8_checks_the_d
     open(&mut h, &file(dir.path(), "d.yaml", "n: 1\n"));
     assign_with(&mut h, "https://example.com/s.json");
     assert_eq!(text(&h), "# yaml-language-server: $schema=https://example.com/s.json\nn: 1\n");
+    // A BSON document keeps it as a field of its data, which saving writes: `{"n": 1}` as BSON.
+    let bson = dir.path().join("d.bson");
+    std::fs::write(&bson, [12, 0, 0, 0, 0x10, b'n', 0, 1, 0, 0, 0, 0]).expect("writes");
+    open(&mut h, &bson);
+    assign_with(&mut h, "s.json");
+    assert!(text(&h).contains("\"$schema\": \"s.json\""), "{}", text(&h));
+    h.state_mut().execute("file.save");
+    h.run_steps(3);
+    let saved = std::fs::read(&bson).expect("reads");
+    assert!(saved.windows(8).any(|w| w == b"$schema\0"), "{saved:?}");
     // What cannot hold it says so and the form stays.
     open(&mut h, &file(dir.path(), "list.json", "[1, 2]"));
     assign_with(&mut h, "s.json");
