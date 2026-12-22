@@ -45,3 +45,14 @@ fn a_file_called_html_is_html_and_the_language_may_be_given_for_text() {
     let e = a.call("xml_wellformed", &json!({ "text": "<a/>", "language": "htmx" })).expect_err("unknown language").to_string();
     assert!(e.contains("html"), "{e}");
 }
+
+#[test]
+fn a_page_is_formatted_and_a_page_whose_structure_is_in_doubt_is_refused() {
+    let mut a = Automation::new();
+    let r = call(&mut a, "xml_format", json!({ "text": "<body><ul><li>a<li>b</ul><pre> x </pre></body>", "language": "html" }));
+    assert_eq!(r["text"].as_str(), Some("<body>\n  <ul>\n    <li>a\n    <li>b\n  </ul>\n  <pre> x </pre>\n</body>"), "{r}");
+    let e = a.call("xml_format", &json!({ "text": PAGE, "language": "html" })).expect_err("not closed");
+    assert!(e.to_string().contains("not closed"), "{e}");
+    let e = a.call("xml_format", &json!({ "text": "<p>a</p>", "language": "html", "minify": true })).expect_err("minify");
+    assert!(e.to_string().contains("not minified"), "{e}");
+}

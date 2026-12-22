@@ -405,17 +405,16 @@ impl<'a> Reader<'a> {
 
     /// The text of `script`, `style`, `textarea` and the like is not markup: skip to its end tag.
     fn raw_text(&mut self, name: &str) {
-        let lower = self.rest().to_ascii_lowercase();
-        let needle = format!("</{name}");
-        let mut from = 0;
-        while let Some(n) = lower.get(from..).and_then(|r| r.find(&needle)) {
-            let at = from + n;
-            let next = lower.get(at + needle.len()..).and_then(|r| r.chars().next());
-            if next.is_none_or(|c| is_space(c) || c == '/' || c == '>') {
+        // (Looked through where it is: a lower-cased copy of the rest for each such element would be quadratic.)
+        let rest = self.rest();
+        for (at, _) in rest.match_indices("</") {
+            let from = at + 2;
+            let Some(end) = rest.get(from..from + name.len()) else { continue };
+            let next = rest.get(from + name.len()..).and_then(|r| r.chars().next());
+            if end.eq_ignore_ascii_case(name) && next.is_none_or(|c| is_space(c) || c == '/' || c == '>') {
                 self.pos += at;
                 return;
             }
-            from = at + needle.len();
         }
         // No end tag: the rest of the text is its content.
         self.pos = self.text.len();
