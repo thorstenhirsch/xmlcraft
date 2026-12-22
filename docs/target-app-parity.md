@@ -10,8 +10,8 @@ The authoritative assessment of how close XmlCraft is to the leading commercial 
 
 | | Value | Kind |
 |---|---|---|
-| **Feature breadth**, unweighted | **13.0%** shipped, 50.3% with partial counted half (25 shipped + 144 partial of 193 counted; 63 P0, 65 P1, 56 P2, 9 P3) | measured (`cargo xtask parity` arithmetic, 2026-12-22) |
-| Must-have (P0) features | 22.2% shipped, 59.5% weighted (14 shipped + 47 partial of 63) | measured |
+| **Feature breadth**, unweighted | **13.0%** shipped, 51.0% with partial counted half (25 shipped + 147 partial of 193 counted; 63 P0, 65 P1, 56 P2, 9 P3) | measured (`cargo xtask parity` arithmetic, 2026-12-22) |
+| Must-have (P0) features | 22.2% shipped, 61.1% weighted (14 shipped + 49 partial of 63) | measured |
 | W3C xmlconf, not-well-formed | **100%** (1017 of 1017 applicable tests) | measured (`cargo xtask conformance xmlconf`, 2026-10-28) |
 | W3C xmlconf, valid and invalid | **100%** (721 of 721 valid, 227 of 227 invalid): a valid document has no well-formedness or validity error, an invalid one is well-formed and has at least one validity error (which one is not compared; 73 of the 227 are documents with no DOCTYPE, invalid because there is nothing to validate against) | measured (same run) |
 | W3C xsdtests (XSD 1.0) | **99.6%** (38,277 of 38,438 accepted tests: schemas 99.4%, instances 99.7%) | measured (`cargo xtask conformance xsdtests`, 2026-12-22) |
@@ -206,6 +206,7 @@ The baseline is empty. How the 359 not-well-formed tests that needed the DTD clo
 
 ## Revision history
 
+- 2026-12-22: `view.text`, `app.six-targets` and `app.file-associations` said planned for what exists: now partial, with what is missing; 25 shipped and 147 partial of 193 counted, 51.0% weighted.
 - 2026-12-22: M18: `validate.def-links` and `view.info-window` planned → shipped; 25 shipped and 144 partial of 193 counted, 50.3% weighted.
 - 2026-12-22: M15–M17: `view.schema-design`, `xsd.documentation-output`, `project.window` and `project.find-in-schemas` planned → partial, new `query.xslt-back-mapping` (partial); 23 shipped and 144 partial of 193 counted, 49.2% weighted.
 - 2026-12-22: prefixes that a result needs and nothing declares are numbered in the order they are used, past those the result declares, and the `xml` namespace gets none (XQuery wrote `xml:lang` as an undeclared `n0:lang`): QT3 19,806 → 19,826; no test that passed fails.
