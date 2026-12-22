@@ -7,6 +7,12 @@ under them) come from the storytold forks, pinned in the root `[patch.crates-io]
 `c4550042e06a4bb43b2c453464b21e247e295dff` and winit `3fd7ae64762f82a73b78bd24f453f82c4291067d`, the same ones PdfCraft builds against.
 Each fork lists its patches in its `PATCHES.md` (egui E1–E44, winit W1–W43).
 
+Reviewed again on 2026-12-22 against PdfCraft `088fc2514` and storytold/craft-libs `89c680e03`. craft-atomic and craft-pdf moved to
+`89c680e0`: a save through the Linux document portal is an error when the file did not arrive under the name asked for, and PDF
+reading (e-invoice extraction) has fixes for embedded files and damaged arrays. Not taken: craft-atomic's lock around check and rename
+(it only orders writers that share a lock folder), and PdfCraft's font folder fixes (XmlCraft looks up fixed file names and walks no
+folder tree). craft-ui, craft-quit and craft-menu stay where the review below left them.
+
 Reviewed on 2026-12-18 against PdfCraft `b75e7e89a` and storytold/craft-libs `3d597d241e`: the forks moved from egui `6d518fc7` and
 winit `a517b384`. What XmlCraft gains from winit: W30 (Linux: the first window hands the launcher's activation token back, so GNOME drops
 its busy cursor and a Wayland window opens focused; the desktop file has `StartupNotify=true`, and nothing is needed in the app), W36
