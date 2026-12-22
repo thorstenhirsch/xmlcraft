@@ -1,6 +1,7 @@
 # relaxng tests XmlCraft does not pass yet, one check per line (the test case, its section and the check).
 # A new failure fails `cargo xtask conformance relaxng`; so does a test that now passes and is still listed.
 # Regenerate with `cargo xtask conformance relaxng --write`.
+compact 75 | verdict
 spec 70 (section 3) | refuse
 spec 72 (section 3) | refuse
 spec 73 (section 3) | refuse

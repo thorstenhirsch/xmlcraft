@@ -60,11 +60,24 @@ pub(crate) struct Reading<'l> {
     full: bool,
     /// How deeply the pattern being read is nested, through all the documents that lead to it.
     depth: usize,
+    /// Only the text is looked at: the documents it names are not read.
+    pub syntax_only: bool,
 }
 
 impl<'l> Reading<'l> {
     pub(crate) fn new(loader: &'l mut dyn Loader) -> Self {
-        Self { loader, documents: Vec::new(), stack: Vec::new(), bytes: 0, errors: Vec::new(), nodes: 0, elements: 0, full: false, depth: 0 }
+        Self {
+            loader,
+            documents: Vec::new(),
+            stack: Vec::new(),
+            bytes: 0,
+            errors: Vec::new(),
+            nodes: 0,
+            elements: 0,
+            full: false,
+            depth: 0,
+            syntax_only: false,
+        }
     }
 
     pub(crate) fn error(&mut self, at: Loc, message: impl Into<String>) {
@@ -137,6 +150,9 @@ impl<'l> Reading<'l> {
             self.error(at, format!("'{href}' has a fragment identifier, which is not allowed"));
             return None;
         }
+        if self.syntax_only {
+            return Some(Pat { kind: PatKind::Empty, loc: at });
+        }
         if self.documents.len() >= MAX_DOCUMENTS {
             self.error(at, format!("the schema has more than {MAX_DOCUMENTS} documents"));
             return None;
@@ -165,6 +181,9 @@ impl<'l> Reading<'l> {
     /// What `include` is: the grammar it names, without the `start` and the definitions that the `include` gives itself, and then the
     /// `include`'s own content.
     pub(crate) fn include(&mut self, href: &str, base: &str, inherited_ns: &str, overrides: Vec<Item>, at: Loc) -> Option<Item> {
+        if self.syntax_only {
+            return Some(Item::Div(overrides));
+        }
         let found = self.read_referenced(href, base, inherited_ns, at)?;
         let PatKind::Grammar(mut items) = found.kind else {
             self.error(at, format!("'{href}' is not a grammar, so it cannot be included"));

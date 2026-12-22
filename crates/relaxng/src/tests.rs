@@ -247,3 +247,116 @@ fn many_interleaved_alternatives_and_a_long_document_stay_bounded() {
     document.push_str("</book>");
     assert!(problems(&schema, &document).is_empty());
 }
+
+const BOOK_COMPACT: &str = r#"# The same book in the compact syntax.
+element book {
+  attribute isbn { xsd:token { pattern = "[0-9]{3}-[0-9]" } },
+  attribute lang { "en" | "de" }?,
+  element title { text },
+  element author { text }+,
+  element year { xsd:gYear }?
+}"#;
+
+#[test]
+fn the_compact_syntax_means_what_the_xml_syntax_does() {
+    let compact = compiled(BOOK_COMPACT, Syntax::Compact);
+    assert_eq!(compact.simple_form(), compiled(&rng(BOOK), Syntax::Xml).simple_form());
+    let found = problems(&compact, r#"<book isbn="12"><title/></book>"#);
+    assert_eq!(
+        found,
+        [
+            r#"isbn="12": the value '12' of the attribute 'isbn' is not valid; expected a value of type token ('12' does not match the pattern '[0-9]{3}-[0-9]')"#,
+            "</book>: <book> is not complete; expected <author>",
+        ],
+        "{found:#?}"
+    );
+}
+
+#[test]
+fn compact_schemas_include_override_and_inherit_namespaces() {
+    let files = [("parts.rnc", "start = element list { item* }\nitem = element item { empty }"), ("any.rnc", "element extra { inherit }")];
+    let main = r#"default namespace = "urn:a"
+namespace b = "urn:b"
+include "parts.rnc" inherit = b {
+  item = element item { attribute n { xsd:int }, external "leaf.rnc" }
+}"#;
+    let mut loader = Files(files.into_iter().chain([("leaf.rnc", "element leaf { empty }")]).collect());
+    let out = compile(main, "main.rnc", Syntax::Compact, &mut loader);
+    assert!(out.errors.is_empty(), "{:?}", out.errors);
+    let schema = out.schema.unwrap();
+    // `list` comes from the included file, which inherits the namespace of `b`; `item` is written here.
+    let ok = r#"<list xmlns="urn:b" xmlns:a="urn:a"><a:item n="1"><a:leaf/></a:item></list>"#;
+    assert_eq!(problems(&schema, ok), Vec::<String>::new());
+    assert!(!problems(&schema, r#"<list xmlns="urn:a"/>"#).is_empty());
+}
+
+#[test]
+fn mistakes_in_compact_schemas_say_where() {
+    let wrong = |text: &str| {
+        let out = compile(text, "main.rnc", Syntax::Compact, &mut NoLoader);
+        assert!(out.schema.is_none(), "{text}");
+        let first = out.errors.into_iter().next().unwrap();
+        (text.get(first.span).unwrap_or_default().to_owned(), first.message)
+    };
+    assert_eq!(wrong("element a { b:c }"), ("b:c".into(), "the datatypes prefix 'b' is not declared".into()));
+    assert_eq!(wrong("element p:a { text }"), ("p:a".into(), "the namespace prefix 'p' is not declared".into()));
+    assert_eq!(wrong("element a { text | empty, text }").0, ",");
+    assert_eq!(wrong("start = element a { b }"), ("b".into(), "there is no definition of 'b'".into()));
+    assert_eq!(wrong("element a { start }").1, "'start' cannot start a pattern");
+    // A keyword is a fine name of an element.
+    compiled("element element { text }", Syntax::Compact);
+    assert_eq!(wrong("element a { text ").1, "expected '}', not the end of the schema");
+    assert_eq!(wrong("element a { \"x\n}").1, "the quoted string is not closed on its line");
+    assert!(wrong("a [ xmlns = \"x\" ] start = element a { empty }").1.contains("namespace declaration"));
+}
+
+#[test]
+fn the_syntax_of_a_compact_schema_is_checked_without_reading_what_it_names() {
+    assert_eq!(compact_syntax_errors("include \"x.rnc\" { start = external \"y.rnc\" }\nb = element b { c }"), []);
+    let found = compact_syntax_errors("element a {\n  b:c\n}");
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].message, "the datatypes prefix 'b' is not declared");
+}
+
+#[test]
+fn hostile_compact_schemas_are_refused_not_followed() {
+    let refused = |text: String| {
+        let out = compile(&text, "main.rnc", Syntax::Compact, &mut NoLoader);
+        assert!(out.schema.is_none());
+        out.errors.first().map(|e| e.message.clone()).unwrap_or_default()
+    };
+    for (open, close) in [
+        ("element a { ", " }"),
+        ("(", ")"),
+        ("list { ", " }"),
+        ("grammar { start = ", " }"),
+        ("element (", ") { text }"),
+        ("element * - (", ") { text }"),
+        ("xsd:string - (", ")"),
+    ] {
+        let why = refused(format!("{}text{}", open.repeat(20_000), close.repeat(20_000)));
+        assert!(!why.is_empty(), "{open}");
+    }
+    assert!(refused("div { ".repeat(20_000)).contains("deep"));
+    assert!(refused(format!("x [ {} ] start = text", "a [ ".repeat(20_000))).contains("deep"));
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(2000))]
+
+    /// Pieces of compact syntax put together at random are read or refused, without a panic.
+    #[test]
+    fn any_compact_text_is_read_or_refused(pieces in proptest::collection::vec(proptest::sample::select(&[
+        "element", "attribute", "start", "include", "external", "grammar", "div", "namespace", "default", "datatypes", "inherit",
+        "parent", "list", "mixed", "empty", "text", "string", "xsd:", "a", "p:", "{", "}", "(", ")", "[", "]", "=", "|=", "&=", "|",
+        "&", ",", "*", "+", "?", "-", "~", ">>", "\"", "'", "\"\"\"", "##", "#", "\\", "\\x{", "41}", " ", "\n", "\r", "é", ":",
+    ][..]), 0..48)) {
+        let text = pieces.concat();
+        let out = compile(&text, "main.rnc", Syntax::Compact, &mut NoLoader);
+        // A schema, or the reasons why not: never neither, never both.
+        proptest::prop_assert!(out.schema.is_some() == out.errors.is_empty());
+        for e in out.errors {
+            proptest::prop_assert!(e.span.start <= e.span.end && e.span.end <= text.len() && text.is_char_boundary(e.span.start));
+        }
+    }
+}

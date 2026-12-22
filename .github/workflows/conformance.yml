@@ -301,9 +301,9 @@ jobs:
           key: ${{ hashFiles('Cargo.toml') }}
           save-if: false
 
-      # James Clark's RELAX NG test suite (spectest.xml of relaxng/jing-trang at a pinned commit, BSD-3-Clause,
-      # checked by SHA-256): schemas accepted and refused, documents valid and invalid; fails on any difference from
-      # xtask/baselines/relaxng.txt.
+      # James Clark's RELAX NG test suites (spectest.xml and compacttest.xml of relaxng/jing-trang at a pinned commit, BSD-3-Clause,
+      # checked by SHA-256): schemas accepted and refused, documents valid and invalid, and the two syntaxes meaning the same; fails
+      # on any difference from xtask/baselines/relaxng.txt.
       - name: RELAX NG test suite
         run: cargo xtask conformance relaxng --fetch --verbose
 

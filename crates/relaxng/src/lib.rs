@@ -18,8 +18,10 @@ mod datatype;
 mod derive;
 mod entities;
 mod expect;
+pub mod highlight;
 mod load;
 mod name;
+mod outline;
 mod resolving;
 mod restrict;
 mod simplify;
@@ -124,11 +126,29 @@ pub fn compile(text: &str, location: &str, syntax: Syntax, loader: &mut dyn Load
     }
 }
 
+/// What is wrong with the text of a schema in the compact syntax as text: its tokens, its grammar, its namespace prefixes and
+/// datatypes. The documents it names are not read, and the schema is neither simplified nor checked against the restrictions, which
+/// [`compile`] does. It is what is shown while the text is typed.
+pub fn compact_syntax_errors(text: &str) -> Vec<SchemaError> {
+    let mut none = NoLoader;
+    let mut reading = load::Reading::new(&mut none);
+    reading.syntax_only = true;
+    reading.read_main(text, "", Syntax::Compact);
+    reading.errors
+}
+
 impl Schema {
     /// The validity problems of the document whose syntax tree is `root`, in the order of the document. The document is expected to be
     /// well-formed; one that is not is validated as far as the tree goes.
     pub fn validate(&self, root: &xmlcraft_syntax::SyntaxNode) -> Vec<Problem> {
         validate::validate(&self.grammar, root)
+    }
+
+    /// The schema in its simple form, written out: schemas with the same patterns give the same text, in whatever syntax they are.
+    /// The conformance run compares the two syntaxes with it.
+    #[doc(hidden)]
+    pub fn simple_form(&self) -> String {
+        outline::simple_form(&self.grammar)
     }
 }
 

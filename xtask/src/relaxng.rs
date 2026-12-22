@@ -1,12 +1,18 @@
-//! `cargo xtask conformance relaxng`: James Clark's RELAX NG test suite (`spectest.xml`, from the Jing and Trang repository, BSD
-//! 3-Clause, Thai Open Source Software Center Ltd) against `xmlcraft-relaxng`, with the ratchet of `xtask/baselines/relaxng.txt`.
+//! `cargo xtask conformance relaxng`: James Clark's RELAX NG test suites (`spectest.xml` and `compacttest.xml`, from the Jing and
+//! Trang repository, BSD 3-Clause, Thai Open Source Software Center Ltd) against `xmlcraft-relaxng`, with the ratchet of
+//! `xtask/baselines/relaxng.txt`.
 //!
-//! A test case is a schema that must be refused (`incorrect`), or one that must be accepted (`correct`) with documents that are valid
+//! A test case of `spectest.xml` is a schema that must be refused (`incorrect`), or one that must be accepted (`correct`) with documents that are valid
 //! and invalid for it. The documents that a schema includes are the case's `resource`s and `dir`s. Four things are counted: schemas
 //! accepted, schemas refused, valid documents accepted and invalid documents refused. A panic is that case's failure.
 //!
-//! The known failures are schemas that are refused for names that start with a combining mark, which XML 1.0 has allowed since its
-//! fifth edition (the suite dates from the second).
+//! A case of `compacttest.xml` is a schema in the compact syntax that is refused, or one that is read, mostly with the same schema
+//! in the XML syntax: the two must then be judged alike (many are no correct schema, a lone `text` say) and, when accepted, have the
+//! same simple form.
+//!
+//! The known failures: schemas that the suite expects to be refused for names that start with a combining mark, which XML 1.0 has
+//! allowed since its fifth edition (the suite dates from the second), and one compact case whose XML form includes a file that the
+//! suite leaves out, so there is nothing to judge it by.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
@@ -22,8 +28,11 @@ use crate::jsonschema::QuietPanics;
 
 const COMMIT: &str = "263a35a5e3ebbfccf8eb9752077e59cde9acc9a1";
 const FOLDER: &str = "relaxng";
-const SPEC: (&str, &str, &str) =
-    ("mod/rng-validate/test/spectest.xml", "3812289f941d4a1aa8ad0ab0f5e16f85f59d912eec710feb86b6b14a6e942a96", "spectest.xml");
+/// A file of the repository: its path, its SHA-256 and the name it is kept under.
+type Source = (&'static str, &'static str, &'static str);
+const SPEC: Source = ("mod/rng-validate/test/spectest.xml", "3812289f941d4a1aa8ad0ab0f5e16f85f59d912eec710feb86b6b14a6e942a96", "spectest.xml");
+const COMPACT: Source =
+    ("mod/rng-schema/test/compacttest.xml", "3d541771f488d6a4efe0c788df98e16f152550d7b06ba081097a5d123d7fbe52", "compacttest.xml");
 
 /// A schema and what it is tested with, each as a document of its own.
 #[derive(Default)]
@@ -171,6 +180,87 @@ fn cases(text: &str) -> Result<Vec<Case>> {
     Ok(out)
 }
 
+/// The character that a predefined entity or character reference stands for.
+fn referred(reference: &str) -> Result<char> {
+    let name = reference.strip_prefix('&').and_then(|r| r.strip_suffix(';')).unwrap_or(reference);
+    let found = match name {
+        "lt" => Some('<'),
+        "gt" => Some('>'),
+        "amp" => Some('&'),
+        "quot" => Some('"'),
+        "apos" => Some('\''),
+        _ => match name.strip_prefix('#') {
+            Some(number) => match number.strip_prefix('x') {
+                Some(hex) => u32::from_str_radix(hex, 16).ok(),
+                None => number.parse().ok(),
+            }
+            .and_then(char::from_u32),
+            None => None,
+        },
+    };
+    found.with_context(|| format!("the reference {reference}"))
+}
+
+/// The text of an element of the compact suite: character data, CDATA sections and the predefined references.
+fn content_of(node: &SyntaxNode) -> Result<String> {
+    let mut out = String::new();
+    for child in node.children_with_tokens() {
+        if let Some(t) = child.as_token() {
+            match t.kind() {
+                SyntaxKind::Text => out.push_str(t.text()),
+                SyntaxKind::EntityRef | SyntaxKind::CharRef => out.push(referred(t.text())?),
+                _ => {}
+            }
+        } else if let Some(n) = child.as_node().filter(|n| n.kind() == SyntaxKind::CData) {
+            let text = n.text().to_string();
+            out.push_str(text.strip_prefix("<![CDATA[").and_then(|t| t.strip_suffix("]]>")).context("a CDATA section")?);
+        }
+    }
+    Ok(out.replace("\r\n", "\n"))
+}
+
+/// A case of the compact suite: the schema in the compact syntax and, mostly, the same in the XML syntax.
+#[derive(Default)]
+struct CompactCase {
+    compact_files: HashMap<String, String>,
+    xml_files: HashMap<String, String>,
+    correct: Option<String>,
+    incorrect: Option<String>,
+    xml: Option<String>,
+}
+
+fn compact_cases(text: &str) -> Result<Vec<CompactCase>> {
+    let parsed = xmlcraft_syntax::parse(text);
+    if parsed.diagnostics().iter().any(|d| d.severity() == xmlcraft_syntax::Severity::Error) {
+        bail!("the suite is not well-formed: {}", parsed.diagnostics().first().map(|d| d.message()).unwrap_or_default());
+    }
+    let mut out = Vec::new();
+    for node in parsed.syntax().descendants().filter(|n| n.kind() == SyntaxKind::Element && name_of(n).as_deref() == Some("testCase")) {
+        let mut case = CompactCase::default();
+        for syntax in elements(&node) {
+            let compact = name_of(&syntax).as_deref() == Some("compact");
+            for child in elements(&syntax) {
+                match (compact, name_of(&child).as_deref()) {
+                    (true, Some("correct")) => case.correct = Some(content_of(&child)?),
+                    (true, Some("incorrect")) => case.incorrect = Some(content_of(&child)?),
+                    (true, Some("resource")) => {
+                        let name = attributes(&child).into_iter().find(|(n, _)| n == "name").context("a resource without a name")?.1;
+                        case.compact_files.insert(format!("t/{name}"), content_of(&child)?);
+                    }
+                    (false, Some("correct")) => case.xml = elements(&child).next().map(|e| document(&e, &[])).transpose()?,
+                    (false, Some("resource" | "dir")) => files(&child, "t/", &[], &mut case.xml_files, 0)?,
+                    _ => {}
+                }
+            }
+        }
+        if case.correct.is_none() && case.incorrect.is_none() {
+            bail!("compact test case {} has no schema", out.len() + 1);
+        }
+        out.push(case);
+    }
+    Ok(out)
+}
+
 fn compile(schema: &str, files: &HashMap<String, String>, syntax: Syntax) -> (Option<Schema>, String) {
     let out = xmlcraft_relaxng::compile(schema, "t/schema", syntax, &mut Files(files));
     let why = out.errors.first().map(|e| e.message.clone()).unwrap_or_default();
@@ -242,63 +332,115 @@ fn run_case(outcome: &mut Outcome, id: &str, case: &Case) {
     }
 }
 
+fn run_compact_case(outcome: &mut Outcome, id: &str, case: &CompactCase) {
+    if let Some(schema) = &case.incorrect {
+        let result = guarded(|| match compile(schema, &case.compact_files, Syntax::Compact) {
+            (None, _) => Ok(()),
+            (Some(_), _) => Err("accepted a schema that is not correct".to_owned()),
+        });
+        outcome.check("refuse", &format!("{id} | refuse"), result);
+    }
+    let Some(schema) = &case.correct else { return };
+    // Many of the suite's schemas are correct as text but not as schemas (one that is only a value, say): the XML form tells.
+    let reference = case.xml.as_ref().and_then(|xml| guarded(|| Ok(compile(xml, &case.xml_files, Syntax::Xml))).ok());
+    let found = guarded(|| Ok(compile(schema, &case.compact_files, Syntax::Compact)));
+    let verdict = match (&found, &reference) {
+        (Err(panic), _) => Err(panic.clone()),
+        (Ok((Some(_), _)), None | Some((Some(_), _))) => Ok(()),
+        (Ok((Some(_), _)), Some((None, why))) => Err(format!("accepted a schema whose XML form is refused: {why}")),
+        (Ok((None, why)), Some((None, expected))) if why == expected => Ok(()),
+        (Ok((None, why)), Some((None, expected))) => Err(format!("refused for another reason than the XML form: {why} (not: {expected})")),
+        (Ok((None, why)), _) => Err(format!("refused a correct schema: {why}")),
+    };
+    outcome.check("verdict", &format!("{id} | verdict"), verdict);
+    if let (Ok((Some(found), _)), Some((Some(expected), _))) = (&found, &reference) {
+        let result = guarded(|| {
+            let (found, expected) = (found.simple_form(), expected.simple_form());
+            if found == expected { Ok(()) } else { Err(format!("means something else:\n    {found}\n  not\n    {expected}")) }
+        });
+        outcome.check("same", &format!("{id} | same"), result);
+    }
+}
+
 const CHECKS: &[(&str, &str)] = &[
     ("accept", "correct schemas accepted"),
     ("refuse", "incorrect schemas refused"),
     ("valid", "valid documents accepted"),
     ("invalid", "invalid documents refused"),
+    ("verdict", "correct compact schemas judged as their XML form is"),
+    ("same", "compact schemas meaning what their XML form means"),
 ];
 
-pub fn run(fetch: bool, write: bool, verbose: bool) -> Result<()> {
+/// The suite of `source`, fetched first when asked; nothing when it is not there.
+fn suite(source: Source, fetch: bool) -> Result<Option<String>> {
     let dir = suite_dir().join(FOLDER);
-    let (path, sha256, file) = SPEC;
+    let (path, sha256, file) = source;
     let suite = dir.join(file);
     if fetch && !suite.exists() {
         let url = format!("https://raw.githubusercontent.com/relaxng/jing-trang/{COMMIT}/{path}");
         download_checked(&dir, &url, sha256, file)?;
     }
     if !suite.exists() {
-        eprintln!("relaxng is not fetched; run `cargo xtask conformance relaxng --fetch` (skipping)");
-        return Ok(());
+        return Ok(None);
     }
-    let text = fs::read_to_string(&suite).with_context(|| format!("reading {}", suite.display()))?;
-    let cases = cases(&text)?;
-    if cases.is_empty() {
-        bail!("{} has no test cases", suite.display());
-    }
+    fs::read_to_string(&suite).with_context(|| format!("reading {}", suite.display())).map(Some)
+}
 
-    let _quiet = QuietPanics::new();
-    let mut outcome = Outcome::default();
-    for (n, case) in cases.iter().enumerate() {
-        run_case(&mut outcome, &format!("spec {} (section {})", n + 1, case.section), case);
-    }
-
-    println!("relaxng (James Clark's test suite, spectest.xml, {} cases):", cases.len());
+/// Print the pass rates of one suite and add its failures to `all`.
+fn report(title: &str, outcome: Outcome, all: &mut Outcome) {
+    println!("{title}");
     for (check, what) in CHECKS {
-        let t = outcome.tallies.get(check).map_or((0, 0), |t| (t.passed, t.run));
-        println!("  {check:<7} {:>4} / {:<4} {:6.2}%  {what}", t.0, t.1, 100.0 * t.0 as f64 / t.1.max(1) as f64);
+        if let Some(t) = outcome.tallies.get(check) {
+            println!("  {check:<7} {:>4} / {:<4} {:6.2}%  {what}", t.passed, t.run, 100.0 * t.passed as f64 / t.run.max(1) as f64);
+        }
     }
     let (run, ok) = outcome.tallies.values().fold((0, 0), |(r, p), t| (r + t.run, p + t.passed));
     println!("  all     {ok:>4} / {run:<4} {:6.2}%", 100.0 * ok as f64 / run.max(1) as f64);
+    all.failed.extend(outcome.failed);
+    all.details.extend(outcome.details);
+}
+
+pub fn run(fetch: bool, write: bool, verbose: bool) -> Result<()> {
+    let (Some(spec), Some(compact)) = (suite(SPEC, fetch)?, suite(COMPACT, fetch)?) else {
+        eprintln!("relaxng is not fetched; run `cargo xtask conformance relaxng --fetch` (skipping)");
+        return Ok(());
+    };
+    let (spec, compact) = (cases(&spec)?, compact_cases(&compact)?);
+    if spec.is_empty() || compact.is_empty() {
+        bail!("a RELAX NG suite has no test cases");
+    }
+
+    let _quiet = QuietPanics::new();
+    let mut all = Outcome::default();
+    let mut outcome = Outcome::default();
+    for (n, case) in spec.iter().enumerate() {
+        run_case(&mut outcome, &format!("spec {} (section {})", n + 1, case.section), case);
+    }
+    report(&format!("relaxng (James Clark's test suite, spectest.xml, {} cases):", spec.len()), outcome, &mut all);
+    let mut outcome = Outcome::default();
+    for (n, case) in compact.iter().enumerate() {
+        run_compact_case(&mut outcome, &format!("compact {}", n + 1), case);
+    }
+    report(&format!("relaxng compact syntax (compacttest.xml, {} cases):", compact.len()), outcome, &mut all);
 
     let baseline_path = root().join("xtask/baselines/relaxng.txt");
     let baseline = read_baseline(&baseline_path)?;
     if write {
-        write_baseline_of(&baseline_path, &outcome.failed, "relaxng", "check per line (the test case, its section and the check)")?;
-        println!("wrote {} ({} failing checks)", baseline_path.display(), outcome.failed.len());
+        write_baseline_of(&baseline_path, &all.failed, "relaxng", "check per line (the test case, its section and the check)")?;
+        println!("wrote {} ({} failing checks)", baseline_path.display(), all.failed.len());
         return Ok(());
     }
-    let regressions: Vec<&String> = outcome.failed.difference(&baseline).collect();
-    let fixed: Vec<&String> = baseline.difference(&outcome.failed).collect();
+    let regressions: Vec<&String> = all.failed.difference(&baseline).collect();
+    let fixed: Vec<&String> = baseline.difference(&all.failed).collect();
     for id in regressions.iter().take(200) {
-        eprintln!("  NEW FAILURE {id}: {}", outcome.details.get(*id).map_or("", String::as_str));
+        eprintln!("  NEW FAILURE {id}: {}", all.details.get(*id).map_or("", String::as_str));
     }
     for id in fixed.iter().take(200) {
         eprintln!("  now passes  {id}: remove it from xtask/baselines/relaxng.txt (or run with --write)");
     }
     if verbose {
-        for id in outcome.failed.intersection(&baseline) {
-            println!("  known       {id}: {}", outcome.details.get(id).map_or("", String::as_str));
+        for id in all.failed.intersection(&baseline) {
+            println!("  known       {id}: {}", all.details.get(id).map_or("", String::as_str));
         }
     }
     if !regressions.is_empty() || !fixed.is_empty() {
@@ -335,5 +477,32 @@ mod tests {
         }
         assert!(outcome.failed.is_empty(), "{:?}", outcome.details);
         assert_eq!(outcome.tallies.values().map(|t| t.run).sum::<usize>(), 4);
+    }
+
+    const COMPACT_SUITE: &str = r#"<testSuite>
+<testCase><compact><resource name="x.rnc">element b { empty }</resource><correct><![CDATA[element a { external "x.rnc" }]]></correct></compact>
+<xml><resource name="x.rng"><element name="b" xmlns="http://relaxng.org/ns/structure/1.0"><empty/></element></resource>
+<correct><element name="a" xmlns="http://relaxng.org/ns/structure/1.0"><externalRef href="x.rng"/></element></correct></xml></testCase>
+<testCase><compact><incorrect>element a &#x7b; &lt; }</incorrect></compact></testCase>
+<testCase><compact><correct>text</correct></compact><xml><correct><text xmlns="http://relaxng.org/ns/structure/1.0"/></correct></xml></testCase>
+</testSuite>"#;
+
+    #[test]
+    fn compact_cases_are_read_and_compared_with_the_xml_form() {
+        let cases = compact_cases(COMPACT_SUITE).unwrap();
+        assert_eq!(cases.len(), 3);
+        assert_eq!(cases[1].incorrect.as_deref(), Some("element a { < }"));
+        let mut outcome = Outcome::default();
+        for case in &cases {
+            run_compact_case(&mut outcome, "c", case);
+        }
+        assert!(outcome.failed.is_empty(), "{:?}", outcome.details);
+        assert_eq!(outcome.tallies.get("same").map(|t| t.passed), Some(1));
+        // A schema that means something else is a failure.
+        let mut other = compact_cases(COMPACT_SUITE).unwrap().remove(0);
+        other.correct = Some("element a { empty }".to_owned());
+        let mut outcome = Outcome::default();
+        run_compact_case(&mut outcome, "c", &other);
+        assert_eq!(outcome.failed.iter().collect::<Vec<_>>(), ["c | same"]);
     }
 }

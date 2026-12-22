@@ -16,7 +16,6 @@ use crate::name::NameClass;
 
 /// How many well-formedness problems of one schema document are listed.
 const MAX_SYNTAX_PROBLEMS: usize = 10;
-const XMLNS_NAMESPACE: &str = "http://www.w3.org/2000/xmlns";
 
 /// The namespace declarations in scope.
 #[derive(Default, Clone)]
@@ -227,22 +226,13 @@ struct Inherited {
     library: String,
 }
 
-/// Where a name class is being read, which decides what names it may hold.
-#[derive(Clone, Copy, Default)]
-struct Within {
-    attribute: bool,
-    any_name_except: bool,
-    ns_name_except: bool,
-    depth: usize,
-}
-
 struct Reader<'r, 'l> {
     reading: &'r mut Reading<'l>,
     doc: u32,
 }
 
 /// Whether `value` can be a `datatypeLibrary`: empty, or an absolute URI reference without a fragment, whose escapes are whole.
-fn is_library_uri(value: &str) -> bool {
+pub(crate) fn is_library_uri(value: &str) -> bool {
     if value.is_empty() {
         return true;
     }
@@ -439,15 +429,18 @@ impl Reader<'_, '_> {
         let own = self.inherit(e, inherited, &["name"]);
         let children = self.elements(e);
         let (name, rest) = match e.attribute("name") {
-            Some(a) => (self.qname(e, trim(&a.value), &own.ns, Within::default())?, children.as_slice()),
+            Some(a) => (self.qname(e, trim(&a.value), &own.ns)?, children.as_slice()),
             None => match children.split_first() {
-                Some((first, rest)) => (self.name_class(first, &own, Within::default())?, rest),
+                Some((first, rest)) => (self.name_class(first, &own, 0)?, rest),
                 None => {
                     self.fail(e, "'element' needs a name");
                     return None;
                 }
             },
         };
+        if let Some(why) = name.problem(false) {
+            self.fail(e, why);
+        }
         if rest.is_empty() {
             self.fail(e, "'element' needs a pattern for its content");
         }
@@ -459,21 +452,23 @@ impl Reader<'_, '_> {
     fn attribute_pattern(&mut self, e: &Elem, inherited: &Inherited) -> Option<PatKind> {
         let own = self.inherit(e, inherited, &["name"]);
         let children = self.elements(e);
-        let within = Within { attribute: true, ..Within::default() };
         let (name, rest) = match e.attribute("name") {
             Some(a) => {
                 // An unprefixed attribute name is in no namespace unless the `attribute` element itself says `ns` (§4.8).
                 let ns = e.attribute("ns").map_or("", |ns| ns.value.as_str());
-                (self.qname(e, trim(&a.value), ns, within)?, children.as_slice())
+                (self.qname(e, trim(&a.value), ns)?, children.as_slice())
             }
             None => match children.split_first() {
-                Some((first, rest)) => (self.name_class(first, &own, within)?, rest),
+                Some((first, rest)) => (self.name_class(first, &own, 0)?, rest),
                 None => {
                     self.fail(e, "'attribute' needs a name");
                     return None;
                 }
             },
         };
+        if let Some(why) = name.problem(true) {
+            self.fail(e, why);
+        }
         if rest.len() > 1 {
             self.fail(e, "'attribute' has at most one pattern");
         }
@@ -623,7 +618,7 @@ impl Reader<'_, '_> {
     }
 
     /// A name written as a QName; an unprefixed one is in `default_ns`.
-    fn qname(&mut self, e: &Elem, written: &str, default_ns: &str, within: Within) -> Option<NameClass> {
+    fn qname(&mut self, e: &Elem, written: &str, default_ns: &str) -> Option<NameClass> {
         let (prefix, local) = match written.split_once(':') {
             Some((prefix, local)) => (Some(prefix), local),
             None => (None, written),
@@ -642,56 +637,32 @@ impl Reader<'_, '_> {
             },
             None => default_ns.to_owned(),
         };
-        if within.attribute {
-            if ns.is_empty() && local == "xmlns" {
-                self.fail(e, "an attribute cannot be named 'xmlns'");
-                return None;
-            }
-            if ns.trim_end_matches('/') == XMLNS_NAMESPACE {
-                self.fail(e, "an attribute cannot be in the namespace of namespace declarations");
-                return None;
-            }
-        }
         Some(NameClass::Name { ns, local: local.to_owned() })
     }
 
-    fn name_class(&mut self, e: &Elem, inherited: &Inherited, within: Within) -> Option<NameClass> {
+    fn name_class(&mut self, e: &Elem, inherited: &Inherited, depth: usize) -> Option<NameClass> {
         let at = self.loc(e.span.clone());
         if !self.reading.count(at) {
             return None;
         }
-        if within.depth >= MAX_NESTING {
+        if depth >= MAX_NESTING {
             self.fail(e, "the name class is nested too deeply");
             return None;
         }
-        let deeper = Within { depth: within.depth + 1, ..within };
         match e.local.as_str() {
             "name" => {
                 let own = self.inherit(e, inherited, &[]);
                 let written = self.string(e);
                 // A prefix takes the place of `ns` (§4.10).
-                self.qname(e, trim(&written), &own.ns, within)
+                self.qname(e, trim(&written), &own.ns)
             }
             "anyName" => {
-                if within.any_name_except || within.ns_name_except {
-                    self.fail(e, "'anyName' is not allowed in an 'except' of 'anyName' or 'nsName'");
-                    return None;
-                }
                 let own = self.inherit(e, inherited, &[]);
-                let except = self.except(e, &own, Within { any_name_except: true, ..deeper })?;
-                Some(NameClass::AnyName { except })
+                Some(NameClass::AnyName { except: self.except(e, &own, depth)? })
             }
             "nsName" => {
-                if within.ns_name_except {
-                    self.fail(e, "'nsName' is not allowed in an 'except' of 'nsName'");
-                    return None;
-                }
                 let own = self.inherit(e, inherited, &[]);
-                if within.attribute && own.ns.trim_end_matches('/') == XMLNS_NAMESPACE {
-                    self.fail(e, "an attribute cannot be in the namespace of namespace declarations");
-                    return None;
-                }
-                let except = self.except(e, &own, Within { ns_name_except: true, ..deeper })?;
+                let except = self.except(e, &own, depth)?;
                 Some(NameClass::NsName { ns: own.ns, except })
             }
             "choice" => {
@@ -701,7 +672,7 @@ impl Reader<'_, '_> {
                     self.fail(e, "'choice' of names needs at least one");
                     return None;
                 }
-                let all: Vec<NameClass> = children.iter().filter_map(|c| self.name_class(c, &own, deeper)).collect();
+                let all: Vec<NameClass> = children.iter().filter_map(|c| self.name_class(c, &own, depth + 1)).collect();
                 flat_choice(all)
             }
             _ => {
@@ -711,7 +682,7 @@ impl Reader<'_, '_> {
         }
     }
 
-    fn except(&mut self, e: &Elem, inherited: &Inherited, within: Within) -> Option<Option<Box<NameClass>>> {
+    fn except(&mut self, e: &Elem, inherited: &Inherited, depth: usize) -> Option<Option<Box<NameClass>>> {
         let children = self.elements(e);
         let [except] = children.as_slice() else {
             if children.is_empty() {
@@ -730,7 +701,7 @@ impl Reader<'_, '_> {
             self.fail(except, "'except' needs at least one name");
             return None;
         }
-        let all: Vec<NameClass> = names.iter().filter_map(|c| self.name_class(c, &own, within)).collect();
+        let all: Vec<NameClass> = names.iter().filter_map(|c| self.name_class(c, &own, depth + 1)).collect();
         Some(flat_choice(all).map(Box::new))
     }
 }

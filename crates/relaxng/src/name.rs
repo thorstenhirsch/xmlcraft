@@ -22,6 +22,45 @@ impl NameClass {
         }
     }
 
+    /// What makes the class one that may not be used for an element or (`attribute`) an attribute name (§4.16): an `anyName` or
+    /// `nsName` where an `except` forbids it, or an attribute name that is a namespace declaration's.
+    pub(crate) fn problem(&self, attribute: bool) -> Option<&'static str> {
+        self.problem_in(attribute, false, false)
+    }
+
+    fn problem_in(&self, attribute: bool, in_any: bool, in_ns: bool) -> Option<&'static str> {
+        let declarations = |ns: &str| ns.trim_end_matches('/') == "http://www.w3.org/2000/xmlns";
+        match self {
+            Self::AnyName { except } => {
+                if in_any || in_ns {
+                    return Some("'anyName' is not allowed in an 'except' of 'anyName' or 'nsName'");
+                }
+                except.as_ref().and_then(|e| e.problem_in(attribute, true, false))
+            }
+            Self::NsName { ns, except } => {
+                if in_ns {
+                    Some("'nsName' is not allowed in an 'except' of 'nsName'")
+                } else if attribute && declarations(ns) {
+                    Some("an attribute cannot be in the namespace of namespace declarations")
+                } else {
+                    except.as_ref().and_then(|e| e.problem_in(attribute, in_any, true))
+                }
+            }
+            Self::Name { ns, local } => {
+                if !attribute {
+                    None
+                } else if ns.is_empty() && local == "xmlns" {
+                    Some("an attribute cannot be named 'xmlns'")
+                } else if declarations(ns) {
+                    Some("an attribute cannot be in the namespace of namespace declarations")
+                } else {
+                    None
+                }
+            }
+            Self::Choice(all) => all.iter().find_map(|c| c.problem_in(attribute, in_any, in_ns)),
+        }
+    }
+
     /// Whether some name is in both. Every set that a name class can describe is decided by the names it mentions and by one other
     /// name of each namespace it mentions and one of no mentioned namespace, so those are tried.
     pub(crate) fn overlaps(&self, other: &Self) -> bool {
