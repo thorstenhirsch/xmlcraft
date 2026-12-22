@@ -199,6 +199,12 @@ fn xmlcraft_xslt_function_available_arity(interpreter: &mut Interpreter, name: &
     }
 }
 
+/// The location of module number `module` of the stylesheet (empty: it has none).
+pub(crate) fn module_location(interpreter: &Interpreter, module: &IBig) -> error::Result<String> {
+    let module = usize::try_from(module).map_err(|_| error::Error::XPTY0004)?;
+    Ok(interpreter.xslt.stylesheet.modules.get(module).map(|(location, _)| location.clone()).unwrap_or_default())
+}
+
 /// A copy of `node` without its parent.
 fn copy_node(xot: &mut xot::Xot, node: xot::Node) -> error::Result<xot::Node> {
     copy_budget(xot, node)?;
@@ -319,8 +325,7 @@ fn documents(
     base: Option<xot::Node>,
     module: &IBig,
 ) -> error::Result<sequence::Sequence> {
-    let module = usize::try_from(module).map_err(|_| error::Error::XPTY0004)?;
-    let module = interpreter.xslt.stylesheet.modules.get(module).map(|(location, _)| location.clone()).unwrap_or_default();
+    let module = module_location(interpreter, module)?;
     let location_of = |interpreter: &mut Interpreter, node: xot::Node| {
         let root = interpreter.xot().root(node);
         interpreter.xslt.stylesheet.locations.get(&root).cloned().or_else(|| {

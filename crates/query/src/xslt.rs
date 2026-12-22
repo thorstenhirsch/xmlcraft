@@ -398,18 +398,27 @@ fn has_modules(xslt: &str) -> bool {
 
 /// Read the stylesheet `xslt` and its modules, each measured before the engine reads it.
 pub(crate) fn load(xslt: &str, sources: &Sources) -> Result<Loaded, TransformError> {
+    load_with(xslt, &sources.stylesheet, sources.files.is_some(), &mut |href, base| sources.xml(href, base))
+}
+
+/// Reads the module `href` names from `base`: its location and text.
+pub(crate) type ReadModule<'a> = dyn FnMut(&str, &str) -> Result<(String, String), String> + 'a;
+
+/// [`load`], the modules read by `xml` (which is not asked when `reads` is false to size the stack); `location`: the main
+/// module's (empty: it has none).
+pub(crate) fn load_with(xslt: &str, location: &str, reads: bool, xml: &mut ReadModule<'_>) -> Result<Loaded, TransformError> {
     // (A DOCTYPE is blanked, as the source document's is: an entity it declares is then not known.)
     let xslt = &crate::without_doctype(xslt);
     let mut size = measure(xslt)?;
     let mut formats = Vec::new();
     let (own, main) = decimal_formats(xslt)?;
     if !own.is_empty() {
-        formats.push((sources.stylesheet.clone(), own));
+        formats.push((location.to_owned(), own));
     }
     // (`use-when` and static variables are evaluated while a module is read, and its size is not known before.)
-    let stack = if has_modules(xslt) && sources.files.is_some() { MAX_EXPRESSION_TOKENS } else { size.units() };
+    let stack = if has_modules(xslt) && reads { MAX_EXPRESSION_TOKENS } else { size.units() };
     let mut read = |href: &str, base: &str| -> Result<xee_xslt_compiler::ModuleText, String> {
-        let (location, text) = sources.xml(href, base)?;
+        let (location, text) = xml(href, base)?;
         let text = crate::without_doctype(&text);
         let module = measure(&text).map_err(|e| e.message)?;
         size.add(module).map_err(|e| e.message)?;
@@ -420,8 +429,8 @@ pub(crate) fn load(xslt: &str, sources: &Sources) -> Result<Loaded, TransformErr
         Ok(xee_xslt_compiler::ModuleText { location, text })
     };
     let _limits = value_limits();
-    let stylesheet = crate::stack::with_stack_for(stack, || xee_xslt_compiler::Stylesheet::load(&main, &sources.stylesheet, &mut read))
-        .map_err(|e| cannot_be_used(&e))?;
+    let stylesheet =
+        crate::stack::with_stack_for(stack, || xee_xslt_compiler::Stylesheet::load(&main, location, &mut read)).map_err(|e| cannot_be_used(&e))?;
     let units = size.units();
     Ok(Loaded { stylesheet, formats, units })
 }
@@ -438,6 +447,7 @@ pub(crate) fn compile(xslt: &str, sources: &Sources) -> Result<Compiled, Transfo
 /// Compile a stylesheet that was read; `marked`: with each instruction of its main module between the marks the XSLT debugger and
 /// profiler follow (`xee_xslt_compiler::markers`): the same results and errors, a few more engine instructions.
 pub(crate) fn compile_loaded(loaded: Loaded, marked: bool) -> Result<Compiled, TransformError> {
+    crate::transform_fn::register_transform();
     let Loaded { stylesheet, formats, units } = loaded;
     let declared = crate::xslt_output::declared(stylesheet.modules().into_iter().map(|(_, text, p)| (text, p)))?;
     let formats = merge_formats(&stylesheet, &formats)?;

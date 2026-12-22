@@ -23,6 +23,7 @@ mod schema_xpath;
 mod source_map;
 mod stack;
 mod trace;
+mod transform_fn;
 mod xslt;
 mod xslt_files;
 mod xslt_map;
@@ -42,6 +43,7 @@ pub use program::{FunctionCost, FunctionInfo, LetInfo, LoopInfo, ProfileHook, Pr
 pub use schema_xpath::{SchemaXPath, SchemaXPathLimits};
 pub use source_map::SourceMap;
 pub use trace::{Step, Trace, trace};
+pub use transform_fn::register_transform;
 pub use xslt::{
     DeclaredParam, MAX_OUTPUT_BYTES, MAX_PARAMS, MAX_STYLESHEET_DEPTH, Param, ParamValue, TransformError, Transformed, declared_params,
     declared_params_from, literal_default, transform, transform_for_conformance, transform_from, transform_with,
@@ -345,6 +347,7 @@ pub fn compile(expression: &str, options: &Options) -> Result<(), QueryError> {
 
 /// The engine's compiled `expression`, compiled on a stack sized for it (`stack`, #220).
 fn compile_query(expression: &str, options: &Options) -> Result<xee_xpath::query::SequenceQuery, QueryError> {
+    register_transform();
     stack::for_expression(expression, || Queries::new(static_context(options)).sequence(expression)).map_err(|e| error_of(Phase::Compile, &e))
 }
 

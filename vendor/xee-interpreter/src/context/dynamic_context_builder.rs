@@ -28,6 +28,8 @@ pub struct DynamicContextBuilder<'a> {
     environment_variables: HashMap<String, String>,
     // XmlCraft patch: where unparsed-text and json-doc read from.
     text_resources: Option<context::TextResourcesRef>,
+    // XmlCraft patch: `fn:transform` is refused.
+    no_transforms: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -74,6 +76,7 @@ impl<'a> DynamicContextBuilder<'a> {
             uri_collections: HashMap::new(),
             environment_variables: HashMap::new(),
             text_resources: None,
+            no_transforms: false,
         }
     }
 
@@ -158,6 +161,12 @@ impl<'a> DynamicContextBuilder<'a> {
         self
     }
 
+    /// XmlCraft patch: refuse `fn:transform` (FOXT0001), for expressions that may not run other code.
+    pub fn forbid_transforms(&mut self) -> &mut Self {
+        self.no_transforms = true;
+        self
+    }
+
     /// Initialize the environment variables from the current system environment.
     pub fn initialize_env(&mut self) -> &mut Self {
         self.environment_variables = std::env::vars().collect();
@@ -191,6 +200,7 @@ impl<'a> DynamicContextBuilder<'a> {
             self.environment_variables.clone(),
         );
         context.text_resources = self.text_resources.clone();
+        context.no_transforms = self.no_transforms;
         context
     }
 }

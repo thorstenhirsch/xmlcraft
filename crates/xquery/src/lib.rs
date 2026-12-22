@@ -331,6 +331,7 @@ fn compile_module(query: &str, has_context: bool, options: &Options, library_ok:
     } else {
         prelude()?
     };
+    xmlcraft_query::register_transform();
     let namespaces = module_namespaces(&module, options);
     // external variables declared by the query and given by the caller
     let mut supplied: Vec<(ast::Name, ParamValue)> = Vec::new();

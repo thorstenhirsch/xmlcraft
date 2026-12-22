@@ -160,6 +160,11 @@ impl Declared {
         Ok(characters)
     }
 
+    /// Whether white space is stripped from any element.
+    pub(crate) fn strips(&self) -> bool {
+        self.space.iter().any(|(_, strip, _)| *strip)
+    }
+
     /// The output definition of an `xsl:result-document`: the one `format` names (else the unnamed one), with what the
     /// instruction's own attributes say over it.
     pub(crate) fn result_output(&self, result: &ResultDocument) -> Result<Output, TransformError> {

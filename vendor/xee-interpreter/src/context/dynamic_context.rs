@@ -47,6 +47,8 @@ pub struct DynamicContext<'a> {
     pub(crate) messages: std::cell::RefCell<(Vec<String>, usize)>,
     // XmlCraft patch: what `xsl:result-document` wrote, for the embedder.
     pub(crate) results: std::cell::RefCell<Vec<ResultDocument>>,
+    // XmlCraft patch: `fn:transform` is refused.
+    pub(crate) no_transforms: bool,
 }
 
 /// XmlCraft patch: one `xsl:result-document` of a run. Nothing is written by the engine: the embedder serializes it.
@@ -99,6 +101,7 @@ impl<'a> DynamicContext<'a> {
             text_resources: None,
             messages: std::cell::RefCell::new((Vec::new(), 0)),
             results: std::cell::RefCell::new(Vec::new()),
+            no_transforms: false,
         }
     }
 

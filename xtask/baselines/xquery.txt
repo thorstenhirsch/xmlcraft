@@ -100,7 +100,6 @@ fn-function-lookup/fn-function-lookup-759
 fn-function-lookup/fn-function-lookup-761
 fn-function-lookup/fn-function-lookup-762
 fn-function-lookup/fn-function-lookup-764
-fn-function-lookup/fn-function-lookup-765
 fn-function-lookup/fn-function-lookup-766b
 fn-function-lookup/fn-function-lookup-812
 fn-function-name/fn-function-name-018
