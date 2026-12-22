@@ -39,15 +39,30 @@ fn create_token_iter(src: &str) -> impl Iterator<Item = (Token, SimpleSpan)> + '
 /// parser has asked for it (#220).
 type TooLong = Rc<Cell<Option<Span>>>;
 
+/// XmlCraft patch: what the tokens themselves show to be wrong.
+#[derive(Default)]
+struct Refused {
+    too_long: TooLong,
+    /// Where `schema-element(` or `schema-attribute(` is. Followed by `(`,
+    /// the two names are kind tests and can be nothing else.
+    schema_test: Rc<Cell<Option<Span>>>,
+}
+
 // XmlCraft patch: the token stream ends after `MAX_EXPRESSION_TOKENS` tokens
 // and says so in the `TooLong` it returns (#220). It is pulled as the parser
 // goes, so only the tokens the parser reads count (a value template reads
 // to the end of what it is given).
-fn tokens(src: &str) -> (impl ValueInput<'_, Token = Token<'_>, Span = Span>, TooLong) {
-    let too_long = TooLong::default();
-    let mark = Rc::clone(&too_long);
+fn tokens(src: &str) -> (impl ValueInput<'_, Token = Token<'_>, Span = Span>, Refused) {
+    let refused = Refused::default();
+    let mark = Rc::clone(&refused.too_long);
+    let schema_test = Rc::clone(&refused.schema_test);
+    let mut schema_name: Option<Span> = None;
     let mut count = 0usize;
-    let limited = create_token_iter(src).take_while(move |(_, span)| {
+    let limited = create_token_iter(src).take_while(move |(token, span)| {
+        if let (Some(start), Token::LeftParen) = (schema_name, token) {
+            schema_test.set(Some((start.start..span.end).into()));
+        }
+        schema_name = matches!(token, Token::SchemaElement | Token::SchemaAttribute).then_some(*span);
         count = count.saturating_add(1);
         if count > MAX_EXPRESSION_TOKENS {
             mark.set(Some(*span));
@@ -58,21 +73,31 @@ fn tokens(src: &str) -> (impl ValueInput<'_, Token = Token<'_>, Span = Span>, To
     });
     let input =
         Stream::from_iter(limited).map((src.len()..src.len()).into(), |(tok, span)| (tok, span));
-    (input, too_long)
+    (input, refused)
 }
 
-/// XmlCraft patch: the error for an expression with too many tokens, if it
-/// had them.
-fn too_long_error(too_long: &TooLong) -> Option<ParserError> {
-    too_long.get().map(|span| ParserError::TooLong {
-        span,
-        limit: MAX_EXPRESSION_TOKENS,
-    })
+impl Refused {
+    /// XmlCraft patch: the error for an expression with too many tokens, if
+    /// it had them.
+    fn too_long_error(&self) -> Option<ParserError> {
+        self.too_long.get().map(|span| ParserError::TooLong {
+            span,
+            limit: MAX_EXPRESSION_TOKENS,
+        })
+    }
+
+    /// XmlCraft patch: the error for a schema test before `end`, if there is
+    /// one (XPST0008). It is asked for once the expression has parsed, so a
+    /// syntax error stays a syntax error.
+    fn schema_test_error(&self, end: usize) -> Option<ParserError> {
+        let span = self.schema_test.get().filter(|span| span.start < end)?;
+        Some(ParserError::SchemaTest { span })
+    }
 }
 
 fn parse<'a, I, T>(
     parser: BoxedParser<'a, I, T>,
-    (input, too_long): (I, TooLong),
+    (input, refused): (I, Refused),
     namespaces: Cow<'a, Namespaces>,
 ) -> std::result::Result<T, ParserError>
 where
@@ -83,7 +108,7 @@ where
     let result = parser.parse_with_state(input, &mut state).into_result();
     // XmlCraft patch: an expression with too many tokens is that error
     // (#220): the parser saw only the first of them.
-    if let Some(error) = too_long_error(&too_long) {
+    if let Some(error) = refused.too_long_error() {
         return Err(error);
     }
     // XmlCraft patch: an expression nested too deeply is that error, whatever
@@ -92,7 +117,13 @@ where
     if let Some(error) = state.nesting_error() {
         return Err(error);
     }
-    result.map_err(|e| e.into_iter().next().unwrap_or(no_error()))
+    let parsed = result.map_err(|e| e.into_iter().next().unwrap_or(no_error()))?;
+    // XmlCraft patch: an expression that names a declaration of a schema is
+    // an error, not a test that runs.
+    match refused.schema_test_error(usize::MAX) {
+        Some(error) => Err(error),
+        None => Ok(parsed),
+    }
 }
 
 /// XmlCraft patch: the error for a failed parse that reported none.
@@ -122,19 +153,23 @@ impl ast::XPath {
         variable_names: &'a VariableNames,
     ) -> Result<Self, ParserError> {
         let mut state = State::new(Cow::Borrowed(namespaces));
-        let (tokens, too_long) = tokens(input);
+        let (tokens, refused) = tokens(input);
         let r = parser()
             .xpath_right_brace
             .parse_with_state(tokens, &mut state);
         let (output, errors) = r.into_output_errors();
         // XmlCraft patch: as in `parse`.
-        if let Some(error) = too_long_error(&too_long) {
+        if let Some(error) = refused.too_long_error() {
             return Err(error);
         }
         if let Some(error) = state.nesting_error() {
             return Err(error);
         }
         if let Some(mut xpath) = output {
+            // XmlCraft patch: as in `parse`, for what is before the brace.
+            if let Some(error) = refused.schema_test_error(xpath.0.span.end) {
+                return Err(error);
+            }
             // rename all variables to unique names
             unique_names(&mut xpath, variable_names);
             Ok(xpath)

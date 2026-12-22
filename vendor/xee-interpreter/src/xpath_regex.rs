@@ -1,19 +1,19 @@
-//! XmlCraft patch (#216): the regular expressions of `fn:matches`, `fn:replace`, `fn:tokenize` and `fn:analyze-string` run in time
-//! linear in the input.
+//! XmlCraft patch (#216): the regular expressions of `fn:matches`, `fn:replace`, `fn:tokenize` and `fn:analyze-string` end.
 //!
 //! The engine of upstream xee, `regexml`, backtracks: `matches('aaaaaaaaaaaaaaaaaaaaaaaaaaa!', '^(a+)+$')` ran for more than 15 s and
-//! could not be stopped. A pattern is now translated by `xmlcraft-pattern` (the XML Schema regular expressions of the `pattern` facet,
-//! with the XPath extensions and flags) and run by the automata of the `regex` crates, which never backtrack. Only a pattern with a
-//! back-reference (`(a)\1`), which automata cannot have, with a count above `MAX_COUNT` (`a{2147483647}`), too large to build as
-//! an automaton, or with a block name XML Schema does not list (`\p{IsEmoticons}`: XPath names the blocks of Unicode too, which
-//! `regexml` knows) still goes to `regexml`, and it is refused before it runs on an input it could take too long on
-//! ([`backtracking`]).
+//! could not be stopped. It also never returns from some patterns (`(\d)\1+?` on four characters), and gets others wrong
+//! (`^(\d\d)+a\1$` does not match `22a22`). A pattern is now read by `xmlcraft-pattern` (the XML Schema regular expressions of the
+//! `pattern` facet, with the XPath extensions and flags) and run by the automata of the `regex` crates, which never backtrack, or,
+//! with a back-reference or a count no automaton holds, by its own backtracking over the same tree, which gives up after a number of
+//! steps. Only a pattern with a block name XML Schema does not list (`\p{IsEmoticons}`: XPath names the blocks of Unicode too, which
+//! `regexml` knows) still goes to `regexml`; it is refused if it is of a kind `regexml` cannot be trusted with
+//! ([`beyond_regexml`]), and before it runs on an input it could take too long on ([`backtracking`]).
 
 use xmlcraft_pattern::{Analyzed, ErrorKind, MatchPart, XPathRegex, XPathRegexError};
 
 use crate::error;
 
-/// The longest input a back-reference pattern with a nested unbounded repetition ([`crate::limits::nested_repetition`]) is run on:
+/// The longest input a `regexml` pattern with a nested unbounded repetition ([`crate::limits::nested_repetition`]) is run on:
 /// `regexml` backtracks, and on such a pattern its time can double with every character of an input that does not match
 /// (`^(\w+\s?)+$` takes seconds on 26 characters).
 pub const MAX_NESTED_REPETITION_INPUT: usize = 16;
@@ -26,23 +26,23 @@ pub const MAX_BACKTRACKING_WORK: f64 = 1e9;
 /// A compiled XPath regular expression.
 #[derive(Debug)]
 pub enum Compiled {
-    /// Translated, run by automata (every pattern without a back-reference).
-    Linear(XPathRegex),
-    /// A pattern the translation leaves to `regexml` (see the module), guarded by [`backtracking`].
-    Backtracking(regexml::Regex, String),
+    /// Read and run by `xmlcraft-pattern`.
+    Own(XPathRegex),
+    /// A pattern with a block XML Schema does not list, left to `regexml` and guarded by [`backtracking`].
+    Regexml(regexml::Regex, String),
 }
 
 impl Compiled {
     /// Compile `pattern` with `flags` (`FORX0001`, `FORX0002`).
     pub fn new(pattern: &str, flags: &str) -> error::Result<Self> {
         match XPathRegex::new(pattern, flags) {
-            Ok(regex) => Ok(Self::Linear(regex)),
-            // A back-reference has no translation; a count above `MAX_COUNT` (`a{2147483647}`) is valid but not built as an
-            // automaton; a block XML Schema does not list is `regexml`'s to know (it refuses a name that is no block at all).
-            Err(XPathRegexError::Pattern(e))
-                if matches!(e.kind, ErrorKind::BackReference | ErrorKind::QuantifierTooLarge | ErrorKind::UnknownBlock(_)) =>
-            {
-                Ok(Self::Backtracking(regexml::Regex::xpath(pattern, flags)?, pattern.to_owned()))
+            Ok(regex) => Ok(Self::Own(regex)),
+            // A block XML Schema does not list is `regexml`'s to know (it refuses a name that is no block at all).
+            Err(XPathRegexError::Pattern(e)) if matches!(e.kind, ErrorKind::UnknownBlock(_)) => {
+                if beyond_regexml(pattern) {
+                    return Err(error::Error::XPDY0130Regex);
+                }
+                Ok(Self::Regexml(regexml::Regex::xpath(pattern, flags)?, pattern.to_owned()))
             }
             Err(e) => Err(e.into()),
         }
@@ -51,8 +51,8 @@ impl Compiled {
     /// `fn:matches`.
     pub fn is_match(&self, input: &str) -> error::Result<bool> {
         match self {
-            Self::Linear(regex) => Ok(regex.is_match(input)?),
-            Self::Backtracking(regex, pattern) => {
+            Self::Own(regex) => Ok(regex.is_match(input)?),
+            Self::Regexml(regex, pattern) => {
                 backtracking(pattern, input)?;
                 Ok(regex.is_match(input))
             }
@@ -62,8 +62,8 @@ impl Compiled {
     /// `fn:replace`.
     pub fn replace(&self, input: &str, replacement: &str) -> error::Result<String> {
         match self {
-            Self::Linear(regex) => Ok(regex.replace(input, replacement)?),
-            Self::Backtracking(regex, pattern) => {
+            Self::Own(regex) => Ok(regex.replace(input, replacement)?),
+            Self::Regexml(regex, pattern) => {
                 backtracking(pattern, input)?;
                 Ok(regex.replace_all(input, replacement)?)
             }
@@ -73,8 +73,8 @@ impl Compiled {
     /// `fn:tokenize`.
     pub fn tokenize(&self, input: &str) -> error::Result<Vec<String>> {
         match self {
-            Self::Linear(regex) => Ok(regex.tokenize(input)?),
-            Self::Backtracking(regex, pattern) => {
+            Self::Own(regex) => Ok(regex.tokenize(input)?),
+            Self::Regexml(regex, pattern) => {
                 backtracking(pattern, input)?;
                 Ok(regex.tokenize(input)?.collect())
             }
@@ -84,8 +84,8 @@ impl Compiled {
     /// `fn:analyze-string`.
     pub fn analyze(&self, input: &str) -> error::Result<Vec<Analyzed>> {
         match self {
-            Self::Linear(regex) => Ok(regex.analyze(input)?),
-            Self::Backtracking(regex, pattern) => {
+            Self::Own(regex) => Ok(regex.analyze(input)?),
+            Self::Regexml(regex, pattern) => {
                 backtracking(pattern, input)?;
                 Ok(regex
                     .analyze(input)?
@@ -113,7 +113,42 @@ fn match_parts(entries: &[regexml::MatchEntry]) -> Vec<MatchPart> {
         .collect()
 }
 
-/// Refuse to run a back-reference pattern on an input it could backtrack on for too long (XPDY0130): one that repeats a group holding
+/// Whether `regexml` cannot be trusted with `pattern`: it has a back-reference (which `regexml` gets wrong after a repeated group),
+/// or a reluctant quantifier on a group (from which it may never return). White space is skipped, as the `x` flag does.
+fn beyond_regexml(pattern: &str) -> bool {
+    let mut chars = pattern.chars().filter(|c| !c.is_whitespace()).peekable();
+    let mut class_depth = 0usize;
+    let mut after_group = false;
+    while let Some(c) = chars.next() {
+        let group = std::mem::replace(&mut after_group, false);
+        match c {
+            '\\' => {
+                if chars.next().is_some_and(|escaped| escaped.is_ascii_digit()) {
+                    return true;
+                }
+            }
+            '[' => class_depth = class_depth.saturating_add(1),
+            ']' => class_depth = class_depth.saturating_sub(1),
+            _ if class_depth > 0 => {}
+            ')' => after_group = true,
+            '*' | '+' | '?' if group => {
+                if chars.next_if_eq(&'?').is_some() {
+                    return true;
+                }
+            }
+            '{' if group => {
+                chars.by_ref().find(|n| *n == '}');
+                if chars.next_if_eq(&'?').is_some() {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Refuse to run a `regexml` pattern on an input it could backtrack on for too long (XPDY0130): one that repeats a group holding
 /// an unbounded repetition on more than [`MAX_NESTED_REPETITION_INPUT`] characters, and any whose cost (above) is over
 /// [`MAX_BACKTRACKING_WORK`].
 pub fn backtracking(pattern: &str, input: &str) -> error::Result<()> {

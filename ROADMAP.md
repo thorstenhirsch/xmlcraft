@@ -23,6 +23,7 @@ XmlCraft is a clean-room, open-source XML editor built to match the feature set 
 
 ## Progress log
 
+- 2026-12-22: faults of the query engines that fuzzing found. `schema-element()` tests and `document-node(element(x))` could stop the engine; unions of nodes from several documents came out in a random order; `innermost` and `outermost` kept repeats. Regular expressions with a back-reference are matched by XmlCraft's own engine: the old one never returned from `(\d)\1+?` and got others wrong. QT3 19,826 → 19,834, XSLT 3.0 3,515 → 3,522.
 - 2026-12-22: XSD findings from the W3C suite (M3, M10): mistakes let through (defaulted keys, fixed values, `xsi:nil`, `xs:all` and facet rules, line ends counted as written) and valid ones refused (`xml:` attributes, `xsi:type` on undeclared elements and unions, XSD 1.1 restrictions) are fixed; XSD 1.1 restriction is checked on content models; xsdtests 99.58%, XSD 1.1 99.66%.
 - 2026-12-22: documents can be merged by tree (M6): changes of different elements, attributes, members or items are both kept even on one line, what both changed is listed and chosen one by one, and the result is checked to read as meant. In the Merge tab's options and as `diff_merge` with `mode: tree`.
 - 2026-12-22: two folders can be compared (Tools ▸ Compare Folders…, `diff_folders`): each file is identical, equivalent, different, or only on one side, and a click compares the two.

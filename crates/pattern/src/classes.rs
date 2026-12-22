@@ -131,6 +131,12 @@ fn variant_table() -> &'static [(char, Vec<char>)] {
     })
 }
 
+/// The case variants of `c`, without `c` itself.
+pub fn variants_of(c: char) -> &'static [char] {
+    let table = variant_table();
+    table.binary_search_by_key(&c, |(c, _)| *c).ok().and_then(|at| table.get(at)).map_or(&[], |(_, variants)| variants.as_slice())
+}
+
 /// `set` with the case variants of each of its characters (XPath's `i` flag).
 pub fn case_variants(set: &ClassUnicode) -> ClassUnicode {
     let mut out = set.clone();

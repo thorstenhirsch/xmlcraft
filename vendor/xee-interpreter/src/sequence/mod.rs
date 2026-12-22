@@ -23,6 +23,7 @@ mod traits;
 mod variant;
 
 pub use core::Sequence;
+pub(crate) use creation::in_document_order;
 pub use item::{AtomizedItemIter, Item};
 pub use iter::AtomizedIter;
 pub(crate) use iter::{one, option};

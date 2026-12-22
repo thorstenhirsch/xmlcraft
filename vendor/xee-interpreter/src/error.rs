@@ -199,9 +199,8 @@ pub enum Error {
     // XmlCraft patch (#216): a regular expression that could run for minutes or for ever is refused before it runs.
     /// Implementation-dependent limit exceeded: the regular expression could run too long on this input.
     ///
-    /// A pattern with a back-reference that repeats a group holding an unbounded repetition (`^(a+)+\1$`) is not run on more than
-    /// 16 characters, nor one whose input length raised to its number of unbounded repetitions is over 10^9: the engine that has
-    /// back-references backtracks, and each `?` or `{n,m}` multiplies that figure by the ways it can match. Any other pattern is refused when its compiled size times the length of the input is over 2^40.
+    /// A pattern with a back-reference is matched by backtracking, which gives up after a number of steps (`^(a+)+\1$` on 40
+    /// characters that do not match). Any other pattern is refused when its compiled size times the length of the input is over 2^40.
     #[strum(to_string = "XPDY0130")]
     XPDY0130Regex,
     /// Namespace axis not supported.
@@ -877,6 +876,8 @@ impl From<xee_xpath_ast::ParserError> for SpannedError {
             ParserError::NestingTooDeep { .. } => Error::XPST0003NestingTooDeep,
             // XmlCraft patch (#220).
             ParserError::TooLong { .. } => Error::XPST0003TooLong,
+            // XmlCraft patch: there is no schema to name a declaration of.
+            ParserError::SchemaTest { .. } => Error::XPST0008,
         };
         SpannedError {
             error,

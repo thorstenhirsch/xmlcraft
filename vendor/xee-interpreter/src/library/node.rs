@@ -2,12 +2,15 @@
 
 use ahash::HashSet;
 use ahash::HashSetExt;
+use indexmap::IndexSet;
 use xee_xpath_macros::xpath_fn;
 
 use crate::atomic;
+use crate::context::DynamicContext;
 use crate::error;
 use crate::function::StaticFunctionDescription;
 use crate::interpreter::Interpreter;
+use crate::sequence::in_document_order;
 use crate::wrap_xpath_fn;
 
 #[xpath_fn("fn:name($arg as node()?) as xs:string", context_first)]
@@ -114,6 +117,7 @@ fn has_children(interpreter: &Interpreter, node: Option<xot::Node>) -> bool {
 
 #[xpath_fn("fn:innermost($nodes as node()*) as node()*")]
 fn innermost(
+    context: &DynamicContext,
     interpreter: &Interpreter,
     nodes: impl Iterator<Item = error::Result<xot::Node>>,
 ) -> error::Result<Vec<xot::Node>> {
@@ -129,24 +133,32 @@ fn innermost(
         }
     }
     // now find all nodes that are not in ancestors
-    let mut innermost = Vec::new();
+    let mut innermost = IndexSet::new();
     for node in nodes {
         if !ancestors.contains(&node) {
-            innermost.push(node);
+            innermost.insert(node);
         }
     }
-    Ok(innermost)
+    // XmlCraft patch: the result is in document order, each node once (XPath and XQuery Functions 3.1 §14.1.8); it kept the
+    // argument's order and repeats.
+    let annotations = context.documents();
+    let annotations = annotations.borrow();
+    Ok(in_document_order(
+        innermost,
+        &annotations.document_order_access(interpreter.xot()),
+    ))
 }
 
 #[xpath_fn("fn:outermost($nodes as node()*) as node()*")]
 fn outermost(
+    context: &DynamicContext,
     interpreter: &Interpreter,
     nodes: impl Iterator<Item = error::Result<xot::Node>>,
 ) -> error::Result<Vec<xot::Node>> {
     let nodes: Vec<xot::Node> = nodes.collect::<error::Result<_>>()?;
     let node_set = nodes.iter().collect::<HashSet<_>>();
     // now find all nodes that don't have an ancestor in the set
-    let mut outermost = Vec::new();
+    let mut outermost = IndexSet::new();
     'outer: for node in nodes.iter() {
         let mut parent_node = *node;
         // if we find an ancestor in node_set, then we don't add this node
@@ -156,9 +168,15 @@ fn outermost(
             }
             parent_node = parent;
         }
-        outermost.push(*node);
+        outermost.insert(*node);
     }
-    Ok(outermost)
+    // XmlCraft patch: in document order, each node once, as `innermost`.
+    let annotations = context.documents();
+    let annotations = annotations.borrow();
+    Ok(in_document_order(
+        outermost,
+        &annotations.document_order_access(interpreter.xot()),
+    ))
 }
 
 #[xpath_fn("fn:path($arg as node()?) as xs:string?", context_first)]

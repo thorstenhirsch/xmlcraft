@@ -96,7 +96,8 @@ impl atomic::Atomic {
             return Ok(self);
         }
         if !xs.derives_from(Xs::AnyAtomicType) && xs != Xs::Numeric {
-            todo!("We can only cast to atomic types or numeric types right now")
+            // XmlCraft patch: a type that is neither atomic nor numeric is refused (this was a `todo!`).
+            return Err(error::Error::XPST0080);
         }
         if self.schema_type() == xs {
             return Ok(self.clone());

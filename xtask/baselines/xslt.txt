@@ -222,7 +222,6 @@ date/date-058
 date/date-060
 date/date-061
 date/date-064
-date/date-068
 disable-output-escaping/doe-0177a
 disable-output-escaping/doe-0402
 disable-output-escaping/doe-0402a
@@ -303,13 +302,8 @@ expression/expression-4302
 extension-functions/extension-functions-0103
 extension-functions/extension-functions-0105
 extension-functions/extension-functions-0201
-for-each-group/for-each-group-012
-for-each-group/for-each-group-013
 for-each-group/for-each-group-015b
 for-each-group/for-each-group-031
-for-each-group/for-each-group-034
-for-each-group/for-each-group-035
-for-each-group/for-each-group-036
 for-each-group/for-each-group-047
 for-each-group/for-each-group-048
 for-each-group/for-each-group-051
@@ -828,7 +822,6 @@ predicate/predicate-004
 predicate/predicate-005
 predicate/predicate-055
 predicate/predicate-056
-regex/regex-032
 resolve-uri/resolve-uri-012
 resolve-uri/resolve-uri-013
 resolve-uri/resolve-uri-014
