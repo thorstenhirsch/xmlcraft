@@ -8,6 +8,7 @@ mod assign;
 mod auto_validate;
 mod bar_actions;
 mod business_chip;
+mod catalog_ui;
 mod chrome;
 mod commands;
 mod completion;
@@ -263,6 +264,8 @@ pub struct XmlCraftApp {
     editor_zoom: f32,
     /// The catalogs the person named, as paths (Preferences ▸ Schemas).
     user_catalogs: Vec<String>,
+    /// What each of them maps, as it was last read.
+    catalog_views: std::collections::HashMap<String, std::rc::Rc<catalog_ui::CatalogView>>,
     /// What the grammars a document names are downloaded with.
     network: Network,
     /// How long a text is left alone before that.
@@ -499,6 +502,7 @@ impl XmlCraftApp {
             views: HashMap::new(),
             dialog: None,
             pickers: Pickers::default(),
+            catalog_views: std::collections::HashMap::new(),
             pick_override: None,
             ctx: None,
             focus_editor: false,

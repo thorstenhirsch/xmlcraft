@@ -42,7 +42,8 @@ pub(crate) enum KindAction {
 }
 
 const XPATH: KindAction = KindAction::Command { id: "xml.xpath", label: "XPath" };
-const XML_SCHEMA_MENU: KindAction = KindAction::SchemaMenu(&["xml.assign_schema", "xml.generate_schema", "xml.load_schema", "xml.schema_resolution"]);
+const XML_SCHEMA_MENU: KindAction =
+    KindAction::SchemaMenu(&["xml.assign_schema", "xml.generate_schema", "xml.load_schema", "xml.schema_resolution", "xml.map_schema"]);
 const DATA_SCHEMA_MENU: KindAction = KindAction::SchemaMenu(&["xml.assign_schema", "file.generate_schema", "file.generate_sample"]);
 const CONVERT: KindAction = KindAction::Command { id: "file.convert", label: "Convert" };
 const PREVIEW: KindAction = KindAction::Command { id: "xml.preview", label: "Preview" };
@@ -166,7 +167,7 @@ mod tests {
 
     #[test]
     fn each_kind_of_document_gets_its_actions() {
-        assert_eq!(ids(BarKind::Xml), ["[xml.assign_schema xml.generate_schema xml.load_schema xml.schema_resolution]", "xml.xpath"]);
+        assert_eq!(ids(BarKind::Xml), ["[xml.assign_schema xml.generate_schema xml.load_schema xml.schema_resolution xml.map_schema]", "xml.xpath"]);
         assert_eq!(ids(BarKind::Grammar), ["xml.generate_sample", "xml.check"]);
         assert_eq!(ids(BarKind::Stylesheet), ["xml.transform", "xml.xpath"]);
         assert_eq!(ids(BarKind::Wsdl), ["xml.soap"]);
@@ -175,7 +176,7 @@ mod tests {
         assert_eq!(ids(BarKind::Html), ["xml.preview"]);
         assert_eq!(
             ids(BarKind::Rendered),
-            ["[xml.assign_schema xml.generate_schema xml.load_schema xml.schema_resolution]", "xml.xpath", "xml.preview"]
+            ["[xml.assign_schema xml.generate_schema xml.load_schema xml.schema_resolution xml.map_schema]", "xml.xpath", "xml.preview"]
         );
         assert_eq!(ids(BarKind::Invoice), ["xml.einvoice", "xml.validate_invoice"]);
         assert_eq!(ids(BarKind::Xbrl), ["xml.xbrl", "xml.preview"]);

@@ -172,3 +172,53 @@ fn a_catalog_over_the_size_limit_is_refused_without_being_read() {
     let error = call(&mut a, json!({ "catalogs": [big.to_str().expect("utf-8")], "uri": "u" })).expect_err("too big").to_string();
     assert!(error.contains("big.xml") && error.contains("over"), "{error}");
 }
+
+#[test]
+fn an_entry_is_added_to_a_catalog_and_listed_and_then_found() {
+    let dir = tempfile::tempdir().expect("dir");
+    let root = dir.path().canonicalize().expect("real");
+    std::fs::create_dir(root.join("schemas")).expect("mkdir");
+    std::fs::write(root.join("schemas/a b.xsd"), "<x/>").expect("writes");
+    let catalog = root.join("catalog.xml");
+    let empty = "<catalog xmlns=\"urn:oasis:names:tc:entity:xmlns:xml:catalog\">\n</catalog>\n";
+    std::fs::write(&catalog, empty).expect("writes");
+    let mut a = Automation::with_root(&root).expect("root");
+    let tool = |a: &mut Automation, name: &str, args: Value| {
+        a.call(name, &args).map(|content| match content.into_iter().next() {
+            Some(Content::Json(v)) => v,
+            None => Value::Null,
+        })
+    };
+    // For a file the new text is returned and nothing is written.
+    let added = tool(&mut a, "catalog_add_entry", json!({ "path": catalog.to_str(), "kind": "uri", "key": "urn:a", "file": "schemas/a b.xsd" }))
+        .expect("adds");
+    assert_eq!(added["uri"], "schemas/a%20b.xsd");
+    assert_eq!(std::fs::read_to_string(&catalog).expect("reads"), empty);
+    std::fs::write(&catalog, added["text"].as_str().expect("text")).expect("writes");
+    let listed = tool(&mut a, "catalog_entries", json!({ "path": catalog.to_str() })).expect("lists");
+    assert_eq!(
+        (listed["count"].as_u64(), listed["entries"][0]["kind"].as_str(), listed["entries"][0]["key"].as_str()),
+        (Some(1), Some("uri"), Some("urn:a"))
+    );
+    let found = tool(&mut a, "catalog_lookup", json!({ "catalogs": [catalog.to_str()], "uri": "urn:a" })).expect("looks up");
+    assert_eq!(found["exists"], true, "{found}");
+    // In an open document the edit is made and can be undone.
+    let id = tool(&mut a, "doc_open", json!({ "path": catalog.to_str() })).expect("opens")["id"].as_u64().expect("an id");
+    let changed = tool(&mut a, "catalog_add_entry", json!({ "id": id, "kind": "public", "key": "-//X//Y//EN", "uri": "y.dtd" })).expect("adds");
+    assert_eq!(changed["changed"], true);
+    let text = tool(&mut a, "doc_text", json!({ "id": id })).expect("text");
+    assert!(text["text"].as_str().is_some_and(|t| t.contains("publicId=\"-//X//Y//EN\"")), "{text}");
+    // What is asked wrongly is refused.
+    for args in [
+        json!({ "id": id, "kind": "nextCatalog", "key": "k", "uri": "u" }),
+        json!({ "id": id, "kind": "uri", "key": "k" }),
+        json!({ "id": id, "kind": "uri", "key": "k", "uri": "u", "file": "schemas/a b.xsd" }),
+        json!({ "text": empty, "kind": "uri", "key": "k", "file": "schemas/a b.xsd" }),
+        json!({ "text": empty, "kind": "uri", "key": "k", "uri": "a b" }),
+        json!({ "id": id, "kind": "uri", "key": "k", "file": "../outside.xsd" }),
+        json!({ "text": "<a/>", "kind": "uri", "key": "k", "uri": "u" }),
+    ] {
+        assert!(tool(&mut a, "catalog_add_entry", args.clone()).is_err(), "{args}");
+    }
+    assert!(tool(&mut a, "catalog_entries", json!({ "text": "<a/>" })).is_err());
+}

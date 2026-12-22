@@ -5,10 +5,12 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 use xmlcraft_catalog::{Catalog, Catalogs, Loader};
+use xmlcraft_engine::catalog_edit::{MappingKind, add_mapping, list, reference_to};
 use xmlcraft_text::encoding::{decode, sniff};
 
 use xmlcraft_platform::file_uri::path_of;
 
+use crate::documents::{describe, index_of, json_result, source, source_properties};
 use crate::file_access::Confinement;
 use crate::tools::ToolDef;
 use crate::{Automation, Content, Result, ToolError};
@@ -20,29 +22,65 @@ const MAX_NOTES: usize = 100;
 /// The most catalogs one call names.
 const MAX_CATALOGS: usize = 64;
 
+/// The most entries one call lists.
+const MAX_LISTED: usize = 5_000;
+
 pub(crate) fn tools() -> Vec<ToolDef> {
-    vec![ToolDef {
-        name: "catalog_lookup",
-        title: "Look up a catalog entry",
-        description: "Where XML catalogs (OASIS XML Catalogs 1.1) map an external identifier (`public` and/or `system`) or a `uri` such as a namespace name: the answer, \
+    let mut entry = source_properties();
+    if let Some(map) = entry.as_object_mut() {
+        map.insert("kind".into(), json!({ "type": "string", "enum": MappingKind::ALL.map(MappingKind::name), "description": "uri: a namespace name or the address of a schema; system or public: an identifier of a DTD" }));
+        map.insert("key".into(), json!({ "type": "string", "description": "What is mapped: the namespace, address or identifier" }));
+        map.insert(
+            "uri".into(),
+            json!({ "type": "string", "description": "Where it goes, written as it is (a URI reference, relative to the catalog)" }),
+        );
+        map.insert("file".into(), json!({ "type": "string", "description": "Or the file it goes to (inside the root): written relative to the catalog, escaped as a URI. The catalog must be a file or a saved document" }));
+    }
+    vec![
+        ToolDef {
+            name: "catalog_entries",
+            title: "List what a catalog maps",
+            description: "What an XML catalog (an open document `id`, a file `path`, or `text`) maps: each entry's element name, what it matches and where that goes (resolved \
+                      against the catalog's place), and what was left out of it and why.",
+            input_schema: json!({ "type": "object", "properties": source_properties(), "additionalProperties": false }),
+            read_only: true,
+            destructive: false,
+            handler: catalog_entries,
+        },
+        ToolDef {
+            name: "catalog_add_entry",
+            title: "Add an entry to a catalog",
+            description: "Send a namespace or address (`kind` uri), or the system or public identifier of a DTD, to a file, as a minimal edit of a catalog: an entry is added, or \
+                      the `uri` of the one that matches the key is changed. For an open document `id` the edit is made in it (save it to use it); for a `path` or `text` the \
+                      new text is returned and nothing is written.",
+            input_schema: json!({ "type": "object", "properties": entry, "required": ["kind", "key"], "additionalProperties": false }),
+            read_only: false,
+            destructive: false,
+            handler: catalog_add_entry,
+        },
+        ToolDef {
+            name: "catalog_lookup",
+            title: "Look up a catalog entry",
+            description: "Where XML catalogs (OASIS XML Catalogs 1.1) map an external identifier (`public` and/or `system`) or a `uri` such as a namespace name: the answer, \
                       or null. `catalogs` are the catalog files in the order they are consulted; those they name (nextCatalog, delegate…) are read when they are \
                       files, and never downloaded. Where no `prefer` attribute says, a public identifier counts even with a system one unless `prefer_public` is false.",
-        input_schema: json!({
-            "type": "object",
-            "properties": {
-                "catalogs": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": MAX_CATALOGS, "description": "Catalog files, in order" },
-                "public": { "type": "string" },
-                "system": { "type": "string" },
-                "uri": { "type": "string", "description": "A URI to map, alone (not with public or system)" },
-                "prefer_public": { "type": "boolean" },
-            },
-            "required": ["catalogs"],
-            "additionalProperties": false,
-        }),
-        read_only: true,
-        destructive: false,
-        handler: catalog_lookup,
-    }]
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "catalogs": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": MAX_CATALOGS, "description": "Catalog files, in order" },
+                    "public": { "type": "string" },
+                    "system": { "type": "string" },
+                    "uri": { "type": "string", "description": "A URI to map, alone (not with public or system)" },
+                    "prefer_public": { "type": "boolean" },
+                },
+                "required": ["catalogs"],
+                "additionalProperties": false,
+            }),
+            read_only: true,
+            destructive: false,
+            handler: catalog_lookup,
+        },
+    ]
 }
 
 /// A `file:` URI for a path: every byte that is not a letter, a digit, one of `-._~` or a separator is written as a percent-escape, so
@@ -141,6 +179,45 @@ fn catalog_lookup(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
     // What the catalogs that were named (not the ones given) had wrong with them comes after the others.
     warnings.extend(loader.notes.iter().cloned());
     Ok(vec![Content::Json(json!({ "resolved": resolved, "exists": exists, "catalogs_read": loader.reads, "warnings": warnings }))])
+}
+
+fn catalog_entries(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
+    let document = source(a, args)?;
+    let location = document.path.as_deref().map(file_uri).unwrap_or_default();
+    let catalog = Catalog::parse(&document.text, &location).map_err(|e| ToolError::Failed(e.to_string()))?;
+    let all = list(&catalog);
+    let entries: Vec<Value> = all.iter().take(MAX_LISTED).map(|e| json!({ "kind": e.kind, "key": e.key, "target": e.target })).collect();
+    json_result(json!({ "entries": entries, "count": all.len(), "truncated": all.len() > MAX_LISTED, "warnings": catalog.warnings() }))
+}
+
+fn catalog_add_entry(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
+    let text = |key: &str| args.get(key).and_then(Value::as_str);
+    let kind = text("kind").and_then(MappingKind::from_name).ok_or_else(|| ToolError::InvalidArgs("kind is uri, system or public".into()))?;
+    let key = text("key").ok_or_else(|| ToolError::InvalidArgs("key is what is mapped".into()))?;
+    let document = source(a, args)?;
+    let reference = match (text("uri"), text("file")) {
+        (Some(uri), None) => uri.to_owned(),
+        (None, Some(file)) => {
+            let catalog = document.path.as_deref().ok_or_else(|| {
+                ToolError::InvalidArgs("a file is written from the catalog's folder: give uri for text or an unsaved document".into())
+            })?;
+            let file = a.confinement.resolve_read(file)?;
+            reference_to(&document.text, catalog, &file)
+        }
+        _ => return Err(ToolError::InvalidArgs("give exactly one of uri and file".into())),
+    };
+    let edits = add_mapping(&document.text, kind, key, &reference).map_err(ToolError::Failed)?;
+    match document.id {
+        Some(id) => {
+            let index = index_of(a, id)?;
+            let Some(doc) = a.session.document_mut(index) else { return Err(ToolError::Failed("the document disappeared".into())) };
+            let changed = doc.editor_mut().apply_edits(&edits);
+            json_result(json!({ "changed": changed, "uri": reference, "document": describe(doc) }))
+        }
+        None => json_result(
+            json!({ "changed": !edits.is_empty(), "uri": reference, "text": xmlcraft_text::apply_edits(&document.text, &edits), "lossy": document.lossy }),
+        ),
+    }
 }
 
 #[cfg(test)]

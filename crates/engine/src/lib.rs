@@ -7,6 +7,7 @@ pub mod analysis;
 pub mod assign;
 pub mod bundled;
 pub mod business;
+pub mod catalog_edit;
 pub mod commands;
 pub mod compare;
 pub mod doc_kind;

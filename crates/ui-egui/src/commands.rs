@@ -238,6 +238,7 @@ impl XmlCraftApp {
             "xml.generate_sample" => self.open_generate_sample(),
             "xml.load_schema" => self.load_schema(),
             "xml.schema_resolution" => self.show_schema_resolution(),
+            "xml.map_schema" => self.open_map_schema(),
             "edit.quick_fix" => self.quick_fix_at_caret(),
             "edit.complete" => self.complete_at_caret(),
             // Both say whether the panel could be shown (not in the browser build, not when the layout refuses it).
