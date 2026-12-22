@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use xmlcraft_datatypes::{NamespaceContext, SimpleType, Value, XsdVersion, collapse};
 use xmlcraft_grammar::Name;
-use xmlcraft_syntax::{Code, Diagnostic, Severity, is_xml_space};
+use xmlcraft_syntax::{Code, Diagnostic, is_xml_space};
 use xmlcraft_xsd::model::IdentityKind;
 use xmlcraft_xsd::model::{ProcessContents, QName};
 use xmlcraft_xsd::schema::{
@@ -21,6 +21,7 @@ use xmlcraft_xsd::xdm::{TreeAttribute, Typed, TypedAtomic, XPathExpression, XPat
 use xmlcraft_xsd::{ContentModel, ModelState, Symbol};
 
 use crate::declaration::Declaration;
+use crate::findings::{ENTRY_BYTES, Findings, Tally};
 use crate::xsd_declarations::{of_element, of_origin};
 use crate::xsd_identity::{RowRef, Run};
 use crate::xsd_xpath::{MAX_COPIED_NODES, Recorder};
@@ -49,24 +50,6 @@ impl Default for XsdLimits {
     fn default() -> Self {
         Self { problems: usize::MAX, tables: usize::MAX, text: usize::MAX, copied: MAX_COPIED_NODES }
     }
-}
-
-/// What an entry of a table costs besides its text.
-pub(crate) const ENTRY_BYTES: usize = 64;
-
-/// What validating found, when not all of it was kept.
-#[derive(Debug, Default)]
-pub struct XsdFound {
-    /// The problems, the first ones in the order of the text when there were more than [`XsdLimits::problems`].
-    pub diagnostics: Vec<Diagnostic>,
-    /// For each of `diagnostics`, where the rule it is about is declared.
-    pub declarations: Vec<Option<Declaration>>,
-    /// Problems that say that something as a whole was not checked (each is said once or a few times): never left out.
-    pub notes: Vec<(Diagnostic, Option<Declaration>)>,
-    /// How many problems were found, kept or not (the notes included).
-    pub problems: usize,
-    /// How many of them are errors.
-    pub errors: usize,
 }
 
 /// How many names a message lists before it says there are more.
@@ -214,9 +197,8 @@ pub struct XsdValidator<'s> {
     /// XSD 1.1: the unparsed entities the document's DTD declares, which an `ENTITY` value must name; none when that is not known (no
     /// DTD is not "not known": it declares none).
     unparsed_entities: Option<HashSet<String>>,
-    diagnostics: Vec<Diagnostic>,
-    /// Where the rule each of the `diagnostics` is about is declared, in the same order.
-    declarations: Vec<Option<Declaration>>,
+    /// The problems found, and the bytes of tables kept.
+    tally: Tally,
     limit_reported: bool,
     /// That the schema uses XSD 1.1 that is not checked has been said.
     unsupported_reported: bool,
@@ -232,14 +214,6 @@ pub struct XsdValidator<'s> {
     pending_attribute_types: Vec<Typed>,
     /// What is kept of the document.
     pub(crate) limits: XsdLimits,
-    /// Problems that say that something was not checked, kept apart from those that may be left out.
-    notes: Vec<(Diagnostic, Option<Declaration>)>,
-    /// How many problems there were, and how many of them errors.
-    problems: usize,
-    errors: usize,
-    /// The bytes of the tables kept (see [`XsdLimits::tables`]).
-    tables_used: usize,
-    tables_full_reported: bool,
     /// Identity constraints some of whose keys could not be kept: a keyref that does not find one of theirs says nothing.
     pub(crate) partial: HashSet<ConstraintId>,
     /// Some IDs could not be kept: an IDREF that finds none says nothing.
@@ -261,8 +235,7 @@ impl<'s> XsdValidator<'s> {
             idrefs: Vec::new(),
             started: 0,
             unparsed_entities: None,
-            diagnostics: Vec::new(),
-            declarations: Vec::new(),
+            tally: Tally::default(),
             limit_reported: false,
             unsupported_reported: false,
             xpath: schema.xpath.as_deref(),
@@ -271,11 +244,6 @@ impl<'s> XsdValidator<'s> {
             not_checked_reported: false,
             pending_attribute_types: Vec::new(),
             limits: XsdLimits::default(),
-            notes: Vec::new(),
-            problems: 0,
-            errors: 0,
-            tables_used: 0,
-            tables_full_reported: false,
             partial: HashSet::new(),
             ids_partial: false,
             referred: schema.constraints.iter().filter(|c| c.kind == IdentityKind::Keyref).filter_map(|c| c.refer).collect(),
@@ -286,6 +254,8 @@ impl<'s> XsdValidator<'s> {
     /// Keep only `limits` of the document (everything, by default).
     pub fn set_limits(&mut self, limits: XsdLimits) {
         self.limits = limits;
+        self.tally.listed = limits.problems;
+        self.tally.tables = limits.tables;
     }
 
     /// The unparsed entities the document declares (XSD 1.1: an `ENTITY` value must name one); `None`, the default, when they are not
@@ -323,67 +293,39 @@ impl<'s> XsdValidator<'s> {
 
     /// Report a problem with the rule that is declared at `declared`.
     pub(crate) fn report_at(&mut self, code: Code, range: Range<usize>, args: &[&str], declared: Option<Declaration>) {
-        let diagnostic = self.counted(code, range, args);
-        self.diagnostics.push(diagnostic);
-        self.declarations.push(declared);
-        if self.diagnostics.len() >= self.limits.problems.saturating_mul(2) {
-            self.keep_the_first();
-        }
+        self.tally.report(code, range, args, declared);
     }
 
-    fn counted(&mut self, code: Code, range: Range<usize>, args: &[&str]) -> Diagnostic {
-        let diagnostic = Diagnostic::new(code, range, args.iter().map(|a| (*a).to_owned()).collect());
-        self.problems = self.problems.saturating_add(1);
-        if diagnostic.severity() == Severity::Error {
-            self.errors = self.errors.saturating_add(1);
-        }
-        diagnostic
-    }
-
-    /// A problem that says something was not checked: it is never left out of a list that is too long.
+    /// A problem that says something as a whole was not checked: it is never left out of a list that is too long.
     pub(crate) fn note(&mut self, code: Code, range: Range<usize>, args: &[&str], declared: Option<Declaration>) {
-        if self.limits.problems == usize::MAX {
-            return self.report_at(code, range, args, declared);
-        }
-        let diagnostic = self.counted(code, range, args);
-        self.notes.push((diagnostic, declared));
+        self.tally.note(code, range, args, declared);
     }
 
     /// Count a problem that is not kept at all.
     pub(crate) fn left_out(&mut self, errors: usize) {
-        self.problems = self.problems.saturating_add(errors);
-        self.errors = self.errors.saturating_add(errors);
-    }
-
-    /// Drop all but the first problems in the order of the text ([`XsdLimits::problems`] of them).
-    fn keep_the_first(&mut self) {
-        let mut all: Vec<(Diagnostic, Option<Declaration>)> = self.diagnostics.drain(..).zip(self.declarations.drain(..)).collect();
-        // (Stable: problems at one place stay in the order they were found.)
-        all.sort_by_key(|(d, _)| (d.span.start, d.span.end));
-        all.truncate(self.limits.problems);
-        (self.diagnostics, self.declarations) = all.into_iter().unzip();
+        self.tally.left_out(errors);
     }
 
     /// Room in the tables for `bytes` more, which is then taken.
     pub(crate) fn keep(&mut self, bytes: usize, at: &Range<usize>) -> bool {
-        let used = self.tables_used.saturating_add(bytes);
-        if used > self.limits.tables {
-            if !std::mem::replace(&mut self.tables_full_reported, true) {
-                let why = format!(
-                    "the document has more keys, IDs and references than the {} MiB of tables that are kept while it is read in pieces",
-                    self.limits.tables >> 20
-                );
-                let what = "Part of the uniqueness of IDs and keys, and of the references to them,";
-                self.note(Code::CvcNotChecked, at.clone(), &[what, &why], None);
+        match self.tally.keep(bytes) {
+            Ok(()) => true,
+            Err(first) => {
+                if first {
+                    let why = format!(
+                        "the document has more keys, IDs and references than the {} MiB of tables that are kept while it is read in pieces",
+                        self.limits.tables >> 20
+                    );
+                    let what = "Part of the uniqueness of IDs and keys, and of the references to them,";
+                    self.note(Code::CvcNotChecked, at.clone(), &[what, &why], None);
+                }
+                false
             }
-            return false;
         }
-        self.tables_used = used;
-        true
     }
 
     pub(crate) fn release(&mut self, bytes: usize) {
-        self.tables_used = self.tables_used.saturating_sub(bytes);
+        self.tally.release(bytes);
     }
 
     /// Elements nested deeper than a syntax tree nests them are not validated (a document read in pieces nests them all): what is in
@@ -1186,16 +1128,11 @@ impl<'s> XsdValidator<'s> {
 
     /// [`Self::finish`] with, for each problem, where the rule it is about is declared (none when that is not known).
     pub fn finish_linked(self) -> (Vec<Diagnostic>, Vec<Option<Declaration>>) {
-        let mut found = self.finish_counted();
-        for (diagnostic, declared) in found.notes {
-            found.diagnostics.push(diagnostic);
-            found.declarations.push(declared);
-        }
-        (found.diagnostics, found.declarations)
+        self.finish_counted().into_lists()
     }
 
     /// [`Self::finish_linked`] with the problems counted, and the notes of what was not checked apart.
-    pub fn finish_counted(mut self) -> XsdFound {
+    pub fn finish_counted(mut self) -> Findings {
         type Missing = (String, Range<usize>, Option<Declaration>);
         let missing: Vec<Missing> = if self.schema.version == XsdVersion::V1_1 {
             // Validation Root Valid (ID/IDREF), §3.3.4.5: no ID or IDREF value is bound to no element.
@@ -1216,9 +1153,6 @@ impl<'s> XsdValidator<'s> {
         for (id, range, declared) in missing.into_iter().filter(|_| known) {
             self.report_at(Code::CvcIdrefNotFound, range, &[&id], declared);
         }
-        if self.diagnostics.len() > self.limits.problems {
-            self.keep_the_first();
-        }
-        XsdFound { diagnostics: self.diagnostics, declarations: self.declarations, notes: self.notes, problems: self.problems, errors: self.errors }
+        self.tally.finish()
     }
 }

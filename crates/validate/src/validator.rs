@@ -10,6 +10,7 @@ use xmlcraft_grammar::{AttributeDefault, AttributeType, Content, ElementDecl, En
 use xmlcraft_syntax::{Code, Diagnostic, is_xml_space};
 
 use crate::declaration::Declaration;
+use crate::findings::{ENTRY_BYTES, Findings, Tally};
 
 /// How many names a message lists before it says there are more.
 const LISTED: usize = 6;
@@ -45,9 +46,11 @@ pub struct Validator<'g> {
     /// Each reference to an ID, where it is and where the attribute that holds it is declared.
     idrefs: Vec<(String, Range<usize>, Option<Declaration>)>,
     root_seen: bool,
-    diagnostics: Vec<Diagnostic>,
-    /// Where the declaration each of the `diagnostics` is about is, in the same order.
-    declarations: Vec<Option<Declaration>>,
+    /// The problems found, and the bytes of tables kept.
+    tally: Tally,
+    /// Some IDs could not be kept: an IDREF that finds none says nothing.
+    ids_partial: bool,
+    not_nested_reported: bool,
 }
 
 /// The place of a declaration of the DTD (none for one that is not written where it is read, as from a parameter entity).
@@ -72,9 +75,17 @@ impl<'g> Validator<'g> {
             ids: HashMap::new(),
             idrefs: Vec::new(),
             root_seen: false,
-            diagnostics: Vec::new(),
-            declarations: Vec::new(),
+            tally: Tally::default(),
+            ids_partial: false,
+            not_nested_reported: false,
         }
+    }
+
+    /// Keep the first `listed` problems only, and `tables` bytes of IDs and references (everything, by default): a document read in
+    /// pieces must not grow with its length. What is left out for that is said.
+    pub fn set_limits(&mut self, listed: usize, tables: usize) {
+        self.tally.listed = listed;
+        self.tally.tables = tables;
     }
 
     /// Report a problem that comes from no declaration of the DTD.
@@ -84,13 +95,51 @@ impl<'g> Validator<'g> {
 
     /// Report a problem with what is declared at `declared`.
     fn report_at(&mut self, code: Code, range: Range<usize>, args: &[&str], declared: Option<Declaration>) {
-        self.diagnostics.push(Diagnostic::new(code, range, args.iter().map(|a| (*a).to_owned()).collect()));
-        self.declarations.push(declared);
+        self.tally.report(code, range, args, declared);
+    }
+
+    /// Room in the tables for an entry with `text` more bytes, which is then taken.
+    fn keep(&mut self, text: &str, at: &Range<usize>) -> bool {
+        match self.tally.keep(text.len().saturating_add(ENTRY_BYTES)) {
+            Ok(()) => true,
+            Err(first) => {
+                if first {
+                    let why = format!(
+                        "it has more IDs and references than the {} MiB of tables that are kept while it is read in pieces, so not all of them are checked",
+                        self.tally.tables >> 20
+                    );
+                    self.tally.note(Code::DtdLimit, at.clone(), &[&why], None);
+                }
+                false
+            }
+        }
+    }
+
+    /// Keep a reference to an ID that has not been met, to be looked up at the end.
+    fn keep_idref(&mut self, id: &str, range: &Range<usize>, origin: &Origin) {
+        if !self.ids.contains_key(id) && self.keep(id, range) {
+            self.idrefs.push((id.to_owned(), range.clone(), declared(origin)));
+        }
     }
 
     /// Whether the element being read is declared with this kind of content.
     fn content_of_top(&self) -> Option<&'g Content> {
         self.stack.last().and_then(|f| f.decl).map(|d| &d.content)
+    }
+
+    /// Elements nested deeper than a syntax tree nests them are not validated (a document read in pieces nests them all): what is in
+    /// the open element cannot be judged, and it says nothing more.
+    pub(crate) fn not_nested(&mut self, range: Range<usize>) {
+        if let Some(top) = self.stack.last_mut() {
+            top.content_broken = true;
+            top.text_reported = true;
+            top.opaque = true;
+        }
+        if !std::mem::replace(&mut self.not_nested_reported, true) {
+            let max = xmlcraft_syntax::Limits::default().max_depth;
+            let why = format!("what is nested more than {max} elements deep is not in the tree the document is validated from, so it is not checked");
+            self.tally.note(Code::DtdLimit, range, &[&why], None);
+        }
     }
 
     /// A start tag. `name_range` is where the element name is, `attributes` are those of the tag.
@@ -260,12 +309,14 @@ impl<'g> Validator<'g> {
             AttributeType::Id => {
                 if self.ids.contains_key(value) {
                     self.report_at(Code::VcDuplicateId, attribute.range.clone(), &[value], declared(origin));
-                } else {
+                } else if self.keep(value, &attribute.range) {
                     self.ids.insert(value.to_owned(), attribute.range.clone());
+                } else {
+                    self.ids_partial = true;
                 }
             }
-            AttributeType::Idref => self.idrefs.push((value.to_owned(), attribute.range.clone(), declared(origin))),
-            AttributeType::Idrefs => self.idrefs.extend(value.split(' ').map(|v| (v.to_owned(), attribute.range.clone(), declared(origin)))),
+            AttributeType::Idref => self.keep_idref(value, &attribute.range, origin),
+            AttributeType::Idrefs => value.split(' ').for_each(|v| self.keep_idref(v, &attribute.range, origin)),
             AttributeType::Entity => self.unparsed_entity(value, attribute, origin),
             AttributeType::Entities => value.split(' ').for_each(|v| self.unparsed_entity(v, attribute, origin)),
             _ => {}
@@ -378,13 +429,20 @@ impl<'g> Validator<'g> {
     }
 
     /// [`Self::finish`] with, for each problem, where the declaration it is about is (none when that is not known).
-    pub fn finish_linked(mut self) -> (Vec<Diagnostic>, Vec<Option<Declaration>>) {
+    pub fn finish_linked(self) -> (Vec<Diagnostic>, Vec<Option<Declaration>>) {
+        self.finish_counted().into_lists()
+    }
+
+    /// [`Self::finish_linked`] with the problems counted, and the notes of what was not checked apart.
+    pub fn finish_counted(mut self) -> Findings {
         let idrefs = std::mem::take(&mut self.idrefs);
-        for (value, range, at) in idrefs {
+        // With IDs that were not kept, a reference that finds none may well find one of them.
+        let known = !self.ids_partial;
+        for (value, range, at) in idrefs.into_iter().filter(|_| known) {
             if !self.ids.contains_key(&value) {
                 self.report_at(Code::VcIdrefNotFound, range, &[&value], at);
             }
         }
-        (self.diagnostics, self.declarations)
+        self.tally.finish()
     }
 }

@@ -11,7 +11,8 @@ use xmlcraft_syntax::Code;
 use xmlcraft_xsd::model::{IdentityKind, QName};
 use xmlcraft_xsd::schema::{ConstraintId, IdentityConstraint, ValueConstraint};
 
-use crate::xsd_validator::{Content, ENTRY_BYTES, Frame, XsdAttribute, XsdValidator};
+use crate::findings::ENTRY_BYTES;
+use crate::xsd_validator::{Content, Frame, XsdAttribute, XsdValidator};
 
 /// A constraint of the element being read, with the nodes its selector reached. A row that is complete is settled at once (in the
 /// order the nodes started, a row waiting for those that started before it), so what is kept of a document is its keys, not its rows.

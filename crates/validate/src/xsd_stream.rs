@@ -3,13 +3,14 @@
 
 use std::ops::Range;
 
-use xmlcraft_syntax::{Diagnostic, Limits, PieceReader, PieceTooLong, Severity, SyntaxKind, SyntaxNode};
+use xmlcraft_syntax::{Diagnostic, PieceTooLong, Severity, SyntaxKind, SyntaxNode};
 use xmlcraft_xsd::schema::Schema;
 
-use crate::stream_events::{Assembler, Content};
+use crate::findings::Findings;
+use crate::stream_events::{Content, Pieces};
 use crate::xsd_document::unparsed_entities;
 use crate::xsd_feed::{Feeder, Written};
-use crate::xsd_validator::{XsdFound, XsdLimits, XsdValidator};
+use crate::xsd_validator::{XsdLimits, XsdValidator};
 
 /// What validating a document read in pieces keeps and allows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,6 +94,10 @@ impl Content for Feed<'_> {
     }
 
     fn other(&mut self, _range: Range<usize>) {}
+
+    fn not_well_formed(&mut self) {
+        self.broken = true;
+    }
 }
 
 /// What came of reading a document in pieces.
@@ -101,7 +106,7 @@ pub struct Streamed {
     /// The problems of the syntax (the first ones only: a parser keeps no more than it lists).
     pub well_formedness: Vec<Diagnostic>,
     /// What the validation found; nothing for a document that is not well-formed, which is not validated.
-    pub found: XsdFound,
+    pub found: Findings,
 }
 
 impl Streamed {
@@ -113,9 +118,7 @@ impl Streamed {
 /// A document validated against a schema as its pieces are given. It belongs to the thread that made it (the budget of the XPath
 /// expressions of the schema is the thread's).
 pub struct XsdStream<'s> {
-    reader: PieceReader,
-    events: Assembler<Feed<'s>>,
-    limits: StreamLimits,
+    pieces: Pieces<Feed<'s>>,
     _run: xmlcraft_xsd::xdm::Run,
 }
 
@@ -128,36 +131,24 @@ impl<'s> XsdStream<'s> {
         if schema.version == xmlcraft_datatypes::XsdVersion::V1_1 {
             validator.set_unparsed_entities(unparsed_entities(head));
         }
-        Self {
-            reader: PieceReader::new(&Limits::default(), limits.construct),
-            events: Assembler::new(Feed { feeder: Feeder::new(validator), broken: false }),
-            limits,
-            _run: run,
-        }
+        Self { pieces: Pieces::new(Feed { feeder: Feeder::new(validator), broken: false }, limits.construct, limits.depth), _run: run }
     }
 
     /// Give the next piece of the document.
     pub fn push(&mut self, piece: &str) -> Result<(), StreamStop> {
-        self.reader.push(piece, &mut self.events).map_err(StreamStop::TooLong)?;
-        if self.reader.open_elements() > self.limits.depth {
-            return Err(StreamStop::TooDeep(self.limits.depth));
-        }
-        if !self.events.content.broken && self.reader.diagnostics().iter().any(|d| d.severity() == Severity::Error) {
-            self.events.content.broken = true;
-        }
-        Ok(())
+        self.pieces.push(piece)
     }
 
     /// Whether the document is not well-formed, as far as it has been read.
     pub fn is_broken(&self) -> bool {
-        self.events.content.broken
+        self.pieces.is_broken()
     }
 
     /// The end of the document.
-    pub fn finish(mut self) -> Streamed {
-        let well_formedness = self.reader.finish(&mut self.events);
+    pub fn finish(self) -> Streamed {
+        let (feed, well_formedness) = self.pieces.finish();
         let broken = well_formedness.iter().any(|d| d.severity() == Severity::Error);
-        let found = if broken { XsdFound::default() } else { self.events.content.feeder.validator.finish_counted() };
+        let found = if broken { Findings::default() } else { feed.feeder.validator.finish_counted() };
         Streamed { well_formedness, found }
     }
 }

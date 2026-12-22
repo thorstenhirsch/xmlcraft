@@ -3,9 +3,10 @@
 
 use std::ops::Range;
 
-use xmlcraft_syntax::{Events, SyntaxKind};
+use xmlcraft_syntax::{Diagnostic, Events, Limits, PieceReader, Severity, SyntaxKind};
 
 use crate::xsd_feed::{Written, unquoted};
+use crate::xsd_stream::StreamStop;
 
 /// What a validator is told of a document.
 pub(crate) trait Content {
@@ -20,6 +21,11 @@ pub(crate) trait Content {
     fn cdata(&mut self, written: &str, range: Range<usize>);
     /// A comment or a processing instruction in an element.
     fn other(&mut self, range: Range<usize>);
+    /// A reference to an entity anywhere but in the DOCTYPE, in an attribute value or not (one in an element's text is told to
+    /// [`Content::text`] too).
+    fn reference(&mut self, _name: &str, _in_attribute: bool, _range: Range<usize>) {}
+    /// The document turns out not to be well-formed.
+    fn not_well_formed(&mut self);
 }
 
 /// A start tag as far as it has been read.
@@ -123,6 +129,10 @@ impl<C: Content> Events for Assembler<C> {
         let range = self.at..self.at.saturating_add(text.len());
         self.at = range.end;
         let parent = self.parent();
+        if kind == SyntaxKind::EntityRef && !self.nodes.iter().any(|(node, _)| *node == SyntaxKind::Doctype) {
+            let name = text.strip_prefix('&').and_then(|t| t.strip_suffix(';')).unwrap_or(text);
+            self.content.reference(name, parent == Some(SyntaxKind::AttrValue), range.clone());
+        }
         // A value is all of the text of its node.
         if self.nodes.iter().rev().take(2).any(|(node, _)| *node == SyntaxKind::AttrValue)
             && let Some(value) = &mut self.attribute.value
@@ -145,5 +155,44 @@ impl<C: Content> Events for Assembler<C> {
             (_, Some(SyntaxKind::CData)) => self.block.push_str(text),
             _ => {}
         }
+    }
+}
+
+/// A document read in pieces into a [`Content`].
+pub(crate) struct Pieces<C> {
+    reader: PieceReader,
+    pub(crate) events: Assembler<C>,
+    /// The most elements open at once.
+    depth: usize,
+    broken: bool,
+}
+
+impl<C: Content> Pieces<C> {
+    /// `construct` is the longest single construct that is read.
+    pub(crate) fn new(content: C, construct: usize, depth: usize) -> Self {
+        Self { reader: PieceReader::new(&Limits::default(), construct), events: Assembler::new(content), depth, broken: false }
+    }
+
+    pub(crate) fn push(&mut self, piece: &str) -> Result<(), StreamStop> {
+        self.reader.push(piece, &mut self.events).map_err(StreamStop::TooLong)?;
+        if self.reader.open_elements() > self.depth {
+            return Err(StreamStop::TooDeep(self.depth));
+        }
+        if !self.broken && self.reader.diagnostics().iter().any(|d| d.severity() == Severity::Error) {
+            self.broken = true;
+            self.events.content.not_well_formed();
+        }
+        Ok(())
+    }
+
+    /// Whether the document is not well-formed, as far as it has been read.
+    pub(crate) fn is_broken(&self) -> bool {
+        self.broken
+    }
+
+    /// The end of the document: the content, and the problems of the syntax.
+    pub(crate) fn finish(mut self) -> (C, Vec<Diagnostic>) {
+        let diagnostics = self.reader.finish(&mut self.events);
+        (self.events.content, diagnostics)
     }
 }
