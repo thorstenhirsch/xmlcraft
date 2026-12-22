@@ -291,6 +291,9 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("xml.generate_sample", "Generate Sample XML…", SCHEMA, None, Needs::Document, "sparkles"),
     c("file.generate_schema", "Generate JSON Schema…", SCHEMA, None, Needs::Document, "file-code"),
     c("file.generate_sample", "Generate Sample JSON…", SCHEMA, None, Needs::Document, "sparkles"),
+    c("xml.schema_diagram", "Schema Diagram", SCHEMA, None, Needs::Document, "book-open").sep(),
+    c("xml.schema_export_svg", "Export Schema Diagram as SVG…", SCHEMA, None, Needs::Document, "file-code"),
+    c("xml.schema_documentation", "Generate Schema Documentation…", SCHEMA, None, Needs::Document, "file-text"),
     c("xml.xpath", "Evaluate XPath…", TOOLS, Some(Shortcut::cmd_alt("X")), Needs::Document, "search"),
     c("xml.transform", "Transform with XSLT…", TOOLS, Some(Shortcut::key("F10")), Needs::Document, "chevron-right"),
     c("xml.xquery", "Run XQuery…", TOOLS, None, Needs::Document, "chevron-right"),
@@ -331,6 +334,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("view.tool.einvoice", "E-Rechnung", VIEW, None, Nothing, "receipt-text").toggle(),
     c("view.tool.preview", "Preview", VIEW, None, Nothing, "globe").toggle(),
     c("view.tool.xbrl", "XBRL", VIEW, None, Nothing, "rows-3").toggle(),
+    c("view.tool.schema", "Schema", VIEW, None, Nothing, "book-open").toggle(),
     c("app.about", "About XmlCraft", HELP, None, Nothing, "circle-help"),
 ];
 
@@ -519,7 +523,10 @@ mod tests {
                 "xml.generate_schema",
                 "xml.generate_sample",
                 "file.generate_schema",
-                "file.generate_sample"
+                "file.generate_sample",
+                "xml.schema_diagram",
+                "xml.schema_export_svg",
+                "xml.schema_documentation"
             ]
         );
         assert_eq!(
@@ -544,7 +551,7 @@ mod tests {
         // The separators group each menu by topic.
         let separated = |menu: &str| in_menu(menu).filter(|c| c.separator_before).map(|c| c.id).collect::<Vec<_>>();
         assert_eq!(separated("Document"), ["xml.rename_element", "file.sort_keys", "file.convert"]);
-        assert_eq!(separated("Schema"), ["xml.next_problem", "xml.assign_schema", "xml.generate_schema"]);
+        assert_eq!(separated("Schema"), ["xml.next_problem", "xml.assign_schema", "xml.generate_schema", "xml.schema_diagram"]);
         assert_eq!(separated("Tools"), ["file.compare", "xml.openapi", "xml.einvoice", "edit.find_in_files"]);
         assert_eq!(in_menu("XML").count(), 0, "there is no XML menu any more");
         assert_eq!(MENUS, ["File", "Edit", "Document", "Schema", "Tools", "View", "Help"]);

@@ -102,6 +102,11 @@ pub(crate) enum Outcome {
         serial: u64,
         result: Result<Box<crate::tools::xbrl::Reading>, String>,
     },
+    /// The Schema tool wrote (or could not write) a diagram or the documentation to a file.
+    SchemaExport {
+        path: std::path::PathBuf,
+        result: Result<(), String>,
+    },
     /// A hybrid PDF the E-Rechnung tool made.
     InvoicePdf {
         serial: u64,
@@ -386,6 +391,10 @@ impl XmlCraftApp {
             }
             if let Outcome::XbrlReading { serial, result } = outcome {
                 self.xbrl_read(serial, result);
+                continue;
+            }
+            if let Outcome::SchemaExport { path, result } = outcome {
+                self.schema_exported(&path, result);
                 continue;
             }
             if let Outcome::InvoicePdf { serial, result } = outcome {

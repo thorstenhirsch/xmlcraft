@@ -16,8 +16,10 @@ pub(crate) enum BarKind {
     Xml,
     /// An XML document a browser shows: one that names an XSLT stylesheet in its prolog, or an SVG image.
     Rendered,
-    /// An XML Schema or a DTD.
+    /// A DTD.
     Grammar,
+    /// An XML Schema.
+    Xsd,
     /// An XSLT stylesheet.
     Stylesheet,
     /// A WSDL description.
@@ -44,9 +46,18 @@ pub(crate) enum KindAction {
     SchemaMenu(&'static [&'static str]),
 }
 
+const DIAGRAM: KindAction = KindAction::Command { id: "xml.schema_diagram", label: "Diagram" };
+const SAMPLE: KindAction = KindAction::Command { id: "xml.generate_sample", label: "Sample XML" };
+const CHECK: KindAction = KindAction::Command { id: "xml.check", label: "Check" };
 const XPATH: KindAction = KindAction::Command { id: "xml.xpath", label: "XPath" };
-const XML_SCHEMA_MENU: KindAction =
-    KindAction::SchemaMenu(&["xml.assign_schema", "xml.generate_schema", "xml.load_schema", "xml.schema_resolution", "xml.map_schema"]);
+const XML_SCHEMA_MENU: KindAction = KindAction::SchemaMenu(&[
+    "xml.assign_schema",
+    "xml.generate_schema",
+    "xml.load_schema",
+    "xml.schema_resolution",
+    "xml.map_schema",
+    "xml.schema_diagram",
+]);
 const DATA_SCHEMA_MENU: KindAction = KindAction::SchemaMenu(&["xml.assign_schema", "file.generate_schema", "file.generate_sample"]);
 const CONVERT: KindAction = KindAction::Command { id: "file.convert", label: "Convert" };
 const PREVIEW: KindAction = KindAction::Command { id: "xml.preview", label: "Preview" };
@@ -56,9 +67,8 @@ pub(crate) fn kind_actions(kind: BarKind) -> &'static [KindAction] {
     match kind {
         BarKind::Xml => &[XML_SCHEMA_MENU, XPATH],
         BarKind::Rendered => &[XML_SCHEMA_MENU, XPATH, PREVIEW],
-        BarKind::Grammar => {
-            &[KindAction::Command { id: "xml.generate_sample", label: "Sample XML" }, KindAction::Command { id: "xml.check", label: "Check" }]
-        }
+        BarKind::Grammar => &[SAMPLE, CHECK],
+        BarKind::Xsd => &[DIAGRAM, SAMPLE, CHECK],
         BarKind::Stylesheet => &[KindAction::Command { id: "xml.transform", label: "Run" }, XPATH],
         BarKind::Wsdl => &[KindAction::Command { id: "xml.soap", label: "SOAP Request" }],
         BarKind::Data => &[DATA_SCHEMA_MENU, CONVERT],
@@ -101,7 +111,8 @@ pub(crate) fn bar_kind(kind: DocKind, traits: Traits) -> BarKind {
         DocKind::Xml if traits.wsdl => BarKind::Wsdl,
         DocKind::Xml if traits.styled || traits.svg => BarKind::Rendered,
         DocKind::Xml => BarKind::Xml,
-        DocKind::Xsd | DocKind::Dtd => BarKind::Grammar,
+        DocKind::Xsd => BarKind::Xsd,
+        DocKind::Dtd => BarKind::Grammar,
         DocKind::Json | DocKind::Yaml if traits.openapi => BarKind::OpenApi,
         DocKind::Json | DocKind::Yaml => BarKind::Data,
         DocKind::Html => BarKind::Html,
@@ -177,17 +188,16 @@ mod tests {
 
     #[test]
     fn each_kind_of_document_gets_its_actions() {
-        assert_eq!(ids(BarKind::Xml), ["[xml.assign_schema xml.generate_schema xml.load_schema xml.schema_resolution xml.map_schema]", "xml.xpath"]);
+        let menu = "[xml.assign_schema xml.generate_schema xml.load_schema xml.schema_resolution xml.map_schema xml.schema_diagram]";
+        assert_eq!(ids(BarKind::Xml), [menu, "xml.xpath"]);
+        assert_eq!(ids(BarKind::Xsd), ["xml.schema_diagram", "xml.generate_sample", "xml.check"]);
         assert_eq!(ids(BarKind::Grammar), ["xml.generate_sample", "xml.check"]);
         assert_eq!(ids(BarKind::Stylesheet), ["xml.transform", "xml.xpath"]);
         assert_eq!(ids(BarKind::Wsdl), ["xml.soap"]);
         assert_eq!(ids(BarKind::Data), ["[xml.assign_schema file.generate_schema file.generate_sample]", "file.convert"]);
         assert_eq!(ids(BarKind::OpenApi), ["xml.openapi", "[xml.assign_schema file.generate_schema file.generate_sample]", "file.convert"]);
         assert_eq!(ids(BarKind::Html), ["xml.preview"]);
-        assert_eq!(
-            ids(BarKind::Rendered),
-            ["[xml.assign_schema xml.generate_schema xml.load_schema xml.schema_resolution xml.map_schema]", "xml.xpath", "xml.preview"]
-        );
+        assert_eq!(ids(BarKind::Rendered), [menu, "xml.xpath", "xml.preview"]);
         assert_eq!(ids(BarKind::Invoice), ["xml.einvoice", "xml.validate_invoice"]);
         assert_eq!(ids(BarKind::Xbrl), ["xml.xbrl", "xml.preview"]);
     }
@@ -198,6 +208,7 @@ mod tests {
             BarKind::Xml,
             BarKind::Rendered,
             BarKind::Grammar,
+            BarKind::Xsd,
             BarKind::Stylesheet,
             BarKind::Wsdl,
             BarKind::Data,
@@ -224,7 +235,7 @@ mod tests {
         assert_eq!(bar_kind(DocKind::Xml, none), BarKind::Xml);
         assert_eq!(bar_kind(DocKind::Xml, Traits { stylesheet: true, ..none }), BarKind::Stylesheet);
         assert_eq!(bar_kind(DocKind::Xml, Traits { wsdl: true, ..none }), BarKind::Wsdl);
-        assert_eq!(bar_kind(DocKind::Xsd, Traits { stylesheet: true, ..none }), BarKind::Grammar, "a schema stays a schema");
+        assert_eq!(bar_kind(DocKind::Xsd, Traits { stylesheet: true, ..none }), BarKind::Xsd, "a schema stays a schema");
         assert_eq!(bar_kind(DocKind::Dtd, none), BarKind::Grammar);
         assert_eq!(bar_kind(DocKind::Json, none), BarKind::Data);
         assert_eq!(bar_kind(DocKind::Yaml, Traits { openapi: true, ..none }), BarKind::OpenApi);
@@ -250,6 +261,7 @@ mod tests {
             BarKind::Xml,
             BarKind::Rendered,
             BarKind::Grammar,
+            BarKind::Xsd,
             BarKind::Stylesheet,
             BarKind::Wsdl,
             BarKind::Data,

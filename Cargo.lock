@@ -7273,6 +7273,7 @@ dependencies = [
  "xmlcraft-query",
  "xmlcraft-resolve",
  "xmlcraft-sample",
+ "xmlcraft-schema-view",
  "xmlcraft-schematron",
  "xmlcraft-syntax",
  "xmlcraft-text",
@@ -7455,6 +7456,7 @@ dependencies = [
  "xmlcraft-query",
  "xmlcraft-resolve",
  "xmlcraft-sample",
+ "xmlcraft-schema-view",
  "xmlcraft-schemas",
  "xmlcraft-schematron",
  "xmlcraft-syntax",
@@ -7650,6 +7652,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "xmlcraft-schema-view"
+version = "0.5.0"
+dependencies = [
+ "proptest",
+ "xmlcraft-xsd",
+]
+
+[[package]]
 name = "xmlcraft-schemas"
 version = "0.5.0"
 dependencies = [
@@ -7724,6 +7734,7 @@ dependencies = [
  "xmlcraft-query",
  "xmlcraft-resolve",
  "xmlcraft-sample",
+ "xmlcraft-schema-view",
  "xmlcraft-syntax",
  "xmlcraft-text",
  "xmlcraft-xbrl",

@@ -45,6 +45,8 @@ xmlcraft-code-editor = { workspace = true }
 xmlcraft-platform = { workspace = true }
 xmlcraft-complete = { workspace = true }
 xmlcraft-grammar = { workspace = true }
+xmlcraft-xsd = { workspace = true }
+xmlcraft-schema-view = { workspace = true }
 craft-ui = { workspace = true }
 # macOS: a window close quits through `terminate:` (the Touch Bar crash); elsewhere a no-op.
 craft-quit = { workspace = true, features = ["egui"] }
@@ -61,7 +63,6 @@ base64 = "0.23"
 [dev-dependencies]
 xmlcraft-bson = { workspace = true }
 xmlcraft-pdf = { workspace = true }
-xmlcraft-xsd = { workspace = true }
 tempfile = "3"
 egui_kittest = { workspace = true, features = ["eframe", "wgpu"] }
 image = { version = "0.25", default-features = false, features = ["png"] }

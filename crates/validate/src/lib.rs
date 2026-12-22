@@ -30,8 +30,8 @@ mod xsd_xpath;
 pub use check::{Problems, check};
 pub use document::{Limits, MAX_ENTITY_DEPTH, MAX_EVENTS, MAX_OPEN, validate_document, validate_document_with};
 pub use schema_check::{
-    LoadedSchema, NoSchema, SchemaCheck, SchemaOutcome, check_against_schema, check_against_schema_with, load_hinted, load_hinted_with, load_schema,
-    load_schema_with,
+    LoadedSchema, NoSchema, SchemaCheck, SchemaOutcome, check_against_schema, check_against_schema_with, hinted_documents, load_hinted,
+    load_hinted_with, load_schema, load_schema_with,
 };
 pub use validator::{Attribute, Validator};
 pub use xsd_document::{SchemaHint, root_namespace, schema_hints, validate_against_schema};

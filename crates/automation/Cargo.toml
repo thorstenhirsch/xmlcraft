@@ -36,6 +36,7 @@ xmlcraft-sample = { workspace = true }
 xmlcraft-resolve = { workspace = true }
 xmlcraft-validate = { workspace = true }
 xmlcraft-xsd = { workspace = true }
+xmlcraft-schema-view = { workspace = true }
 xmlcraft-engine = { workspace = true }
 xmlcraft-editor = { workspace = true }
 xmlcraft-platform = { workspace = true }

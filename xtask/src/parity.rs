@@ -132,6 +132,7 @@ const TOOL_FILES: &[&str] = &[
     "crates/automation/src/sample.rs",
     "crates/automation/src/load_schema.rs",
     "crates/automation/src/resolution.rs",
+    "crates/automation/src/schema_view.rs",
 ];
 
 /// The names of every tool in the automation table.
