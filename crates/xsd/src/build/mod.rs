@@ -11,7 +11,9 @@ mod particles;
 mod redefine;
 mod restriction;
 mod simple;
+mod subsume;
 mod wildcards;
+mod xml_namespace;
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
@@ -384,6 +386,7 @@ impl<'a> Builder<'a> {
     // ---- types ----
 
     fn build_all(&mut self) {
+        self.declare_xml_attributes();
         let mut types: Vec<(Place, QName)> = self.type_places.iter().map(|(n, p)| (*p, n.clone())).collect();
         types.sort();
         for (_, name) in types {
@@ -570,6 +573,27 @@ impl<'a> Builder<'a> {
         schema.models = models;
         let mut diagnostics = self.diags;
         diagnostics.extend(problems);
+        if schema.version == xmlcraft_datatypes::XsdVersion::V1_1 {
+            // A base that could not be built was reported, and stands for anything.
+            let failed =
+                |base: TypeId| schema.types.get(base.0).and_then(|t| t.name.as_ref()).is_some_and(|n| self.failed.contains(&(Kind::Type, n.clone())));
+            for (derived, why) in subsume::check(&schema, failed) {
+                let Some(entry) = schema.types.get(derived.0) else { continue };
+                let Some(origin) = &entry.origin else { continue };
+                // What a more particular rule said of the type is not said again.
+                let said = |d: &SourcedDiagnostic| {
+                    d.source == origin.document && d.diagnostic.code == Code::XsdRestriction && d.diagnostic.span == origin.range
+                };
+                if diagnostics.iter().any(said) {
+                    continue;
+                }
+                let shown = entry.name.as_ref().map_or_else(|| "(anonymous type)".to_owned(), ToString::to_string);
+                diagnostics.push(SourcedDiagnostic {
+                    source: origin.document,
+                    diagnostic: Diagnostic::new(Code::XsdRestriction, origin.range.clone(), vec![shown, why]),
+                });
+            }
+        }
         diagnostics.sort_by_key(|d| (d.source, d.diagnostic.span.start, d.diagnostic.span.end));
         Assembly { schema, diagnostics }
     }

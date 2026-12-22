@@ -45,7 +45,7 @@ pub const USAGE: &str = "Usage:
                          [--location] [--out FILE [--force]] [--root DIR]
   xmlcraft-cli format FILE [--minify] [--indent N | --tabs] [--blank-lines keep|remove] [--check | --in-place] [--root DIR]
   xmlcraft-cli tools [--json]
-  xmlcraft-cli check-one FILE [--edit] [--as xpath|xquery|xslt]
+  xmlcraft-cli check-one FILE [--edit] [--as xpath|xquery|xslt|xsd]
   xmlcraft-cli run <tool> [key=value ...] [--root DIR]
   xmlcraft-cli run --script FILE [--root DIR] [--keep-going]
   xmlcraft-cli mcp [--root DIR]
@@ -106,8 +106,8 @@ pub enum Command {
     CheckOne {
         file: PathBuf,
         edit: bool,
-        /// `--as`: the file is an expression, a query or a stylesheet.
-        query: Option<xmlcraft_engine::selfcheck::QueryKind>,
+        /// `--as`: the file is an expression, a query, a stylesheet or a schema.
+        query: Option<xmlcraft_engine::selfcheck::InputKind>,
     },
     Run {
         tool: String,
@@ -242,7 +242,7 @@ pub fn parse(args: &[OsString]) -> Result<Command, String> {
         "check-one" => {
             let edit = take_flag(&mut rest, "--edit");
             let query = match take_text(&mut rest, "--as")? {
-                Some(name) => Some(xmlcraft_engine::selfcheck::QueryKind::from_name(&name).ok_or("--as is xpath, xquery or xslt")?),
+                Some(name) => Some(xmlcraft_engine::selfcheck::InputKind::from_name(&name).ok_or("--as is xpath, xquery, xslt or xsd")?),
                 None => None,
             };
             no_unknown_option(&rest)?;
@@ -463,7 +463,7 @@ pub fn execute(command: Command, out: &mut impl Write, err: &mut impl Write) -> 
             match std::fs::read(&file) {
                 Err(e) => fail(err, &format!("{}: {e}", file.display())),
                 Ok(bytes) => match query
-                    .map_or_else(|| xmlcraft_engine::selfcheck::check(&bytes, edit), |kind| xmlcraft_engine::selfcheck::check_query(kind, &bytes))
+                    .map_or_else(|| xmlcraft_engine::selfcheck::check(&bytes, edit), |kind| xmlcraft_engine::selfcheck::check_as(kind, &bytes))
                 {
                     Ok(()) => 0,
                     Err(why) => fail(err, &format!("self-check failed: {why}")),

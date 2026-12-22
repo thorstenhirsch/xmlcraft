@@ -559,3 +559,115 @@ fn a_restriction_that_allows_more_than_its_base_is_a_schema_error() {
     let keys: Vec<&str> = assemble(&documents).diagnostics.iter().map(|d| d.diagnostic.code.key()).collect();
     assert_eq!(keys, ["xsd.invalid-restriction"]);
 }
+
+/// Cases the W3C suite found: each of these was let through, or refused, against the specification.
+mod suite_findings {
+    use super::*;
+
+    const XSI: &str = "xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"";
+
+    #[test]
+    fn a_defaulted_attribute_is_a_value_of_a_unique_field() {
+        let schema = "<xs:element name=\"r\"><xs:complexType><xs:sequence>\
+            <xs:element name=\"u\" maxOccurs=\"unbounded\"><xs:complexType><xs:attribute name=\"v\" type=\"xs:string\" default=\"a\"/></xs:complexType></xs:element>\
+            </xs:sequence></xs:complexType>\
+            <xs:unique name=\"k\"><xs:selector xpath=\"u\"/><xs:field xpath=\"@v\"/></xs:unique></xs:element>";
+        assert_eq!(keys(schema, "<r><u v=\"b\"/><u/></r>"), []);
+        assert_eq!(keys(schema, "<r><u v=\"a\"/><u/></r>"), ["cvc.duplicate-key-value"]);
+    }
+
+    #[test]
+    fn xsi_nil_needs_a_nillable_element_whatever_it_says() {
+        let schema = "<xs:element name=\"r\" type=\"xs:string\"/>";
+        assert_eq!(keys(schema, &format!("<r {XSI} xsi:nil=\"false\"/>")), ["cvc.not-nillable"]);
+    }
+
+    #[test]
+    fn a_fixed_value_of_mixed_content_is_the_whole_content() {
+        let schema = "<xs:element name=\"r\" fixed=\"a b\"><xs:complexType mixed=\"true\"><xs:sequence>\
+            <xs:element name=\"s\" minOccurs=\"0\"/></xs:sequence></xs:complexType></xs:element>";
+        assert_eq!(keys(schema, "<r>a b</r>"), []);
+        assert_eq!(keys(schema, "<r/>"), []);
+        assert_eq!(keys(schema, "<r>b a</r>"), ["cvc.fixed-value"]);
+        assert_eq!(keys(schema, "<r>a <s/>b</r>"), ["cvc.fixed-value"]);
+    }
+
+    #[test]
+    fn an_empty_element_takes_its_value_under_the_type_it_names() {
+        let schema = "<xs:element name=\"r\" type=\"xs:int\" default=\"-1\"/>\
+            <xs:simpleType name=\"positive\"><xs:restriction base=\"xs:int\"><xs:minInclusive value=\"1\"/></xs:restriction></xs:simpleType>";
+        assert_eq!(keys(schema, "<r/>"), []);
+        assert_eq!(keys(schema, &format!("<r {XSI} xsi:type=\"positive\"/>")), ["cvc.invalid-value"]);
+    }
+
+    #[test]
+    fn an_undeclared_element_is_validated_by_its_xsi_type() {
+        let int = format!("{XSI} xmlns:xs=\"{XSD_NAMESPACE}\" xsi:type=\"xs:int\"");
+        // The root, and what a strict or a lax wildcard takes.
+        assert_eq!(keys("<xs:element name=\"other\"/>", &format!("<r {int}>1</r>")), []);
+        assert_eq!(keys("<xs:element name=\"other\"/>", &format!("<r {int}>x</r>")), ["cvc.invalid-value"]);
+        for process in ["strict", "lax"] {
+            let schema = format!(
+                "<xs:element name=\"r\"><xs:complexType><xs:sequence><xs:any processContents=\"{process}\"/></xs:sequence></xs:complexType></xs:element>"
+            );
+            assert_eq!(keys(&schema, &format!("<r><a {int}>1</a></r>")), []);
+            assert_eq!(keys(&schema, &format!("<r><a {int}>x</a></r>")), ["cvc.invalid-value"]);
+        }
+    }
+
+    #[test]
+    fn xsi_type_takes_a_member_of_a_union_and_heeds_only_the_declared_types_block() {
+        let union = "<xs:simpleType name=\"u\"><xs:union memberTypes=\"xs:int xs:boolean\"/></xs:simpleType><xs:element name=\"r\" type=\"u\"/>";
+        assert_eq!(keys(union, &format!("<r {XSI} xmlns:xs=\"{XSD_NAMESPACE}\" xsi:type=\"xs:int\">1</r>")), []);
+        // `mid` blocks restriction, which is its own business: the element is declared with `base`.
+        let chain = "<xs:complexType name=\"base\"><xs:sequence/></xs:complexType>\
+            <xs:complexType name=\"mid\" block=\"restriction\"><xs:complexContent><xs:restriction base=\"base\"><xs:sequence/></xs:restriction></xs:complexContent></xs:complexType>\
+            <xs:complexType name=\"low\"><xs:complexContent><xs:restriction base=\"mid\"><xs:sequence/></xs:restriction></xs:complexContent></xs:complexType>\
+            <xs:element name=\"r\" type=\"base\"/><xs:element name=\"m\" type=\"mid\"/>";
+        assert_eq!(keys(chain, &format!("<r {XSI} xsi:type=\"low\"/>")), []);
+        assert_eq!(keys(chain, &format!("<m {XSI} xsi:type=\"low\"/>")), ["cvc.xsi-type"]);
+    }
+
+    #[test]
+    fn the_xml_attributes_are_known_once_the_namespace_is_imported() {
+        let schema = "<xs:import namespace=\"http://www.w3.org/XML/1998/namespace\"/>\
+            <xs:element name=\"r\"><xs:complexType><xs:attribute ref=\"xml:lang\"/><xs:attribute ref=\"xml:space\"/><xs:attribute ref=\"xml:base\"/><xs:attribute ref=\"xml:id\"/></xs:complexType>\
+            <xs:unique name=\"k\"><xs:selector xpath=\".\"/><xs:field xpath=\"@xml:lang\"/></xs:unique></xs:element>";
+        assert_eq!(keys(schema, "<r xml:lang=\"de-CH\" xml:space=\"preserve\" xml:base=\"a/b\" xml:id=\"x\"/>"), []);
+        assert_eq!(keys(schema, "<r xml:lang=\"\"/>"), []);
+        assert_eq!(keys(schema, "<r xml:space=\"keep\"/>"), ["cvc.invalid-value"]);
+    }
+
+    #[test]
+    fn a_branch_that_occurs_no_times_is_not_an_empty_branch() {
+        let schema = "<xs:element name=\"r\"><xs:complexType><xs:choice>\
+            <xs:element name=\"a\" minOccurs=\"0\" maxOccurs=\"0\"/><xs:element name=\"b\"/></xs:choice></xs:complexType></xs:element>";
+        assert_eq!(keys(schema, "<r><b/></r>"), []);
+        assert_eq!(keys(schema, "<r/>"), ["cvc.content-incomplete"]);
+        assert_eq!(keys(schema, "<r><a/></r>"), ["cvc.child-not-allowed"]);
+    }
+
+    #[test]
+    fn line_ends_and_tabs_count_as_xml_reads_them() {
+        let schema = "<xs:element name=\"r\"><xs:complexType><xs:simpleContent><xs:extension base=\"four\">\
+            <xs:attribute name=\"a\" type=\"oneLine\"/></xs:extension></xs:simpleContent></xs:complexType></xs:element>\
+            <xs:simpleType name=\"four\"><xs:restriction base=\"xs:string\"><xs:maxLength value=\"4\"/></xs:restriction></xs:simpleType>\
+            <xs:simpleType name=\"oneLine\"><xs:restriction base=\"xs:string\"><xs:pattern value=\"a b c\"/></xs:restriction></xs:simpleType>";
+        // `ab`, a line end, `c`: four characters, in a file with any kind of line end.
+        for end in ["\n", "\r\n", "\r"] {
+            assert_eq!(keys(schema, &format!("<r>ab{end}c</r>")), [], "{end:?}");
+            assert_eq!(keys(schema, &format!("<r><![CDATA[ab{end}c]]></r>")), [], "{end:?}");
+            assert_eq!(keys(schema, &format!("<r a=\"a{end}b\tc\"/>")), [], "{end:?}");
+        }
+        // A tab written as a reference is a tab.
+        assert_eq!(keys(schema, "<r a=\"a&#9;b c\"/>"), ["cvc.invalid-value"]);
+    }
+
+    #[test]
+    fn a_path_of_an_identity_constraint_may_have_space_between_its_tokens() {
+        let schema = "<xs:element name=\"r\"><xs:complexType><xs:sequence><xs:element name=\"u\" maxOccurs=\"unbounded\">\
+            <xs:complexType><xs:attribute name=\"v\" type=\"xs:string\"/></xs:complexType></xs:element></xs:sequence></xs:complexType>\
+            <xs:unique name=\"k\"><xs:selector xpath=\". // child :: u\"/><xs:field xpath=\"attribute :: v\"/></xs:unique></xs:element>";
+        assert_eq!(keys(schema, "<r><u v=\"a\"/><u v=\"a\"/></r>"), ["cvc.duplicate-key-value"]);
+    }
+}

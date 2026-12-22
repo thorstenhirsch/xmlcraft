@@ -255,8 +255,13 @@ fn facets_must_agree_with_each_other_and_with_the_base_type() {
     assert!(has(&errors(&string, FacetSpec { min_length: s("5"), max_length: s("2"), ..FacetSpec::default() }), "greater than maxLength"));
     assert!(has(&errors(&string, FacetSpec { length: s("3"), min_length: s("4"), ..FacetSpec::default() }), "less than minLength"));
     assert!(has(&errors(&string, FacetSpec { length: s("3"), max_length: s("2"), ..FacetSpec::default() }), "greater than maxLength"));
-    make(&string, FacetSpec { length: s("3"), min_length: s("1"), max_length: s("5"), ..FacetSpec::default() });
-    make(&string, FacetSpec { length: s("3"), min_length: s("3"), max_length: s("3"), ..FacetSpec::default() });
+    // One step does not give `length` and a bound of the length together (length-minLength-maxLength), even when they agree.
+    assert!(has(&errors(&string, FacetSpec { length: s("3"), min_length: s("1"), ..FacetSpec::default() }), "given together"));
+    assert!(has(&errors(&string, FacetSpec { length: s("3"), max_length: s("3"), ..FacetSpec::default() }), "given together"));
+    // Unless a base type has the bound already, and steps of their own may add one or the other.
+    let bounded = make(&string, FacetSpec { min_length: s("1"), max_length: s("5"), ..FacetSpec::default() });
+    make(&bounded, FacetSpec { length: s("3"), min_length: s("1"), max_length: s("5"), ..FacetSpec::default() });
+    make(&make(&string, FacetSpec { length: s("3"), ..FacetSpec::default() }), FacetSpec { max_length: s("5"), ..FacetSpec::default() });
     let base = make(&string, FacetSpec { min_length: s("2"), max_length: s("8"), ..FacetSpec::default() });
     assert!(has(&errors(&base, FacetSpec { min_length: s("1"), ..FacetSpec::default() }), "less than the base type's 2"));
     assert!(has(&errors(&base, FacetSpec { max_length: s("9"), ..FacetSpec::default() }), "greater than the base type's 8"));

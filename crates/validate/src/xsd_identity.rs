@@ -9,7 +9,7 @@ use std::ops::Range;
 use xmlcraft_datatypes::{NamespaceContext, Value, XsdVersion};
 use xmlcraft_syntax::Code;
 use xmlcraft_xsd::model::{IdentityKind, QName};
-use xmlcraft_xsd::schema::{ConstraintId, IdentityConstraint};
+use xmlcraft_xsd::schema::{ConstraintId, IdentityConstraint, ValueConstraint};
 
 use crate::xsd_validator::{Content, Frame, XsdAttribute, XsdValidator};
 
@@ -138,13 +138,16 @@ impl<'s> XsdValidator<'s> {
         };
         let Some(paths) = constraint.paths.as_ref() else { return };
         let chain = self.chain(row_depth + 1, top);
+        let defaulted = self.defaulted_attributes(top, attributes);
         // What this node gives each field: whether it is a value of it, and which attributes are.
         let mut element_fields: Vec<usize> = Vec::new();
         let mut attribute_hits: Vec<(usize, usize)> = Vec::new();
+        let mut default_hits: Vec<(usize, usize)> = Vec::new();
         for (f, field) in paths.fields.iter().enumerate() {
             let here = field.alternatives.iter().filter(|a| a.matches_elements(&chain));
             let mut as_element = false;
             let mut hit_attributes: HashSet<usize> = HashSet::new();
+            let mut hit_defaults: HashSet<usize> = HashSet::new();
             for alternative in here {
                 match &alternative.attribute {
                     None => as_element = true,
@@ -154,6 +157,11 @@ impl<'s> XsdValidator<'s> {
                                 hit_attributes.insert(a);
                             }
                         }
+                        for (d, (name, _)) in defaulted.iter().enumerate() {
+                            if test.matches(name) {
+                                hit_defaults.insert(d);
+                            }
+                        }
                     }
                 }
             }
@@ -161,13 +169,19 @@ impl<'s> XsdValidator<'s> {
                 element_fields.push(f);
             }
             attribute_hits.extend(hit_attributes.into_iter().map(|a| (f, a)));
+            default_hits.extend(hit_defaults.into_iter().map(|d| (f, d)));
         }
         attribute_hits.sort_unstable();
+        default_hits.sort_unstable();
         // The values of the attributes.
         let mut values: Vec<(usize, Option<(String, String)>)> = Vec::new();
         for &(f, a) in &attribute_hits {
             let Some(attribute) = attributes.get(a) else { continue };
             values.push((f, self.attribute_key(top, attribute, ns)));
+        }
+        for &(f, d) in &default_hits {
+            let Some((_, constraint)) = defaulted.get(d) else { continue };
+            values.push((f, Some(key_of(&constraint.value, schema.version))));
         }
         let Some(row) = self.stack.get_mut(frame_index).and_then(|f| f.runs.get_mut(run_index)).and_then(|r| r.rows.get_mut(row_index)) else {
             return;
@@ -188,6 +202,19 @@ impl<'s> XsdValidator<'s> {
         if let Some(frame) = self.stack.get_mut(top) {
             frame.targets.extend(element_fields.into_iter().map(|f| (row_ref, f)));
         }
+    }
+
+    /// The attributes the element does not have that take a default or fixed value: they are there for the fields as well.
+    fn defaulted_attributes(&self, top: usize, written: &[XsdAttribute<'_>]) -> Vec<(&'s QName, &'s ValueConstraint)> {
+        let schema = self.schema;
+        let Some((uses, _)) = self.stack.get(top).and_then(|f| f.uses) else { return Vec::new() };
+        uses.iter()
+            .filter_map(|u| {
+                let decl = schema.attribute(u.attribute)?;
+                let constraint = u.value_constraint.as_ref().or(decl.value_constraint.as_ref())?;
+                (!written.iter().any(|a| a.name == decl.name)).then_some((&decl.name, constraint))
+            })
+            .collect()
     }
 
     /// The value an attribute gives a field, by its declared type; an attribute that is not declared has a string.

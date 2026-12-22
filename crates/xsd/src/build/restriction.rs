@@ -17,11 +17,12 @@ use std::collections::HashMap;
 
 use super::*;
 use crate::schema::{self as s_decl, NamespaceSet};
+use xmlcraft_datatypes::XsdVersion;
 
 /// How deep the particles compared may be nested.
 const MAX_NESTING: usize = 256;
 /// How many particles one schema may normalize and compare.
-const MAX_STEPS: usize = 2_000_000;
+pub(super) const MAX_STEPS: usize = 2_000_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum GroupKind {
@@ -55,7 +56,7 @@ pub(super) enum Fail {
     Limit,
 }
 
-fn not(why: String) -> Fail {
+pub(super) fn not(why: String) -> Fail {
     Fail::Not(why)
 }
 
@@ -113,10 +114,10 @@ pub(super) fn wildcard_subset(sub: &s_decl::Wildcard, sup: &s_decl::Wildcard) ->
 
 /// The rules of restriction over the components of a schema.
 pub(super) struct Checker<'s> {
-    schema: &'s Schema,
+    pub(super) schema: &'s Schema,
     /// The direct members of each substitution group.
     members: HashMap<ElementId, Vec<ElementId>>,
-    steps: usize,
+    pub(super) steps: usize,
 }
 
 impl<'s> Checker<'s> {
@@ -545,7 +546,11 @@ impl<'s> Checker<'s> {
             (ContentType::Empty, ContentType::Simple(_)) => Err(not("it is empty, and its base has simple content".to_owned())),
             (ContentType::Mixed(_), ContentType::ElementOnly(_)) => Err(not("it is mixed, and its base is not".to_owned())),
             (ContentType::ElementOnly(rc) | ContentType::Mixed(rc), ContentType::ElementOnly(bc) | ContentType::Mixed(bc)) => {
-                self.particle_restricts(&rc.particle, &bc.particle)
+                match self.schema.version {
+                    XsdVersion::V1_0 => self.particle_restricts(&rc.particle, &bc.particle),
+                    // XSD 1.1 asks what the compiled models take, once they are there (`subsume.rs`).
+                    XsdVersion::V1_1 => Ok(()),
+                }
             }
             (ContentType::ElementOnly(_) | ContentType::Mixed(_), ContentType::Empty) => {
                 Err(not("it has elements, and its base is empty".to_owned()))

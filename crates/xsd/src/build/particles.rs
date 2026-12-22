@@ -48,6 +48,18 @@ impl<'a> Builder<'a> {
             }
             Term::Any(w) => STerm::Wildcard(self.wildcard(doc, w)),
         };
+        // All Group Limited (Structures §3.8.6): an all group, written here or referred to, occurs once at most (in XSD 1.0, the
+        // maximum is exactly one).
+        if matches!(term, STerm::All(_)) {
+            let max_allowed = max == Some(1) || (max == Some(0) && self.schema.version == XsdVersion::V1_1);
+            if p.min_occurs > 1 || !max_allowed {
+                let why = match self.schema.version {
+                    XsdVersion::V1_0 => "it may have a minOccurs of 0 or 1 and a maxOccurs of 1",
+                    XsdVersion::V1_1 => "it may have a minOccurs and a maxOccurs of 0 or 1",
+                };
+                self.report(doc, Code::XsdComponent, p.span.clone(), &["xs:all", why]);
+            }
+        }
         Some(SParticle { min: p.min_occurs, max, term })
     }
 

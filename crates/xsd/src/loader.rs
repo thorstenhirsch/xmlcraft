@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use xmlcraft_syntax::{Code, Diagnostic};
+use xmlcraft_syntax::{Code, Diagnostic, XML_NAMESPACE};
 
 use xmlcraft_datatypes::XsdVersion;
 
@@ -249,6 +249,10 @@ fn resolve_one(
     let loaded = match loader.load(&load_request) {
         Ok(loaded) => loaded,
         Err(why) => {
+            // An import of the `xml` namespace with no location is answered by the built-in attributes.
+            if request.kind == LoadKind::Import && request.location.is_none() && request.namespace.as_deref() == Some(XML_NAMESPACE) {
+                return;
+            }
             let code = if request.kind == LoadKind::Import { Code::XsdImportNotLoaded } else { Code::XsdLoadFailed };
             report(out, request.from, code, request.span.clone(), &[&shown, &why]);
             return;

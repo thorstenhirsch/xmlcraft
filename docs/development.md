@@ -1,6 +1,6 @@
 # Developing XmlCraft
 
-> **Last reviewed:** 2026-10-27 · **Last updated:** 2026-10-27 · **Change:** `cargo xtask fuzz`
+> **Last reviewed:** 2026-12-22 · **Last updated:** 2026-12-22 · **Change:** the fuzzer's `--as` targets, XSD among them.
 
 Working instructions for agents and contributors are in `AGENTS.md` and `CLAUDE.md`. This page collects practical build notes.
 
@@ -62,7 +62,8 @@ To add a file: add a `[[file]]` to the manifest with an empty `sha256`, run `--u
 
 ## Fuzzing
 
-- `cargo xtask fuzz [--time 300] [--iterations N] [--seed 1] [--jobs N] [--timeout 10]` mutates seeds (synthetic documents of every kind of markup, encoding and line ending, plus the files of the W3C suite under 16 KB when `conformance/xmlconf` is fetched) and runs `xmlcraft-cli check-one FILE --edit` on each in a child process. That opens the bytes as a document and holds the engine to its promises (`xmlcraft_engine::selfcheck`): an unedited document is saved as the bytes it was opened from (unless its bytes were not valid in its encoding: it is flagged lossy and saving it is refused), the ranges of an analysis are inside the text, formatting a well-formed document keeps it well-formed and changes only white space and is idempotent, and after a run of every kind of editing (documents up to 64 KiB) the carets are in the text and undoing all of it gives back the original. A child that dies or fails a promise is a crash, one that runs past the timeout is a hang; each is kept in `fuzz-out/findings/`, a crash cut down to the least input that fails the same way and a hang confirmed alone and kept as it is (git-ignored; never commit a finding derived from a corpus file: turn each real one into a small synthetic regression test). It exits non-zero on a crash, and also when it cannot start its child, write its files or run any input. The `Fuzz` workflow runs it nightly.
+- `cargo xtask fuzz [--as xpath|xquery|xslt|xsd] [--time 300] [--iterations N] [--seed 1] [--jobs N] [--timeout 10]` mutates seeds (synthetic documents of every kind of markup, encoding and line ending, plus the files of the W3C suite under 16 KB when `conformance/xmlconf` is fetched) and runs `xmlcraft-cli check-one FILE --edit` on each in a child process. That opens the bytes as a document and holds the engine to its promises (`xmlcraft_engine::selfcheck`): an unedited document is saved as the bytes it was opened from (unless its bytes were not valid in its encoding: it is flagged lossy and saving it is refused), the ranges of an analysis are inside the text, formatting a well-formed document keeps it well-formed and changes only white space and is idempotent, and after a run of every kind of editing (documents up to 64 KiB) the carets are in the text and undoing all of it gives back the original. A child that dies or fails a promise is a crash, one that runs past the timeout is a hang; each is kept in `fuzz-out/findings/`, a crash cut down to the least input that fails the same way and a hang confirmed alone and kept as it is (git-ignored; never commit a finding derived from a corpus file: turn each real one into a small synthetic regression test). It exits non-zero on a crash, and also when it cannot start its child, write its files or run any input. The `Fuzz` workflow runs it nightly.
+- With `--as` the inputs are expressions, queries or stylesheets run over a sample document, or (`xsd`) schema documents, each read as XSD 1.0 and 1.1, sampled and validated against; nothing a mutated input says is loaded. The nightly workflow runs documents only.
 
 ## External tools used by tests
 
@@ -75,3 +76,4 @@ To add a file: add a `[[file]]` to the manifest with an empty `sha256`, run `--u
 - 2026-10-27: `cargo xtask bench` described (under "Measuring performance").
 - 2026-10-27: `cargo xtask fuzz` and `xmlcraft-cli check-one` described.
 - 2026-10-28: `cargo xtask schemas` described (under "Bundled schemas").
+- 2026-12-22: the fuzzer's `--as` targets described.

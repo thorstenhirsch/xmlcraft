@@ -311,6 +311,20 @@ pub fn restrict(
     {
         errors.push(format!("minLength {min} is greater than maxLength {max}"));
     }
+    // length-minLength-maxLength (Part 2, as erratum E2-35 has it): one restriction step does not give `length` and `minLength` or
+    // `maxLength` together, unless a base type already has that `minLength` or `maxLength`. Different steps may.
+    if length.is_some() {
+        if let Some((now, _)) = min_length
+            && basis.min_length.map(|(was, _)| was) != Some(now)
+        {
+            errors.push(format!("length and minLength {now} cannot be given together: no base type has that minLength"));
+        }
+        if let Some((now, _)) = max_length
+            && basis.max_length.map(|(was, _)| was) != Some(now)
+        {
+            errors.push(format!("length and maxLength {now} cannot be given together: no base type has that maxLength"));
+        }
+    }
     if let Some(len) = len {
         if min.is_some_and(|m| len < m) {
             errors.push(format!("length {len} is less than minLength {}", min.unwrap_or(0)));
