@@ -11,6 +11,7 @@
 //!   pattern from a schema is untrusted input and is refused, with the place and the reason, instead of being compiled at any cost.
 //! - [`Pattern::hir`] is the pattern as a syntax tree of the regex crate, for generating values that match it.
 
+mod backtrack;
 mod blocks;
 mod classes;
 mod error;
@@ -98,5 +99,7 @@ pub(crate) fn to_hir_with(node: &Node, class: &dyn Fn(&ClassUnicode) -> Hir, loo
         Node::Repeat { node, min, max, greedy } => Hir::repetition(Repetition { min: *min, max: *max, greedy: *greedy, sub: Box::new(sub(node)) }),
         Node::Group { index, node } => Hir::capture(Capture { index: *index, name: None, sub: Box::new(sub(node)) }),
         Node::Look(l) => look(*l),
+        // No automaton has one; a pattern with one is not translated.
+        Node::BackReference(_) => Hir::fail(),
     }
 }

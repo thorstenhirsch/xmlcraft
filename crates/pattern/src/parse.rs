@@ -7,7 +7,7 @@
 //! `\i`, `\c` (and `\I`, `\C`) are the characters XML names are made of.
 //!
 //! The XPath dialect adds the anchors `^` and `$`, reluctant quantifiers (`*?`, `+?`, `??`, `{n,m}?`), capturing groups and
-//! non-capturing ones (`(?:…)`), back-references (`\1`; reported as [`ErrorKind::BackReference`], since the translation has none), the
+//! non-capturing ones (`(?:…)`), back-references (`\1`), counts higher than [`MAX_COUNT`] (which only backtracking can run), the
 //! escape `\$`, and the flags (`s`, `m`, `i`; `x` and `q` are applied before the parser runs, in `crate::xpath`).
 
 use regex_syntax::hir::{ClassUnicode, Look};
@@ -39,6 +39,8 @@ pub(crate) enum Node {
     },
     /// `^` or `$` (XPath only).
     Look(Look),
+    /// The text a group matched, again (XPath only).
+    BackReference(u32),
 }
 
 /// Which language a pattern is read in.
@@ -72,7 +74,7 @@ pub(crate) fn parse_dialect(pattern: &str, dialect: Dialect) -> Result<Parsed, P
     if chars.len() > MAX_PATTERN_CHARS {
         return Err(PatternError::new(MAX_PATTERN_CHARS, ErrorKind::TooLong));
     }
-    let mut parser = Parser { chars, pos: 0, dialect, groups: 0 };
+    let mut parser = Parser { chars, pos: 0, dialect, groups: 0, open_groups: Vec::new() };
     let node = parser.alternation(0)?;
     match parser.peek() {
         None => Ok(Parsed { node, groups: parser.groups }),
@@ -84,8 +86,9 @@ struct Parser {
     chars: Vec<char>,
     pos: usize,
     dialect: Dialect,
-    /// The capturing groups opened so far.
+    /// The capturing groups opened so far, and those of them that are not yet closed.
     groups: u32,
+    open_groups: Vec<u32>,
 }
 
 /// One thing in a character class: a character (that can start a range) or a set.
@@ -172,11 +175,15 @@ impl Parser {
                 } else {
                     None
                 };
+                self.open_groups.extend(capture);
                 let inner = self.alternation(depth + 1)?;
                 if self.peek() != Some(')') {
                     return self.error(start, ErrorKind::UnclosedGroup);
                 }
                 self.pos += 1;
+                if capture.is_some() {
+                    self.open_groups.pop();
+                }
                 Ok(match capture {
                     Some(index) => Node::Group { index, node: Box::new(inner) },
                     None => inner,
@@ -187,7 +194,7 @@ impl Parser {
             '.' => Ok(Node::Class(negated(&from_ranges(&[(0x0A, 0x0A), (0x0D, 0x0D)])))),
             '^' if self.dialect.xpath => Ok(Node::Look(if self.dialect.multi_line { Look::StartLF } else { Look::Start })),
             '$' if self.dialect.xpath => Ok(Node::Look(if self.dialect.multi_line { Look::EndLF } else { Look::End })),
-            '\\' if self.dialect.xpath && self.peek().is_some_and(|d| d.is_ascii_digit() && d != '0') => self.error(start, ErrorKind::BackReference),
+            '\\' if self.dialect.xpath && self.peek().is_some_and(|d| d.is_ascii_digit() && d != '0') => self.back_reference(start),
             '\\' => Ok(Node::Class(match self.escape(start)? {
                 Item::Char(c) => self.literal(c),
                 Item::Set(set) => set,
@@ -196,6 +203,24 @@ impl Parser {
             '{' | '}' | ']' => self.error(start, ErrorKind::NeedsEscape(c)),
             other => Ok(Node::Class(self.literal(other))),
         }
+    }
+
+    /// The group a back-reference names, after the `\` at `start`: the first digit, and more of them while a group of that number
+    /// has been opened. The group has to have closed (Functions and Operators 3.1, §5.6.1).
+    fn back_reference(&mut self, start: usize) -> Result<Node, PatternError> {
+        let mut group = 0u32;
+        while let Some(digit) = self.peek().and_then(|d| d.to_digit(10)) {
+            let longer = group.saturating_mul(10).saturating_add(digit);
+            if group > 0 && longer > self.groups {
+                break;
+            }
+            group = longer;
+            self.pos += 1;
+        }
+        if group > self.groups || self.open_groups.contains(&group) {
+            return self.error(start, ErrorKind::BackReference);
+        }
+        Ok(Node::BackReference(group))
     }
 
     /// `?`, `*`, `+`, `{n}`, `{n,}` or `{n,m}`, if there is one.
@@ -235,7 +260,8 @@ impl Parser {
         while let Some(digit) = self.peek().and_then(|c| c.to_digit(10)) {
             any = true;
             value = value.saturating_mul(10).saturating_add(digit);
-            if value > MAX_COUNT {
+            // XPath's larger counts are run by backtracking; the pattern facet's are refused.
+            if value > MAX_COUNT && !self.dialect.xpath {
                 return self.error(start, ErrorKind::QuantifierTooLarge);
             }
             self.pos += 1;

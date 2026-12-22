@@ -48,15 +48,17 @@ fn catastrophic_patterns_finish_at_once_in_xpath() {
 #[test]
 fn a_back_reference_pattern_that_could_backtrack_for_ever_is_refused_and_others_run() {
     let input = format!("'{LONG}'");
-    // Back-references need the backtracking engine; on this shape and input it is not run.
+    // Back-references need backtracking, which gives up on this shape and input.
     assert_eq!(xpath(&format!("matches({input}, '^(a+)+\\1$')")), Err("XPDY0130".into()));
     // On short input, or without the nested repetition, it runs.
     assert_eq!(xpath("matches('abab', '^(a+)(b)\\1\\2$')"), Ok("true()".into()));
     assert_eq!(xpath("matches('aaaa', '^(a+)+\\1$')"), Ok("true()".into()));
     assert_eq!(xpath(&format!("matches({input}, '(a)\\1!')")), Ok("true()".into()));
-    // A back-reference pattern whose input length raised to its number of unbounded repetitions is over 10^9 is refused too.
+    // A long input is searched as far as the steps go.
     assert_eq!(xpath("matches(string-join((1 to 100000) ! 'word '), '(\\w+) \\1')"), Ok("true()".into()));
-    assert_eq!(xpath("matches(string-join((1 to 100000) ! 'word '), '(\\w+).*\\1')"), Err("XPDY0130".into()));
+    assert_eq!(xpath("matches(string-join((1 to 100000) ! 'word '), '(\\w+).*\\1')"), Ok("true()".into()));
+    // Nothing repeats here, and every start tries every end: too many steps.
+    assert_eq!(xpath("matches(string-join((1 to 100000) ! 'word '), '(\\w+).*!\\1')"), Err("XPDY0130".into()));
     // Optional and bounded repetitions multiply the ways too: forty `a?` in a row ran past 20 s with no unbounded repetition at all.
     let optional = "a?".repeat(40);
     assert_eq!(xpath(&format!("matches({input}, '^(x?)\\1{optional}$')")), Err("XPDY0130".into()));
@@ -97,10 +99,9 @@ fn blocks_of_unicode_and_categories_in_guarded_patterns() {
 }
 
 #[test]
-fn a_back_reference_pattern_that_never_ends_does_not_run_as_written() {
-    // Each of these ran for ever in the backtracking engine, on four characters.
-    let patterns = [
-        r"(\d)\1+?",
+fn back_references_end_and_are_right() {
+    // Each of these ran for ever in the engine that had back-references, on four characters.
+    for pattern in [
         r"(\d)\1*?\1+?",
         r"^(\d+){2,}?a\1$",
         r"^(\d+){2}?a\1$",
@@ -109,27 +110,22 @@ fn a_back_reference_pattern_that_never_ends_does_not_run_as_written() {
         r"^(\d)\1{2,}?a$",
         r"^(2)\1{2}?a$",
         r"^(2)(?:\1|x){2,}?a$",
-        r"(a)\1|^(\d+){2,}?a$",
-    ];
-    for pattern in patterns {
-        // `matches` asks only whether there is a match, which the greedy pattern answers.
-        assert_eq!(xpath(&format!("matches('22a3', '{pattern}')")), xpath(&format!("matches('22a3', '{}')", pattern.replace("}?", "}").replace("+?", "+").replace("*?", "*"))), "{pattern}");
-        // The others give what matched, which depends on reluctance, and refuse.
-        for call in ["replace('22a3', 'P', 'x')", "tokenize('22a3', 'P')", "analyze-string('22a3', 'P')"] {
+    ] {
+        xpath(&format!("matches('22a3', '{pattern}')")).unwrap_or_else(|code| panic!("{pattern}: {code}"));
+        for call in ["replace('22a3', 'P', 'x')", "tokenize('22a3', 'P')", "count(analyze-string('22a3', 'P')/*)"] {
             let call = call.replace('P', pattern);
-            assert_eq!(xpath(&call), Err("XPDY0130".into()), "{call}");
+            xpath(&call).unwrap_or_else(|code| panic!("{call}: {code}"));
         }
     }
-    assert_eq!(xpath(r"matches('2222', '^(2)\1+?$')"), Ok("true()".into()));
+    assert_eq!(xpath(r"replace('222', '(\d)\1+?', 'x')"), Ok("\"x2\"".into()));
+    // And these it got wrong: a back-reference after a repeated group.
+    assert_eq!(xpath(r"matches('22a22', '^(\d\d)+a\1$')"), Ok("true()".into()));
     assert_eq!(xpath(r"matches('22a22', '^(\d+){1,}?a\1$')"), Ok("true()".into()));
-    // The `x` flag skips white space, so it hides nothing.
-    assert_eq!(xpath(r"replace('22a3', '^(\d+) {2 ,} ?a\1$', 'x', 'x')"), Err("XPDY0130".into()));
-    // Only quantifiers are made greedy, and only they are refused: not what a class or an escape holds, nor `(?:`.
-    assert_eq!(xpath(r"replace('aa+?', '(a)\1[+?]+?', 'x')"), Ok("\"x?\"".into()));
-    assert_eq!(xpath(r"replace('aa??b', '(a)\1\??\??b', 'x')"), Ok("\"x\"".into()));
-    assert_eq!(xpath(r"replace('abab', '(?:a)(b)a\1', 'x')"), Ok("\"x\"".into()));
-    assert_eq!(xpath(r"matches('a)?a', '^(a)[)][?]??\1$')"), Ok("true()".into()));
-    // Greedy, or reluctant on a single character: the pattern runs as written.
-    assert_eq!(xpath(r"replace('2222', '(\d)\1+', 'x')"), Ok("\"x\"".into()));
-    assert_eq!(xpath(r"replace('22-22', '(\d)\1.*?-', 'x')"), Ok("\"x22\"".into()));
+}
+
+#[test]
+fn a_block_only_the_other_engine_knows_runs_unless_it_cannot_be_trusted_with_the_pattern() {
+    assert_eq!(xpath("matches('\u{1F600}', '^(\\p{IsEmoticons})+$')"), Ok("true()".into()));
+    assert_eq!(xpath(r"matches('aa', '(a)\1\p{IsEmoticons}')"), Err("XPDY0130".into()));
+    assert_eq!(xpath(r"matches('aa', '(a)+?\p{IsEmoticons}')"), Err("XPDY0130".into()));
 }

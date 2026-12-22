@@ -430,7 +430,6 @@ prod-AxisStep/K2-Axes-50
 prod-AxisStep/K2-Axes-51
 prod-AxisStep/K2-Axes-53
 prod-AxisStep/K2-Axes-54
-prod-AxisStep/K2-Axes-84
 prod-AxisStep/K2-Axes-85
 prod-AxisStep/K2-Axes-86
 prod-AxisStep/K2-Axes-96
@@ -865,10 +864,6 @@ prod-NameTest/K2-NameTest-33
 prod-NameTest/K2-NameTest-34
 prod-NameTest/K2-NameTest-35
 prod-NameTest/K2-NameTest-36
-prod-NameTest/K2-NameTest-37
-prod-NameTest/K2-NameTest-38
-prod-NameTest/K2-NameTest-39
-prod-NameTest/K2-NameTest-40
 prod-NameTest/K2-NameTest-66
 prod-NameTest/K2-NameTest-67
 prod-NameTest/K2-NameTest-69
@@ -920,8 +915,6 @@ prod-NodeTest/K2-NodeTest-15
 prod-NodeTest/K2-NodeTest-16
 prod-NodeTest/K2-NodeTest-17
 prod-NodeTest/K2-NodeTest-18
-prod-NodeTest/K2-NodeTest-19
-prod-NodeTest/K2-NodeTest-20
 prod-NodeTest/K2-NodeTest-22
 prod-NodeTest/K2-NodeTest-23
 prod-NodeTest/K2-NodeTest-24
@@ -1000,7 +993,6 @@ prod-VarDefaultValue/extvardef-015
 prod-VarDefaultValue/extvardef-016a
 prod-VarDefaultValue/extvardef-016b
 prod-VersionDecl/K-VersionProlog-3-v3
-prod-WhereClause/cbcl-group-by-key-001
 prod-WindowClause/SlidingWindowExpr503
 prod-WindowClause/SlidingWindowExpr504
 prod-WindowClause/TumblingWindowExpr503

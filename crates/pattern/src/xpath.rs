@@ -1,10 +1,12 @@
-//! XPath regular expressions (XPath and XQuery Functions and Operators 3.1, §5.6), run in time linear in the input.
+//! XPath regular expressions (XPath and XQuery Functions and Operators 3.1, §5.6), run in time linear in the input, or with a bound
+//! on the steps taken.
 //!
 //! The language is the one of XML Schema with the XPath extensions (`crate::parse`) and the flags `s`, `m`, `i`, `x` and `q`. The
 //! pattern is translated to the syntax tree of the `regex` crates and run by their automata, which never backtrack: the time of a
 //! search grows with the size of the compiled pattern times the length of the input, and both are bounded (the compiled pattern by
-//! the memory it may use, their product by [`MAX_WORK`]). Back-references have no translation; [`XPathRegex::new`] reports them as
-//! [`ErrorKind::BackReference`] so that the caller can use an engine that has them.
+//! the memory it may use, their product by [`MAX_WORK`]). A pattern with a back-reference, or with a count higher than
+//! [`MAX_COUNT`], has no translation and is matched by backtracking over the same tree (`crate::backtrack`), which gives up after a
+//! number of steps.
 
 use std::borrow::Cow;
 use std::fmt;
@@ -12,10 +14,11 @@ use std::fmt;
 use regex_automata::meta::Regex;
 use regex_syntax::hir::{Class, ClassBytes, ClassBytesRange, ClassUnicode, Hir, Look};
 
+use crate::backtrack::{Budget, Program, Spans, Spent};
 use crate::classes::{case_variants, contains, single};
 use crate::error::{ErrorKind, PatternError};
 use crate::parse::{Dialect, Node, parse_dialect};
-use crate::{MAX_PATTERN_CHARS, class_hir, to_hir, to_hir_with};
+use crate::{MAX_COUNT, MAX_PATTERN_CHARS, class_hir, to_hir, to_hir_with};
 
 /// The most memory a compiled XPath pattern may use, in bytes.
 const MAX_AUTOMATON_BYTES: usize = 32 * 1024 * 1024;
@@ -31,15 +34,15 @@ pub const MAX_WORK: u64 = 1 << 40;
 pub enum XPathRegexError {
     /// The flags have a letter other than `s`, `m`, `i`, `x` and `q` (`FORX0001`).
     Flags(char),
-    /// The pattern is not a regular expression (`FORX0002`), or uses a back-reference ([`ErrorKind::BackReference`]), which is valid
-    /// XPath but has no translation.
+    /// The pattern is not a regular expression (`FORX0002`).
     Pattern(PatternError),
     /// `replace`, `tokenize` or `analyze-string` with a pattern that matches the empty string (`FORX0003`).
     MatchesEmpty,
     /// A replacement string with a `\` or `$` that is not `\\`, `\$` or `$` followed by a digit (`FORX0004`); the position is the
     /// number of the character (from 0).
     Replacement(usize),
-    /// The search would take more than [`MAX_WORK`] (`XPDY0130`, an implementation-dependent limit).
+    /// The search would take more than [`MAX_WORK`], or more steps than backtracking may (`XPDY0130`, an implementation-dependent
+    /// limit).
     TooMuchWork,
 }
 
@@ -63,7 +66,7 @@ impl fmt::Display for XPathRegexError {
             Self::Pattern(e) => write!(f, "{e}"),
             Self::MatchesEmpty => write!(f, "the pattern matches the empty string"),
             Self::Replacement(at) => write!(f, "at character {}: a \\ or $ in a replacement must be \\\\, \\$ or $ and a digit", at + 1),
-            Self::TooMuchWork => write!(f, "the pattern is too large to search an input this long"),
+            Self::TooMuchWork => write!(f, "matching the pattern against this input would take too long"),
         }
     }
 }
@@ -124,12 +127,15 @@ const LAST_NEWLINE: u8 = 0xFF;
 /// The byte a carriage return is searched as there (so that the anchors that know carriage returns see none).
 const CARRIAGE_RETURN: u8 = 0xFE;
 
-/// The places of the whole match (`[0]`) and of each group in one match: `None` for a group that took no part.
-type Spans = Vec<Option<(usize, usize)>>;
-
-/// An XPath regular expression, compiled for a linear-time automaton.
+/// What runs a compiled pattern.
 #[derive(Clone, Debug)]
-pub struct XPathRegex {
+enum Engine {
+    Automaton(Automaton),
+    Backtracking(Program),
+}
+
+#[derive(Clone, Debug)]
+struct Automaton {
     regex: Regex,
     /// For a multi-line pattern with `^`, the automaton used on an input that ends with a newline. With the `m` flag `^` is the start
     /// of the string and the place after a newline *other than one that is the last character*, `$` the place before any newline and
@@ -139,13 +145,19 @@ pub struct XPathRegex {
     /// that know carriage returns (after `\n` only, as there is none), and `$` the line end of those or of the anchors whose line
     /// terminator is [`LAST_NEWLINE`].
     line_start: Option<Regex>,
+}
+
+/// An XPath regular expression, ready to search.
+#[derive(Clone, Debug)]
+pub struct XPathRegex {
+    engine: Engine,
     /// The `q` flag: a replacement string is taken as it is.
     literal: bool,
     /// The number of capturing groups.
     groups: u32,
     /// The group each group is directly inside (`0`: none), by number; `[0]` is unused.
     parents: Vec<u32>,
-    /// The memory the compiled pattern uses, in bytes.
+    /// The memory the compiled automaton uses, in bytes.
     size: usize,
     matches_empty: bool,
 }
@@ -182,7 +194,7 @@ fn line_start_look(look: Look) -> Hir {
 }
 
 impl XPathRegex {
-    /// Compile `pattern` with `flags`. A pattern with a back-reference is refused with [`ErrorKind::BackReference`].
+    /// Compile `pattern` with `flags`.
     pub fn new(pattern: &str, flags: &str) -> Result<Self, XPathRegexError> {
         let flags = Flags::read(flags)?;
         let (node, groups) = if flags.literal {
@@ -194,13 +206,21 @@ impl XPathRegex {
             (parsed.node, parsed.groups)
         };
         let mut parents = vec![0; usize::try_from(groups).unwrap_or(0).saturating_add(1)];
-        let mut line_starts = false;
-        walk(&node, 0, &mut parents, &mut line_starts);
-        let regex = build(&to_hir(&node), b'\n')?;
-        let line_start = if line_starts { Some(build(&to_hir_with(&node, &line_start_class, &line_start_look), LAST_NEWLINE)?) } else { None };
-        let size = regex.memory_usage().saturating_add(line_start.as_ref().map_or(0, Regex::memory_usage));
-        let matches_empty = regex.is_match("");
-        Ok(Self { regex, line_start, literal: flags.literal, groups, parents, size, matches_empty })
+        let mut found = Found::default();
+        walk(&node, 0, &mut parents, &mut found);
+        let (engine, size, matches_empty) = if found.backtracking {
+            let program = Program::new(&node, groups, flags.case_insensitive);
+            let empty = program.find("", 0, &mut Budget::for_input("")).map_err(|Spent| XPathRegexError::TooMuchWork)?.is_some();
+            (Engine::Backtracking(program), 0, empty)
+        } else {
+            let regex = build(&to_hir(&node), b'\n')?;
+            let line_start =
+                if found.line_starts { Some(build(&to_hir_with(&node, &line_start_class, &line_start_look), LAST_NEWLINE)?) } else { None };
+            let size = regex.memory_usage().saturating_add(line_start.as_ref().map_or(0, Regex::memory_usage));
+            let empty = regex.is_match("");
+            (Engine::Automaton(Automaton { regex, line_start }), size, empty)
+        };
+        Ok(Self { engine, literal: flags.literal, groups, parents, size, matches_empty })
     }
 
     /// The number of capturing groups.
@@ -213,36 +233,52 @@ impl XPathRegex {
         self.matches_empty
     }
 
-    /// The bytes to search and the automaton to search them with (the bytes are as many as the input's, so the places are its).
-    fn haystack<'a>(&'a self, input: &'a str) -> (Cow<'a, [u8]>, &'a Regex) {
-        match &self.line_start {
-            Some(line_start) if input.ends_with('\n') => {
-                let mut bytes: Vec<u8> = input.bytes().map(|b| if b == b'\r' { CARRIAGE_RETURN } else { b }).collect();
-                if let Some(last) = bytes.last_mut() {
-                    *last = LAST_NEWLINE;
-                }
-                (Cow::Owned(bytes), line_start)
-            }
-            _ => (Cow::Borrowed(input.as_bytes()), &self.regex),
-        }
-    }
-
     /// Call `f` with the places of each match in `input`, from left to right.
-    fn each_match(&self, input: &str, mut f: impl FnMut(&Spans)) {
-        let (haystack, regex) = self.haystack(input);
-        let mut spans: Spans = Vec::new();
-        for caps in regex.captures_iter(haystack.as_ref()) {
-            spans.clear();
-            spans.extend((0..caps.group_len()).map(|i| caps.get_group(i).map(|s| (s.start, s.end))));
-            f(&spans);
+    fn each_match(&self, input: &str, mut f: impl FnMut(&Spans)) -> Result<(), XPathRegexError> {
+        match &self.engine {
+            Engine::Automaton(automaton) => {
+                let (haystack, regex) = automaton.haystack(input);
+                let mut spans: Spans = Vec::new();
+                for caps in regex.captures_iter(haystack.as_ref()) {
+                    spans.clear();
+                    spans.extend((0..caps.group_len()).map(|i| caps.get_group(i).map(|s| (s.start, s.end))));
+                    f(&spans);
+                }
+            }
+            Engine::Backtracking(program) => {
+                let mut budget = Budget::for_input(input);
+                let (mut from, mut last_end) = (0, None);
+                while let Some(spans) = program.find(input, from, &mut budget).map_err(|Spent| XPathRegexError::TooMuchWork)? {
+                    let Some(Some((start, end))) = spans.first().copied() else { break };
+                    // An empty match where the last one ended is not one of its own.
+                    if start != end || last_end != Some(end) {
+                        f(&spans);
+                        last_end = Some(end);
+                    }
+                    from = end;
+                    if start == end {
+                        let Some(c) = input.get(end..).and_then(|rest| rest.chars().next()) else { break };
+                        from = end.saturating_add(c.len_utf8());
+                    }
+                }
+            }
         }
+        Ok(())
     }
 
     /// `fn:matches`: whether the pattern matches somewhere in `input`.
     pub fn is_match(&self, input: &str) -> Result<bool, XPathRegexError> {
-        self.check_work(input)?;
-        let (haystack, regex) = self.haystack(input);
-        Ok(regex.is_match(haystack.as_ref()))
+        match &self.engine {
+            Engine::Automaton(automaton) => {
+                self.check_work(input)?;
+                let (haystack, regex) = automaton.haystack(input);
+                Ok(regex.is_match(haystack.as_ref()))
+            }
+            Engine::Backtracking(program) => {
+                let found = program.find(input, 0, &mut Budget::for_input(input)).map_err(|Spent| XPathRegexError::TooMuchWork)?;
+                Ok(found.is_some())
+            }
+        }
     }
 
     /// `fn:replace`: every match in `input` replaced by `replacement`, in which `$n` stands for what group `n` matched (`$0` for the
@@ -268,7 +304,7 @@ impl XPathRegex {
                 }
             }
             last = end;
-        });
+        })?;
         out.push_str(input.get(last..).unwrap_or_default());
         Ok(out)
     }
@@ -289,7 +325,7 @@ impl XPathRegex {
             let Some(Some((start, end))) = spans.first().copied() else { return };
             out.push(input.get(last..start).unwrap_or_default().to_owned());
             last = end;
-        });
+        })?;
         out.push(input.get(last..).unwrap_or_default().to_owned());
         Ok(out)
     }
@@ -309,7 +345,7 @@ impl XPathRegex {
             }
             out.push(Analyzed::Match(self.parts(spans, input)));
             last = end;
-        });
+        })?;
         if last < input.len() {
             out.push(Analyzed::NonMatch(input.get(last..).unwrap_or_default().to_owned()));
         }
@@ -391,6 +427,22 @@ impl XPathRegex {
     }
 }
 
+impl Automaton {
+    /// The bytes to search and the automaton to search them with (the bytes are as many as the input's, so the places are its).
+    fn haystack<'a>(&'a self, input: &'a str) -> (Cow<'a, [u8]>, &'a Regex) {
+        match &self.line_start {
+            Some(line_start) if input.ends_with('\n') => {
+                let mut bytes: Vec<u8> = input.bytes().map(|b| if b == b'\r' { CARRIAGE_RETURN } else { b }).collect();
+                if let Some(last) = bytes.last_mut() {
+                    *last = LAST_NEWLINE;
+                }
+                (Cow::Owned(bytes), line_start)
+            }
+            _ => (Cow::Borrowed(input.as_bytes()), &self.regex),
+        }
+    }
+}
+
 /// The `q` flag: every character of `pattern` stands for itself (and its case variants with `i`).
 fn literal(pattern: &str, case_insensitive: bool) -> Result<Node, XPathRegexError> {
     let chars: Vec<char> = pattern.chars().take(MAX_PATTERN_CHARS + 1).collect();
@@ -438,22 +490,35 @@ fn strip_whitespace(pattern: &str) -> String {
     out
 }
 
-/// Record the group each group is directly inside (`parents`, by number), and whether the pattern has a multi-line `^`.
-fn walk(node: &Node, parent: u32, parents: &mut [u32], line_starts: &mut bool) {
+/// What a pattern's tree says about how it is to be run.
+#[derive(Default)]
+struct Found {
+    /// It has a multi-line `^`.
+    line_starts: bool,
+    /// It has a back-reference, or counts higher than an automaton is built for.
+    backtracking: bool,
+}
+
+/// Record the group each group is directly inside (`parents`, by number), and what else is [`Found`].
+fn walk(node: &Node, parent: u32, parents: &mut [u32], found: &mut Found) {
     match node {
         Node::Empty | Node::Class(_) => {}
-        Node::Look(look) => *line_starts |= *look == Look::StartLF,
+        Node::BackReference(_) => found.backtracking = true,
+        Node::Look(look) => found.line_starts |= *look == Look::StartLF,
         Node::Concat(nodes) | Node::Alt(nodes) => {
             for node in nodes {
-                walk(node, parent, parents, line_starts);
+                walk(node, parent, parents, found);
             }
         }
-        Node::Repeat { node, .. } => walk(node, parent, parents, line_starts),
+        Node::Repeat { node, min, max, .. } => {
+            found.backtracking |= *min > MAX_COUNT || max.is_some_and(|max| max > MAX_COUNT);
+            walk(node, parent, parents, found);
+        }
         Node::Group { index, node } => {
             if let Some(slot) = usize::try_from(*index).ok().and_then(|i| parents.get_mut(i)) {
                 *slot = parent;
             }
-            walk(node, *index, parents, line_starts);
+            walk(node, *index, parents, found);
         }
     }
 }

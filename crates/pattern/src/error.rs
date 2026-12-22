@@ -84,7 +84,7 @@ impl PatternError {
             ErrorKind::BadRange => "this is not a character range".to_owned(),
             ErrorKind::SubtractionNotLast => "a subtraction must be the last thing in its class".to_owned(),
             ErrorKind::TooComplex => "the pattern needs more memory than a pattern may use".to_owned(),
-            ErrorKind::BackReference => "a back-reference needs the backtracking engine".to_owned(),
+            ErrorKind::BackReference => "a back-reference names a group that is not closed before it".to_owned(),
         }
     }
 }

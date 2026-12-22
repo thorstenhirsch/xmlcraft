@@ -4,7 +4,7 @@
 //! the specification (XPath and XQuery Functions and Operators 3.1, §5.6).
 
 use regexml::{AnalyzeEntry, MatchEntry, Regex};
-use xmlcraft_pattern::{Analyzed, ErrorKind, MatchPart, XPathRegex, XPathRegexError};
+use xmlcraft_pattern::{Analyzed, MatchPart, XPathRegex, XPathRegexError};
 
 /// Patterns read with every flag combination in `FLAGS`.
 const PATTERNS: &[&str] = &[
@@ -331,7 +331,6 @@ fn theirs<T>(f: impl FnOnce() -> Result<T, regexml::Error>) -> Option<Result<T, 
 fn translated_patterns_agree_with_the_backtracking_engine() {
     let mut differences = Vec::new();
     let mut compared = 0usize;
-    let mut fallbacks = 0usize;
     let mut oracle_panics: Vec<String> = Vec::new();
     let quiet = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {}));
@@ -340,10 +339,6 @@ fn translated_patterns_agree_with_the_backtracking_engine() {
             let mine = XPathRegex::new(pattern, flags);
             let oracle = Regex::xpath(pattern, flags);
             let (mine, oracle) = match (mine, oracle) {
-                (Err(XPathRegexError::Pattern(e)), _) if e.kind == ErrorKind::BackReference => {
-                    fallbacks += 1;
-                    continue;
-                }
                 (Ok(m), Ok(o)) => (m, o),
                 (Err(m), Err(o)) => {
                     if m.code() != code_of_oracle(&o) && !known(pattern, flags, "compile", "*") {
@@ -411,7 +406,7 @@ fn translated_patterns_agree_with_the_backtracking_engine() {
     assert!(compared > 10_000, "the corpus shrank: {compared} comparisons");
     assert!(
         differences.is_empty(),
-        "{} differences ({compared} compared, {fallbacks} back-reference patterns):\n{}",
+        "{} differences ({compared} compared):\n{}",
         differences.len(),
         differences.iter().take(3000).cloned().collect::<Vec<_>>().join("\n")
     );

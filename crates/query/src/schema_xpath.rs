@@ -458,9 +458,6 @@ impl SchemaXPath {
             Err(e) if matches!(e.error, EngineError::XPDY0130Regex) => {
                 Truth::NotChecked("its regular expression could run too long on this input".to_owned())
             }
-            Err(e) if matches!(e.error, EngineError::XPDY0130Reluctant) => {
-                Truth::NotChecked("its regular expression has a back-reference and a reluctant repetition, which cannot be run".to_owned())
-            }
             Err(e) if matches!(e.error, EngineError::StackOverflow) => Truth::NotChecked("its functions call each other too deeply".to_owned()),
             Err(_) => Truth::False,
         }
