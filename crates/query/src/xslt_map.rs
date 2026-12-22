@@ -75,6 +75,7 @@ const INSTRUCTIONS: &[&str] = &[
     "next-iteration",
     "break",
     "try",
+    "result-document",
 ];
 /// The attribute an instruction's label shows, the first one it has.
 const LABEL_ATTRIBUTES: &[&str] = &["select", "test", "name", "match"];

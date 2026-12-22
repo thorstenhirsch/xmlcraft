@@ -45,7 +45,26 @@ pub struct DynamicContext<'a> {
     pub(crate) text_resources: Option<super::TextResourcesRef>,
     // XmlCraft patch: the messages of `xsl:message` (XSLT), kept for the embedder: at most `MAX_MESSAGES`, and how many more.
     pub(crate) messages: std::cell::RefCell<(Vec<String>, usize)>,
+    // XmlCraft patch: what `xsl:result-document` wrote, for the embedder.
+    pub(crate) results: std::cell::RefCell<Vec<ResultDocument>>,
 }
+
+/// XmlCraft patch: one `xsl:result-document` of a run. Nothing is written by the engine: the embedder serializes it.
+#[derive(Debug, Clone)]
+pub struct ResultDocument {
+    /// Where the stylesheet wants it, as written; empty for the principal result (then `items` is empty: the content is in it).
+    pub href: String,
+    /// The name of the output definition it asks for, as written; empty for none.
+    pub format: String,
+    /// The serialization attributes it has, by name.
+    pub params: Vec<(String, String)>,
+    /// The prefixes `format` and `params` are written with.
+    pub namespaces: Vec<(String, String)>,
+    pub items: sequence::Sequence,
+}
+
+/// XmlCraft patch: the most `xsl:result-document` results of a run.
+pub const MAX_RESULT_DOCUMENTS: usize = 1000;
 
 /// XmlCraft patch: the most `xsl:message` messages a run keeps (the rest are counted).
 pub const MAX_MESSAGES: usize = 1000;
@@ -79,6 +98,7 @@ impl<'a> DynamicContext<'a> {
             environment_variables,
             text_resources: None,
             messages: std::cell::RefCell::new((Vec::new(), 0)),
+            results: std::cell::RefCell::new(Vec::new()),
         }
     }
 
@@ -86,6 +106,35 @@ impl<'a> DynamicContext<'a> {
     /// many more were not kept.
     pub fn messages(&self) -> (Vec<String>, usize) {
         self.messages.try_borrow().map(|m| m.clone()).unwrap_or_default()
+    }
+
+    /// XmlCraft patch: the results `xsl:result-document` gave, in order.
+    pub fn result_documents(&self) -> Vec<ResultDocument> {
+        self.results.try_borrow().map(|r| r.clone()).unwrap_or_default()
+    }
+
+    /// XmlCraft patch: how many there are, and going back to that many (`xsl:try` undoes what its content wrote).
+    pub(crate) fn result_count(&self) -> usize {
+        self.results.try_borrow().map(|r| r.len()).unwrap_or_default()
+    }
+
+    pub(crate) fn truncate_results(&self, len: usize) {
+        if let Ok(mut results) = self.results.try_borrow_mut() {
+            results.truncate(len);
+        }
+    }
+
+    /// XmlCraft patch: keep one result. The error code and message when it cannot be kept.
+    pub(crate) fn add_result(&self, result: ResultDocument) -> Result<(), (&'static str, String)> {
+        let Ok(mut results) = self.results.try_borrow_mut() else { return Ok(()) };
+        if !result.href.is_empty() && results.iter().any(|other| other.href == result.href) {
+            return Err(("XTDE1490", format!("two xsl:result-document instructions write '{}'", result.href)));
+        }
+        if results.len() >= MAX_RESULT_DOCUMENTS {
+            return Err(("XTDE1490", format!("more than {MAX_RESULT_DOCUMENTS} xsl:result-document instructions ran")));
+        }
+        results.push(result);
+        Ok(())
     }
 
     pub(crate) fn add_message(&self, mut text: String) {

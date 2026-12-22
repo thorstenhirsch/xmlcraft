@@ -441,6 +441,45 @@ impl InstructionParser for ast::Catch {
     }
 }
 
+// XmlCraft patch: `xsl:result-document` was not read. (Every serialization attribute is a value template.)
+impl InstructionParser for ast::ResultDocument {
+    fn parse(content: &Content, attributes: &Attributes) -> Result<Self> {
+        let names = &content.state.names;
+        Ok(ast::ResultDocument {
+            format: attributes.optional(names.format, attributes.template())?,
+            href: attributes.optional(names.href, attributes.template())?,
+            validation: attributes.optional(names.validation, attributes.validation())?,
+            type_: attributes.optional(names.type_, attributes.eqname())?,
+            namespaces: attributes.content.context.all_namespaces(content.state),
+            method: attributes.optional(names.method, attributes.template())?,
+            allow_duplicate_names: attributes.optional(names.allow_duplicate_names, attributes.template())?,
+            build_tree: attributes.optional(names.build_tree, attributes.template())?,
+            bye_order_mark: attributes.optional(names.byte_order_mark, attributes.template())?,
+            cdata_section_elements: attributes.optional(names.cdata_section_elements, attributes.template())?,
+            doctype_public: attributes.optional(names.doctype_public, attributes.template())?,
+            doctype_system: attributes.optional(names.doctype_system, attributes.template())?,
+            encoding: attributes.optional(names.encoding, attributes.template())?,
+            escape_uri_attributes: attributes.optional(names.escape_uri_attributes, attributes.template())?,
+            html_version: attributes.optional(names.html_version, attributes.template())?,
+            include_content_type: attributes.optional(names.include_content_type, attributes.template())?,
+            indent: attributes.optional(names.indent, attributes.template())?,
+            item_separator: attributes.optional(names.item_separator, attributes.template())?,
+            json_node_output_method: attributes.optional(names.json_node_output_method, attributes.template())?,
+            media_type: attributes.optional(names.media_type, attributes.template())?,
+            normalization_form: attributes.optional(names.normalization_form, attributes.template())?,
+            omit_xml_declaration: attributes.optional(names.omit_xml_declaration, attributes.template())?,
+            parameter_document: attributes.optional(names.parameter_document, attributes.template())?,
+            standalone: attributes.optional(names.standalone, attributes.template())?,
+            suppress_indentation: attributes.optional(names.suppress_indentation, attributes.template())?,
+            undeclare_prefixes: attributes.optional(names.undeclare_prefixes, attributes.template())?,
+            use_character_maps: attributes.optional(names.use_character_maps, attributes.eqnames())?,
+            version: attributes.optional(names.version, attributes.template())?,
+            span: content.span()?,
+            sequence_constructor: content.sequence_constructor()?,
+        })
+    }
+}
+
 static TRY_CONTENT: ContentParseLock<((ast::SequenceConstructor, ast::Catch), Vec<ast::TryCatchOrFallback>)> = OnceLock::new();
 
 // XmlCraft patch: `xsl:try` was not read. Its content ends at the first `xsl:catch`.

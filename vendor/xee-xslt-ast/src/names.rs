@@ -109,6 +109,8 @@ impl SequenceConstructorName {
                 ast::SourceDocument::parse_sequence_constructor_item(attributes)
             }
             SequenceConstructorName::Text => ast::Text::parse_sequence_constructor_item(attributes),
+            // XmlCraft patch: xsl:result-document had no parser.
+            SequenceConstructorName::ResultDocument => ast::ResultDocument::parse_sequence_constructor_item(attributes),
             // XmlCraft patch: xsl:try had no parser.
             SequenceConstructorName::Try => ast::Try::parse_sequence_constructor_item(attributes),
             SequenceConstructorName::ValueOf => {

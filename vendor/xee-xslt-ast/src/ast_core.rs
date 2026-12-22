@@ -828,6 +828,12 @@ pub struct Iterate {
 }
 
 // XmlCraft patch: the conversions the parser needs.
+impl From<ResultDocument> for SequenceConstructorItem {
+    fn from(i: ResultDocument) -> Self {
+        SequenceConstructorInstruction::ResultDocument(Box::new(i)).into()
+    }
+}
+
 impl From<Try> for SequenceConstructorItem {
     fn from(i: Try) -> Self {
         SequenceConstructorInstruction::Try(Box::new(i)).into()
@@ -1414,7 +1420,9 @@ pub struct ResultDocument {
     pub format: Option<ValueTemplate<EqName>>,
     pub href: Option<ValueTemplate<Uri>>,
     pub validation: Option<Validation>,
-    pub type_: EqName,
+    // XmlCraft patch: optional, and the namespaces the attribute values are written with.
+    pub type_: Option<EqName>,
+    pub namespaces: Vec<(String, String)>,
     pub method: Option<ValueTemplate<OutputMethod>>,
     pub allow_duplicate_names: Option<ValueTemplate<bool>>,
     pub build_tree: Option<ValueTemplate<bool>>,

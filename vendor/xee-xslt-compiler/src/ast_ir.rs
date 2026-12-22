@@ -1360,6 +1360,7 @@ impl<'a> IrConverter<'a> {
             ForEachGroup(for_each_group) => self.for_each_group(for_each_group),
             AnalyzeString(analyze_string) => self.analyze_string(analyze_string),
             Try(try_) => self.try_(try_),
+            ResultDocument(result_document) => self.result_document(result_document),
             // (What to do if the parent is not implemented: here it is, XSLT 3.0 §24.2.3.)
             Fallback(_) => Ok(self.comma_or_empty(Vec::new())),
             Iterate(iterate) => self.iterate(iterate),
@@ -1925,6 +1926,65 @@ impl<'a> IrConverter<'a> {
         self.variables.pop_context();
         let return_bindings = return_bindings?;
         Ok(self.bind(bindings, ir::Expr::Map(ir::Map { context_names, var_atom, return_expr: Box::new(return_bindings.expr()) })))
+    }
+
+    /// `xsl:result-document` (XSLT 3.0 §25.1): the content and what is asked of its serialization go to the embedder.
+    fn result_document(&mut self, instruction: &ast::ResultDocument) -> error::SpannedResult<Bindings> {
+        let line = self.line(instruction.span.start);
+        let strict = matches!(instruction.validation, Some(ast::Validation::Strict));
+        if instruction.type_.is_some() || strict || instruction.parameter_document.is_some() {
+            return Err(static_error(
+                "XTSE0010",
+                format!("xsl:result-document (line {line}): type, validation=\"strict\" and parameter-document are not implemented"),
+            ));
+        }
+        let content = self.sequence_constructor(&instruction.sequence_constructor)?;
+        let (content, mut bindings) = content.atom_bindings();
+        let (href, b) = self.optional_template(instruction.href.as_ref())?.atom_bindings();
+        bindings = bindings.concat(b);
+        let (format, b) = self.optional_template(instruction.format.as_ref())?.atom_bindings();
+        bindings = bindings.concat(b);
+        macro_rules! parameters {
+            ($($name:literal => $field:ident),*) => {{
+                let mut out = Vec::new();
+                $(if let Some(template) = &instruction.$field {
+                    out.push(string_atom($name));
+                    let (value, b) = self.attribute_value_template(template)?.atom_bindings();
+                    bindings = bindings.clone().concat(b);
+                    out.push(value);
+                })*
+                out
+            }};
+        }
+        let mut params = parameters!(
+            "method" => method, "build-tree" => build_tree, "byte-order-mark" => bye_order_mark,
+            "cdata-section-elements" => cdata_section_elements, "doctype-public" => doctype_public,
+            "doctype-system" => doctype_system, "encoding" => encoding, "escape-uri-attributes" => escape_uri_attributes,
+            "html-version" => html_version, "include-content-type" => include_content_type, "indent" => indent,
+            "item-separator" => item_separator, "media-type" => media_type, "normalization-form" => normalization_form,
+            "omit-xml-declaration" => omit_xml_declaration, "standalone" => standalone,
+            "undeclare-prefixes" => undeclare_prefixes, "version" => version
+        );
+        if let Some(maps) = &instruction.use_character_maps {
+            let names: Vec<String> = maps.iter().map(|m| format!("Q{{{}}}{}", m.namespace(), m.local_name())).collect();
+            params.push(string_atom("use-character-maps"));
+            params.push(string_atom(&names.join(" ")));
+        }
+        let (params, b) = self.comma_or_empty(params).atom_bindings();
+        bindings = bindings.concat(b);
+        let namespaces = instruction.namespaces.iter().flat_map(|(p, ns)| [string_atom(p), string_atom(ns)]).collect();
+        let (namespaces, b) = self.comma_or_empty(namespaces).atom_bindings();
+        bindings = bindings.concat(b);
+        let call = self.call("xmlcraft-xslt-result-document", vec![content, href, format, params, namespaces])?;
+        Ok(bindings.concat(call))
+    }
+
+    /// The value of an attribute value template, or the empty string.
+    fn optional_template<T: Clone + PartialEq + Eq>(&mut self, template: Option<&ast::ValueTemplate<T>>) -> error::SpannedResult<Bindings> {
+        match template {
+            Some(template) => self.attribute_value_template(template),
+            None => Ok(self.value(ir::Expr::Atom(string_atom("")))),
+        }
     }
 
     /// `xsl:try` (XSLT 3.0 §8.3): the content is a function of no arguments that shares the context; a second function gets the

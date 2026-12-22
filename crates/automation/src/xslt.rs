@@ -89,7 +89,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             title: "Transform a document with XSLT",
             description: "Apply an XSLT stylesheet to an XML document and return the result as `text`, serialized as the stylesheet's xsl:output asks (method xml, html, xhtml or text; the length is `bytes`; `truncated` says if the answer was cut). \
                       The engine is `xee` (vendored and extended by XmlCraft), which implements much of XSLT 3.0: template rules and modes, named templates, xsl:param and xsl:with-param (tunnel too), global variables and parameters, \
-                      xsl:sort, for-each, for-each-group, choose, value-of, copy, element/attribute constructors and attribute sets, stylesheet functions, keys, xsl:number, xsl:message, xsl:strip-space, literal result elements, simplified stylesheets, xsl:include, xsl:import with xsl:apply-imports and xsl:next-match, and document(). Modules and documents are read relative to the stylesheet (or, for a node, to its document) from the open documents, the catalogs and files under the root, never from the web; a stylesheet given as `text` has no place to read from. What it does not implement (xsl:analyze-string, xsl:iterate, xsl:try, xsl:result-document, …) \
+                      xsl:sort, for-each, for-each-group, choose, value-of, copy, element/attribute constructors and attribute sets, stylesheet functions, keys, xsl:number, xsl:message, xsl:strip-space, literal result elements, simplified stylesheets, xsl:include, xsl:import with xsl:apply-imports and xsl:next-match, and document(). Modules and documents are read relative to the stylesheet (or, for a node, to its document) from the open documents, the catalogs and files under the root, never from the web; a stylesheet given as `text` has no place to read from. xsl:analyze-string, xsl:iterate, xsl:try, character maps and xsl:result-document (each result is returned in `documents` with its `href`; no file is written). What it does not implement (packages, streaming, xsl:merge, xsl:evaluate, …) \
                       is an error that names it and its line, never a crash. `messages` lists what xsl:message said (`messages_dropped` counts those past the cap); `declared_params` lists the top-level `xsl:param`s with their `select`. Nothing is changed.",
             input_schema: json!({ "type": "object", "properties": properties, "additionalProperties": false }),
             read_only: true,
@@ -135,9 +135,25 @@ fn xslt_transform(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
             while !done.text.is_char_boundary(end) {
                 end -= 1;
             }
-            json_result(
-                json!({ "text": done.text.get(..end).unwrap_or_default(), "bytes": done.text.len(), "items": done.items, "truncated": truncated, "declared_params": declared, "messages": done.messages, "messages_dropped": done.messages_dropped }),
-            )
+            let mut answer = json!({ "text": done.text.get(..end).unwrap_or_default(), "bytes": done.text.len(), "items": done.items, "truncated": truncated, "declared_params": declared, "messages": done.messages, "messages_dropped": done.messages_dropped });
+            if !done.documents.is_empty() {
+                // (Within the same size together as the principal result.)
+                let mut left = MAX_ANSWER_BYTES;
+                let documents: Vec<Value> = done
+                    .documents
+                    .iter()
+                    .map(|d| {
+                        let mut end = d.text.len().min(left);
+                        while !d.text.is_char_boundary(end) {
+                            end -= 1;
+                        }
+                        left = left.saturating_sub(end);
+                        json!({ "href": d.href, "text": d.text.get(..end).unwrap_or_default(), "bytes": d.text.len(), "truncated": end < d.text.len() })
+                    })
+                    .collect();
+                answer["documents"] = Value::Array(documents);
+            }
+            json_result(answer)
         }
         Err(e) => fail(e.to_string()),
     }

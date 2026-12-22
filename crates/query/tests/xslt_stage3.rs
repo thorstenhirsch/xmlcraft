@@ -230,3 +230,52 @@ fn an_instruction_that_lacks_a_child_is_an_error_not_the_end_of_the_template() {
     // xsl:fallback says what to do without the parent; with it, nothing.
     assert_eq!(run("<a><xsl:fallback>no</xsl:fallback></a>"), "<o><a/></o>");
 }
+
+#[test]
+fn result_documents_are_returned_with_their_addresses_and_written_nowhere() {
+    let main = sheet(
+        r#"<xsl:output name="plain" method="text"/>
+        <xsl:template match="/"><index>
+            <xsl:for-each select="1 to 2">
+                <xsl:result-document href="part{.}.xml"><part n="{.}"/></xsl:result-document>
+            </xsl:for-each>
+            <xsl:result-document href="notes.txt" format="plain">a &lt; <b>b</b></xsl:result-document>
+            <xsl:result-document href="page.html" method="html"><html><br/></html></xsl:result-document>
+        </index></xsl:template>"#,
+    );
+    let done = transform("<r/>", &main).unwrap();
+    assert_eq!(done.text, "<index/>");
+    let made: Vec<(&str, &str)> = done.documents.iter().map(|d| (d.href.as_str(), d.text.as_str())).collect();
+    assert_eq!(
+        made,
+        [
+            ("part1.xml", r#"<part n="1"/>"#),
+            ("part2.xml", r#"<part n="2"/>"#),
+            ("notes.txt", "a < b"),
+            ("page.html", "<!DOCTYPE html><html><br></html>\n"),
+        ]
+    );
+}
+
+#[test]
+fn a_result_document_without_an_address_is_the_principal_result_and_two_may_not_share_one() {
+    let text = transform(
+        "<r/>",
+        &sheet(r#"<xsl:template match="/"><xsl:result-document method="text">only <b>text</b></xsl:result-document></xsl:template>"#),
+    )
+    .unwrap();
+    assert_eq!((text.text.as_str(), text.documents.len()), ("only text", 0));
+    let twice = r#"<xsl:result-document href="a"><a/></xsl:result-document><xsl:result-document href="a"><a/></xsl:result-document>"#;
+    assert!(run_on("<r/>", twice).unwrap_err().contains("XTDE1490"));
+    let unknown = r#"<xsl:result-document href="a" format="none"/>"#;
+    assert!(run_on("<r/>", unknown).unwrap_err().contains("XTDE1460"));
+    // Nothing but result documents: there is no principal result.
+    let only =
+        transform("<r/>", &sheet(r#"<xsl:template match="/"><xsl:result-document href="a"><a/></xsl:result-document></xsl:template>"#)).unwrap();
+    assert_eq!((only.text.as_str(), only.documents.len()), ("", 1));
+    // What xsl:try catches takes back what its content wrote.
+    let caught = run(
+        r#"<xsl:try><xsl:result-document href="gone"><a/></xsl:result-document><xsl:value-of select="1 idiv 0"/><xsl:catch>c</xsl:catch></xsl:try><xsl:result-document href="gone"><b/></xsl:result-document>"#,
+    );
+    assert_eq!(caught, "<o>c</o>");
+}

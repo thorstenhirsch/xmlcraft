@@ -174,6 +174,21 @@ impl<'a> Attributes<'a> {
         }
     }
 
+    /// XmlCraft patch: a value template whose type is only a name here.
+    pub(crate) fn template<T>(&self) -> impl Fn(&'a str, Span) -> Result<ast::ValueTemplate<T>, AttributeError> + '_
+    where
+        T: Clone + PartialEq + Eq + 'a,
+    {
+        let parser_context = self.content.parser_context();
+        move |s, span| {
+            let mut tokens = Vec::new();
+            for t in ValueTemplateTokenizer::new(s, span, &parser_context) {
+                tokens.push(t?.into());
+            }
+            Ok(ast::ValueTemplate { template: tokens, phantom: std::marker::PhantomData })
+        }
+    }
+
     fn value_span(&self, name: NameId) -> Result<Span, AttributeError> {
         let span = self
             .content

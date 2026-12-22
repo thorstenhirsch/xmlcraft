@@ -143,6 +143,7 @@ fn run(job: XsltJob) -> XsltOutcome {
                         items: p.profile.result.as_ref().map_or(0, |r| r.count),
                         messages: Vec::new(),
                         messages_dropped: 0,
+                        documents: Vec::new(),
                     }),
                     (Err(e), _) => Err(TransformError { message: e.message.clone() }),
                     (Ok(_), None) => Err(TransformError { message: "the result has no text".to_owned() }),

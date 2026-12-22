@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use xee_interpreter::context::ResultDocument;
 use xee_interpreter::sequence::Sequence;
 use xot::Xot;
 
@@ -83,6 +84,8 @@ pub struct Declared {
     /// The white-space name tests in the order of the declarations: (import precedence, strip, test).
     space: Vec<(u32, bool, NameTest)>,
     maps: HashMap<MapName, CharacterMap>,
+    /// The `xsl:output` definitions that have a name, for `xsl:result-document format`.
+    named: HashMap<MapName, Output>,
 }
 
 /// (namespace, local) of a character map.
@@ -150,6 +153,53 @@ fn read_character_map(xot: &Xot, node: xot::Node, precedence: u32, out: &mut Dec
 }
 
 impl Declared {
+    /// What the maps `names` write, together.
+    fn characters(&self, names: &[MapName]) -> Result<BTreeMap<char, String>, TransformError> {
+        let mut characters = BTreeMap::new();
+        self.expand_maps(names, &mut characters, &mut Vec::new())?;
+        Ok(characters)
+    }
+
+    /// The output definition of an `xsl:result-document`: the one `format` names (else the unnamed one), with what the
+    /// instruction's own attributes say over it.
+    pub(crate) fn result_output(&self, result: &ResultDocument) -> Result<Output, TransformError> {
+        let resolve = |prefix: &str| match prefix {
+            "" => Some(String::new()),
+            "xml" => Some("http://www.w3.org/XML/1998/namespace".to_owned()),
+            prefix => result.namespaces.iter().find(|(p, _)| p == prefix).map(|(_, ns)| ns.clone()),
+        };
+        let name_of = |token: &str| -> Result<MapName, TransformError> {
+            if let Some((namespace, local)) = token.strip_prefix("Q{").and_then(|rest| rest.split_once('}')) {
+                return Ok((namespace.to_owned(), local.to_owned()));
+            }
+            let (prefix, local) = token.split_once(':').unwrap_or(("", token));
+            let namespace =
+                resolve(prefix).ok_or_else(|| TransformError { message: format!("the prefix of '{token}' is not declared (XTSE0280)") })?;
+            Ok((namespace, local.to_owned()))
+        };
+        let mut output = if result.format.is_empty() {
+            self.output.clone()
+        } else {
+            let name = name_of(&result.format)?;
+            self.named
+                .get(&name)
+                .cloned()
+                .ok_or_else(|| TransformError { message: format!("there is no xsl:output named '{}' (XTDE1460)", result.format) })?
+        };
+        let default = result.namespaces.iter().find(|(p, _)| p.is_empty()).map(|(_, ns)| ns.as_str()).unwrap_or_default();
+        for (name, value) in &result.params {
+            if name == "use-character-maps" {
+                for token in value.split_whitespace() {
+                    output.use_maps.push(name_of(token)?);
+                }
+            } else {
+                set_parameter(&mut output, "xsl:result-document", name, value.clone(), default, &resolve)?;
+            }
+        }
+        output.character_map = self.characters(&output.use_maps)?;
+        Ok(output)
+    }
+
     /// Add what the maps `names` write to `into`: the maps each uses first, then its own characters over them.
     fn expand_maps(&self, names: &[MapName], into: &mut BTreeMap<char, String>, above: &mut Vec<MapName>) -> Result<(), TransformError> {
         for name in names {
@@ -194,9 +244,7 @@ pub fn declared<'a>(modules: impl IntoIterator<Item = (&'a str, u32)>) -> Result
     for (xslt, precedence) in modules {
         read_declarations(xslt, precedence, &mut out)?;
     }
-    let mut characters = BTreeMap::new();
-    out.expand_maps(&out.output.use_maps, &mut characters, &mut Vec::new())?;
-    out.output.character_map = characters;
+    out.output.character_map = out.characters(&out.output.use_maps)?;
     Ok(out)
 }
 
@@ -206,12 +254,12 @@ fn read_declarations(xslt: &str, precedence: u32, out: &mut Declared) -> Result<
     let Ok(top) = xot.document_element(root) else { return Ok(()) };
     for node in xot.children(top).collect::<Vec<_>>() {
         if is_xslt(&xot, node, "output") {
-            if attribute(&xot, node, "name").is_some() {
-                // (A named output definition is for xsl:result-document, which is not implemented.)
-                continue;
-            }
-            read_output(&xot, node, &mut out.output)?;
-            out.output.use_maps.extend(names(&xot, node, "use-character-maps")?);
+            let output = match attribute(&xot, node, "name") {
+                Some(name) => out.named.entry(expanded(&xot, node, name.trim())?).or_default(),
+                None => &mut out.output,
+            };
+            read_output(&xot, node, output)?;
+            output.use_maps.extend(names(&xot, node, "use-character-maps")?);
         } else if is_xslt(&xot, node, "character-map") {
             read_character_map(&xot, node, precedence, out)?;
         } else if is_xslt(&xot, node, "strip-space") || is_xslt(&xot, node, "preserve-space") {
@@ -247,73 +295,84 @@ fn read_declarations(xslt: &str, precedence: u32, out: &mut Declared) -> Result<
 }
 
 fn read_output(xot: &Xot, node: xot::Node, output: &mut Output) -> Result<(), TransformError> {
+    let default = xot.prefix("").and_then(|p| xot.namespace_for_prefix(node, p)).map(|n| xot.namespace_str(n).to_owned()).unwrap_or_default();
+    let resolve = |prefix: &str| namespace_of(xot, node, prefix);
     for (name, value) in xot.attributes(node).iter() {
         let (local, namespace) = xot.name_ns_str(name);
-        if !namespace.is_empty() {
-            continue;
+        if namespace.is_empty() {
+            set_parameter(output, "xsl:output", local, value.clone(), &default, &resolve)?;
         }
-        let value = value.clone();
-        match local {
-            "method" => {
-                output.method = Some(match value.trim() {
-                    "xml" => Method::Xml,
-                    "html" => Method::Html,
-                    "xhtml" => Method::Xhtml,
-                    "text" => Method::Text,
-                    other => {
-                        return Err(TransformError {
-                            message: format!(
-                                "xsl:output method=\"{other}\" is not implemented by XmlCraft's XSLT engine (xml, html, xhtml and text are)"
-                            ),
-                        });
-                    }
-                });
-            }
-            "indent" => output.indent = Some(yes_no(&value, local)?),
-            "omit-xml-declaration" => output.omit_xml_declaration = Some(yes_no(&value, local)?),
-            "include-content-type" => output.include_content_type = Some(yes_no(&value, local)?),
-            "standalone" => {
-                output.standalone = match value.trim() {
-                    "omit" => None,
-                    other => Some(yes_no(other, local)?),
-                }
-            }
-            "encoding" => {
-                let e = value.trim().to_ascii_lowercase();
-                if !matches!(e.as_str(), "utf-8" | "utf8" | "utf-16" | "iso-8859-1" | "latin1" | "us-ascii" | "ascii") {
+    }
+    Ok(())
+}
+
+/// One serialization parameter, as an attribute of `element` gives it. `resolve` finds the namespace of a prefix there, `default`
+/// is its default namespace.
+fn set_parameter(
+    output: &mut Output,
+    element: &str,
+    local: &str,
+    value: String,
+    default: &str,
+    resolve: &dyn Fn(&str) -> Option<String>,
+) -> Result<(), TransformError> {
+    match local {
+        "method" => {
+            output.method = Some(match value.trim() {
+                "xml" => Method::Xml,
+                "html" => Method::Html,
+                "xhtml" => Method::Xhtml,
+                "text" => Method::Text,
+                other => {
                     return Err(TransformError {
-                        message: format!(
-                            "xsl:output encoding=\"{value}\" is not implemented by XmlCraft's XSLT engine (UTF-8, UTF-16, ISO-8859-1 and US-ASCII are)"
-                        ),
+                        message: format!("{element} method=\"{other}\" is not implemented by XmlCraft's XSLT engine (xml, html, xhtml and text are)"),
                     });
                 }
-                output.encoding = Some(value.trim().to_owned());
+            });
+        }
+        "indent" => output.indent = Some(yes_no(&value, local)?),
+        "omit-xml-declaration" => output.omit_xml_declaration = Some(yes_no(&value, local)?),
+        "include-content-type" => output.include_content_type = Some(yes_no(&value, local)?),
+        "standalone" => {
+            output.standalone = match value.trim() {
+                "omit" => None,
+                other => Some(yes_no(other, local)?),
             }
-            // (Empty identifiers ask for no document type declaration.)
-            "doctype-public" => output.doctype_public = Some(value).filter(|v| !v.is_empty()),
-            "doctype-system" => output.doctype_system = Some(value).filter(|v| !v.is_empty()),
-            "media-type" => output.media_type = Some(value),
-            "version" => output.version = Some(value),
-            "item-separator" => output.item_separator = Some(value),
-            "cdata-section-elements" => {
-                for token in value.split_whitespace() {
-                    let (prefix, local) = token.split_once(':').unwrap_or(("", token));
-                    // (An unprefixed name is in the default namespace here, XSLT 3.0 §26.1.)
-                    let ns = if prefix.is_empty() {
-                        xot.prefix("").and_then(|p| xot.namespace_for_prefix(node, p)).map(|n| xot.namespace_str(n).to_owned()).unwrap_or_default()
-                    } else {
-                        namespace_of(xot, node, prefix)
-                            .ok_or_else(|| TransformError { message: format!("the prefix of '{token}' is not declared (XTSE0280)") })?
-                    };
-                    output.cdata_section_elements.push((ns, local.to_owned()));
-                }
+        }
+        "encoding" => {
+            let e = value.trim().to_ascii_lowercase();
+            if !matches!(e.as_str(), "utf-8" | "utf8" | "utf-16" | "iso-8859-1" | "latin1" | "us-ascii" | "ascii") {
+                return Err(TransformError {
+                    message: format!(
+                        "{element} encoding=\"{value}\" is not implemented by XmlCraft's XSLT engine (UTF-8, UTF-16, ISO-8859-1 and US-ASCII are)"
+                    ),
+                });
             }
-            // Without effect on a result that is returned as text, or for the methods implemented.
-            "byte-order-mark" | "escape-uri-attributes" | "html-version" | "undeclare-prefixes" | "name" | "use-character-maps" => {}
-            "normalization-form" if matches!(value.trim(), "none") => {}
-            other => {
-                return Err(TransformError { message: format!("xsl:output {other}=\"{value}\" is not implemented by XmlCraft's XSLT engine") });
+            output.encoding = Some(value.trim().to_owned());
+        }
+        // (Empty identifiers ask for no document type declaration.)
+        "doctype-public" => output.doctype_public = Some(value).filter(|v| !v.is_empty()),
+        "doctype-system" => output.doctype_system = Some(value).filter(|v| !v.is_empty()),
+        "media-type" => output.media_type = Some(value),
+        "version" => output.version = Some(value),
+        "item-separator" => output.item_separator = Some(value),
+        "cdata-section-elements" => {
+            for token in value.split_whitespace() {
+                let (prefix, local) = token.split_once(':').unwrap_or(("", token));
+                // (An unprefixed name is in the default namespace here, XSLT 3.0 §26.1.)
+                let ns = if prefix.is_empty() {
+                    default.to_owned()
+                } else {
+                    resolve(prefix).ok_or_else(|| TransformError { message: format!("the prefix of '{token}' is not declared (XTSE0280)") })?
+                };
+                output.cdata_section_elements.push((ns, local.to_owned()));
             }
+        }
+        // Without effect on a result that is returned as text, or for the methods implemented.
+        "byte-order-mark" | "escape-uri-attributes" | "html-version" | "undeclare-prefixes" | "name" | "use-character-maps" => {}
+        "normalization-form" if matches!(value.trim(), "none") => {}
+        other => {
+            return Err(TransformError { message: format!("{element} {other}=\"{value}\" is not implemented by XmlCraft's XSLT engine") });
         }
     }
     Ok(())

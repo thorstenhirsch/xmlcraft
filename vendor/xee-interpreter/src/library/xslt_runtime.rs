@@ -336,6 +336,30 @@ fn xmlcraft_xslt_message(
     Ok(sequence::Sequence::default())
 }
 
+// `xsl:result-document`: keep the content for the embedder to serialize. Without `href` it stays part of the principal result,
+// and what the instruction asks of the serialization is kept for it.
+#[xpath_fn("fn:xmlcraft-xslt-result-document($content as item()*, $href as xs:string, $format as xs:string, $params as item()*, $namespaces as item()*) as item()*")]
+fn xmlcraft_xslt_result_document(
+    interpreter: &mut Interpreter,
+    content: &sequence::Sequence,
+    href: &str,
+    format: &str,
+    params: &sequence::Sequence,
+    namespaces: &sequence::Sequence,
+) -> error::Result<sequence::Sequence> {
+    let pairs = |flat: &[String]| flat.chunks_exact(2).map(|p| (p.first().cloned().unwrap_or_default(), p.get(1).cloned().unwrap_or_default())).collect();
+    let principal = href.is_empty();
+    let result = crate::context::ResultDocument {
+        href: href.to_string(),
+        format: format.trim().to_string(),
+        params: pairs(&strings(params)?),
+        namespaces: pairs(&strings(namespaces)?),
+        items: if principal { sequence::Sequence::default() } else { content.clone() },
+    };
+    interpreter.runnable().dynamic_context().add_result(result).map_err(|(code, message)| raise(code, message))?;
+    Ok(if principal { content.clone() } else { sequence::Sequence::default() })
+}
+
 /// A sort key value, ready to compare.
 enum Key {
     Empty,
@@ -631,6 +655,7 @@ pub(crate) fn static_function_descriptions() -> Vec<StaticFunctionDescription> {
     vec![
         wrap_xpath_fn!(xmlcraft_xslt_declare),
         wrap_xpath_fn!(xmlcraft_xslt_error_matches),
+        wrap_xpath_fn!(xmlcraft_xslt_result_document),
         wrap_xpath_fn!(xmlcraft_xslt_install),
         wrap_xpath_fn!(xmlcraft_xslt_global),
         wrap_xpath_fn!(xmlcraft_xslt_template),
