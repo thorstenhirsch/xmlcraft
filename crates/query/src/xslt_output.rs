@@ -288,6 +288,7 @@ pub fn serialize(sequence: &Sequence, xot: &mut Xot, output: &Output, max: usize
             xot.deduplicate_namespaces(child);
         }
     }
+    xee_interpreter::xml::undeclare_default_namespaces(xot, document);
     let first = xot.children(document).find(|c| xot.is_element(*c));
     let text_before = xot.children(document).take_while(|c| Some(*c) != first).any(|c| xot.text_str(c).is_some_and(|t| !t.trim().is_empty()));
     let method = output.method.unwrap_or_else(|| {

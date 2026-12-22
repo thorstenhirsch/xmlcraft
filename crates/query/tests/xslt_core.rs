@@ -351,3 +351,18 @@ fn static_expressions_are_bounded_while_the_stylesheet_is_compiled() {
         assert!(e.contains("XPDY0130") && e.contains("cannot be used"), "{body}: {e}");
     }
 }
+
+#[test]
+fn built_elements_keep_their_prefix_and_leave_a_default_namespace() {
+    // `xsl:element` with a namespace declares it, with the prefix the name was written with.
+    assert_eq!(
+        run(r#"<xsl:template match="/"><xsl:element name="e" namespace="urn:x"><k/></xsl:element></xsl:template>"#),
+        r#"<e xmlns="urn:x"><k xmlns=""/></e>"#
+    );
+    assert_eq!(run(r#"<xsl:template match="/"><xsl:element name="p:e" namespace="urn:x"/></xsl:template>"#), r#"<p:e xmlns:p="urn:x"/>"#);
+    // An element in no namespace inside a default one says so; written without it, it would change namespaces.
+    assert_eq!(
+        run(r#"<xsl:template match="/"><a xmlns="urn:x"><xsl:element name="b" namespace=""/></a></xsl:template>"#),
+        r#"<a xmlns="urn:x"><b xmlns=""/></a>"#
+    );
+}

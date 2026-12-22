@@ -212,6 +212,8 @@ fn serialize_xml(
     xot: &mut Xot,
 ) -> Result<String, error::Error> {
     let node = arg.normalize(&parameters.item_separator, xot)?;
+    // XmlCraft patch: (the normalized document is a copy).
+    crate::xml::undeclare_default_namespaces(xot, node);
     let indentation = xot_indentation(&parameters, xot);
     let cdata_section_elements = xot_names(&parameters.cdata_section_elements, xot);
     let declaration = if !parameters.omit_xml_declaration {

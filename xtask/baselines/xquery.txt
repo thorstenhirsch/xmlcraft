@@ -133,7 +133,6 @@ fn-in-scope-prefixes/K2-InScopePrefixesFunc-12
 fn-in-scope-prefixes/K2-InScopePrefixesFunc-18
 fn-in-scope-prefixes/K2-InScopePrefixesFunc-25
 fn-in-scope-prefixes/K2-InScopePrefixesFunc-26
-fn-in-scope-prefixes/K2-InScopePrefixesFunc-29
 fn-in-scope-prefixes/K2-InScopePrefixesFunc-30
 fn-in-scope-prefixes/fn-in-scope-prefixes-25
 fn-json-doc/json-doc-012
@@ -589,7 +588,6 @@ prod-CompElemConstructor/comp-elem-bad-name-3
 prod-CompElemConstructor/comp-elem-bad-name-4
 prod-CompElemConstructor/comp-elem-bad-name-5
 prod-CompElemConstructor/comp-elem-bad-name-6
-prod-CompNamespaceConstructor/nscons-003
 prod-CompNamespaceConstructor/nscons-009
 prod-CompNamespaceConstructor/nscons-010
 prod-CompNamespaceConstructor/nscons-011
