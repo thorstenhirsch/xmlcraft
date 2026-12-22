@@ -124,6 +124,34 @@ enum Selected {
     Skip,
 }
 
+/// The declaration to check an element called `name` by when its place in `model` can no longer be told: Element Declarations
+/// Consistent (Structures §3.8.6.3) gives the elements of one name in a content model one type. `None` when the model declares no
+/// element of the name, or declarations of it that differ in what else is checked.
+fn declared_in(schema: &Schema, model: &ContentModel, name: &QName) -> Option<ElementId> {
+    let same_value = |a: Option<&ValueConstraint>, b: Option<&ValueConstraint>| match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => a.fixed == b.fixed && a.lexical == b.lexical,
+        _ => false,
+    };
+    let mut found: Option<(ElementId, &ElementDecl)> = None;
+    for symbol in model.symbols() {
+        let Symbol::Element(id) = symbol else { continue };
+        let Some(decl) = schema.element(*id).filter(|decl| decl.name == *name) else { continue };
+        let Some((_, first)) = found else {
+            found = Some((*id, decl));
+            continue;
+        };
+        let same = first.type_id == decl.type_id
+            && first.nillable == decl.nillable
+            && first.identity_constraints == decl.identity_constraints
+            && same_value(first.value_constraint.as_ref(), decl.value_constraint.as_ref());
+        if !same {
+            return None;
+        }
+    }
+    found.map(|(id, _)| id)
+}
+
 /// A validator for the elements of one document.
 pub struct XsdValidator<'s> {
     pub(crate) schema: &'s Schema,
@@ -422,7 +450,8 @@ impl<'s> XsdValidator<'s> {
             Content::Elements { model, state, .. } => {
                 let Some(model) = *model else { return Selected::Skip };
                 if parent.reported {
-                    return Selected::Skip;
+                    // The order of the children is no longer checked, but what each holds still is.
+                    return declared_in(schema, model, name).map_or(Selected::Skip, Selected::Declared);
                 }
                 let step = model.step(state, &Name { namespace: name.namespace.clone(), local: name.local.clone() });
                 match step {
@@ -454,7 +483,7 @@ impl<'s> XsdValidator<'s> {
                         let at = state.clone();
                         let expected = self.describe_expected(model, &at);
                         self.report(Code::CvcChildNotAllowed, range.clone(), &[shown, &expected]);
-                        Selected::Skip
+                        declared_in(schema, model, name).map_or(Selected::Skip, Selected::Declared)
                     }
                 }
             }
