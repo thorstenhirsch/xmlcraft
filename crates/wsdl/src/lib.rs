@@ -493,6 +493,13 @@ fn indent(text: &str, by: &str) -> String {
 }
 
 impl Wsdl {
+    /// The names of the operations, each once and in the description's order: a service with a SOAP 1.1 and a SOAP 1.2 binding
+    /// lists every operation twice in [`Wsdl::operations`].
+    pub fn operation_names(&self) -> Vec<&str> {
+        let mut seen = std::collections::HashSet::new();
+        self.operations.iter().map(|o| o.name.as_str()).filter(|n| seen.insert(*n)).collect()
+    }
+
     /// The operation called `name` (of the binding `binding` when the name is used in more than one).
     pub fn operation(&self, name: &str, binding: Option<&str>) -> Option<&Operation> {
         self.operations.iter().find(|o| o.name == name && binding.is_none_or(|b| o.binding.as_deref() == Some(b)))

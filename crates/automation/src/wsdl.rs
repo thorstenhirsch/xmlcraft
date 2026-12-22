@@ -138,7 +138,7 @@ fn soap_sample(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
     };
     let (wsdl, location) = read(a, args)?;
     let Some(op) = wsdl.operation(operation, binding) else {
-        let known: Vec<&str> = wsdl.operations.iter().map(|o| o.name.as_str()).collect();
+        let known = wsdl.operation_names();
         return fail(format!("the description has no operation {operation}; it has: {}", known.join(", ")));
     };
     let resolver = schema_resolver(a);
@@ -198,7 +198,7 @@ fn soap_call(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
     }
     let (wsdl, location) = read(a, args)?;
     let Some(op) = wsdl.operation(operation, binding) else {
-        let known: Vec<&str> = wsdl.operations.iter().map(|o| o.name.as_str()).collect();
+        let known = wsdl.operation_names();
         return fail(format!("the description has no operation {operation}; it has: {}", known.join(", ")));
     };
     let resolver = schema_resolver(a);

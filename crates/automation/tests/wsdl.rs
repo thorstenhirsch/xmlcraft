@@ -61,7 +61,8 @@ fn a_request_is_made_with_schemas_imported_by_location_from_beside_the_wsdl() {
 fn an_unknown_operation_names_the_known_ones_and_other_input_is_refused() {
     let mut a = Automation::new();
     let e = call(&mut a, "soap_sample", json!({ "text": WSDL, "operation": "Nope" })).expect_err("unknown");
-    assert!(e.to_string().contains("no operation Nope") && e.to_string().contains("Add"), "{e}");
+    assert!(e.to_string().contains("no operation Nope"), "{e}");
+    assert!(e.to_string().ends_with("it has: Add"), "an operation with a SOAP 1.1 and a 1.2 binding is named once: {e}");
     let e = call(&mut a, "wsdl_describe", json!({ "text": "<a/>" })).expect_err("not wsdl");
     assert!(e.to_string().contains("not a WSDL"), "{e}");
     assert!(matches!(call(&mut a, "soap_sample", json!({ "text": WSDL })), Err(ToolError::InvalidArgs(_))));
