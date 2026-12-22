@@ -18,7 +18,9 @@ use xmlcraft_engine::schema_view::{
 use xmlcraft_engine::validation::{OpenDocuments, ResolverFactory};
 use xmlcraft_schema_view::layout::{self, BAR, Font, GLYPH, HANDLE, Layout, PAD_X, PAD_Y, STACK, is_pill, pill_label};
 use xmlcraft_schema_view::svg::{SvgOptions, Theme, to_svg};
-use xmlcraft_schema_view::{ComponentId, ComponentKind, Diagram, DocOptions, Expansion, MAX_LEVELS, Node, NodeKind, ViewState, build, documentation};
+use xmlcraft_schema_view::{
+    ComponentId, ComponentKind, Diagram, DocOptions, Expansion, MAX_LEVELS, Node, NodeKind, ViewState, build, default_roots, documentation,
+};
 use xmlcraft_xsd::model::QName;
 
 use crate::http_pane::Outcome;
@@ -40,10 +42,14 @@ const MIN_ZOOM: f32 = 0.35;
 const MAX_ZOOM: f32 = 2.0;
 /// The room around the diagram in the canvas.
 const MARGIN: f32 = 16.0;
-/// The height of the line of details under the canvas.
-const DETAILS: f32 = 62.0;
+/// The height of the line of details under the canvas, and with a second line for what is said of the node.
+const DETAILS: f32 = 34.0;
+const DETAILS_SAID: f32 = 56.0;
 /// The most components the picker lists at once.
 const PICKER_ROWS: usize = 300;
+/// The most global elements drawn together, and how many a schema may declare for that to be how it opens.
+const MAX_TOGETHER: usize = 200;
+const TOGETHER_AT_FIRST: usize = 6;
 
 /// A component by what it is called, which holds across readings of a schema.
 type Named = (ComponentKind, QName);
@@ -71,8 +77,10 @@ pub(crate) struct SchemaTool {
     due: Option<(f64, u64)>,
     shown: Option<Shown>,
     root: Option<Named>,
-    /// The roots gone from, newest last.
-    back: Vec<Named>,
+    /// All global elements are drawn together, rather than the component `root`.
+    together: bool,
+    /// What was gone from, newest last: a component, or (`None`) all global elements.
+    back: Vec<Option<Named>>,
     state: ViewState,
     drawn: Option<Drawn>,
     selected: Option<String>,
@@ -109,6 +117,7 @@ impl SchemaTool {
             due: None,
             shown: None,
             root: None,
+            together: false,
             back: Vec::new(),
             state: ViewState::default(),
             drawn: None,
@@ -142,6 +151,7 @@ impl SchemaTool {
             "reading": self.requested.is_some() || self.due.is_some(),
             "model": model,
             "root": self.root.as_ref().map(|(k, n)| serde_json::json!({ "kind": k.name(), "name": n.local })),
+            "all_globals": self.together,
             "nodes": self.drawn.as_ref().map(|d| d.diagram.nodes.len()),
             "selected": selected,
             "depth": self.state.depth,
@@ -165,17 +175,44 @@ impl SchemaTool {
         self.model()?.set.find(kind.space(), name).filter(|&id| self.model().and_then(|m| m.set.component(id)).is_some_and(|c| c.kind == *kind))
     }
 
+    /// The components the diagram starts at.
+    fn roots(&self) -> Vec<ComponentId> {
+        match self.model() {
+            Some(model) if self.together => default_roots(&model.set, MAX_TOGETHER),
+            _ => self.root_id().into_iter().collect(),
+        }
+    }
+
+    /// Show all global elements together.
+    fn show_together(&mut self, remember: bool) {
+        if !self.together {
+            if remember && self.root.is_some() {
+                self.back.push(self.root.clone());
+                if self.back.len() > 50 {
+                    self.back.remove(0);
+                }
+            }
+            self.together = true;
+            self.state.opened.clear();
+            self.state.closed.clear();
+            self.selected = None;
+            self.drawn = None;
+            self.place = true;
+        }
+    }
+
     /// Show the component `named` (remembering the one shown, to go back to).
     fn set_root(&mut self, named: Named, remember: bool) {
-        if self.root.as_ref() == Some(&named) {
+        if !self.together && self.root.as_ref() == Some(&named) {
             return;
         }
-        if remember && let Some(old) = self.root.take() {
-            self.back.push(old);
+        if remember && (self.together || self.root.is_some()) {
+            self.back.push(if self.together { None } else { self.root.take() });
             if self.back.len() > 50 {
                 self.back.remove(0);
             }
         }
+        self.together = false;
         self.root = Some(named);
         self.state.opened.clear();
         self.state.closed.clear();
@@ -336,6 +373,7 @@ impl XmlCraftApp {
         let other_document = tool.shown.as_ref().is_none_or(|s| s.doc != source);
         if other_document {
             tool.root = None;
+            tool.together = false;
             tool.back.clear();
             tool.state = ViewState::default();
             tool.selected = None;
@@ -365,6 +403,11 @@ impl XmlCraftApp {
             tool.root = None;
             if let Some(id) = starting_component(&model, root_name.as_ref()) {
                 tool.set_root_id(id, false);
+            }
+            // A schema of a few global elements opens with all of them.
+            let elements = model.set.of_kind(ComponentKind::Element).count();
+            if model.own && other_document && (2..=TOGETHER_AT_FIRST).contains(&elements) {
+                tool.show_together(false);
             }
         }
     }
@@ -438,7 +481,9 @@ impl XmlCraftApp {
         let Some(first) = path.first() else { return };
         let Some(component) = model.set.find(xmlcraft_schema_view::Space::Element, first) else { return };
         let tool = &mut self.schema_tool;
-        tool.set_root_id(component, true);
+        if !(tool.together && tool.roots().contains(&component)) {
+            tool.set_root_id(component, true);
+        }
         let mut state = tool.state.clone();
         let Some(key) = reveal_path(model, component, &mut state, path) else { return };
         if state != tool.state {
@@ -454,11 +499,12 @@ impl XmlCraftApp {
     /// Build the diagram (without its layout, which needs the fonts) so that it can be looked in.
     fn ensure_diagram_built(&mut self, model: &SchemaModel) {
         let tool = &mut self.schema_tool;
-        if tool.drawn.is_none()
-            && let Some(id) = tool.root_id()
-        {
-            let diagram = build(&model.set, &[id], &tool.state);
-            tool.drawn = Some(Drawn { diagram, layout: Layout::default() });
+        if tool.drawn.is_none() {
+            let roots = tool.roots();
+            if !roots.is_empty() {
+                let diagram = build(&model.set, &roots, &tool.state);
+                tool.drawn = Some(Drawn { diagram, layout: Layout::default() });
+            }
         }
     }
 
@@ -518,7 +564,8 @@ impl XmlCraftApp {
         let directory = doc.path().and_then(Path::parent).map(Path::to_path_buf);
         match what {
             Export::Svg => {
-                let root = self.schema_tool.root.as_ref().map(|(_, n)| n.local.clone()).unwrap_or(stem);
+                let shown = self.schema_tool.root.as_ref().filter(|_| !self.schema_tool.together);
+                let root = shown.map(|(_, n)| n.local.clone()).unwrap_or(stem);
                 self.pick_schema_out(ctx, what, &format!("{root}.svg"), directory);
             }
             Export::Documentation => {
@@ -534,6 +581,7 @@ impl XmlCraftApp {
         // The schema already read for this document is used; otherwise the thread reads it.
         let model = self.schema_tool.shown.as_ref().filter(|s| s.doc == source).and_then(|s| s.model.as_ref().ok()).cloned();
         let named = model.as_ref().and(self.schema_tool.root.clone());
+        let together = model.is_some() && self.schema_tool.together;
         let state = self.schema_tool.state.clone();
         let theme = if Tokens::get(ctx).dark() { Theme::Dark } else { Theme::Light };
         let text = doc.editor().text();
@@ -551,7 +599,7 @@ impl XmlCraftApp {
                         Arc::new(load_model(&text, &location, None, &resolver)?)
                     }
                 };
-                write_export(&model, what, named.as_ref(), &state, theme, &title, &target)
+                write_export(&model, what, (named.as_ref(), together), &state, theme, &title, &target)
             })
             .unwrap_or_else(Err);
             Outcome::SchemaExport { path: target, result }
@@ -582,7 +630,7 @@ fn same_location(location: &str, path: &Path) -> bool {
 fn write_export(
     model: &SchemaModel,
     what: Export,
-    named: Option<&Named>,
+    (named, together): (Option<&Named>, bool),
     state: &ViewState,
     theme: Theme,
     title: &str,
@@ -590,13 +638,17 @@ fn write_export(
 ) -> Result<(), String> {
     let text = match what {
         Export::Svg => {
-            let id = named
-                .and_then(|(kind, name)| model.set.find(kind.space(), name))
-                .or_else(|| starting_component(model, None))
-                .ok_or_else(|| "the schema declares nothing to draw".to_owned())?;
-            let diagram = build(&model.set, &[id], state);
-            let name = model.set.component(id).map(|c| c.name.local.clone()).unwrap_or_default();
-            to_svg(&diagram, &SvgOptions { theme, title: &fmt(tl!("Content model of {name}"), &[("name", &name)]), ..SvgOptions::default() })
+            let (roots, title) = if together {
+                (default_roots(&model.set, MAX_TOGETHER), tl!("Content model of the global elements").to_owned())
+            } else {
+                let id = named
+                    .and_then(|(kind, name)| model.set.find(kind.space(), name))
+                    .or_else(|| starting_component(model, None))
+                    .ok_or_else(|| "the schema declares nothing to draw".to_owned())?;
+                let name = model.set.component(id).map(|c| c.name.local.clone()).unwrap_or_default();
+                (vec![id], fmt(tl!("Content model of {name}"), &[("name", &name)]))
+            };
+            to_svg(&build(&model.set, &roots, state), &SvgOptions { theme, title: &title, ..SvgOptions::default() })
         }
         Export::Documentation => documentation(&model.set, &DocOptions { title: Some(title.to_owned()), ..DocOptions::default() }).html,
     };
@@ -789,7 +841,8 @@ impl Style {
     /// The button that opens or closes a node, on its right edge.
     fn handle(&self, painter: &egui::Painter, center: Pos2, open: bool, hovered: bool) {
         let t = &self.t;
-        let r = HANDLE * self.zoom.max(0.7);
+        // (Zoomed out it shrinks with its box, or it covers what the box says.)
+        let r = HANDLE * self.zoom.max(0.45);
         let fill = if hovered { t.accent_soft } else { t.card };
         let edge = if hovered { t.accent } else { self.line_color() };
         painter.circle(center, r, fill, Stroke::new(1.0, edge));
@@ -842,7 +895,7 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
             tools::bound_line(ui, &name);
             if let Some(why) = &failure {
                 ui.add_space(kit::GAP);
-                kit::banner(ui, Tone::Warn, why);
+                kit::banner(ui, Tone::Warn, &sentence(why));
                 ui.add_space(kit::GAP);
                 if kit::pill_sized(ui, kit::PillKind::Secondary, Some("book-open"), tl!("Assign Schema…"), kit::TOOL_CONTROL).clicked() {
                     asked.assign = true;
@@ -881,10 +934,12 @@ fn toolbar(ui: &mut egui::Ui, tool: &mut SchemaTool, document: &str, pinned: boo
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
         ui.add_enabled_ui(!tool.back.is_empty(), |ui| {
-            if icons::button(ui, "chevron-left", 26.0, false, tl!("Back to the component shown before")).clicked()
-                && let Some(named) = tool.back.pop()
-            {
-                tool.set_root(named, false);
+            if icons::button(ui, "chevron-left", 26.0, false, tl!("Back to the component shown before")).clicked() {
+                match tool.back.pop() {
+                    Some(Some(named)) => tool.set_root(named, false),
+                    Some(None) => tool.show_together(false),
+                    None => {}
+                }
             }
         });
         picker(ui, tool);
@@ -948,8 +1003,13 @@ fn toolbar(ui: &mut egui::Ui, tool: &mut SchemaTool, document: &str, pinned: boo
 /// The component shown, and the others to choose from.
 fn picker(ui: &mut egui::Ui, tool: &mut SchemaTool) {
     let t = Tokens::get(ui.ctx());
-    let current = tool.root.as_ref().map_or_else(|| tl!("Choose a component").to_owned(), |(_, name)| name.local.clone());
-    let kind = tool.root.as_ref().map(|(kind, _)| kind.label()).unwrap_or_default();
+    let shown = tool.root.as_ref().filter(|_| !tool.together);
+    let current = match shown {
+        Some((_, name)) => name.local.clone(),
+        None if tool.together => tl!("All global elements").to_owned(),
+        None => tl!("Choose a component").to_owned(),
+    };
+    let kind = shown.map(|(kind, _)| kind.label()).unwrap_or_default();
     let label = egui::RichText::new(&current).font(theme::semibold(12.5)).color(t.text);
     let button = egui::Button::new((label, icons::image("chevron-down", 12.0, t.icon))).min_size(vec2(120.0, 26.0));
     if !kind.is_empty() {
@@ -959,14 +1019,22 @@ fn picker(ui: &mut egui::Ui, tool: &mut SchemaTool) {
     widgets::name_for_assistive_technology(ui, &response, &fmt(tl!("Component shown: {name}"), &[("name", &current)]));
     let Some(model) = tool.model().cloned() else { return };
     let mut chosen = None;
+    let mut all = false;
     egui::Popup::menu(&response).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-        ui.set_min_width(260.0);
+        ui.set_width(280.0);
         let field = ui.add(egui::TextEdit::singleline(&mut tool.filter).hint_text(tl!("Filter components")).desired_width(f32::INFINITY));
         widgets::name_for_assistive_technology(ui, &field, tl!("Filter components"));
         let wanted = tool.filter.to_lowercase();
         egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
             let mut listed = 0usize;
             let mut left = 0usize;
+            if wanted.is_empty() && model.set.of_kind(ComponentKind::Element).nth(1).is_some() {
+                if ui.selectable_label(tool.together, tl!("All global elements")).clicked() {
+                    all = true;
+                    ui.close();
+                }
+                ui.separator();
+            }
             for kind in ComponentKind::ALL {
                 let mut heading = false;
                 for (_, component) in model.set.of_kind(kind) {
@@ -982,7 +1050,7 @@ fn picker(ui: &mut egui::Ui, tool: &mut SchemaTool) {
                         heading = true;
                         ui.label(egui::RichText::new(kind.label().to_uppercase()).font(theme::semibold(10.5)).color(t.text_faint));
                     }
-                    let selected = tool.root.as_ref().is_some_and(|(k, n)| *k == kind && *n == component.name);
+                    let selected = !tool.together && tool.root.as_ref().is_some_and(|(k, n)| *k == kind && *n == component.name);
                     let row = ui.selectable_label(selected, &component.name.local);
                     if row.clicked() {
                         chosen = Some((kind, component.name.clone()));
@@ -998,6 +1066,9 @@ fn picker(ui: &mut egui::Ui, tool: &mut SchemaTool) {
             }
         });
     });
+    if all {
+        tool.show_together(true);
+    }
     if let Some(named) = chosen {
         tool.filter.clear();
         tool.set_root(named, true);
@@ -1013,10 +1084,13 @@ fn laid_out(ui: &egui::Ui, tool: &mut SchemaTool) {
     }
     let diagram = match tool.drawn.take() {
         Some(drawn) => drawn.diagram,
-        None => match tool.root_id() {
-            Some(id) => build(&model.set, &[id], &tool.state),
-            None => return,
-        },
+        None => {
+            let roots = tool.roots();
+            if roots.is_empty() {
+                return;
+            }
+            build(&model.set, &roots, &tool.state)
+        }
     };
     let mut measure = |text: &str, font: Font| widgets::text_width(ui, text, &font_of(font, 1.0));
     let layout = layout::layout(&diagram, &mut measure);
@@ -1072,7 +1146,7 @@ fn place(tool: &mut SchemaTool, canvas: Vec2) {
 fn canvas(ui: &mut egui::Ui, tool: &mut SchemaTool, asked: &mut Asked) {
     let t = Tokens::get(ui.ctx());
     laid_out(ui, tool);
-    let details = if tool.selected_node().is_some() { DETAILS } else { 0.0 };
+    let details = tool.selected_node().map_or(0.0, |node| if said_of(node).is_empty() { DETAILS } else { DETAILS_SAID });
     let size = vec2(ui.available_width(), (ui.available_height() - details).max(60.0));
     let (rect, background) = ui.allocate_exact_size(size, Sense::click_and_drag());
     let background_id = background.id;
@@ -1315,12 +1389,27 @@ fn tooltip(ui: &mut egui::Ui, node: &Node) {
     }
 }
 
+/// `why` (an error's words) with its first letter a capital.
+fn sentence(why: &str) -> String {
+    let mut letters = why.chars();
+    letters.next().map(|first| first.to_uppercase().chain(letters).collect()).unwrap_or_default()
+}
+
+/// The second line under the canvas: the documentation of the node, else what else is known of it.
+fn said_of(node: &Node) -> String {
+    let said = node
+        .documentation
+        .clone()
+        .unwrap_or_else(|| node.details.iter().filter(|(k, _)| *k != "type").map(|(k, v)| format!("{k}: {v}")).collect::<Vec<_>>().join(" · "));
+    said.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// What is said of the selected node under the canvas.
 fn details_strip(ui: &mut egui::Ui, tool: &mut SchemaTool, asked: &mut Asked) {
     let t = Tokens::get(ui.ctx());
     let Some(node) = tool.selected_node().cloned() else { return };
     let model = tool.model().cloned();
-    let root_component = tool.root_id();
+    let root_component = tool.root_id().filter(|_| !tool.together);
     // A node whose component or type is another one can be shown by itself.
     let other = node.component.filter(|c| Some(*c) != root_component).or(node.type_component);
     let other = other.filter(|c| Some(*c) != root_component);
@@ -1358,11 +1447,7 @@ fn details_strip(ui: &mut egui::Ui, tool: &mut SchemaTool, asked: &mut Asked) {
             });
         });
     });
-    let said = node
-        .documentation
-        .clone()
-        .unwrap_or_else(|| node.details.iter().filter(|(k, _)| *k != "type").map(|(k, v)| format!("{k}: {v}")).collect::<Vec<_>>().join(" · "));
-    let said = said.split_whitespace().collect::<Vec<_>>().join(" ");
+    let said = said_of(&node);
     if !said.is_empty() {
         ui.add(egui::Label::new(egui::RichText::new(&said).font(theme::regular(12.0)).color(t.text)).truncate()).on_hover_text(&said);
     }

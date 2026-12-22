@@ -145,7 +145,7 @@ h4{margin:14px 0 4px;font-size:12px;color:var(--muted);text-transform:uppercase;
 @media (prefers-color-scheme:dark){.tag-element{color:#58a6ff}.tag-attribute{color:#e3a857}.tag-complexType,.tag-simpleType{color:#bc8cff}.tag-group,.tag-attributeGroup{color:#56d364}}\
 .meta{color:var(--muted);font-size:12px;margin:2px 0 8px;overflow-wrap:anywhere}.doc p{white-space:pre-line;margin:8px 0;overflow-wrap:anywhere}\
 dl.facts{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:2px 16px;margin:10px 0}dt{color:var(--muted)}dd{margin:0;overflow-wrap:anywhere}\
-figure{margin:12px 0;overflow:auto;max-height:640px;border:1px solid var(--line);border-radius:8px;background:var(--bg)}figure svg{display:block}\
+figure{margin:12px 0;overflow:auto;max-height:1600px;border:1px solid var(--line);border-radius:8px;background:var(--bg)}figure svg{display:block}\
 table{border-collapse:collapse;width:100%;margin:4px 0 8px;font-size:13px}\
 th{text-align:left;color:var(--muted);font-weight:600;border-bottom:1px solid var(--line);padding:4px 8px}\
 td{border-bottom:1px solid var(--line);padding:4px 8px;vertical-align:top;overflow-wrap:anywhere}\

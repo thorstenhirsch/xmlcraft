@@ -220,6 +220,15 @@ fn derivation_text(set: DerivationSet) -> Option<String> {
     (!words.is_empty()).then(|| words.join(", "))
 }
 
+/// The line under a node's type: what its values are limited to, then its default or fixed value.
+fn note_line(values: Option<String>, value: Option<(&'static str, String)>) -> Option<String> {
+    let value = value.map(|(key, value)| format!("{key} \"{value}\""));
+    match (values, value) {
+        (Some(values), Some(value)) => Some(format!("{values}, {value}")),
+        (values, value) => values.or(value),
+    }
+}
+
 fn value_note(default: Option<&ValueConstraint>, fixed: Option<&ValueConstraint>) -> Option<(&'static str, String)> {
     if let Some(v) = fixed {
         return Some(("fixed", one_line(&v.value, 40)));
@@ -601,7 +610,7 @@ impl<'s, 'v> Builder<'s, 'v> {
         node.min = occurs.0;
         node.max = occurs.1;
         node.type_label = view.label.clone();
-        node.note = view.note.clone().or_else(|| value_note(declared.default.as_ref(), declared.fixed.as_ref()).map(|(k, v)| format!("{k} \"{v}\"")));
+        node.note = note_line(view.note.clone(), value_note(declared.default.as_ref(), declared.fixed.as_ref()));
         node.flags = Flags {
             abstract_: declared.abstract_ == Some(true),
             nillable: declared.nillable == Some(true),
@@ -1063,7 +1072,7 @@ impl<'s, 'v> Builder<'s, 'v> {
         if let Some(namespace) = &attr.name.namespace {
             node.details.push(("namespace", one_line(namespace, MAX_NAME)));
         }
-        node.note = value.map(|(k, v)| format!("{k} \"{v}\"")).or(values).or_else(|| attr.from.clone());
+        node.note = note_line(values, value).or_else(|| attr.from.clone());
         node.type_label = Some(label);
         node.type_component = type_component;
         node.flags.required = usage.use_ == Some(AttributeUse::Required);

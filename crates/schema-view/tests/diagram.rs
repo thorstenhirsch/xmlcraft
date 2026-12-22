@@ -48,7 +48,9 @@ order : OrderType
     let order = &d.nodes[d.roots[0]];
     assert_eq!(order.documentation.as_deref(), Some("One order: who buys, where it goes and what is bought."));
     assert!(order.details.iter().any(|(k, v)| *k == "key" && v == "lineNumber on item"), "{:?}", order.details);
-    assert_eq!(node(&d, "@currency").note.as_deref(), Some("default \"EUR\""));
+    // What the values are limited to, then the default.
+    let note = node(&d, "@currency").note.clone().unwrap_or_default();
+    assert!(note.starts_with("EUR | USD") && note.ends_with(", default \"EUR\""), "{note}");
     assert_eq!(node(&d, "@id").documentation.as_deref(), Some("The number of the order."));
     assert!(node(&d, "@id").note.as_deref().is_some_and(|n| n.contains("group Tracking")));
     assert_eq!(node(&d, "voucher").note.as_deref(), Some("union of positiveInteger, CountryCode"));

@@ -201,6 +201,25 @@ fn the_diagram_and_the_documentation_are_written_to_the_chosen_files() {
 }
 
 #[test]
+fn a_schema_of_a_few_global_elements_opens_with_all_of_them() {
+    let dir = tempfile::tempdir().expect("dir");
+    let schema = dir.path().join("two.xsd");
+    let two =
+        SCHEMA.replace("<xs:complexType name=\"Customer\">", "<xs:element name=\"note\" type=\"xs:string\"/>\n  <xs:complexType name=\"Customer\">");
+    std::fs::write(&schema, two).expect("writes");
+    let mut h = shell();
+    open(&mut h, &schema);
+    show_diagram(&mut h);
+    assert!(node(&h, "element note, type xs:string"), "the other global element is drawn too");
+    click(&mut h, "Component shown: All global elements");
+    click(&mut h, "note");
+    assert!(node(&h, "element note, type xs:string") && !node(&h, "element order, expanded"), "one alone");
+    click(&mut h, "Component shown: note");
+    click(&mut h, "All global elements");
+    assert!(node(&h, "element order, expanded") && node(&h, "element note, type xs:string"));
+}
+
+#[test]
 fn what_cannot_be_drawn_says_why() {
     let dir = tempfile::tempdir().expect("dir");
     let plain = dir.path().join("plain.xml");

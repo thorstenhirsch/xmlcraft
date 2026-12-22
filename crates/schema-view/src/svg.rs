@@ -78,7 +78,7 @@ fn rules(p: &Palette, dark: bool) -> String {
     format!(
         ".xv-bg{{fill:{bg}}}.xv-box{{fill:{surface};stroke:{border};stroke-width:1}}.xv-shadow{{fill:{surface};stroke:{border};stroke-width:1}}\
 .optional>.xv-box,.optional>.xv-shadow{{stroke-dasharray:4 3}}.xv-pill{{fill:{pill};stroke:{border};stroke-width:1}}\
-.xv-title{{fill:{text};font-weight:600;font-size:13px}}.xv-sub{{fill:{muted};font-size:11.5px}}.xv-note{{fill:{muted};font-size:11px;font-style:italic}}\
+.xv-title{{fill:{text};font-weight:600;font-size:13px}}.xv-sub{{fill:{muted};font-size:11.5px}}.xv-type{{fill:{types}}}.xv-note{{fill:{muted};font-size:11px;font-style:italic}}\
 .xv-badge{{fill:{muted};font-size:10.5px}}.xv-label{{fill:{text};font-size:11.5px}}.xv-line{{fill:none;stroke:{line};stroke-width:1.2}}\
 .xv-glyph{{stroke:{muted};stroke-width:1.2;fill:none}}.xv-dot{{fill:{muted}}}\
 .k-element>.xv-bar{{fill:{element}}}.k-attribute>.xv-bar{{fill:{attribute}}}.k-type>.xv-bar{{fill:{types}}}.k-group>.xv-bar{{fill:{group}}}\
@@ -247,7 +247,9 @@ fn draw_node(out: &mut String, node: &Node, r: Rect) {
         y += Font::Title.line();
         if let Some(sub) = node.subtitle() {
             let shown = fit(&sub, room, &mut |t| measure(t, Font::Subtitle));
-            text(out, "xv-sub", left, y + 11.0, &shown, false);
+            // A type that can be looked at by itself is coloured as types are.
+            let typed = node.type_component.is_some() || node.kind == NodeKind::ComplexType;
+            text(out, if typed { "xv-sub xv-type" } else { "xv-sub" }, left, y + 11.0, &shown, false);
             y += Font::Subtitle.line();
         }
         if let Some(note) = &node.note {
