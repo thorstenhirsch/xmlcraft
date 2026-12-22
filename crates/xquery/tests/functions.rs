@@ -99,3 +99,13 @@ fn json_to_xml_and_back() {
     assert_eq!(run("xml-to-json(<a/>)"), Err("FOJS0006".to_owned()));
     assert_eq!(run("xml-to-json(())").as_deref(), Ok(""));
 }
+
+#[test]
+fn a_query_transforms_with_a_stylesheet() {
+    let query = r#"transform(map{
+        'stylesheet-text': '<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:template match="item"><li><xsl:value-of select="."/></li></xsl:template></xsl:stylesheet>',
+        'source-node': document { <item>a</item> }
+    })?output/li/string()"#;
+    let done = xmlcraft_xquery::evaluate(query, None, &xmlcraft_xquery::Options::default()).expect("runs");
+    assert_eq!(done.result.items.first().map(|i| i.text.as_str()), Some("\"a\""));
+}

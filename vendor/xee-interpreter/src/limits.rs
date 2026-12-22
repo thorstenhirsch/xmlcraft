@@ -273,6 +273,11 @@ pub(crate) fn built(nodes: usize, bytes: usize) -> error::Result<()> {
     }
 }
 
+/// A deep copy of `node` is about to be made by the embedder: count it against the installed budget.
+pub fn count_copy(xot: &xot::Xot, node: xot::Node) -> error::Result<()> {
+    crate::interpreter::copy_budget(xot, node)
+}
+
 /// Whether a build budget is installed (copies are then counted node by node).
 pub(crate) fn build_budget() -> bool {
     matches!(BUILT.try_with(Cell::get), Ok(Some(_)))

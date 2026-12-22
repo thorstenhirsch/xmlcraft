@@ -126,12 +126,13 @@ impl AstVisitor for Rewriter<'_> {
                 ("function-available", 1) => "xmlcraft-xslt-function-available",
                 ("function-available", 2) => "xmlcraft-xslt-function-available-arity",
                 ("regex-group", 1) => "xmlcraft-xslt-regex-group",
+                ("transform", 1) => "xmlcraft-xslt-transform",
                 ("copy-of", 0 | 1) => "xmlcraft-xslt-copy-of",
                 ("snapshot", 0 | 1) => "xmlcraft-xslt-snapshot",
                 _ => return,
             };
             call.name.value = helper(renamed);
-            if matches!(name.local_name(), "document" | "doc" | "doc-available") {
+            if matches!(name.local_name(), "document" | "doc" | "doc-available" | "transform") {
                 let module = ast::PrimaryExpr::Literal(ast::Literal::Integer(IBig::from(self.module)));
                 call.arguments.push(Spanned::new(expression!(module, span), span));
                 self.found.document = true;

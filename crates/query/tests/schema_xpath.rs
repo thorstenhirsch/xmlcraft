@@ -159,11 +159,18 @@ fn files_the_network_and_the_environment_are_out_of_reach() {
     ] {
         assert_eq!(assert_on(test), Truth::False, "{test}");
     }
-    // The functions that would run other code do not exist: a static error.
-    let host = SchemaXPath::default();
-    for test in ["transform(map{})", "load-xquery-module('urn:x')"] {
-        assert!(host.compile(&expr(XPathKind::Assert, test)).is_err(), "{test}");
+    // No stylesheet is run, however the function is reached; there is no load-xquery-module at all.
+    let sheet = "'<xsl:stylesheet version=\"3.0\" xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\"><xsl:template match=\"/\"><o/></xsl:template></xsl:stylesheet>'";
+    for test in [
+        format!("exists(transform(map{{'stylesheet-text': {sheet}, 'source-node': .}}))"),
+        format!(
+            "exists(function-lookup(QName('http://www.w3.org/2005/xpath-functions', 'transform'), 1)(map{{'stylesheet-text': {sheet}, 'source-node': .}}))"
+        ),
+    ] {
+        assert_eq!(assert_on(&test), Truth::False, "{test}");
     }
+    let host = SchemaXPath::default();
+    assert!(host.compile(&expr(XPathKind::Assert, "load-xquery-module('urn:x')")).is_err());
 }
 
 /// A run that would not end, or would build more than any machine has, is stopped and not checked, and quickly.
