@@ -2,7 +2,7 @@
 //! catalog as a minimal edit, and listing what a catalog maps.
 
 use std::ops::Range;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 use xmlcraft_catalog::uri::{normalize_public, normalize_uri, unwrap_publicid_urn};
 use xmlcraft_catalog::{Catalog, Entry};
@@ -124,6 +124,12 @@ fn file_uri(path: &str) -> String {
 /// How the catalog `text`, which is the file `catalog`, writes the place of `file`: from its own folder when they are on the same root
 /// (and the catalog does not set another base with `xml:base`), else as a `file:` URI.
 pub fn reference_to(text: &str, catalog: &Path, file: &Path) -> String {
+    // Windows gives a path back from `canonicalize` as `\\?\C:\…`, which is the same place as `C:\…` but not the same text.
+    let plain = |path: &Path| match cfg!(windows) {
+        true => PathBuf::from(xmlcraft_resolve::without_verbatim(&path.to_string_lossy())),
+        false => path.to_path_buf(),
+    };
+    let (catalog, file) = (&plain(catalog), &plain(file));
     let rebased = root_of(&parse(text).syntax()).is_some_and(|root| attributes(&root).iter().any(|a| a.name == "xml:base"));
     let same_root = catalog.components().next() == file.components().next()
         && matches!(file.components().next(), Some(Component::RootDir | Component::Prefix(_)));
@@ -243,7 +249,6 @@ pub fn add_mapping(text: &str, kind: MappingKind, key: &str, reference: &str) ->
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
 
     use super::*;
 
@@ -318,7 +323,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_file_is_written_from_the_folder_of_the_catalog_with_what_a_uri_cannot_hold_escaped() {
-        let catalog = PathBuf::from("/w/conf/catalog.xml");
+        let catalog = std::path::PathBuf::from("/w/conf/catalog.xml");
         assert_eq!(reference_to(NEW_CATALOG, &catalog, Path::new("/w/schemas/a b#1:2.xsd")), "../schemas/a%20b%231%3A2.xsd");
         let based = "<catalog xmlns=\"urn:oasis:names:tc:entity:xmlns:xml:catalog\" xml:base=\"other/\"/>";
         assert_eq!(reference_to(based, &catalog, Path::new("/w/a.xsd")), "file:///w/a.xsd");
@@ -327,5 +332,13 @@ mod tests {
         let text = mapped(NEW_CATALOG, MappingKind::Uri, "n", &reference);
         let read = list(&Catalog::parse(&text, "file:///w/conf/catalog.xml").expect("a catalog"));
         assert_eq!(xmlcraft_resolve::file_path(&read[0].target).as_deref(), Some("/w/conf/é x.xsd"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn both_spellings_of_a_windows_path_are_one_place() {
+        let catalog = Path::new(r"C:\w\conf\catalog.xml");
+        assert_eq!(reference_to(NEW_CATALOG, catalog, Path::new(r"\\?\C:\w\schemas\a b.xsd")), "../schemas/a%20b.xsd");
+        assert_eq!(reference_to(NEW_CATALOG, catalog, Path::new(r"\\?\D:\a.xsd")), "file:///D:/a.xsd");
     }
 }
