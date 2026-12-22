@@ -7886,6 +7886,7 @@ dependencies = [
  "xmlcraft-json",
  "xmlcraft-json-syntax",
  "xmlcraft-query",
+ "xmlcraft-relaxng",
  "xmlcraft-resolve",
  "xmlcraft-schemas",
  "xmlcraft-syntax",

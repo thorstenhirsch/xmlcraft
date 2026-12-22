@@ -26,6 +26,7 @@ xot = "0.31"
 xmlcraft-json = { workspace = true }
 xmlcraft-json-syntax = { workspace = true }
 xmlcraft-resolve = { workspace = true }
+xmlcraft-relaxng = { workspace = true }
 xmlcraft-xbrl = { workspace = true }
 xmlcraft-schemas = { workspace = true }
 xmlcraft-engine = { workspace = true }
