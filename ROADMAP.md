@@ -23,6 +23,7 @@ XmlCraft is a clean-room, open-source XML editor built to match the feature set 
 
 ## Progress log
 
+- 2026-12-22: F12 in an XSLT stylesheet goes from a name to its declaration (templates and their parameters, variables in scope, functions, modes, keys, attribute sets, character maps, output formats, included and imported modules; `xslt_definition`), and the outline names a template rule by its pattern and mode.
 - 2026-12-22: `fn:transform` runs a stylesheet from an XPath expression, a query or another stylesheet (on a source document; initial templates are not implemented). Files are read as the caller reads them, and calls are limited in number and depth.
 - 2026-12-22: XSLT, third stage (M7.29). `xsl:analyze-string`, `xsl:iterate`, `xsl:try`, `xsl:perform-sort`, `xsl:document`, character maps, `copy-of()`, `snapshot()` and `xsl:result-document` run (the engine writes no file: the results come back with their `href`, and the app opens each in an unsaved tab). Also fixed: an empty `xsl:choose` or `xsl:merge` ended its template there without a word (in 0.5.0 too), and errors deep in a template now name their own element. W3C XSLT 3.0: 71.7% → 77.2%.
 - 2026-12-22: results were written in the wrong namespace. An element in no namespace inside a default namespace had no `xmlns=""`, so the output of XQuery, XSLT or `fn:serialize`, read again, put it in the default namespace (in 0.5.0 too); XQuery Update was not affected. `xsl:element` also dropped the prefix its name was written with. W3C XSLT 3.0: 70.8% → 71.7%.

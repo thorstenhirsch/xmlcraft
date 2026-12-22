@@ -98,3 +98,34 @@ fn result_documents_are_listed_and_no_file_is_written() {
     assert_eq!(r["documents"][1], json!({ "href": "b.xml", "text": "<i>b</i>", "bytes": 8, "truncated": false }), "{r}");
     assert_eq!(std::fs::read_dir(root.path()).expect("reads").count(), 0, "nothing was written");
 }
+
+#[test]
+fn a_name_of_a_stylesheet_leads_to_its_declaration_in_an_imported_module_inside_the_root() {
+    let outer = tempfile::tempdir().expect("dir");
+    let root = outer.path().join("root");
+    std::fs::create_dir(&root).expect("creates");
+    let head = r#"<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">"#;
+    let main = format!(
+        "{head}<xsl:import href=\"lib.xsl\"/><xsl:import href=\"../outside.xsl\"/>\n<xsl:template match=\"/\"><xsl:call-template name=\"row\"/><xsl:call-template name=\"away\"/></xsl:template></xsl:stylesheet>"
+    );
+    std::fs::write(root.join("main.xsl"), &main).expect("writes");
+    std::fs::write(root.join("lib.xsl"), format!("{head}\n  <xsl:template name=\"row\"/></xsl:stylesheet>")).expect("writes");
+    std::fs::write(outer.path().join("outside.xsl"), format!("{head}<xsl:template name=\"away\"/></xsl:stylesheet>")).expect("writes");
+    let mut a = Automation::with_root(&root).expect("root");
+    let mut at = |needle: &str| {
+        let offset = main.find(needle).expect("the name") + 1;
+        match a.call("xslt_definition", &json!({ "path": "main.xsl", "offset": offset })).map(|c| c.into_iter().next()) {
+            Ok(Some(Content::Json(v))) => v,
+            other => panic!("{other:?}"),
+        }
+    };
+    let r = at("\"row\"");
+    assert_eq!((r["found"].as_bool(), r["kind"].as_str(), r["name"].as_str()), (Some(true), Some("template"), Some("row")), "{r}");
+    assert!(r["file"].as_str().is_some_and(|f| f.ends_with("lib.xsl")), "{r}");
+    assert_eq!((r["line"].as_u64(), r["column"].as_u64()), (Some(2), Some(23)), "{r}");
+    // The module outside the root is not read.
+    let r = at("\"away\"");
+    assert_eq!(r["found"].as_bool(), Some(false), "{r}");
+    let e = a.call("xslt_definition", &json!({ "text": DOC, "offset": 0 })).expect_err("not a stylesheet");
+    assert!(e.to_string().contains("XSLT stylesheet"), "{e}");
+}

@@ -1,11 +1,11 @@
-//! `xsd_definition`: the definition an XML Schema name refers to.
+//! `xsd_definition`, `xslt_definition` and `json_definition`: where what is named at a place of a document is defined.
 
 use serde_json::{Value, json};
 use xmlcraft_text::Buffer;
 
 use crate::documents::{Source, language_source_properties, position_arg, source, source_and_position_properties};
 use crate::tools::ToolDef;
-use crate::validate::schema_resolver;
+use crate::validate::{local_schema_resolver, schema_resolver};
 use crate::{Automation, Content, Result};
 
 fn data_position_properties() -> Value {
@@ -62,6 +62,21 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             destructive: false,
             handler: xsd_definition,
         },
+        ToolDef {
+            name: "xslt_definition",
+            title: "Find where a name of an XSLT stylesheet is declared",
+            description: "Find where what is named at a place of an XSLT stylesheet is declared: the template of `call-template` (and the parameter of its `with-param`), the variable or parameter a `$name` stands for there, a stylesheet function, a `mode`, an attribute set, a character map, an output \
+                      format, the key of `key('…', …)`, and the module of `include` or `import`. The included and imported modules are looked in too, read with the resolver (open documents as they are edited, catalogs and files through the root confinement; never downloaded). `line` and `column` (from 1) or a byte `offset` say \
+                      the place; the result has `found`, the `kind`, the expanded `name`, the `file` (when it is another document), the byte range and the `line` and `column` (from 1) where the declared name starts and ends. A place that names nothing, or a name that is not declared (a built-in function), is `found: false`.",
+            input_schema: json!({
+                "type": "object",
+                "properties": source_and_position_properties(),
+                "additionalProperties": false,
+            }),
+            read_only: true,
+            destructive: false,
+            handler: xslt_definition,
+        },
     ]
 }
 
@@ -75,14 +90,38 @@ fn xsd_definition(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
     let location = source.path.as_deref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
     let resolver = schema_resolver(a);
     let found = xmlcraft_engine::xsd_definition::definition(&source.text, &location, offset, &resolver).map_err(crate::ToolError::Failed)?;
+    named_definition("xsd", offset, &location, source.lossy, found)
+}
+
+fn xslt_definition(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
+    let source: Source = source(a, args)?;
+    if source.language != xmlcraft_engine::language::Language::Xml || xmlcraft_engine::xslt_complete::xslt_prefix(&source.text).is_none() {
+        return crate::documents::fail("xslt_definition reads an XSLT stylesheet: XML whose root binds the XSLT namespace");
+    }
+    let buffer = Buffer::from_text(&source.text);
+    let offset = position_arg(&source.text, &buffer, args)?;
+    let location = source.path.as_deref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    let resolver = local_schema_resolver(a);
+    let found = xmlcraft_engine::xslt_definition::definition(&source.text, &location, offset, &resolver).map_err(crate::ToolError::Failed)?;
+    named_definition("xslt", offset, &location, source.lossy, found)
+}
+
+/// The answer of a tool that finds a declared name.
+fn named_definition(
+    language: &str,
+    offset: usize,
+    location: &str,
+    lossy: bool,
+    found: Option<xmlcraft_engine::xsd_definition::Definition>,
+) -> Result<Vec<Content>> {
     let mut value = json!({
-        "language": "xsd",
+        "language": language,
         "offset": offset,
         "found": found.is_some(),
         "file": Value::Null,
         "start": Value::Null,
         "end": Value::Null,
-        "lossy": source.lossy,
+        "lossy": lossy,
     });
     if let Some(definition) = found {
         value["kind"] = json!(definition.kind.as_str());
