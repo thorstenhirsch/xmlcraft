@@ -7358,6 +7358,7 @@ dependencies = [
 name = "xmlcraft-engine"
 version = "0.5.0"
 dependencies = [
+ "chrono",
  "log",
  "proptest",
  "rowan",

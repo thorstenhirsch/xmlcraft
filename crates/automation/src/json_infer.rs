@@ -38,11 +38,19 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             }),
         );
     }
+    if let Some(map) = properties.as_object_mut() {
+        map.insert("formats".into(), json!({ "type": "boolean", "description": "Write `format` where every string has one (default true)" }));
+        map.insert(
+            "ranges".into(),
+            json!({ "type": "boolean", "description": "Write `minimum`, `maximum`, `minLength` and `maxLength` as seen (default false)" }),
+        );
+    }
     vec![ToolDef {
         name: "json_infer",
         title: "Generate a JSON Schema from JSON, YAML or BSON documents",
         description: "Learn a JSON Schema (draft 2020-12) from one or more documents: object names (required when every object has them), array items, \
-                      string, integer, number, boolean and null types, and enumerations for strings that repeat. Give `sources` (or one `id`, `path` or \
+                      string, integer, number, boolean and null types, enumerations for strings that repeat, and `format` for strings that are all dates, \
+                      addresses and the like (number ranges and string lengths with `ranges`). Give `sources` (or one `id`, `path` or \
                       `text`, with `language`). A `.bson` file is read as the Extended JSON text of its documents. Returns `schema` as text; \
                       nothing is written to disk.",
         input_schema: json!({ "type": "object", "properties": properties, "additionalProperties": false }),
@@ -74,6 +82,13 @@ fn options_of(args: &Value) -> Result<Options> {
             options.enumerations = Some(EnumerationRule { max_values, min_occurrences });
         }
         Some(_) => return Err(ToolError::InvalidArgs("enumerations is a boolean or an object with max_values and min_occurrences".into())),
+    }
+    for (name, setting) in [("formats", &mut options.formats), ("ranges", &mut options.ranges)] {
+        match args.get(name) {
+            None => {}
+            Some(Value::Bool(on)) => *setting = *on,
+            Some(_) => return Err(ToolError::InvalidArgs(format!("{name} is a boolean"))),
+        }
     }
     Ok(options)
 }

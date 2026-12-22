@@ -11,6 +11,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+chrono = { workspace = true }
 xmlcraft-text = { workspace = true }
 xmlcraft-editor = { workspace = true }
 xmlcraft-dtd = { workspace = true }

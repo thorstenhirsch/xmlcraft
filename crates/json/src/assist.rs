@@ -67,6 +67,127 @@ impl Docs {
     }
 }
 
+/// The most characters of a string made to be long enough.
+const MAX_MADE: usize = 1000;
+
+/// What the schemas that apply to a place say a value written there has to fit (the tightest of what they say).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Limits {
+    pub format: Option<String>,
+    pub pattern: Option<String>,
+    pub minimum: Option<f64>,
+    pub maximum: Option<f64>,
+    pub exclusive_minimum: Option<f64>,
+    pub exclusive_maximum: Option<f64>,
+    pub multiple_of: Option<f64>,
+    pub min_length: Option<usize>,
+    pub max_length: Option<usize>,
+    pub min_items: Option<usize>,
+}
+
+impl Limits {
+    /// A string that fits: an example of the format, or a short text of an allowed length that the pattern accepts; none when nothing
+    /// simple does.
+    pub fn string(&self) -> Option<String> {
+        let example = self.format.as_deref().and_then(|format| {
+            Some(match format {
+                "date-time" => "2000-01-01T00:00:00Z",
+                "date" => "2000-01-01",
+                "time" => "00:00:00Z",
+                "duration" => "P1D",
+                "email" | "idn-email" => "user@example.com",
+                "hostname" | "idn-hostname" => "example.com",
+                "ipv4" => "192.0.2.1",
+                "ipv6" => "2001:db8::1",
+                "uri" | "uri-reference" | "iri" | "iri-reference" => "https://example.com/",
+                "uri-template" => "https://example.com/{id}",
+                "uuid" => "00000000-0000-0000-0000-000000000000",
+                "json-pointer" => "/a",
+                "relative-json-pointer" => "0",
+                "regex" => ".*",
+                _ => return None,
+            })
+        });
+        let (least, most) = (self.min_length.unwrap_or(0), self.max_length.unwrap_or(usize::MAX));
+        if least > most || least > MAX_MADE {
+            return None;
+        }
+        let fits_length = |text: &str| (least..=most).contains(&text.chars().count());
+        let pattern = match &self.pattern {
+            // (A pattern that is not read holds nothing back.)
+            Some(pattern) => RegexBuilder::new(pattern).size_limit(REGEX_SIZE_LIMIT).build().ok(),
+            None => None,
+        };
+        let fits = |text: &str| fits_length(text) && pattern.as_ref().is_none_or(|p| p.is_match(text));
+        if let Some(example) = example
+            && fits(example)
+        {
+            return Some(example.to_owned());
+        }
+        // Short texts of the usual kinds, then each of them brought to the length asked for.
+        const TEXTS: [&str; 14] = [
+            "string",
+            "a",
+            "abc",
+            "ABC",
+            "Abc",
+            "abc123",
+            "ABC123",
+            "a-b",
+            "a_b",
+            "1",
+            "12345",
+            "1234567890",
+            "user@example.com",
+            "https://example.com/",
+        ];
+        let stretched = |text: &str| -> String {
+            let count = text.chars().count().max(1);
+            let times = least.div_ceil(count).max(1);
+            let long = text.repeat(times);
+            long.chars().take(most.min(long.chars().count()).min(least.max(count))).collect()
+        };
+        TEXTS
+            .iter()
+            .map(|t| (*t).to_owned())
+            .chain(TEXTS.iter().map(|t| stretched(t)))
+            // (A pattern often fixes the length itself: `^[0-9]{4}$`.)
+            .chain((2..=12).flat_map(|n| ["1234567890ab", "abcdefghijkl", "ABCDEFGHIJKL"].iter().map(move |t| t.chars().take(n).collect())))
+            .find(|t| fits(t))
+    }
+
+    /// A number that fits (`integer`: a whole one), as JSON writes it; none when nothing simple does.
+    pub fn number(&self, integer: bool) -> Option<String> {
+        let fits = |x: f64| {
+            x.is_finite()
+                && (!integer || x.fract() == 0.0)
+                && self.minimum.is_none_or(|m| x >= m)
+                && self.maximum.is_none_or(|m| x <= m)
+                && self.exclusive_minimum.is_none_or(|m| x > m)
+                && self.exclusive_maximum.is_none_or(|m| x < m)
+                && self.multiple_of.is_none_or(|m| m <= 0.0 || ((x / m) - (x / m).round()).abs() < 1e-9)
+        };
+        let low = self.minimum.into_iter().chain(self.exclusive_minimum).reduce(f64::max);
+        let high = self.maximum.into_iter().chain(self.exclusive_maximum).reduce(f64::min);
+        let mut candidates = vec![0.0];
+        candidates.extend(self.minimum);
+        candidates.extend(self.exclusive_minimum.map(|m| m.floor() + 1.0));
+        candidates.extend(self.maximum);
+        candidates.extend(self.exclusive_maximum.map(|m| m.ceil() - 1.0));
+        candidates.extend(low.map(f64::ceil));
+        candidates.extend(low.zip(high).map(|(a, b)| a / 2.0 + b / 2.0));
+        if let Some(m) = self.multiple_of.filter(|m| *m > 0.0) {
+            let near = |x: f64| (x / m).ceil() * m;
+            candidates.push(m);
+            candidates.extend(low.map(near));
+            candidates.extend(low.map(|x| near(x) + m));
+            candidates.extend(high.map(|x| (x / m).floor() * m));
+        }
+        // (`-0` is written `0`.)
+        candidates.into_iter().find(|x| fits(*x)).map(|x| if x == 0.0 { "0".to_owned() } else { x.to_string() })
+    }
+}
+
 /// A schema (an object) and the base URI it is read with.
 #[derive(Clone)]
 struct Node {
@@ -318,6 +439,43 @@ impl SchemaSet {
         }
         let docs = self.docs_of(&nodes);
         (!docs.is_empty() || docs.deprecated).then_some(docs)
+    }
+
+    /// What a value at `path` has to fit.
+    pub fn limits_at(&self, path: &[Segment]) -> Limits {
+        let mut limits = Limits::default();
+        for node in &self.nodes_at(path) {
+            let Some(schema) = self.value_of(&node.place) else { continue };
+            let number = |key: &str| match schema.get(key).map(|v| &v.data) {
+                Some(Data::Number(n)) => n.parse::<f64>().ok().filter(|n| n.is_finite()),
+                _ => None,
+            };
+            // (A count beyond what a size can be is as large as one can be.)
+            let count = |key: &str| number(key).filter(|n| *n >= 0.0 && n.fract() == 0.0).map(|n| n as usize);
+            let flag = |key: &str| matches!(schema.get(key).map(|v| &v.data), Some(Data::Bool(true)));
+            let higher = |a: Option<f64>, b: Option<f64>| a.into_iter().chain(b).reduce(f64::max);
+            let lower = |a: Option<f64>, b: Option<f64>| a.into_iter().chain(b).reduce(f64::min);
+            // (Draft 4 says with a flag beside `minimum` that the minimum itself is not allowed.)
+            if flag("exclusiveMinimum") {
+                limits.exclusive_minimum = higher(limits.exclusive_minimum, number("minimum"));
+            } else {
+                limits.minimum = higher(limits.minimum, number("minimum"));
+                limits.exclusive_minimum = higher(limits.exclusive_minimum, number("exclusiveMinimum"));
+            }
+            if flag("exclusiveMaximum") {
+                limits.exclusive_maximum = lower(limits.exclusive_maximum, number("maximum"));
+            } else {
+                limits.maximum = lower(limits.maximum, number("maximum"));
+                limits.exclusive_maximum = lower(limits.exclusive_maximum, number("exclusiveMaximum"));
+            }
+            limits.multiple_of = limits.multiple_of.or_else(|| number("multipleOf"));
+            limits.min_length = limits.min_length.max(count("minLength"));
+            limits.max_length = limits.max_length.into_iter().chain(count("maxLength")).min();
+            limits.min_items = limits.min_items.max(count("minItems"));
+            limits.format = limits.format.take().or_else(|| text(schema, "format"));
+            limits.pattern = limits.pattern.take().or_else(|| text(schema, "pattern"));
+        }
+        limits
     }
 
     /// The names that may be written in the object at `path`, except the `present` ones: those the schemas that apply to it declare in

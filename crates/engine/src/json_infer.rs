@@ -1,10 +1,15 @@
 //! A JSON Schema learned from JSON, YAML and BSON documents: the objects, arrays, types and names the documents show.
 //!
 //! The result describes what was seen, not what was meant: a name is required when every object seen has it, an item is the shape of
-//! every item seen, and a string is an enumeration when the values repeat enough (the same rule the XML schema inference uses). It is a
-//! starting point to edit, not a proof of anything about documents that were not read.
+//! every item seen, and a string is an enumeration when the values repeat enough (the same rule the XML schema inference uses). Strings
+//! that all have one of the common formats (a date, an address) say so with `format`, which describes and does not restrict; ranges of
+//! numbers and lengths are written only when asked for, as a few documents say little about them. It is a starting point to edit, not a
+//! proof of anything about documents that were not read.
 
 use std::collections::BTreeMap;
+use std::net::{Ipv4Addr, Ipv6Addr};
+
+use chrono::{DateTime, NaiveDate};
 
 use serde_json::{Map, Value as Json, json};
 use xmlcraft_json_syntax::{Data, Options as ParseOptions, Value, parse, parse_lines};
@@ -43,11 +48,15 @@ impl Default for EnumerationRule {
 pub struct Options {
     /// `None`: no enumerations.
     pub enumerations: Option<EnumerationRule>,
+    /// Write `format` where every string has one.
+    pub formats: bool,
+    /// Write `minimum` and `maximum` of numbers and `minLength` and `maxLength` of strings as they were seen.
+    pub ranges: bool,
 }
 
 impl Default for Options {
     fn default() -> Options {
-        Options { enumerations: Some(EnumerationRule::default()) }
+        Options { enumerations: Some(EnumerationRule::default()), formats: true, ranges: false }
     }
 }
 
@@ -70,6 +79,12 @@ struct Shape {
     arrays: u64,
     objects: u64,
     string_values: BTreeMap<String, u64>,
+    /// The formats every string so far has (a bit for each of [`FORMATS`]).
+    formats: u8,
+    /// The least and the greatest length of the strings, in characters.
+    lengths: Option<(usize, usize)>,
+    /// The least and the greatest number, each with how it is written.
+    range: Option<((f64, String), (f64, String))>,
     /// More different strings than the rule can hold.
     many_strings: bool,
     items: Option<Box<Shape>>,
@@ -91,11 +106,26 @@ impl Shape {
             Data::Bool(_) => self.booleans = self.booleans.saturating_add(1),
             Data::Number(number) => {
                 self.numbers = self.numbers.saturating_add(1);
-                if number.parse::<f64>().is_ok_and(|n| n.is_finite() && n.fract() == 0.0) {
+                let value = number.parse::<f64>().ok().filter(|n| n.is_finite());
+                if value.is_some_and(|n| n.fract() == 0.0) {
                     self.integers = self.integers.saturating_add(1);
+                }
+                if let Some(n) = value {
+                    let (least, greatest) = self.range.get_or_insert_with(|| ((n, number.clone()), (n, number.clone())));
+                    if n < least.0 {
+                        *least = (n, number.clone());
+                    }
+                    if n > greatest.0 {
+                        *greatest = (n, number.clone());
+                    }
                 }
             }
             Data::String(text) => {
+                let formats = formats_of(text);
+                self.formats = if self.strings == 0 { formats } else { self.formats & formats };
+                let length = text.chars().count();
+                let (least, greatest) = self.lengths.get_or_insert((length, length));
+                (*least, *greatest) = ((*least).min(length), (*greatest).max(length));
                 self.strings = self.strings.saturating_add(1);
                 if let Some(count) = self.string_values.get_mut(text) {
                     *count = count.saturating_add(1);
@@ -183,13 +213,87 @@ impl Shape {
         {
             schema.insert("items".into(), items.schema(options));
         }
-        if let Some(rule) = options.enumerations
-            && let Some(values) = self.enumeration(rule)
+        let enumeration = options.enumerations.and_then(|rule| self.enumeration(rule));
+        // (An enumeration says all there is to say about the strings.)
+        if enumeration.is_none() {
+            if options.formats
+                && let Some((_, name)) = FORMATS.iter().enumerate().find(|(bit, _)| self.formats & (1 << bit) != 0)
+            {
+                schema.insert("format".into(), json!(name));
+            }
+            if options.ranges
+                && let Some((least, greatest)) = self.lengths
+            {
+                schema.insert("minLength".into(), json!(least));
+                schema.insert("maxLength".into(), json!(greatest));
+            }
+        }
+        if options.ranges
+            && let Some(((_, least), (_, greatest))) = &self.range
         {
+            // (As the documents write them; what is not a JSON number, as JSON5 allows, is left out.)
+            for (keyword, written) in [("minimum", least), ("maximum", greatest)] {
+                if let Ok(number) = serde_json::from_str::<serde_json::Number>(written) {
+                    schema.insert(keyword.into(), Json::Number(number));
+                }
+            }
+        }
+        if let Some(values) = enumeration {
             schema.insert("enum".into(), json!(values));
         }
         Json::Object(schema)
     }
+}
+
+/// The formats that are recognised, the one that says most first.
+const FORMATS: [&str; 8] = ["date-time", "date", "time", "uuid", "email", "uri", "ipv4", "ipv6"];
+
+/// Which of [`FORMATS`] `text` has, a bit for each.
+fn formats_of(text: &str) -> u8 {
+    // (Nothing that has a format is longer than an address on the web usually is.)
+    if text.is_empty() || text.len() > 2048 {
+        return 0;
+    }
+    let date_time = |text: &str| matches!(text.as_bytes().get(10), Some(b'T' | b't')) && DateTime::parse_from_rfc3339(text).is_ok();
+    let is = [
+        date_time(text),
+        text.len() == 10 && NaiveDate::parse_from_str(text, "%Y-%m-%d").is_ok(),
+        text.get(..1).is_some_and(|c| c.bytes().all(|b| b.is_ascii_digit())) && date_time(&format!("1970-01-01T{text}")),
+        is_uuid(text),
+        is_email(text),
+        is_web_address(text),
+        text.parse::<Ipv4Addr>().is_ok(),
+        text.parse::<Ipv6Addr>().is_ok(),
+    ];
+    is.iter().enumerate().fold(0, |bits, (bit, yes)| if *yes { bits | (1 << bit) } else { bits })
+}
+
+fn is_uuid(text: &str) -> bool {
+    text.len() == 36 && text.bytes().enumerate().all(|(at, b)| if matches!(at, 8 | 13 | 18 | 23) { b == b'-' } else { b.is_ascii_hexdigit() })
+}
+
+fn is_email(text: &str) -> bool {
+    let Some((name, domain)) = text.split_once('@') else { return false };
+    let plain = |c: char| !c.is_whitespace() && !matches!(c, '@' | '/' | '\\' | ':' | ',' | '<' | '>');
+    !name.is_empty()
+        && name.chars().all(plain)
+        && domain.contains('.')
+        && domain.split('.').all(|label| !label.is_empty() && label.chars().all(plain))
+}
+
+/// An absolute URI of the kinds that are unmistakable: `scheme://…` and `urn:…` (a word and a colon could be anything).
+fn is_web_address(text: &str) -> bool {
+    if text.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    if text.strip_prefix("urn:").is_some_and(|rest| !rest.is_empty()) {
+        return true;
+    }
+    text.split_once("://").is_some_and(|(scheme, rest)| {
+        !rest.is_empty()
+            && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    })
 }
 
 #[derive(Default)]
@@ -385,9 +489,11 @@ mod tests {
     fn strings_that_repeat_are_an_enumeration_and_the_rule_can_turn_it_off() {
         let schema = infer_one(r#"["red", "green", "red", "green"]"#);
         assert_eq!(schema["items"]["enum"], json!(["green", "red"]));
-        let inferred =
-            infer(&[Document { text: r#"["red", "green"]"#, language: Language::Json(JsonFlavor::Json) }], &Options { enumerations: None })
-                .expect("a schema");
+        let inferred = infer(
+            &[Document { text: r#"["red", "green"]"#, language: Language::Json(JsonFlavor::Json) }],
+            &Options { enumerations: None, ..Options::default() },
+        )
+        .expect("a schema");
         let schema: Json = serde_json::from_str(&inferred.schema).expect("JSON");
         assert_eq!(schema["items"].get("enum"), None);
     }
@@ -428,6 +534,62 @@ mod tests {
         assert_eq!(outcomes.len(), 1);
         assert_eq!(outcomes[0].serial, 7);
         assert!(outcomes[0].result.as_ref().is_ok_and(|i| i.schema.contains("\"a\"")));
+    }
+
+    #[test]
+    fn strings_that_all_have_a_format_say_so() {
+        let format = |values: &[&str]| {
+            let text = serde_json::to_string(values).expect("JSON");
+            infer_one(&text)["items"].get("format").and_then(Json::as_str).map(str::to_owned)
+        };
+        for (expected, values) in [
+            ("date-time", ["2026-01-02T03:04:05Z", "2026-12-31t23:59:59.5+01:00"]),
+            ("date", ["2026-01-02", "2024-02-29"]),
+            ("time", ["03:04:05Z", "23:59:59.25-05:00"]),
+            ("uuid", ["123e4567-e89b-12d3-a456-426614174000", "00000000-0000-0000-0000-00000000000A"]),
+            ("email", ["a@example.com", "first.last+x@mail.example.org"]),
+            ("uri", ["https://example.com/a?b=1", "urn:isbn:0451450523"]),
+            ("ipv4", ["192.0.2.1", "10.0.0.255"]),
+            ("ipv6", ["2001:db8::1", "::1"]),
+        ] {
+            assert_eq!(format(&values).as_deref(), Some(expected), "{values:?}");
+        }
+        for values in [
+            ["2026-01-02", "soon"],
+            ["2026-1-2", "2026-01-02"],
+            ["2025-02-29", "2025-03-01"],
+            ["2026-01-02 03:04:05Z", "2026-01-02T03:04:05Z"],
+            ["a@b", "c@d"],
+            ["note: this", "a:b"],
+            ["300.0.0.1", "1.2.3.4"],
+            ["", "https://x"],
+        ] {
+            assert_eq!(format(&values), None, "{values:?}");
+        }
+        // Not when it is off, and an enumeration needs no format.
+        let schema = infer_one(r#"["2026-01-02", "2026-01-02", "2026-01-03", "2026-01-03"]"#);
+        assert_eq!(schema["items"].get("format"), None);
+        let off = infer(
+            &[Document { text: r#"["2026-01-02"]"#, language: Language::Json(JsonFlavor::Json) }],
+            &Options { formats: false, ..Options::default() },
+        )
+        .expect("a schema");
+        assert!(!off.schema.contains("format"), "{}", off.schema);
+    }
+
+    #[test]
+    fn ranges_and_lengths_are_written_when_asked_for() {
+        let text = r#"[{"n": 3, "s": "ab"}, {"n": -2.50, "s": "größer"}, {"n": 10, "s": "a"}]"#;
+        let plain = infer_one(text);
+        assert_eq!(plain["items"]["properties"]["n"].get("minimum"), None);
+        assert_eq!(plain["items"]["properties"]["s"].get("minLength"), None);
+        let ranged = infer(&[Document { text, language: Language::Json(JsonFlavor::Json) }], &Options { ranges: true, ..Options::default() })
+            .expect("a schema");
+        let schema: Json = serde_json::from_str(&ranged.schema).expect("JSON");
+        let n = &schema["items"]["properties"]["n"];
+        assert_eq!((n["minimum"].as_f64(), n["maximum"].as_f64()), (Some(-2.5), Some(10.0)));
+        let s = &schema["items"]["properties"]["s"];
+        assert_eq!((s["minLength"].as_u64(), s["maxLength"].as_u64()), (Some(1), Some(6)), "characters, not bytes");
     }
 
     #[test]

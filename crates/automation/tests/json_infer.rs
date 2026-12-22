@@ -102,3 +102,21 @@ fn documents_too_large_together_are_refused_once_the_cap_is_passed() {
         infer(&mut a, json!({ "text": "[\"x\", \"x\"]", "language": "json", "enumerations": { "max_values": 1 } })).expect("one value is allowed");
     assert_eq!(schema(&ok)["items"]["enum"], json!(["x"]));
 }
+
+#[test]
+fn formats_are_written_unless_turned_off_and_ranges_when_asked_for() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut a = Automation::with_root(dir.path()).expect("root");
+    let text = r#"[{"on": "2026-01-02", "n": 4}, {"on": "2026-03-04", "n": 9}]"#;
+    let plain = schema(&infer(&mut a, json!({ "text": text, "language": "json" })).expect("runs"));
+    assert_eq!(plain["items"]["properties"]["on"]["format"], "date");
+    assert_eq!(plain["items"]["properties"]["n"].get("minimum"), None);
+    let asked = schema(&infer(&mut a, json!({ "text": text, "language": "json", "formats": false, "ranges": true })).expect("runs"));
+    assert_eq!(asked["items"]["properties"]["on"].get("format"), None);
+    assert_eq!(asked["items"]["properties"]["on"]["minLength"], 10);
+    assert_eq!((&asked["items"]["properties"]["n"]["minimum"], &asked["items"]["properties"]["n"]["maximum"]), (&json!(4), &json!(9)));
+    for args in [json!({ "text": text, "language": "json", "ranges": "yes" }), json!({ "text": text, "language": "json", "formats": 1 })] {
+        let err = infer(&mut a, args.clone()).expect_err("refused");
+        assert!(matches!(err, ToolError::InvalidArgs(_) | ToolError::Failed(_)), "{args}: {err:?}");
+    }
+}
