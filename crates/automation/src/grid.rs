@@ -37,7 +37,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             title: "List the rows of the grid",
             description: "List the rows of the grid of an XML, JSON or YAML document: each with its `path` (indexes from the top), `depth`, `name` (an element or attribute name, a key, \
                           `[0]` for an array item, `#text`, `#comment`), `type`, `value` (an element that holds only text shows it; a container shows `{3}` or `[2]`), \
-                          `children`, whether it is `editable`, and `line` and `column`. An element with only text has no row for the text. `expand` says which rows are open.",
+                          `children`, whether it is `editable`, and `line` and `column`. An element with only text has no row for the text, and neither has white space between XML elements. `expand` says which rows are open.",
             input_schema: json!({ "type": "object", "properties": rows, "additionalProperties": false }),
             read_only: true,
             destructive: false,
