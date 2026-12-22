@@ -85,7 +85,8 @@ fn round_decimal(arg: Decimal, precision: i32) -> error::Result<atomic::Atomic> 
             };
             let arg = arg / d;
             let arg = arg.round_dp_with_strategy(0, rounding_strategy);
-            let arg = arg * d;
+            // XmlCraft patch: rounding up can pass the largest decimal.
+            let arg = arg.checked_mul(d).ok_or(error::Error::FOAR0002)?;
             Ok(arg.into())
         }
     }
@@ -138,7 +139,7 @@ pub(crate) fn round_half_to_even_atomic(
 ) -> error::Result<atomic::Atomic> {
     match arg {
         atomic::Atomic::Integer(_, i) => round_half_to_even_integer(i, precision),
-        atomic::Atomic::Decimal(d) => Ok(round_half_to_even_decimal(*d, precision).into()),
+        atomic::Atomic::Decimal(d) => Ok(round_half_to_even_decimal(*d, precision)?.into()),
         // even though the spec claims we should cast to an infinite
         // precision decimal, we don't have such a thing, so we
         // make do with doing the operation directly on f32 and f64
@@ -151,7 +152,7 @@ pub(crate) fn round_half_to_even_atomic(
             // says
             let f = Decimal::from_f32_retain(f);
             if let Some(f) = f {
-                let f = round_half_to_even_decimal(f, precision);
+                let f = round_half_to_even_decimal(f, precision)?;
                 // turn f back into a float
                 let f: f32 = f.try_into().map_err(|_| error::Error::FOAR0001)?;
                 Ok(f.into())
@@ -168,7 +169,7 @@ pub(crate) fn round_half_to_even_atomic(
             // says
             let d = Decimal::from_f64_retain(d);
             if let Some(d) = d {
-                let d = round_half_to_even_decimal(d, precision);
+                let d = round_half_to_even_decimal(d, precision)?;
                 // turn d back into a double
                 let d: f64 = d.try_into().map_err(|_| error::Error::FOAR0001)?;
                 Ok(d.into())
@@ -216,20 +217,21 @@ fn round_half_to_even_integer_negative(arg: IBig, precision: u32) -> atomic::Ato
 // Round half to even (bankers' rounding) for decimal
 // we also support negative precision
 // in case of half-way, we go to the lowest even number
-fn round_half_to_even_decimal(x: Decimal, precision: i32) -> Decimal {
+fn round_half_to_even_decimal(x: Decimal, precision: i32) -> error::Result<Decimal> {
     match precision.cmp(&0) {
         Ordering::Equal | Ordering::Greater => {
-            x.round_dp_with_strategy(precision as u32, RoundingStrategy::MidpointNearestEven)
+            Ok(x.round_dp_with_strategy(precision as u32, RoundingStrategy::MidpointNearestEven))
         }
         Ordering::Less => {
             // round-half-to-even(12450.00, -2) = 12400
             // round-half-to-even(12350.00, -2) = 12400
             let Some(d) = decimal_power(precision.unsigned_abs()) else {
-                return Decimal::ZERO;
+                return Ok(Decimal::ZERO);
             };
             let x = x / d;
             let x = x.round_dp_with_strategy(0, RoundingStrategy::MidpointNearestEven);
-            x * d
+            // XmlCraft patch: rounding up can pass the largest decimal.
+            x.checked_mul(d).ok_or(error::Error::FOAR0002)
         }
     }
 }
