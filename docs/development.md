@@ -74,6 +74,6 @@ To add a file: add a `[[file]]` to the manifest with an empty `sha256`, run `--u
 
 - 2026-10-27: created.
 - 2026-10-27: `cargo xtask bench` described (under "Measuring performance").
-- 2026-12-22: the fuzzer's `--as` targets described.
 - 2026-10-27: `cargo xtask fuzz` and `xmlcraft-cli check-one` described.
 - 2026-10-28: `cargo xtask schemas` described (under "Bundled schemas").
+- 2026-12-22: the fuzzer's `--as` targets described.
