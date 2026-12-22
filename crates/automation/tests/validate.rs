@@ -552,3 +552,64 @@ fn a_dtd_problem_says_where_it_is_declared_in_the_document_or_the_dtd_file() {
     let result = call(&mut a, json!({ "path": doc })).expect("runs");
     assert_eq!(declarations(&result), [("vc.empty-element-has-content".to_owned(), "r.dtd".to_owned(), 2, 1)], "{result}");
 }
+
+/// More than the size a tree is built for (32 MiB), in lines of 15 bytes.
+const LARGE_ITEMS: usize = (33 << 20) / 15;
+
+fn large_document(last: &str) -> String {
+    format!(
+        "<r xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:noNamespaceSchemaLocation=\"r.xsd\">\n{}{last}\n</r>\n",
+        "<item>1</item>\n".repeat(LARGE_ITEMS)
+    )
+}
+
+#[test]
+fn a_large_file_is_validated_as_it_is_read() {
+    let dir = tempfile::tempdir().expect("dir");
+    write(
+        dir.path(),
+        "r.xsd",
+        "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\">\n<xs:element name=\"r\"><xs:complexType><xs:sequence>\n\
+         <xs:element name=\"item\" type=\"xs:int\" maxOccurs=\"unbounded\"/>\n</xs:sequence></xs:complexType></xs:element></xs:schema>",
+    );
+    let text = large_document("<item>\u{e9}</item>");
+    let bad = write(dir.path(), "bad.xml", &text);
+    let mut a = Automation::with_root(dir.path()).expect("root");
+    let result = call(&mut a, json!({ "path": bad })).expect("runs");
+    let pick = |keys: &[&str]| keys.iter().map(|k| result[*k].clone()).collect::<Vec<_>>();
+    assert_eq!(
+        pick(&["streamed", "kind", "well_formed", "validated", "valid", "errors", "truncated", "lossy"]),
+        [json!(true), json!("xsd"), json!(true), json!(true), json!(false), json!(1), json!(false), json!(false)],
+        "{result}"
+    );
+    let problem = &result["problems"][0];
+    let line = LARGE_ITEMS + 2;
+    assert_eq!(
+        (problem["kind"].clone(), problem["code"].clone(), problem["line"].clone(), problem["column"].clone()),
+        (json!("validity"), json!("cvc.invalid-value"), json!(line), json!(2)),
+        "{result}"
+    );
+    assert_eq!(problem["declaration"]["line"], json!(3), "{result}");
+    // The same text given in the call is read the same way.
+    let given = call(&mut a, json!({ "text": text, "schema": dir.path().join("r.xsd") })).expect("runs");
+    assert_eq!((given["streamed"].clone(), given["problems"][0]["line"].clone()), (json!(true), json!(line)), "{given}");
+
+    let good = write(dir.path(), "good.xml", &large_document("<item>2</item>"));
+    let result = call(&mut a, json!({ "path": good })).expect("runs");
+    assert_eq!((result["valid"].clone(), result["errors"].clone(), result["problems"].clone()), (json!(true), json!(0), json!([])), "{result}");
+
+    let broken = write(dir.path(), "broken.xml", &large_document("<item>2</oops>"));
+    let result = call(&mut a, json!({ "path": broken })).expect("runs");
+    assert_eq!(
+        (result["well_formed"].clone(), result["validated"].clone(), result["valid"].clone()),
+        (json!(false), json!(false), json!(false)),
+        "{result}"
+    );
+    assert_eq!(result["problems"][0]["line"], json!(line), "{result}");
+
+    // A large file outside the root is refused like any other.
+    let inside = dir.path().join("inside");
+    std::fs::create_dir(&inside).expect("folder");
+    let mut a = Automation::with_root(&inside).expect("root");
+    assert!(call(&mut a, json!({ "path": good })).is_err());
+}

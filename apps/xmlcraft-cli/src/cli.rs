@@ -5,6 +5,7 @@
 //!   well-formed, validity against their DTD, or against the XML Schema they name (`xsi:schemaLocation`) or `--schema` gives, read by the XSD
 //!   version `--xsd-version` says (`auto`, the default: 1.1 when the schema's `vc:minVersion` asks for it, else 1.0); the problems are printed as
 //!   `file:line:column: severity: message` (a problem in an external text of the DTD, or in a schema document, names that file).
+//!   A file larger than 32 MiB is validated as it is read, not held, so it may be larger than the app can open.
 //! - `infer FILE… [--dtd] [--layout russian-doll|salami-slice|venetian-blind] [--no-types] [--no-enumerations] [--bounded] [--out DIR [--force]]
 //!   [--root DIR]`: generate an XML Schema (or a DTD) from the documents. One file is printed to standard output; with `--out` the files are written
 //!   there (a schema with several namespaces is one file each), and a file that exists is only replaced with `--force`.
@@ -713,6 +714,11 @@ fn check(
                             ),
                         );
                     }
+                    if result["truncated"] == true {
+                        let listed = result["problems"].as_array().map_or(0, Vec::len);
+                        let errors = result["errors"].as_u64().unwrap_or(0);
+                        let _ = writeln!(err, "xmlcraft-cli: {file}: {errors} errors; only the first {listed} problems are listed");
+                    }
                     if result["well_formed"] == true && result["warnings"].as_u64() == Some(0) && result["errors"].as_u64() == Some(0) && !doubtful {
                         // ("Well-formed" is XML's word; a JSON, YAML or DTD file has no syntax errors.)
                         let xml = result["language"].as_str().is_none_or(|l| l == "xml");
@@ -1303,6 +1309,16 @@ mod tests {
         let (code, out, _) = run(Command::Validate { files: vec![driver.into()], schema: None, xsd_version: None, root: None, json: false });
         assert_eq!(code, 1);
         assert!(out.contains("inline.mod:3:") && out.contains("declared more than once"), "{out}");
+    }
+
+    #[test]
+    fn a_list_of_problems_that_is_cut_short_says_how_many_there_are() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("many.xml");
+        std::fs::write(&path, format!("<!DOCTYPE r [<!ELEMENT r EMPTY>]>\n<r>{}</r>", "<x/>".repeat(600))).expect("writes");
+        let (code, _, err) = run(Command::Validate { files: vec![path], schema: None, xsd_version: None, root: None, json: false });
+        assert_eq!(code, 1);
+        assert!(err.contains("only the first 500 problems are listed"), "{err}");
     }
 
     #[test]

@@ -46,6 +46,7 @@ mod script;
 mod soap_proxy;
 mod tools;
 mod validate;
+mod validate_large;
 mod wsdl;
 mod xbrl;
 mod xpath;

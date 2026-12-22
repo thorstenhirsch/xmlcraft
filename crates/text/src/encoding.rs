@@ -311,6 +311,115 @@ pub fn decode(bytes: &[u8], detected: &Detected) -> Decoded {
     Decoded { text, lossy }
 }
 
+/// How many bytes of the start of a file [`PieceDecoder::new`] needs to see (all of a shorter file).
+pub const SNIFFED: usize = 4 * DECLARATION_SCAN;
+
+/// Reads a file given in pieces, as [`sniff`] and [`decode`] read a whole one, for a file too large to be held whole. What it reads
+/// is not written back, so it does not say whether writing it would give the same bytes: only whether bytes were replaced.
+pub struct PieceDecoder {
+    encoding: Encoding,
+    /// Bytes of the byte-order mark still to be passed over.
+    mark: usize,
+    /// The decoder of an encoding that `encoding_rs` reads (not one that is narrowed here).
+    decoder: Option<encoding_rs::Decoder>,
+    /// What [`Self::look`] has seen, while a narrowed encoding has to be settled.
+    look: Option<Look>,
+    lossy: bool,
+}
+
+/// What the bytes of a file that declares a narrowed encoding are like.
+struct Look {
+    c1: bool,
+    high: bool,
+    utf8: encoding_rs::Decoder,
+    not_utf8: bool,
+}
+
+impl PieceDecoder {
+    /// `head` is the start of the file: its first [`SNIFFED`] bytes, or all of it.
+    pub fn new(head: &[u8]) -> Self {
+        // (The head alone: a narrowed encoding is settled by `look`, which sees every byte.)
+        let body_is_narrowed = |declared: &str| Encoding::from_label(declared).filter(|e| e.1 != Narrow::No);
+        let detected = sniff(head);
+        let narrowed = (!detected.bom && !detected.encoding.is_utf16()).then(|| detected.declared.as_deref().and_then(body_is_narrowed)).flatten();
+        let encoding = narrowed.unwrap_or(detected.encoding);
+        let mark = if detected.bom { encoding.bom_bytes().len() } else { 0 };
+        let look = narrowed.map(|_| Look { c1: false, high: false, utf8: encoding_rs::UTF_8.new_decoder_without_bom_handling(), not_utf8: false });
+        let decoder = (encoding.1 == Narrow::No).then(|| encoding.0.new_decoder_without_bom_handling());
+        Self { encoding, mark, decoder, look, lossy: false }
+    }
+
+    /// Whether the encoding depends on all the bytes (ISO 8859 and US-ASCII, which are read as the wider encoding when the file has
+    /// bytes they do not have): every piece is then to be given to [`Self::look`] before the first one is read.
+    pub fn needs_a_look(&self) -> bool {
+        self.look.is_some()
+    }
+
+    pub fn look(&mut self, piece: &[u8]) {
+        let Some(look) = &mut self.look else { return };
+        look.c1 |= piece.iter().any(|b| (0x80..=0x9F).contains(b));
+        look.high |= !piece.is_ascii();
+        if !look.not_utf8 {
+            let mut text = String::new();
+            look.not_utf8 = !feed(&mut look.utf8, piece, &mut text, false);
+        }
+    }
+
+    fn settle(&mut self) {
+        let Some(mut look) = self.look.take() else { return };
+        // (A character cut off at the end of the file is not UTF-8 either.)
+        let mut text = String::new();
+        look.not_utf8 |= !feed(&mut look.utf8, &[], &mut text, true);
+        self.encoding = match self.encoding.1 {
+            Narrow::Iso if look.c1 => Encoding(self.encoding.0, Narrow::No),
+            Narrow::Ascii if look.high && !look.not_utf8 => Encoding::UTF_8,
+            Narrow::Ascii if look.high => Encoding::WINDOWS_1252,
+            _ => self.encoding,
+        };
+        self.decoder = (self.encoding.1 == Narrow::No).then(|| self.encoding.0.new_decoder_without_bom_handling());
+    }
+
+    /// Add the text of the next piece to `into`.
+    pub fn read(&mut self, piece: &[u8], into: &mut String) {
+        self.settle();
+        let skipped = self.mark.min(piece.len());
+        self.mark -= skipped;
+        let piece = piece.get(skipped..).unwrap_or_default();
+        match &mut self.decoder {
+            Some(decoder) => self.lossy |= !feed(decoder, piece, into, false),
+            None => into.push_str(&self.encoding.decode_narrow(piece, &mut self.lossy)),
+        }
+    }
+
+    /// The end of the file.
+    pub fn finish(&mut self, into: &mut String) {
+        self.settle();
+        if let Some(mut decoder) = self.decoder.take() {
+            self.lossy |= !feed(&mut decoder, &[], into, true);
+        }
+    }
+
+    /// Some bytes could not be read and were replaced by U+FFFD.
+    pub fn lossy(&self) -> bool {
+        self.lossy
+    }
+}
+
+/// Give `bytes` to `decoder`, adding their text to `into`; `false` when something had to be replaced.
+fn feed(decoder: &mut encoding_rs::Decoder, mut bytes: &[u8], into: &mut String, last: bool) -> bool {
+    let mut clean = true;
+    loop {
+        into.reserve(decoder.max_utf8_buffer_length(bytes.len()).unwrap_or(bytes.len()).max(8));
+        let (result, read, replaced) = decoder.decode_to_string(bytes, into, last);
+        clean &= !replaced;
+        bytes = bytes.get(read..).unwrap_or_default();
+        match result {
+            encoding_rs::CoderResult::InputEmpty => return clean,
+            encoding_rs::CoderResult::OutputFull => {}
+        }
+    }
+}
+
 /// What to do with a character the encoding cannot hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unmappable {
@@ -486,6 +595,44 @@ mod tests {
 
     fn det(encoding: Encoding, bom: bool) -> Detected {
         Detected { encoding, bom, declared: None }
+    }
+
+    #[test]
+    fn a_file_read_in_pieces_is_read_as_a_whole_one_wherever_it_is_cut() {
+        let utf16 = |bom: &[u8], text: &str, le: bool| {
+            let units = text.encode_utf16().flat_map(move |u| if le { u.to_le_bytes() } else { u.to_be_bytes() });
+            bom.iter().copied().chain(units).collect::<Vec<u8>>()
+        };
+        let files = [
+            "<a>\u{e9}\u{65e5}\u{1F600}</a>".as_bytes().to_vec(),
+            b"\xEF\xBB\xBF<a/>".to_vec(),
+            b"<a>\xC3</a>\xE2\x82".to_vec(),
+            utf16(&[0xFF, 0xFE], "<a>\u{1F600}</a>", true),
+            utf16(&[0xFE, 0xFF], "<a>\u{e9}</a>", false),
+            utf16(&[], "<?xml version=\"1.0\"?><a/>", true),
+            b"<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><a>\xE9</a>".to_vec(),
+            b"<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><a>\xE9\x80</a>".to_vec(),
+            b"<?xml version=\"1.0\" encoding=\"US-ASCII\"?><a>x</a>".to_vec(),
+            b"<?xml version=\"1.0\" encoding=\"US-ASCII\"?><a>\xC3\xA9</a>".to_vec(),
+            b"<?xml version=\"1.0\" encoding=\"US-ASCII\"?><a>\xE9</a>".to_vec(),
+            b"<?xml version=\"1.0\" encoding=\"Shift_JIS\"?><a>\x93\xfa\x96</a>".to_vec(),
+            Vec::new(),
+        ];
+        for bytes in &files {
+            let whole = decode(bytes, &sniff(bytes));
+            for size in [1, 2, 3, 5, 4096] {
+                let mut decoder = PieceDecoder::new(bytes.get(..bytes.len().min(SNIFFED)).unwrap_or_default());
+                if decoder.needs_a_look() {
+                    bytes.chunks(size).for_each(|piece| decoder.look(piece));
+                }
+                let mut text = String::new();
+                bytes.chunks(size).for_each(|piece| decoder.read(piece, &mut text));
+                decoder.finish(&mut text);
+                assert_eq!(text, whole.text, "{bytes:?} in pieces of {size}");
+                // (Whether writing it back gives the same bytes is not asked of pieces; bytes that could not be read are said.)
+                assert_eq!(decoder.lossy(), whole.text.contains('\u{FFFD}'), "{bytes:?} in pieces of {size}");
+            }
+        }
     }
 
     #[test]
