@@ -1372,19 +1372,24 @@ impl<'a> Interpreter<'a> {
     ) -> error::Result<sequence::Sequence> {
         let program = self.runnable.program();
         let declarations = &program.declarations;
-        let Some((mode, index)) = self.xslt.current_rule() else { return Ok(sequence::Sequence::default()) };
+        let Some((mode, index)) = self.xslt.current_rule() else {
+            return Err(crate::library::xslt_runtime::raise(
+                "XTDE0560",
+                "xsl:next-match or xsl:apply-imports is used where there is no current template rule".to_string(),
+            ));
+        };
         let Some(current) = declarations.mode_lookup.get(mode, index).copied() else { return Ok(sequence::Sequence::default()) };
         let precedence_of = |f: &function::InlineFunctionId| declarations.rule_precedence.get(f).copied().unwrap_or((0, 0));
         let (precedence, lowest) = precedence_of(&current);
         let found = declarations
             .mode_lookup
             .lookup(mode, index.saturating_add(1), |pattern, f| {
-                // (The other branches of a union pattern are the same rule.)
+                // (Each branch of a union with no priority is a rule of its own, so the same template can come again, §6.5.)
                 let imported = !imports || {
                     let p = precedence_of(f).0;
                     p == 0 || (lowest..precedence).contains(&p)
                 };
-                *f != current && imported && self.matches(pattern, &item)
+                imported && self.matches(pattern, &item)
             })
             .map(|(i, f)| (i, *f));
         match found {

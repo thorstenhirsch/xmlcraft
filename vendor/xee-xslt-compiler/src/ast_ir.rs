@@ -93,6 +93,8 @@ struct IrConverter<'a> {
     in_built_in: bool,
     /// The mode `#current` is, in the rule being compiled.
     current_mode: Option<ir::ApplyTemplatesModeValue>,
+    /// Compiling where there is no current template rule (`for-each`, a function, a key, a global variable, …).
+    no_rule: bool,
     /// The named modes the stylesheet uses, in order of first use.
     modes: Vec<OwnedName>,
     /// What each declared mode does with a node no rule matches (`None`: the unnamed mode).
@@ -200,6 +202,16 @@ impl<K: PartialEq + Copy, V> Winners<K, V> {
     fn into_values(self) -> Vec<(usize, V)> {
         self.found.into_iter().map(|w| (w.unit, w.value)).collect()
     }
+}
+
+/// Where a module has an `xml:base` attribute, if an element of it has one.
+fn xml_base(text: &str) -> Option<usize> {
+    let offset = text.find("xml:base")?;
+    let mut xot = xot::Xot::new();
+    let root = xot.parse(text).ok()?;
+    let base = xot.add_name_ns("base", xot.xml_namespace());
+    let found = xot.descendants(root).any(|n| xot.is_element(n) && xot.attributes(n).contains_key(base));
+    found.then_some(offset)
 }
 
 /// The 1-based line of the byte `offset` of `text`.
@@ -359,6 +371,7 @@ impl<'a> IrConverter<'a> {
             template_params: false,
             in_built_in: false,
             current_mode: None,
+            no_rule: false,
             modes: Vec::new(),
             no_match: Vec::new(),
             functions: xpath_ast::XsltFunctions::default(),
@@ -633,7 +646,7 @@ impl<'a> IrConverter<'a> {
                     self.located(value)?
                 }
                 (_, Some(variable)) => {
-                    let value = self.variable_value(variable.select.as_ref(), &variable.sequence_constructor, variable.as_.as_ref());
+                    let value = self.without_rule(|c| c.variable_value(variable.select.as_ref(), &variable.sequence_constructor, variable.as_.as_ref()));
                     let value = self.located(value)?;
                     self.marked(variable.span.start, value)
                 }
@@ -717,6 +730,14 @@ impl<'a> IrConverter<'a> {
         bindings = bindings.concat(b);
         let mut modules = Vec::new();
         if self.uses_documents {
+            // `xml:base` would move where they are read from: refused, not read from the wrong place.
+            for (index, unit) in units.iter().enumerate() {
+                if let Some(offset) = xml_base(&unit.text) {
+                    self.enter(index);
+                    let error = self.not_implemented("xml:base in a stylesheet that reads documents", offset);
+                    return self.located(Err(error));
+                }
+            }
             for unit in units {
                 modules.push(string_atom(&unit.location));
                 modules.push(string_atom(&unit.text));
@@ -773,6 +794,10 @@ impl<'a> IrConverter<'a> {
     /// `xsl:next-match` and `xsl:apply-imports` (XSLT 3.0 §6.8): the context item given to the next rule after the current one, or
     /// (`imports`) to the next one among the imported modules' rules, with the parameters named here.
     fn apply_next(&mut self, with_params: &[&ast::WithParam], imports: bool) -> error::SpannedResult<Bindings> {
+        if self.no_rule {
+            let message = "xsl:next-match or xsl:apply-imports is used where there is no current template rule";
+            return self.call("xmlcraft-xslt-error", vec![string_atom("XTDE0560"), string_atom(message)]);
+        }
         let mut args = self.context_args();
         let (imports, bindings) = self.boolean(imports)?.atom_bindings();
         args.push(imports);
@@ -783,6 +808,14 @@ impl<'a> IrConverter<'a> {
         }
         let (normal, tunnel, param_bindings) = self.with_params(with_params)?;
         self.with_pushed(normal, tunnel, param_bindings, apply)
+    }
+
+    /// Compile what is evaluated with no current template rule (XSLT 3.0 §6.7), whatever rule it is written in.
+    fn without_rule<T>(&mut self, compile: impl FnOnce(&mut Self) -> T) -> T {
+        let saved = std::mem::replace(&mut self.no_rule, true);
+        let result = compile(self);
+        self.no_rule = saved;
+        result
     }
 
     /// A stylesheet function: its parameters as arguments, with no context item.
@@ -800,7 +833,7 @@ impl<'a> IrConverter<'a> {
             }
             params.push(ir::Param { name: self.variables.bind_local(&param.name), type_: param.as_.clone() });
         }
-        let body = self.sequence_constructor(&function.sequence_constructor).map(|body| match &function.as_ {
+        let body = self.without_rule(|c| c.sequence_constructor(&function.sequence_constructor)).map(|body| match &function.as_ {
             Some(as_) => self.convert(body, as_),
             None => body,
         });
@@ -836,7 +869,7 @@ impl<'a> IrConverter<'a> {
         let saved = self.variables.locals();
         let body = match &key.use_ {
             Some(use_) => self.expression(use_),
-            None => self.sequence_constructor(&key.sequence_constructor),
+            None => self.without_rule(|c| c.sequence_constructor(&key.sequence_constructor)),
         };
         self.variables.restore_locals(saved);
         self.variables.pop_context();
@@ -1125,7 +1158,7 @@ impl<'a> IrConverter<'a> {
             let message = format!("the required stylesheet parameter ${} (line {}) was not given a value", display(&param.name), self.line(param.span.start));
             self.call("xmlcraft-xslt-error", vec![string_atom("XTDE0050"), string_atom(&message)])?
         } else {
-            self.variable_value(param.select.as_ref(), &param.sequence_constructor, param.as_.as_ref())?
+            self.without_rule(|c| c.variable_value(param.select.as_ref(), &param.sequence_constructor, param.as_.as_ref()))?
         };
         let value = self.bind(
             has_bindings,
@@ -1517,7 +1550,7 @@ impl<'a> IrConverter<'a> {
         for sort in sorts {
             let key = match (&sort.select, sort.sequence_constructor.is_empty()) {
                 (Some(select), _) => self.expression(select),
-                (None, false) => self.sequence_constructor(&sort.sequence_constructor),
+                (None, false) => self.without_rule(|c| c.sequence_constructor(&sort.sequence_constructor)),
                 (None, true) => self.variables.context_item((0..0).into()),
             };
             match key {
@@ -1745,7 +1778,7 @@ impl<'a> IrConverter<'a> {
             firsts = ordered;
         }
         let context_names = self.variables.push_context();
-        let body = self.sequence_constructor(&instruction.sequence_constructor);
+        let body = self.without_rule(|c| c.sequence_constructor(&instruction.sequence_constructor));
         self.variables.pop_context();
         let body = body?;
         let enter = self.call("xmlcraft-xslt-group-enter", vec![sp(ir::Atom::Variable(context_names.position.clone()))])?;
@@ -1831,7 +1864,7 @@ impl<'a> IrConverter<'a> {
             bindings.concat(sorted).atom_bindings()
         };
         let context_names = self.variables.push_context();
-        let return_bindings = self.sequence_constructor(&for_each.sequence_constructor);
+        let return_bindings = self.without_rule(|c| c.sequence_constructor(&for_each.sequence_constructor));
         self.variables.pop_context();
         let return_bindings = return_bindings?;
         Ok(self.bind(bindings, ir::Expr::Map(ir::Map { context_names, var_atom, return_expr: Box::new(return_bindings.expr()) })))
@@ -1882,7 +1915,11 @@ impl<'a> IrConverter<'a> {
         let either = ir::Expr::Binary(ir::Binary { left: is_element.clone(), op: ir::BinaryOperator::Or, right: is_document });
         let (is_parent, bindings) = self.bind(bindings, either).atom_bindings();
         let used = copy.use_attribute_sets.clone().unwrap_or_default();
-        let content = self.append_content(copy_atom.clone(), &copy.sequence_constructor)?;
+        // (With `select`, the content has no current template rule.)
+        let content = match &copy.select {
+            Some(_) => self.without_rule(|c| c.append_content(copy_atom.clone(), &copy.sequence_constructor))?,
+            None => self.append_content(copy_atom.clone(), &copy.sequence_constructor)?,
+        };
         // (Attribute sets give an element its attributes; for another node they are ignored.)
         let then = match self.used_attribute_sets(&used, offset)? {
             None => content,

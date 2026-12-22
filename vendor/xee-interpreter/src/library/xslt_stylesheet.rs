@@ -251,8 +251,17 @@ fn documents(
             _ => (strings(&item.clone().into())?, None),
         };
         let from = given.clone().or(from).unwrap_or_else(|| module.clone());
+        // The node whose base a reference is relative to, if it is a node's.
+        let home = base.or(match &item {
+            sequence::Item::Node(node) => Some(*node),
+            _ => None,
+        });
         for href in hrefs {
-            let root = read_document(interpreter, href.trim(), &from)?;
+            // (An empty reference to a node's base is that node's own document.)
+            let root = match home {
+                Some(node) if href.trim().is_empty() => interpreter.xot().root(node),
+                _ => read_document(interpreter, href.trim(), &from)?,
+            };
             if seen.insert(root) {
                 found.push(sequence::Item::Node(root));
             }

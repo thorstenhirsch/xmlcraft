@@ -149,8 +149,9 @@ where
         let forward_step_abbrev = abbrev_forward_step.map(|(axis, node_test)| {
             let axis = match axis {
                 ast::Axis::Attribute => pattern::ForwardAxis::Attribute,
-                ast::Axis::Child => pattern::ForwardAxis::Child,
-                _ => unreachable!(),
+                // XmlCraft patch: `namespace-node()` is on the namespace axis (XSLT 3.0 §5.5.3); this was an `unreachable!()`.
+                ast::Axis::Namespace => pattern::ForwardAxis::Namespace,
+                _ => pattern::ForwardAxis::Child,
             };
             (axis, node_test)
         });

@@ -233,3 +233,50 @@ fn deep_copies_keep_their_prefixes_and_instructions_take_xml_space() {
     let main = sheet(r#"<xsl:template match="/"><o><xsl:copy-of select="*/*" xml:space="preserve"/></o></xsl:template>"#);
     assert_eq!(ok(r#"<r xmlns:p="urn:p"><p:a x="1"/></r>"#, &main, &[]), r#"<o><p:a xmlns:p="urn:p" x="1"/></o>"#);
 }
+
+#[test]
+fn a_namespace_node_pattern_is_read() {
+    // (It once reached an `unreachable!()` in the pattern parser.)
+    let main = sheet(r#"<xsl:template match="namespace-node()"><ns/></xsl:template><xsl:template match="/"><o/></xsl:template>"#);
+    assert_eq!(ok("<r/>", &main, &[]), "<o/>");
+}
+
+#[test]
+fn next_match_reaches_the_other_branch_of_a_union() {
+    // (With no priority each branch is a rule of its own; `b[@k]` is above `b`.)
+    let rules = r#"<xsl:template match="b | b[@k]"><x/><xsl:next-match/></xsl:template>
+        <xsl:template match="node()" priority="-5"><end/></xsl:template>
+        <xsl:template match="/"><o><xsl:apply-templates select="//b"/></o></xsl:template>"#;
+    assert_eq!(ok(r#"<a><b k="1"/></a>"#, &sheet(rules), &[]), "<o><x/><x/><end/></o>");
+    // With a priority it is one rule.
+    let one = rules.replace(r#"match="b | b[@k]""#, r#"match="b | b[@k]" priority="1""#);
+    assert_eq!(ok(r#"<a><b k="1"/></a>"#, &sheet(&one), &[]), "<o><x/><end/></o>");
+}
+
+#[test]
+fn there_is_no_current_rule_in_a_loop_a_function_or_a_variable() {
+    for inside in [
+        r#"<xsl:for-each select=".."><xsl:next-match/></xsl:for-each>"#,
+        r#"<xsl:for-each-group select="." group-by="1"><xsl:apply-imports/></xsl:for-each-group>"#,
+        r#"<xsl:copy select=".."><xsl:next-match/></xsl:copy>"#,
+    ] {
+        let main = sheet(&format!(r#"<xsl:template match="b">{inside}</xsl:template>"#));
+        let error = run("<a><b/></a>", &main, &[]).unwrap_err();
+        assert!(error.contains("XTDE0560"), "{inside}: {error}");
+    }
+}
+
+#[test]
+fn an_empty_reference_from_a_node_is_its_own_document() {
+    let main = sheet(r#"<xsl:template match="/"><o><xsl:value-of select="count(document(r/e)//e)"/></o></xsl:template>"#);
+    assert_eq!(ok("<r><e/></r>", &main, &[]), "<o>1</o>");
+}
+
+#[test]
+fn xml_base_is_refused_only_where_it_would_move_what_is_read() {
+    let reads = r#"<xsl:template match="/" xml:base="other/"><o><xsl:value-of select="count(document('a.xml'))"/></o></xsl:template>"#;
+    let error = run("<r/>", &sheet(reads), &[("a.xml", "<a/>".to_string())]).unwrap_err();
+    assert!(error.contains("xml:base"), "{error}");
+    let without = r#"<xsl:template match="/" xml:base="other/"><o/></xsl:template>"#;
+    assert_eq!(ok("<r/>", &sheet(without), &[]), "<o/>");
+}
