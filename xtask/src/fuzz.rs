@@ -12,11 +12,11 @@
 //!
 //! With `--as xpath|xquery|xslt` the inputs are expressions, queries or stylesheets run over a sample document
 //! (`check-one --as`): seeds are synthetic ones plus the queries of the QT3 suite and the stylesheets of the XSLT 3.0 suite when they
-//! are fetched. With `--as xsd` they are schema documents, compiled by both versions, sampled and validated against; seeds are synthetic
+//! are fetched. With `--as relaxng` they are RELAX NG schemas in either syntax (seeds are synthetic ones plus the schemas of James Clark's suites when fetched). With `--as xsd` they are schema documents, compiled by both versions, sampled and validated against; seeds are synthetic
 //! ones plus the schemas of the W3C XML Schema suites. Nothing a mutated input says can read or write a file.
 //!
 //! ```text
-//! cargo xtask fuzz [--as xpath|xquery|xslt|xsd] [--time 300] [--iterations N] [--seed 1] [--jobs 8] [--timeout 10]
+//! cargo xtask fuzz [--as xpath|xquery|xslt|xsd|relaxng] [--time 300] [--iterations N] [--seed 1] [--jobs 8] [--timeout 10]
 //! ```
 //! It exits non-zero when it finds a crash (hangs are reported but do not fail the run).
 
@@ -50,6 +50,7 @@ enum Target {
     XQuery,
     Xslt,
     Xsd,
+    RelaxNg,
 }
 
 impl Target {
@@ -61,6 +62,7 @@ impl Target {
             Self::XQuery => Some("xquery"),
             Self::Xslt => Some("xslt"),
             Self::Xsd => Some("xsd"),
+            Self::RelaxNg => Some("relaxng"),
         }
     }
 
@@ -71,6 +73,7 @@ impl Target {
             Self::XQuery => "xq",
             Self::Xslt => "xsl",
             Self::Xsd => "xsd",
+            Self::RelaxNg => "rnc",
         }
     }
 
@@ -89,6 +92,7 @@ impl Target {
             Self::XPath | Self::XQuery => QUERY_TOKENS,
             Self::Xslt => XSLT_TOKENS,
             Self::Xsd => XSD_TOKENS,
+            Self::RelaxNg => RELAXNG_TOKENS,
         }
     }
 }
@@ -104,7 +108,7 @@ impl Options {
             let name = name.as_str();
             if !matches!(name, "--as" | "--time" | "--iterations" | "--seed" | "--jobs" | "--timeout") {
                 bail!(
-                    "unknown option {name}: fuzz takes [--as xpath|xquery|xslt|xsd] [--time S] [--iterations N] [--seed N] [--jobs N] [--timeout S]"
+                    "unknown option {name}: fuzz takes [--as xpath|xquery|xslt|xsd|relaxng] [--time S] [--iterations N] [--seed N] [--jobs N] [--timeout S]"
                 );
             }
             let Some(value) = rest.next() else { bail!("{name} needs a value") };
@@ -128,7 +132,8 @@ impl Options {
             Some(&"xquery") => Target::XQuery,
             Some(&"xslt") => Target::Xslt,
             Some(&"xsd") => Target::Xsd,
-            Some(other) => bail!("--as is xpath, xquery, xslt or xsd, not {other:?}"),
+            Some(&"relaxng") => Target::RelaxNg,
+            Some(other) => bail!("--as is xpath, xquery, xslt, xsd or relaxng, not {other:?}"),
         };
         Ok(Self {
             target,
@@ -477,6 +482,56 @@ const XSD_TOKENS: &[&[u8]] = &[
     b"\"",
 ];
 
+/// Pieces of RELAX NG, in both syntaxes.
+const RELAXNG_TOKENS: &[&[u8]] = &[
+    b"element a { ",
+    b"attribute n { text }",
+    b"element * - (a | b) { empty }",
+    b" }",
+    b" | ",
+    b" & ",
+    b", ",
+    b"?",
+    b"*",
+    b"+",
+    b"mixed { ",
+    b"list { ",
+    b"text",
+    b"empty",
+    b"notAllowed",
+    b"start = ",
+    b"a = ",
+    b"a |= ",
+    b"a &= ",
+    b"parent ",
+    b"grammar { ",
+    b"include \"x\" { ",
+    b"external \"x\"",
+    b"xsd:int { minInclusive = \"1\" }",
+    b" - ",
+    b" ~ ",
+    b"\"\"\"",
+    b"\\x{",
+    b"[ ",
+    b"] ",
+    b"## ",
+    b"<element name=\"a\">",
+    b"</element>",
+    b"<ref name=\"a\"/>",
+    b"<group>",
+    b"<interleave>",
+    b"<choice>",
+    b"<except>",
+    b"<anyName/>",
+    b"<nsName ns=\"urn:x\"/>",
+    b"<externalRef href=\"x\"/>",
+    b"<data type=\"ID\"/>",
+    b"<zeroOrMore>",
+    b"<",
+    b">",
+    b"\"",
+];
+
 fn mutate(rng: &mut Rng, target: Target, seed: &[u8], other: &[u8]) -> Vec<u8> {
     let mut d = seed.to_vec();
     let rounds = 1 + rng.below(4);
@@ -600,8 +655,17 @@ fn query_seeds(target: Target) -> Vec<Vec<u8>> {
         "<xs:simpleType name=\"s\"><xs:restriction base=\"xs:string\"><xs:pattern value=\"[a-z]{2,4}\\d?\"/><xs:maxLength value=\"5\"/></xs:restriction></xs:simpleType><xs:element name=\"r\"><xs:complexType><xs:all><xs:element name=\"a\" type=\"s\" default=\"ab\"/><xs:element name=\"b\" minOccurs=\"0\"><xs:simpleType><xs:list itemType=\"xs:decimal\"/></xs:simpleType></xs:element></xs:all></xs:complexType><xs:key name=\"k\"><xs:selector xpath=\"a\"/><xs:field xpath=\".\"/></xs:key></xs:element>",
         "<xs:element name=\"head\" abstract=\"true\"/><xs:element name=\"m\" substitutionGroup=\"head\" type=\"xs:boolean\" nillable=\"true\"/><xs:element name=\"r\"><xs:complexType mixed=\"true\"><xs:sequence><xs:element ref=\"head\" maxOccurs=\"unbounded\"/></xs:sequence><xs:assert test=\"count(*) ge 1\"/></xs:complexType></xs:element>",
     ];
+    const RELAXNG: &[&str] = &[
+        "start = element shop { attribute * { text }*, item+, element other { attribute xml:lang { text }, mixed { element b { text } } } }\nitem = element item { attribute id { xsd:ID }, attribute * - id { text }*, element name { text }, element price { xsd:decimal } }",
+        "namespace x = \"urn:x\"\ndatatypes d = \"http://www.w3.org/2001/XMLSchema-datatypes\"\nstart = a\na = element a { attribute n { d:int { minInclusive = \"0\" } }?, a*, (element b { list { xsd:token+ } | \"yes\" }? & element x:c { empty }?) }",
+        "grammar { start = r  r = element r { grammar { start = parent a } & element z { xsd:string - \"\" }? }  a = element * - (r | z) { text? } }",
+        "include \"x\" { start = element r { external \"y\" } }",
+        "<grammar xmlns=\"http://relaxng.org/ns/structure/1.0\" datatypeLibrary=\"http://www.w3.org/2001/XMLSchema-datatypes\"><start><ref name=\"a\"/></start><define name=\"a\"><element name=\"a\"><optional><attribute name=\"n\"><data type=\"int\"/></attribute></optional><interleave><zeroOrMore><ref name=\"a\"/></zeroOrMore><optional><element name=\"b\"><text/></element></optional></interleave></element></define></grammar>",
+        "<element xmlns=\"http://relaxng.org/ns/structure/1.0\"><anyName><except><name>x</name></except></anyName><choice><value type=\"token\">1</value><element><nsName ns=\"urn:x\"/><empty/></element></choice></element>",
+    ];
     match target {
         Target::Xml => synthetic_seeds(),
+        Target::RelaxNg => RELAXNG.iter().map(|s| s.as_bytes().to_vec()).collect(),
         Target::XPath => XPATH.iter().map(|s| s.as_bytes().to_vec()).collect(),
         Target::XQuery => XQUERY.iter().chain(XPATH).map(|s| s.as_bytes().to_vec()).collect(),
         Target::Xslt => XSLT.iter().map(|body| format!("{SHEET}{body}</xsl:stylesheet>").into_bytes()).collect(),
@@ -671,6 +735,8 @@ fn seeds(target: Target) -> Vec<(String, Vec<u8>)> {
                     out.push((file.file_name().unwrap_or_default().to_string_lossy().into_owned(), bytes));
                 }
             }
+        } else if target == Target::RelaxNg {
+            out.extend(crate::relaxng::fuzz_seeds());
         } else {
             suite_queries(&mut out);
         }
@@ -1025,7 +1091,7 @@ mod tests {
             for round in 0..200u64 {
                 let (mut a, mut b) = (Rng(round * 7 + i as u64 + 1), Rng(round * 7 + i as u64 + 1));
                 let other = seeds.get((round as usize) % seeds.len()).map(Vec::as_slice).unwrap_or_default();
-                for target in [Target::Xml, Target::XPath, Target::Xslt, Target::Xsd] {
+                for target in [Target::Xml, Target::XPath, Target::Xslt, Target::Xsd, Target::RelaxNg] {
                     assert_eq!(mutate(&mut a, target, seed, other), mutate(&mut b, target, seed, other));
                 }
             }
@@ -1053,6 +1119,21 @@ mod tests {
             let problems: Vec<String> =
                 documents.diagnostics.iter().chain(&xmlcraft_xsd::assemble(&documents).diagnostics).map(|d| d.diagnostic.message()).collect();
             assert_eq!(problems, Vec::<String>::new(), "schema seed {i}");
+        }
+    }
+
+    #[test]
+    fn the_relax_ng_seeds_are_kept_by_the_self_check_and_compile() {
+        use xmlcraft_engine::selfcheck::{InputKind, check_as};
+        for (i, seed) in query_seeds(Target::RelaxNg).iter().enumerate() {
+            check_as(InputKind::RelaxNg, seed).unwrap_or_else(|e| panic!("RELAX NG seed {i}: {e}"));
+            // And it is a correct schema where it needs no other document.
+            let text = String::from_utf8_lossy(seed);
+            if !text.contains("external") {
+                let syntax = xmlcraft_relaxng::Syntax::of("s", &text);
+                let compiled = xmlcraft_relaxng::compile(&text, "s", syntax, &mut xmlcraft_relaxng::NoLoader);
+                assert_eq!(compiled.errors, Vec::new(), "RELAX NG seed {i}");
+            }
         }
     }
 
@@ -1103,7 +1184,7 @@ mod tests {
             ("--what 3", "unknown option --what"),
             ("3", "unknown option 3"),
             ("--seed 1 --seed 2", "given twice"),
-            ("--as cobol", "--as is xpath, xquery, xslt or xsd"),
+            ("--as cobol", "--as is xpath, xquery, xslt, xsd or relaxng"),
         ] {
             let err = options(line).expect_err(line).to_string();
             assert!(err.contains(needle), "{line:?}: {err}");

@@ -386,6 +386,27 @@ fn suite(source: Source, fetch: bool) -> Result<Option<String>> {
     fs::read_to_string(&suite).with_context(|| format!("reading {}", suite.display())).map(Some)
 }
 
+/// The schemas of the two suites, if fetched, as seeds for `cargo xtask fuzz --as relaxng`: in the order of the files, so that a
+/// seed number means the same schema on every run.
+pub(crate) fn fuzz_seeds() -> Vec<(String, Vec<u8>)> {
+    let ordered = |files: HashMap<String, String>| files.into_iter().collect::<BTreeMap<_, _>>().into_values();
+    let mut schemas = Vec::new();
+    if let Ok(Some(text)) = suite(SPEC, false) {
+        for (i, case) in cases(&text).unwrap_or_default().into_iter().enumerate() {
+            let all = case.correct.into_iter().chain(case.incorrect).chain(ordered(case.files));
+            schemas.extend(all.map(|schema| (format!("spectest-{i}.rng"), schema.into_bytes())));
+        }
+    }
+    if let Ok(Some(text)) = suite(COMPACT, false) {
+        for (i, case) in compact_cases(&text).unwrap_or_default().into_iter().enumerate() {
+            let all = case.correct.into_iter().chain(case.incorrect).chain(ordered(case.compact_files));
+            schemas.extend(all.map(|schema| (format!("compacttest-{i}.rnc"), schema.into_bytes())));
+        }
+    }
+    schemas.retain(|(_, bytes)| bytes.len() <= 8 * 1024);
+    schemas
+}
+
 /// Print the pass rates of one suite and add its failures to `all`.
 fn report(title: &str, outcome: Outcome, all: &mut Outcome) {
     println!("{title}");

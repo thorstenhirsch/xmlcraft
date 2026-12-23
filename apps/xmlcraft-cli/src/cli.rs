@@ -46,7 +46,7 @@ pub const USAGE: &str = "Usage:
                          [--location] [--out FILE [--force]] [--root DIR]
   xmlcraft-cli format FILE [--minify] [--indent N | --tabs] [--blank-lines keep|remove] [--check | --in-place] [--root DIR]
   xmlcraft-cli tools [--json]
-  xmlcraft-cli check-one FILE [--edit] [--as xpath|xquery|xslt|xsd]
+  xmlcraft-cli check-one FILE [--edit] [--as xpath|xquery|xslt|xsd|relaxng]
   xmlcraft-cli run <tool> [key=value ...] [--root DIR]
   xmlcraft-cli run --script FILE [--root DIR] [--keep-going]
   xmlcraft-cli mcp [--root DIR]
@@ -243,7 +243,7 @@ pub fn parse(args: &[OsString]) -> Result<Command, String> {
         "check-one" => {
             let edit = take_flag(&mut rest, "--edit");
             let query = match take_text(&mut rest, "--as")? {
-                Some(name) => Some(xmlcraft_engine::selfcheck::InputKind::from_name(&name).ok_or("--as is xpath, xquery, xslt or xsd")?),
+                Some(name) => Some(xmlcraft_engine::selfcheck::InputKind::from_name(&name).ok_or("--as is xpath, xquery, xslt, xsd or relaxng")?),
                 None => None,
             };
             no_unknown_option(&rest)?;
