@@ -508,11 +508,11 @@ title = "Text view"
 area = "B"
 tier = "P0"
 milestone = "M1"
-status = "planned"
+status = "partial"
 commands = []
 tools = []
 evidence = []
-notes = ""
+notes = "The editor itself: byte-faithful open and save, colouring, line numbers, folding, multi-cursor and column selection, find and replace, soft wrap and completion while typing. Missing: split views, bookmarks, visible white space and indentation guides (entries of their own)."
 
 [[feature]]
 id = "view.outline"
@@ -1824,11 +1824,11 @@ title = "File associations for XML, XSD, DTD and related types"
 area = "K"
 tier = "P1"
 milestone = "M0"
-status = "planned"
+status = "partial"
 commands = []
 tools = []
 evidence = []
-notes = "Open-with on Windows, UTIs on macOS, MIME types on Linux."
+notes = "The macOS and Windows packages register XML, XSD, XSL, XSLT, WSDL, DTD, ENT and MOD files; the Linux desktop file names the XML, XSD, DTD, external entity and XSLT MIME types. Missing: JSON, YAML, BSON and HTML files, and a check by hand on each desktop."
 
 [[feature]]
 id = "app.cli"
@@ -1920,11 +1920,11 @@ title = "Releases for Windows x64 and arm64, macOS universal, Linux x64 and arm6
 area = "K"
 tier = "P0"
 milestone = "M0"
-status = "planned"
+status = "partial"
 commands = []
 tools = []
 evidence = []
-notes = ""
+notes = "0.5.0 was released with builds for all six targets. Missing: signing on Windows (unsigned) and on macOS (ad-hoc signed, not notarised)."
 
 [[feature]]
 id = "app.update-check"

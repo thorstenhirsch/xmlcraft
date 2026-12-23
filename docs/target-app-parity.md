@@ -1,6 +1,6 @@
 # XmlCraft parity with the leading commercial XML editors
 
-> **Last reviewed:** 2026-12-22 · **Last updated:** 2026-12-22 · **Change:** faults of the query engines that fuzzing found are fixed, and back-references are matched by XmlCraft's own engine (QT3 95.2%, XSLT 77.4%); XSD findings from the W3C suite fixed (xsdtests 99.58%, XSD 1.1 99.66%) and XSD 1.1 restriction checked on the content models; the XBRL 2.1 conformance suite is measured and ratcheted (327 of 404); folder comparison (`project.diff-directories` planned → partial); written XML keeps tabs and line breaks as character references; made-up namespace prefixes are numbered the same way every time and `xml:` names stay as written (QT3 95.1%) · **Target:** the leading commercial XML editors, 2026 (public documentation)
+> **Last reviewed:** 2026-12-23 · **Last updated:** 2026-12-23 · **Change:** the figures of 0.6.0 as merged: large-file validation, RELAX NG with its test suites, editing comfort (M19–M21). · **Target:** the leading commercial XML editors, 2026 (public documentation)
 
 The authoritative assessment of how close XmlCraft is to the leading commercial XML editors. [ROADMAP.md](../ROADMAP.md) summarizes it and [gaps.md](gaps.md) lists every shortfall.
 
@@ -10,12 +10,13 @@ The authoritative assessment of how close XmlCraft is to the leading commercial 
 
 | | Value | Kind |
 |---|---|---|
-| **Feature breadth**, unweighted | **12.0%** shipped, 47.9% with partial counted half (23 shipped + 138 partial of 192 counted; 63 P0, 64 P1, 56 P2, 9 P3) | measured (`cargo xtask parity` arithmetic, 2026-12-22) |
-| Must-have (P0) features | 22.2% shipped, 59.5% weighted (14 shipped + 47 partial of 63) | measured |
+| **Feature breadth**, unweighted | **14.9%** shipped, 53.1% with partial counted half (29 shipped + 148 partial of 194 counted; 63 P0, 65 P1, 57 P2, 9 P3) | measured (`cargo xtask parity` arithmetic, 2026-12-23) |
+| Must-have (P0) features | 22.2% shipped, 61.1% weighted (14 shipped + 49 partial of 63) | measured |
 | W3C xmlconf, not-well-formed | **100%** (1017 of 1017 applicable tests) | measured (`cargo xtask conformance xmlconf`, 2026-10-28) |
 | W3C xmlconf, valid and invalid | **100%** (721 of 721 valid, 227 of 227 invalid): a valid document has no well-formedness or validity error, an invalid one is well-formed and has at least one validity error (which one is not compared; 73 of the 227 are documents with no DOCTYPE, invalid because there is nothing to validate against) | measured (same run) |
 | W3C xsdtests (XSD 1.0) | **99.6%** (38,277 of 38,438 accepted tests: schemas 99.4%, instances 99.7%) | measured (`cargo xtask conformance xsdtests`, 2026-12-22) |
 | W3C xsdtests (XSD 1.1, w3c/xsdtests at 7bc3365) | **99.7%** (41,242 of 41,382 accepted and stable tests for a 1.1 processor: schemas 99.4%, instances 99.8%) | measured (`cargo xtask conformance xsdtests11`, 2026-12-22) |
+| RELAX NG (James Clark's spectest.xml and compacttest.xml, relaxng/jing-trang at a pinned commit) | **99.5%** (960 of 965 checks); compact syntax **99.2%** (132 of 133) | measured (`cargo xtask conformance relaxng`, 2026-12-23; known failures in `xtask/baselines/relaxng.txt`) |
 | W3C QT3 (XQuery 3.1, `prod/` and `fn/`, cases in scope) | **95.2%** (19,834 of 20,839; fn 96.16%, prod 94.29%; 2,503 skipped as out of scope) | measured (`cargo xtask conformance xquery`, 2026-12-22) |
 | W3C XSLT 3.0 (xslt30-test, cases in scope) | **77.4%** (3,522 of 4,552; 10,049 skipped as out of scope) | measured (`cargo xtask conformance xslt`, 2026-12-22) |
 | YAML Test Suite (data-2022-01-17, 402 cases) | **100%** of each check: 308 of 308 valid cases read with no error, 94 of 94 invalid ones reported, 279 of 279 cases with `in.json` read to its data (256 one-document, 23 multi-document or empty), 402 of 402 with every place between characters; the event stream is not compared | measured (`cargo xtask conformance yaml`, 2026-12-06) |
@@ -206,7 +207,14 @@ The baseline is empty. How the 359 not-well-formed tests that needed the DTD clo
 
 ## Revision history
 
+- 2026-12-23: M19: `editor.show-whitespace`, `editor.bookmarks` and `view.split-editor` shipped; 29 shipped and 148 partial of 194 counted, 53.1% weighted.
+- 2026-12-23: M21: `validate.relaxng` added as partial; 26 shipped and 148 partial of 194 counted, 51.5% weighted.
+- 2026-12-23: M20: `validate.streaming-large` planned → shipped; 26 shipped and 147 partial of 193 counted, 51.6% weighted.
+- 2026-12-22: `view.text`, `app.six-targets` and `app.file-associations` said planned for what exists: now partial, with what is missing; 25 shipped and 147 partial of 193 counted, 51.0% weighted.
+- 2026-12-22: M18: `validate.def-links` and `view.info-window` planned → shipped; 25 shipped and 144 partial of 193 counted, 50.3% weighted.
+- 2026-12-22: M15–M17: `view.schema-design`, `xsd.documentation-output`, `project.window` and `project.find-in-schemas` planned → partial, new `query.xslt-back-mapping` (partial); 23 shipped and 144 partial of 193 counted, 49.2% weighted.
 - 2026-12-22: prefixes that a result needs and nothing declares are numbered in the order they are used, past those the result declares, and the `xml` namespace gets none (XQuery wrote `xml:lang` as an undeclared `n0:lang`): QT3 19,806 → 19,826; no test that passed fails.
+- 2026-12-22: `editor.ime` planned → partial; 23 shipped and 139 partial of 192 counted, 47.9% → 48.2% weighted.
 - 2026-12-22: XSD findings from the W3C suite: xsdtests 99.33% → 99.58% (256 → 161 known failures), xsdtests11 99.39% → 99.66% (251 → 140), measured. XSD 1.1 restriction is checked on the compiled content models.
 - 2026-12-22: `project.diff-directories` planned → partial (Compare Folders, `diff_folders`); 23 shipped and 138 partial of 192 counted, 47.7% → 47.9% weighted.
 - 2026-12-20: XPath and XQuery Functions 3.1 (vendored patches 19–23): QT3 91.29% → 94.78% (18,896 of 20,699 → 19,751 of 20,839; 1,803 → 1,088 known failures; 140 tests newly in scope from resource support, 37 of them failing), measured per step in the QT3 section; the headline row.

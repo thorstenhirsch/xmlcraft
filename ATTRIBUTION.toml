@@ -2578,7 +2578,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "docs/screenshots/LICENSE.txt"
 kind = "image"
 usage = "README and docs: the editor, its outline and Entry Helpers from an XML Schema"
-sha256 = "6bea15588c062e682e6348a49d7ff59952bc8074d8b8e211f1db45fd20ede4ac"
+sha256 = "12cae3a277010574ec937437029682a25db65b5b24b72a33271482ded389fdde"
 
 [[asset]]
 path = "docs/screenshots/validation.png"
@@ -2589,7 +2589,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "docs/screenshots/LICENSE.txt"
 kind = "image"
 usage = "README and docs: the problems of a document that does not follow its schema"
-sha256 = "89ed557d851bdd58ff5744ea7a5f07dce66600916abb8dfa3535bbb0f1c212aa"
+sha256 = "6b5af067a1a56289a4d59cf589adfcdd5435b84bad0ab9c195096d66c18c1f15"
 
 [[asset]]
 path = "docs/screenshots/generate-schema.png"
@@ -2600,7 +2600,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "docs/screenshots/LICENSE.txt"
 kind = "image"
 usage = "README and docs: XML ▸ Generate Schema…"
-sha256 = "ef2fdac719c379f80582c1619a8c917d6d86a5237c00f47f54da42d5e6c96ec4"
+sha256 = "3867af2d85dc03df1b77260820003a72d414528e8737a8b4be1928b5f5bec7cd"
 
 [[asset]]
 path = "docs/screenshots/new-from-template.png"
@@ -2611,7 +2611,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "docs/screenshots/LICENSE.txt"
 kind = "image"
 usage = "README and docs: File ▸ New from Template…"
-sha256 = "b042acbdcbbf22d5a47d958bdc0bdda3c465c13b600974365642329e134a0de5"
+sha256 = "a343f275d3be5c34402f3368f223f65dda1b0b63ee17ff1fe08764156e6c39e5"
 
 [[asset]]
 path = "assets/icons/clock.svg"

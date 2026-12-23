@@ -1,6 +1,6 @@
 # XmlCraft architecture
 
-> **Last reviewed:** 2026-11-18 · **Last updated:** 2026-12-19 · **Change:** the rail dims only closed tool windows; before that, `invoice-pdf` on craft-libs' `craft-pdf`; before that, the XBRL tool window; "Query engines": XQuery 3.1 as our own front-end on `xee` (`xquery`, M7.17); before that, the Preview tool window and the webview host and the interpreter hook (M7.12, M7.13) · **Target:** the leading commercial XML editors (public documentation)
+> **Last reviewed:** 2026-12-23 · **Last updated:** 2026-12-23 · **Change:** `relaxng` among the L3 core services (M21). · **Target:** the leading commercial XML editors (public documentation)
 
 This file describes the layered workspace. Until a crate's milestone lands, the row below is the plan, not the code; each crate gets a `README.md` when it is created.
 
@@ -22,8 +22,8 @@ One Cargo workspace (edition 2024, Rust ≥ 1.95, `MIT OR Apache-2.0`): library 
 | L0 foundation | `text`, `pattern`, `schemas` | Rope buffer, positions, encodings and undo log; XSD regular expressions; the embedded bundle of standard schemas |
 | L1 syntax and datatypes | `syntax`, `datatypes` | Restartable lexer, lossless error-tolerant CST, streaming reader, well-formedness, namespaces, the shared `Diagnostic` type (on `text`); the 44 XSD built-in types and facets (on `pattern`) |
 | L2 core model | `grammar`, `catalog` | **The one schema model both DTD and XSD compile into** (declarations, content-model automata, identity constraints, documentation, origin spans); OASIS XML Catalogs |
-| L3 core services | `dtd`, `xsd`, `resolve`, `json` (M5) | Schema readers that compile to `grammar`; the resolution chain (open documents → catalogs → local files → cache → network) behind traits; JSON Schema (`json`; the JSON and YAML syntax crates are L1) |
-| L4 features | `validate`, `infer`, `sample`, `format`, `complete`, `query`, `xquery` | Validation; schema inference; sample generation; formatting as minimal edits; completion, Entry Helpers and quick fixes; XPath and XSLT on `xee`; XQuery 3.1 compiled to `xee`'s IR |
+| L3 core services | `dtd`, `xsd`, `relaxng` (M21), `resolve`, `json` (M5) | Schema readers that compile to `grammar`; the resolution chain (open documents → catalogs → local files → cache → network) behind traits; JSON Schema (`json`; the JSON and YAML syntax crates are L1) |
+| L4 features | `schema-view` (content-model diagrams and schema documentation), `validate`, `infer`, `sample`, `format`, `complete`, `query`, `xquery` | Validation; schema inference; sample generation; formatting as minimal edits; completion, Entry Helpers and quick fixes; XPath and XSLT on `xee`; XQuery 3.1 compiled to `xee`'s IR |
 | L5 interaction | `editor` | Headless editor model: multi-cursor selections, folds, editing commands, find/replace |
 | L6 façade | `engine` | Sessions and documents, the background analysis scheduler, the command registry |
 | L7 platform and frontends | `platform`, `code-editor`, `ui-egui`, `automation` | Network fetcher, disk cache, atomic saves; the egui editor widget; the egui shell; JSON-Schema tools and the opt-in MCP server |

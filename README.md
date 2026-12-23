@@ -2,20 +2,36 @@
 
 # XmlCraft
 
-An open-source, clean-room XML editor built to match the feature set of the leading commercial XML editors, written in Rust.
+An open-source, clean-room editor for XML, JSON and YAML, built to match the feature set of the leading commercial XML editors, written in Rust.
 
-> **Status: 0.2.1 is out** ([Releases](https://github.com/thorstenhirsch/xmlcraft/releases/latest)). The editor, the XSD and DTD engines, validation and the schema and sample generators work and are tested. Downloads: macOS (universal `.dmg`), Windows (x64 and arm64, `.msi` or portable `.zip`), Linux (x86_64 and aarch64: AppImage, `.deb`, `.rpm`, `.tar.gz`) and the command line `xmlcraft-cli`; `SHA256SUMS.txt` lists every checksum. The macOS build is ad-hoc signed (macOS asks you to allow it in System Settings ▸ Privacy & Security) and the Windows builds are unsigned (SmartScreen: "More info" ▸ "Run anyway"); you can also build from source. What is done and what is not is kept honestly in [ROADMAP.md](ROADMAP.md), [docs/gaps.md](docs/gaps.md) and [docs/target-app-parity.md](docs/target-app-parity.md).
+> **Status:** in active development, with releases for all three platforms ([the latest](https://github.com/thorstenhirsch/xmlcraft/releases/latest)). Downloads: macOS (universal `.dmg`), Windows (x64 and arm64, `.msi` or portable `.zip`), Linux (x86_64 and aarch64: AppImage, `.deb`, `.rpm`, `.tar.gz`) and the command line `xmlcraft-cli`; `SHA256SUMS.txt` lists every checksum. The macOS build is ad-hoc signed (macOS asks you to allow it in System Settings ▸ Privacy & Security) and the Windows builds are unsigned (SmartScreen: "More info" ▸ "Run anyway"); you can also build from source. What is done and what is not is kept honestly in [ROADMAP.md](ROADMAP.md), [docs/gaps.md](docs/gaps.md) and [docs/target-app-parity.md](docs/target-app-parity.md).
 
 ## What it does today
 
-- **Editing.** XML with syntax colouring, auto-indentation and typing aids (paired quotes and tags, tag-name sync), folding, multi-cursor and column selection, find and replace (literal and regular expressions), pretty-print and minify as minimal edits. A document is its text: opening a file and saving it without edits writes the same bytes (encoding, BOM, line endings and all), and it works on documents that are not well-formed.
-- **DTD and XML Schema (XSD 1.0).** Validation (F8, and in the background while you type) against the DTD of the DOCTYPE or the schema the document names with `xsi:schemaLocation`; the problems are underlined and listed. The W3C XML conformance suite passes in full (xmlconf: 100%), and the XML Schema Test Suite at 99.1% (38,089 of 38,438 accepted tests pass; the 349 known failures are listed).
-- **Entry Helpers.** What the DTD or the schema allows at the cursor: the elements (the required ones marked), the attributes with the values their types list, the entities; a double click writes an element with what it requires. An XSD file is helped from the schema for schemas that ships with the app.
-- **Schemas and samples.** Assign a schema or a DTD to a document (one undoable edit), generate an XSD (three layouts) or a DTD from documents, generate a sample document from an XSD or a DTD, start from a template.
-- **Standard schemas ship with the app** (a hundred W3C files so far: XML Schema, XHTML 1.0 and 1.1, SVG 1.1, MathML 3, XLink, XML Signature, SOAP 1.2, WSDL 2.0, `xml.xsd`, …), found by their public identifier, address or namespace, so an XHTML page or an SVG drawing validates without downloading anything. Any other schema or DTD that a document names (a `schemaLocation`, a system identifier) and that is not an open document, in your catalogs or a file is **downloaded**, over https where the server has it, and kept on disk for 30 days before the server is asked whether it changed. Only addresses on the internet are asked: never this computer or your own network (`XMLCRAFT_ALLOW_PRIVATE_HOSTS=1` allows an intranet's schema server), and a namespace is a name that is never fetched. There is no telemetry; more bundled sets (the OASIS ones among them) are on the roadmap.
-- **Headless.** Everything above is also a tool for scripts and agents: `xmlcraft-cli` (`check`, `validate`, `infer`, `sample`, `format`, `run <tool>`), an opt-in MCP server and an opt-in control channel for the window. `xmlcraft-cli tools` lists the tools.
+- **Editing.** XML, JSON (also JSONC, JSON5 and JSON Lines), YAML, DTD, XQuery, XSLT and HTML with syntax colouring, typing aids, folding, multi-cursor and column selection, a split editor, bookmarks, whitespace and indentation guides, find and replace (literal and regular expressions, also across files) and formatting as minimal edits. A document is its text: opening a file and saving it without edits writes the same bytes (encoding, BOM, line endings and all), and it works on documents that are not well-formed. XML documents up to 256 MiB open; above 32 MiB they are validated as they are read, and the command line checks files of any size.
+- **Validation** as you type and on F8: DTD, XML Schema 1.0 and 1.1, RELAX NG (XML and compact syntax), JSON Schema (also for YAML and BSON) and Schematron, with quick fixes for common problems. A validity problem leads to the declaration of its rule, and the Info window says what the schema says about the element at the caret. Schema completion, the Entry Helpers and Go to Definition know what the grammar allows at the caret, in documents and in the XSD and DTD files themselves.
+- **Queries and transformations.** XPath 3.1, XQuery 3.1 with the Update Facility and modules, and XSLT 3.0 (most of the language, not all of it), with completion, a debugger and a profiler. In a transformation, a click in the result leads to the instruction and the source node that wrote it, and back.
+- **Schemas as pictures.** Content-model diagrams of an XML Schema (click to go to the declaration, export as SVG) and its documentation as one HTML file.
+- **Projects.** Open a folder: a file tree, Validate Project over every file in it, and Find in Schemas for declarations.
+- **Views.** A grid that edits repeating elements and arrays as tables, an outline, a browser preview, and Compare: two documents or two folders, and a three-way or tree merge.
+- **Schemas and samples.** Generate an XSD, a DTD or a JSON Schema from documents and a sample document from a schema; convert between XML, JSON and YAML; keep your own catalogs.
+- **Around XML.** E-invoices (UBL and CII: the EN 16931 and XRechnung rules, a readable view, a PDF with the XML inside), XBRL and Inline XBRL (facts, labels, presentation, dimensions), SOAP and WSDL, HTTP and OpenAPI, BSON and Avro.
+- **Standard schemas ship with the app** (the W3C ones such as XHTML, SVG, MathML, XML Signature, SOAP and WSDL, and the e-invoice sets), found by their public identifier, address or namespace, so an XHTML page or an SVG drawing validates without downloading anything. Any other schema or DTD that a document names and that is not an open document, in your catalogs or a file is **downloaded**, over https where the server has it, and kept on disk for 30 days before the server is asked whether it changed. Only addresses on the internet are asked: never this computer or your own network (`XMLCRAFT_ALLOW_PRIVATE_HOSTS=1` allows an intranet's schema server), and a namespace is a name that is never fetched. There is no telemetry.
+- **Headless.** The engine is also a set of tools for scripts and agents: `xmlcraft-cli` (`check`, `validate`, `infer`, `sample`, `format`, `run <tool>`), an opt-in MCP server and an opt-in control channel for the window. `xmlcraft-cli tools` lists the tools.
 
-Not there yet: JSON and YAML (validated with JSON Schema) are planned right after 0.1.0; XPath, XQuery and XSLT, a grid view and a graphical schema editor are further out.
+### Measured against the public test suites
+
+| Suite | Passing |
+|---|---|
+| W3C XML conformance (xmlconf) | 100% |
+| W3C XML Schema, 1.0 and 1.1 | 99.6% and 99.7% |
+| RELAX NG (James Clark's tests) | 99% |
+| W3C XQuery and XPath (QT3, the cases in scope) | 95% |
+| W3C XSLT 3.0 (the cases in scope) | 77% |
+| YAML Test Suite | 100% |
+| XBRL 2.1 conformance | 81% |
+
+How each is measured, and what fails, is in [docs/target-app-parity.md](docs/target-app-parity.md).
 
 ## A look
 
