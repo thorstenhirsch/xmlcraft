@@ -68,3 +68,13 @@ Required notices for the Foxit fonts and the CMap resources (BSD-3-Clause):
   SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
   WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
   OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+Required notice for the metrics of the standard-14 fonts, from Adobe's Core 14 AFM files (the width tables of hayro-interpret are
+made from them; the AFM files themselves are not distributed):
+
+  Copyright (c) 1985, 1987, 1989, 1990, 1991, 1992, 1993, 1997 Adobe Systems Incorporated. All Rights Reserved.
+
+  This file and the 14 PostScript(R) AFM files it accompanies may be used, copied, and distributed for any purpose and without
+  charge, with or without modification, provided that all copyright notices are retained; that the AFM files are not distributed
+  without this file; that all modifications to this file or any of the AFM files are prominently noted in the modified file(s); and
+  that this paragraph is not modified. Adobe Systems has no responsibility or obligation to support the use of the AFM files.

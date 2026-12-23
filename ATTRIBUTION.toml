@@ -990,8 +990,8 @@ kind = "data"
 usage = "PDF page preview: glyph widths and encodings for standard fonts a PDF does not embed (non-visual data)"
 sha256 = "2ec9e608573eda459de1e1d9bda3bb494315e36bee885acc88912a11fe0caa41"
 
-# The three entries of hayro-jpeg2000 are NOT among the assets the owner approved for the PDF renderer (CC0 CGATS profile, the
-# Foxit standard fonts, the CMaps). The owner has been asked; do not merge or release without the answer.
+# The three entries of hayro-jpeg2000 (the renderer always builds it) and the standard-14 width tables above were approved by the owner
+# on 2026-12-23. The tables hold metrics of Adobe's Core 14 AFM files, whose notice NOTICE keeps.
 [[bundled]]
 crate = "hayro-jpeg2000"
 version = "0.3.5"

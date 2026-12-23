@@ -30,8 +30,9 @@ PdfCraft's patches against hostile files. It compiles in:
 - the 14 BSD-3 Foxit standard fonts, the Adobe CMaps (BSD-3) and the CC0 CGATS colour profile: the assets the owner approved for this
   renderer on 2026-12-22;
 - two more CC0 colour profiles, `ProPhoto-v2-micro.icc` and `LAB.icc`, from `hayro-jpeg2000` (crates.io), which the renderer always
-  builds. **They were not in that approval. The owner has been asked, and this must not be merged or released without the answer.**
-- Rust tables of glyph names, encodings and font metrics.
+  builds (approved on 2026-12-23);
+- Rust tables of glyph names, encodings and font metrics, the metrics from Adobe's Core 14 AFM files (approved on 2026-12-23; `NOTICE`
+  keeps Adobe's notice).
 
 The files are listed in `ATTRIBUTION.toml`. `cargo xtask assets` only checks what is listed, so a new revision means looking again at
 what it compiles in (`include_bytes!`).
