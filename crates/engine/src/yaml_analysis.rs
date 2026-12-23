@@ -53,6 +53,7 @@ pub(crate) fn analyze_yaml(text: &str, version: u64) -> Analysis {
         root_namespace: None,
         skipped: None,
         large: false,
+        relaxng: None,
     }
 }
 

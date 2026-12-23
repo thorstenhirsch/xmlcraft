@@ -16,6 +16,7 @@ mod layers;
 mod oracle;
 mod parity;
 mod qt3;
+mod relaxng;
 mod schemas;
 mod vendor;
 mod version;
@@ -42,7 +43,7 @@ const COMMANDS: &[(&str, &str, Command)] = &[
     ("assets", "Enforce the asset policy (AGENTS.md §1) against ATTRIBUTION.toml; --write regenerates ATTRIBUTION.md", assets::run),
     (
         "conformance",
-        "Run a conformance suite (xmlconf, xsdtests, xsdtests11, jsonschema, xquery, yaml, einvoice, xslt) against the engines and hold the ratchet: `conformance <suite> [--fetch] [--write] [-v]`",
+        "Run a conformance suite (xmlconf, xsdtests, xsdtests11, jsonschema, xquery, yaml, einvoice, xslt, relaxng) against the engines and hold the ratchet: `conformance <suite> [--fetch] [--write] [-v]`",
         conformance::run,
     ),
     (

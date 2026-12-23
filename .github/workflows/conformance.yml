@@ -1,6 +1,6 @@
 name: Conformance
 
-# The W3C XML conformance suite (xmlconf), the W3C XML Schema Test Suite (xsdtests for XSD 1.0, xsdtests11 for XSD 1.1), the JSON Schema Test Suite (jsonschema), the YAML Test Suite (yaml), the W3C QT3 (xquery) and XSLT 3.0 (xslt) test suites, the XBRL 2.1 conformance suite (xbrl) and KoSIT's XRechnung tests (einvoice) against XmlCraft, with the ratchets in
+# The W3C XML conformance suite (xmlconf), the W3C XML Schema Test Suite (xsdtests for XSD 1.0, xsdtests11 for XSD 1.1), the JSON Schema Test Suite (jsonschema), the YAML Test Suite (yaml), the W3C QT3 (xquery) and XSLT 3.0 (xslt) test suites, the XBRL 2.1 conformance suite (xbrl), James Clark's RELAX NG tests (relaxng) and KoSIT's XRechnung tests (einvoice) against XmlCraft, with the ratchets in
 # xtask/baselines/: a new failure fails the run, and so does a fixed test that is still listed. The suite is fetched (pinned by URL and SHA-256) into the ignored conformance/ directory, which is
 # why this is its own workflow: the gate in ci.yml skips it when it is not there. Weekly, by hand, and when a ratchet, a runner or
 # the code under test (the parser, the text layer, the DTD and schema engines, the e-invoice rules and their XPath engine) changes. More suites are added here as they land.
@@ -24,6 +24,7 @@ on:
       - "crates/json-syntax/**"
       - "crates/yaml-syntax/**"
       - "crates/resolve/**"
+      - "crates/relaxng/**"
       - "crates/schemas/**"
       - "crates/einvoice/**"
       - "crates/schematron/**"
@@ -278,6 +279,33 @@ jobs:
       # instance, each said valid or invalid by the suite; fails on any difference from xtask/baselines/xbrl.txt.
       - name: XBRL conformance suite
         run: cargo xtask conformance xbrl --fetch --verbose
+
+  relaxng:
+    name: relaxng
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: v1-rust-conformance
+          key: ${{ hashFiles('Cargo.toml') }}
+          save-if: false
+
+      # James Clark's RELAX NG test suites (spectest.xml and compacttest.xml of relaxng/jing-trang at a pinned commit, BSD-3-Clause,
+      # checked by SHA-256): schemas accepted and refused, documents valid and invalid, and the two syntaxes meaning the same; fails
+      # on any difference from xtask/baselines/relaxng.txt.
+      - name: RELAX NG test suite
+        run: cargo xtask conformance relaxng --fetch --verbose
 
   einvoice:
     name: einvoice

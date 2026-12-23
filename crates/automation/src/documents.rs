@@ -58,7 +58,7 @@ fn add_language(properties: &mut Value) {
     if let Some(map) = properties.as_object_mut() {
         map.insert(
             "language".into(),
-            json!({ "type": "string", "enum": ["xml", "json", "jsonc", "json5", "jsonl", "yaml", "bson", "html", "dtd"], "description": "What `text` is written in (default xml). An open document or a file is read by its name: JSON for `.json` (also `.geojson`, `.webmanifest`, `.har`, `.ipynb`, `.jsonld`, `.map`), JSON with comments for `.jsonc` and editor configuration files such as `tsconfig.json` and `settings.json`, `.json5`, JSON Lines for `.jsonl` and `.ndjson`, YAML for `.yaml` and `.yml`, a BSON file (`.bson`) as the Extended JSON text of its documents (for `text`, `bson` means that text), an Avro object container file (`.avro`) as JSON Lines (the schema, then a record to a line); `.html` and `.htm` for HTML5; a DTD (read as an external subset, not as a document) for `.dtd`, `.mod` and `.ent`; anything else is XML." }),
+            json!({ "type": "string", "enum": ["xml", "json", "jsonc", "json5", "jsonl", "yaml", "bson", "html", "dtd", "rnc"], "description": "What `text` is written in (default xml). An open document or a file is read by its name: JSON for `.json` (also `.geojson`, `.webmanifest`, `.har`, `.ipynb`, `.jsonld`, `.map`), JSON with comments for `.jsonc` and editor configuration files such as `tsconfig.json` and `settings.json`, `.json5`, JSON Lines for `.jsonl` and `.ndjson`, YAML for `.yaml` and `.yml`, a BSON file (`.bson`) as the Extended JSON text of its documents (for `text`, `bson` means that text), an Avro object container file (`.avro`) as JSON Lines (the schema, then a record to a line); `.html` and `.htm` for HTML5; a DTD (read as an external subset, not as a document) for `.dtd`, `.mod` and `.ent`; a RELAX NG schema in the compact syntax for `.rnc`; anything else is XML." }),
         );
     }
 }
@@ -802,8 +802,9 @@ fn language_arg(args: &Value) -> Result<Language> {
         Some("bson") => Language::Bson,
         Some("html") => Language::Html,
         Some("dtd") => Language::Dtd,
+        Some("rnc") => Language::RelaxNgCompact,
         Some(other) => {
-            return Err(ToolError::InvalidArgs(format!("language is xml, json, jsonc, json5, jsonl, yaml, bson, html or dtd, not {other:?}")));
+            return Err(ToolError::InvalidArgs(format!("language is xml, json, jsonc, json5, jsonl, yaml, bson, html, dtd or rnc, not {other:?}")));
         }
     })
 }

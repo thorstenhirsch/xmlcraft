@@ -1,9 +1,9 @@
-//! The Assign Schema dialog: says which DTD or XML Schema the document being shown is to be checked against, written as a minimal edit
-//! (a DOCTYPE, or `xsi:` attributes on the root element) that can be undone.
+//! The Assign Schema dialog: says which DTD, XML Schema or RELAX NG schema the document being shown is to be checked against, written
+//! as a minimal edit (a DOCTYPE, `xsi:` attributes on the root element, or an `xml-model` instruction) that can be undone.
 
 use std::path::{Path, PathBuf};
 
-use xmlcraft_engine::assign::{Assignment, assign, is_dtd_location, relative_location, schema_namespace};
+use xmlcraft_engine::assign::{Assignment, assign, is_dtd_location, is_relaxng_location, relative_location, schema_namespace};
 use xmlcraft_engine::bundled::{self, BundledFormat};
 
 use crate::XmlCraftApp;
@@ -36,6 +36,7 @@ enum Kind {
     Detect,
     Schema,
     Dtd,
+    RelaxNg,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -160,7 +161,7 @@ impl XmlCraftApp {
         let subtitle = if data {
             fmt(tl!("Say which JSON Schema {name} is checked against."), &[("name", &name)])
         } else {
-            fmt(tl!("Say which XML Schema or DTD {name} is checked against."), &[("name", &name)])
+            fmt(tl!("Say which XML Schema, DTD or RELAX NG schema {name} is checked against."), &[("name", &name)])
         };
         let (mut action, closed) = kit::dialog(ctx, "xmlcraft-assign", 520.0, "book-open", tl!("Assign Schema"), &subtitle, |ui| match &mut dialog {
             Dialog::AssignSchema(form) => form_ui(ui, form),
@@ -224,11 +225,16 @@ impl XmlCraftApp {
         let location = written.as_str();
         let is_dtd = match form.kind {
             Kind::Dtd => true,
-            Kind::Schema => false,
+            Kind::Schema | Kind::RelaxNg => false,
             Kind::Detect => is_dtd_location(location),
         };
+        let is_relaxng = match form.kind {
+            Kind::RelaxNg => true,
+            Kind::Dtd | Kind::Schema => false,
+            Kind::Detect => is_relaxng_location(location),
+        };
         // The namespace a schema is for is read from the schema document: a bundled one, or a file that can be read.
-        let namespace = if is_dtd {
+        let namespace = if is_dtd || is_relaxng {
             None
         } else if let Some(namespace) = bundled::namespace_of(location) {
             Some(namespace)
@@ -242,7 +248,9 @@ impl XmlCraftApp {
             })
         };
         let public = if is_dtd { bundled::public_id_of(location) } else { None };
-        let what = if is_dtd {
+        let what = if is_relaxng {
+            Assignment::RelaxNg { location }
+        } else if is_dtd {
             Assignment::Dtd { public: public.as_deref(), location }
         } else {
             Assignment::Schema { namespace: namespace.as_deref(), location }
@@ -281,7 +289,7 @@ fn form_ui(ui: &mut egui::Ui, form: &mut AssignForm) -> Option<Action> {
             }
             let field = ui.add(
                 widgets::line(&mut form.location)
-                    .hint_text(if form.data { tl!("schema.json or a URL") } else { tl!("schema.xsd, a DTD or a URL") })
+                    .hint_text(if form.data { tl!("schema.json or a URL") } else { tl!("schema.xsd, a DTD, .rng, .rnc or a URL") })
                     .desired_width(ui.available_width()),
             );
             widgets::name_for_assistive_technology(ui, &field, tl!("The location of the schema or the DTD"));
@@ -372,7 +380,12 @@ fn form_ui(ui: &mut egui::Ui, form: &mut AssignForm) -> Option<Action> {
             kit::segmented(
                 ui,
                 &mut form.kind,
-                &[(Kind::Detect, tl!("Told by its name")), (Kind::Schema, tl!("XML Schema")), (Kind::Dtd, tl!("DTD"))],
+                &[
+                    (Kind::Detect, tl!("Told by its name")),
+                    (Kind::Schema, tl!("XML Schema")),
+                    (Kind::Dtd, tl!("DTD")),
+                    (Kind::RelaxNg, tl!("RELAX NG")),
+                ],
             );
         });
     }

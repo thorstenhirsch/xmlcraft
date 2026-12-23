@@ -44,10 +44,13 @@ pub fn run(args: &[String]) -> Result<()> {
         Some("einvoice") => crate::einvoice::run(fetch, write, verbose),
         Some("xslt") => crate::xslt30::run(fetch, write, verbose),
         Some("xbrl") => crate::xbrl::run(fetch, write, verbose),
-        Some(other) => bail!("unknown suite `{other}` (available: xmlconf, xsdtests, xsdtests11, jsonschema, xquery, yaml, einvoice, xslt, xbrl)"),
+        Some("relaxng") => crate::relaxng::run(fetch, write, verbose),
+        Some(other) => {
+            bail!("unknown suite `{other}` (available: xmlconf, xsdtests, xsdtests11, jsonschema, xquery, yaml, einvoice, xslt, xbrl, relaxng)")
+        }
         None => {
             bail!(
-                "usage: cargo xtask conformance <xmlconf|xsdtests|xsdtests11|jsonschema|xquery|yaml|einvoice|xslt|xbrl> [--fetch] [--write] [--verbose]"
+                "usage: cargo xtask conformance <xmlconf|xsdtests|xsdtests11|jsonschema|xquery|yaml|einvoice|xslt|xbrl|relaxng> [--fetch] [--write] [--verbose]"
             )
         }
     }
@@ -86,7 +89,7 @@ pub(crate) fn fetch_zip(dir: &Path, url: &str, sha256: &str, archive: &str, into
 }
 
 /// Download `url` (https only) into `dir` as `archive` and check it is the file with SHA-256 `sha256` (else delete it): its path.
-fn download_checked(dir: &Path, url: &str, sha256: &str, archive: &str) -> Result<PathBuf> {
+pub(crate) fn download_checked(dir: &Path, url: &str, sha256: &str, archive: &str) -> Result<PathBuf> {
     fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     let archive = dir.join(archive);
     eprintln!("fetching {url}");

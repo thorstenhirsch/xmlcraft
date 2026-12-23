@@ -312,6 +312,7 @@ pub(crate) fn analyze_large(text: &str, version: u64, limits: &Limits) -> Analys
         root_namespace: tree.as_ref().and_then(xmlcraft_validate::root_namespace),
         skipped: None,
         large: true,
+        relaxng: None,
     }
 }
 

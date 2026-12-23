@@ -46,7 +46,7 @@ pub const USAGE: &str = "Usage:
                          [--location] [--out FILE [--force]] [--root DIR]
   xmlcraft-cli format FILE [--minify] [--indent N | --tabs] [--blank-lines keep|remove] [--check | --in-place] [--root DIR]
   xmlcraft-cli tools [--json]
-  xmlcraft-cli check-one FILE [--edit] [--as xpath|xquery|xslt|xsd]
+  xmlcraft-cli check-one FILE [--edit] [--as xpath|xquery|xslt|xsd|relaxng]
   xmlcraft-cli run <tool> [key=value ...] [--root DIR]
   xmlcraft-cli run --script FILE [--root DIR] [--keep-going]
   xmlcraft-cli mcp [--root DIR]
@@ -243,7 +243,7 @@ pub fn parse(args: &[OsString]) -> Result<Command, String> {
         "check-one" => {
             let edit = take_flag(&mut rest, "--edit");
             let query = match take_text(&mut rest, "--as")? {
-                Some(name) => Some(xmlcraft_engine::selfcheck::InputKind::from_name(&name).ok_or("--as is xpath, xquery, xslt or xsd")?),
+                Some(name) => Some(xmlcraft_engine::selfcheck::InputKind::from_name(&name).ok_or("--as is xpath, xquery, xslt, xsd or relaxng")?),
                 None => None,
             };
             no_unknown_option(&rest)?;
@@ -585,11 +585,12 @@ fn schema_path(schema: &Path, root: Option<&PathBuf>) -> Result<String, String> 
 /// The most files one folder on the command line contributes.
 const MAX_FOLDER_FILES: usize = 1000;
 
-/// Whether a file name ends in an extension whose documents are XML: what a folder on the command line contributes. (The engine reads
+/// Whether a file name ends in an extension whose documents are XML (or a RELAX NG schema in the compact syntax, which is checked as
+/// a schema): what a folder on the command line contributes. (The engine reads
 /// every name it does not know as XML, so its rule cannot pick the XML files of a folder: this list is the narrower one.)
 fn is_xml_file(name: &str) -> bool {
     name.rsplit_once('.').is_some_and(|(_, extension)| {
-        matches!(extension.to_ascii_lowercase().as_str(), "xml" | "xsd" | "xsl" | "xslt" | "svg" | "xhtml" | "rng" | "sch" | "wsdl" | "dita")
+        matches!(extension.to_ascii_lowercase().as_str(), "xml" | "xsd" | "xsl" | "xslt" | "svg" | "xhtml" | "rng" | "rnc" | "sch" | "wsdl" | "dita")
     })
 }
 

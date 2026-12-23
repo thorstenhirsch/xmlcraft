@@ -265,6 +265,8 @@ fn colouring(language: Language) -> Colouring {
         Colouring::Yaml
     } else if language.is_dtd() {
         Colouring::Dtd
+    } else if language.is_relax_ng_compact() {
+        Colouring::RelaxNgCompact
     } else {
         Colouring::Xml
     }

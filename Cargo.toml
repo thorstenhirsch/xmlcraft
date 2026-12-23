@@ -38,6 +38,7 @@ xmlcraft-yaml-syntax = { path = "crates/yaml-syntax", version = "0.5.0" }
 xmlcraft-format = { path = "crates/format", version = "0.5.0" }
 xmlcraft-catalog = { path = "crates/catalog", version = "0.5.0" }
 xmlcraft-schemas = { path = "crates/schemas", version = "0.5.0" }
+xmlcraft-relaxng = { path = "crates/relaxng", version = "0.5.0" }
 xmlcraft-resolve = { path = "crates/resolve", version = "0.5.0" }
 xmlcraft-pattern = { path = "crates/pattern", version = "0.5.0" }
 xmlcraft-datatypes = { path = "crates/datatypes", version = "0.5.0" }

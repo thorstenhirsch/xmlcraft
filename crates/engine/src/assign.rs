@@ -1,5 +1,5 @@
-//! Assigning a DTD or an XML Schema to a document, as minimal edits: a DOCTYPE before the root element, or the attributes
-//! `xsi:noNamespaceSchemaLocation` / `xsi:schemaLocation` on it. Nothing else of the text is touched: the other lines, the line endings
+//! Assigning a DTD, an XML Schema or a RELAX NG schema to a document, as minimal edits: a DOCTYPE before the root element, the
+//! attributes `xsi:noNamespaceSchemaLocation` / `xsi:schemaLocation` on it, or an `<?xml-model?>` before it. Nothing else of the text is touched: the other lines, the line endings
 //! and the white space stay as they are.
 
 use std::fmt;
@@ -21,6 +21,9 @@ pub enum Assignment<'a> {
     Dtd { public: Option<&'a str>, location: &'a str },
     /// An XML Schema for the namespace (`None`: for no namespace), found at `location`.
     Schema { namespace: Option<&'a str>, location: &'a str },
+    /// A RELAX NG schema at `location` (the compact syntax when it ends in `.rnc`), named by an `<?xml-model?>` (the first one there is for
+    /// RELAX NG is rewritten).
+    RelaxNg { location: &'a str },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -114,6 +117,75 @@ pub fn is_dtd_location(location: &str) -> bool {
     path.rsplit_once('.').is_some_and(|(_, ext)| ["dtd", "ent", "mod"].iter().any(|e| ext.eq_ignore_ascii_case(e)))
 }
 
+/// Whether a location names a RELAX NG schema: it ends in `.rng` or `.rnc`.
+pub fn is_relaxng_location(location: &str) -> bool {
+    let path = location.split(['?', '#']).next().unwrap_or(location);
+    path.rsplit_once('.').is_some_and(|(_, ext)| ["rng", "rnc"].iter().any(|e| ext.eq_ignore_ascii_case(e)))
+}
+
+fn assign_relaxng(text: &str, syntax: &SyntaxNode, root: &Root, location: &str) -> Result<Vec<Edit>, AssignError> {
+    if location.chars().any(char::is_control) || location.trim().is_empty() {
+        return Err(AssignError::BadLocation("The location is empty or has a control character.".to_owned()));
+    }
+    let path = location.split(['?', '#']).next().unwrap_or(location);
+    let compact = path.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("rnc"));
+    // (A `>` is written as a reference, so that no `?>` can end the instruction early.)
+    let href = escape_attribute(location).replace('>', "&gt;");
+    let how =
+        if compact { format!("type=\"{}\"", crate::relaxng::COMPACT_TYPE) } else { format!("schematypens=\"{}\"", xmlcraft_relaxng::NAMESPACE) };
+    if let Some(named) = crate::relaxng::named(syntax, text).into_iter().next() {
+        // (A location it says already, however it is written, is left as it is.)
+        let renamed = (named.href != location).then_some(href.as_str());
+        return Ok(rewrite_xml_model(text, named.span, renamed, &how, compact));
+    }
+    let instruction = format!("<?xml-model href=\"{href}\" {how}?>");
+    // Before the root element, on a line of its own when the root element is on one.
+    let before = text.get(..root.start).unwrap_or_default();
+    let eol = LineEndings::count(text).dominant().as_str();
+    let inserted = if before.is_empty() || before.ends_with('\n') || before.ends_with('\r') {
+        format!("{instruction}{eol}")
+    } else {
+        format!("{eol}{instruction}{eol}")
+    };
+    Ok(vec![Edit { range: root.start..root.start, text: inserted }])
+}
+
+/// Name another schema in the `xml-model` instruction at `span`: its `href` changes, and what says the syntax when that does. What
+/// else it says (a `title`, a `charset`) stays.
+fn rewrite_xml_model(text: &str, span: Range<usize>, href: Option<&str>, how: &str, compact: bool) -> Vec<Edit> {
+    const OPEN: &str = "<?xml-model";
+    let pi = text.get(span.clone()).unwrap_or_default();
+    let body = pi.get(OPEN.len()..).unwrap_or_default();
+    let body = body.strip_suffix("?>").unwrap_or(body);
+    let base = span.start.saturating_add(OPEN.len());
+    let at = |range: Range<usize>| base.saturating_add(range.start)..base.saturating_add(range.end);
+    let mut edits = Vec::new();
+    let (mut kind, mut namespace) = (None, None);
+    for (name, value, range) in crate::schematron::pseudo_spans(body) {
+        match name {
+            "href" => edits.extend(href.map(|href| Edit { range: at(range), text: format!("href=\"{href}\"") })),
+            "type" => kind = Some((value == crate::relaxng::COMPACT_TYPE, at(range))),
+            "schematypens" => namespace = Some(at(range)),
+            _ => {}
+        }
+    }
+    let end = base.saturating_add(body.trim_end().len());
+    let appended = || Edit { range: end..end, text: format!(" {how}") };
+    match (compact, kind, namespace) {
+        (true, Some((true, _)), _) | (false, None | Some((false, _)), Some(_)) => {}
+        (true, Some((false, range)), _) | (false, Some((true, range)), None) => edits.push(Edit { range, text: how.to_owned() }),
+        // (A `schematypens` of RELAX NG gives way to the `type` of the compact syntax, as the other way round below.)
+        (true, None, Some(range)) => edits.push(Edit { range, text: how.to_owned() }),
+        (false, Some((true, range)), Some(_)) => {
+            // (With the white space before it.)
+            let before = text.get(..range.start).unwrap_or_default().trim_end().len();
+            edits.push(Edit { range: before..range.end, text: String::new() });
+        }
+        (true, None, None) | (false, _, None) => edits.push(appended()),
+    }
+    edits
+}
+
 /// Edits that assign `what` to the document `text`; none when it is assigned already, as it would be written.
 pub fn assign(text: &str, what: &Assignment<'_>) -> Result<Vec<Edit>, AssignError> {
     let mut edits = edits_for(text, what)?;
@@ -130,6 +202,7 @@ fn edits_for(text: &str, what: &Assignment<'_>) -> Result<Vec<Edit>, AssignError
     let root = root_of(&syntax, text).ok_or(AssignError::NoRoot)?;
     match what {
         Assignment::Dtd { public, location } => assign_dtd(text, &syntax, &root, *public, location),
+        Assignment::RelaxNg { location } => assign_relaxng(text, &syntax, &root, location),
         Assignment::Schema { namespace, location } => {
             if doctype_parts(&syntax).is_some() {
                 return Err(AssignError::HasDoctype);
@@ -304,6 +377,29 @@ mod tests {
 
     fn assigned(text: &str, what: Assignment<'_>) -> String {
         apply(text, &assign(text, &what).unwrap_or_else(|e| panic!("{e}")))
+    }
+
+    #[test]
+    fn a_relax_ng_schema_is_named_by_an_xml_model_and_what_else_it_says_stays() {
+        let rng = "schematypens=\"http://relaxng.org/ns/structure/1.0\"";
+        let rnc = "type=\"application/relax-ng-compact-syntax\"";
+        let to = |location| Assignment::RelaxNg { location };
+        assert_eq!(assigned("<r/>", to("a.rng")), format!("<?xml-model href=\"a.rng\" {rng}?>\n<r/>"));
+        assert_eq!(assigned("<r/>\r\n", to("a b>.rnc")), format!("<?xml-model href=\"a b&gt;.rnc\" {rnc}?>\r\n<r/>\r\n"));
+        // The one there is: only what changes is changed.
+        let old = format!("<?xml-model title='T' href='a.rng'  {rng} ?>\n<r/>");
+        assert_eq!(assigned(&old, to("b.rng")), format!("<?xml-model title='T' href=\"b.rng\"  {rng} ?>\n<r/>"));
+        assert_eq!(assigned(&old, to("b.rnc")), format!("<?xml-model title='T' href=\"b.rnc\"  {rnc} ?>\n<r/>"));
+        let old = format!("<?xml-model href=\"a.rnc\" {rnc} charset=\"utf-8\"?>\n<r/>");
+        assert_eq!(assigned(&old, to("b.rng")), format!("<?xml-model href=\"b.rng\" {rng} charset=\"utf-8\"?>\n<r/>"));
+        let old = format!("<?xml-model href=\"a.rnc\" {rng} {rnc}?>\n<r/>");
+        assert_eq!(assigned(&old, to("a.rng")), format!("<?xml-model href=\"a.rng\" {rng}?>\n<r/>"));
+        let old = "<?xml-model href=\"a.rng\" type=\"application/xml\"?>\n<r/>";
+        assert_eq!(assigned(old, to("b.rng")), format!("<?xml-model href=\"b.rng\" type=\"application/xml\" {rng}?>\n<r/>"));
+        assert_eq!(assigned("<?xml-model href=\"a.rnc\"?>\n<r/>", to("a.rnc")), format!("<?xml-model href=\"a.rnc\" {rnc}?>\n<r/>"));
+        // Assigned already, however it is written: nothing changes.
+        let same = format!("<?xml-model href='a&#46;rng' {rng}?>\n<r/>");
+        assert_eq!(assign(&same, &to("a.rng")), Ok(Vec::new()));
     }
 
     #[test]
@@ -603,6 +699,7 @@ pub fn assign_data(text: &str, language: crate::language::Language, location: &s
         Language::Html => return Err(AssignError::BadLocation("an HTML document has no place for a schema".to_owned())),
         Language::XQuery => return Err(AssignError::BadLocation("an XQuery has no place for a schema".to_owned())),
         Language::Dtd => return Err(AssignError::BadLocation("a DTD has no place for a schema".to_owned())),
+        Language::RelaxNgCompact => return Err(AssignError::BadLocation("a RELAX NG schema has no place for a schema".to_owned())),
     };
     edits.retain(|e| text.get(e.range.clone()) != Some(e.text.as_str()));
     Ok(edits)

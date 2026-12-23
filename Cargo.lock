@@ -7271,6 +7271,7 @@ dependencies = [
  "xmlcraft-pdf",
  "xmlcraft-platform",
  "xmlcraft-query",
+ "xmlcraft-relaxng",
  "xmlcraft-resolve",
  "xmlcraft-sample",
  "xmlcraft-schema-view",
@@ -7454,6 +7455,7 @@ dependencies = [
  "xmlcraft-openapi",
  "xmlcraft-pdf",
  "xmlcraft-query",
+ "xmlcraft-relaxng",
  "xmlcraft-resolve",
  "xmlcraft-sample",
  "xmlcraft-schema-view",
@@ -7625,6 +7627,19 @@ dependencies = [
  "xmlcraft-text",
  "xmlcraft-xsd",
  "xot",
+]
+
+[[package]]
+name = "xmlcraft-relaxng"
+version = "0.5.0"
+dependencies = [
+ "proptest",
+ "rowan",
+ "xmlcraft-datatypes",
+ "xmlcraft-dtd",
+ "xmlcraft-resolve",
+ "xmlcraft-syntax",
+ "xmlcraft-text",
 ]
 
 [[package]]
@@ -7873,6 +7888,7 @@ dependencies = [
  "xmlcraft-json",
  "xmlcraft-json-syntax",
  "xmlcraft-query",
+ "xmlcraft-relaxng",
  "xmlcraft-resolve",
  "xmlcraft-schemas",
  "xmlcraft-syntax",

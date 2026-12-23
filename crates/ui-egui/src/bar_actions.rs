@@ -18,6 +18,8 @@ pub(crate) enum BarKind {
     Rendered,
     /// A DTD.
     Grammar,
+    /// A RELAX NG schema in the compact syntax.
+    RelaxNg,
     /// An XML Schema.
     Xsd,
     /// An XSLT stylesheet.
@@ -68,6 +70,8 @@ pub(crate) fn kind_actions(kind: BarKind) -> &'static [KindAction] {
         BarKind::Xml => &[XML_SCHEMA_MENU, XPATH],
         BarKind::Rendered => &[XML_SCHEMA_MENU, XPATH, PREVIEW],
         BarKind::Grammar => &[SAMPLE, CHECK],
+        // (Validate, which every document has, checks it as a schema; there is nothing else to offer yet.)
+        BarKind::RelaxNg => &[],
         BarKind::Xsd => &[DIAGRAM, SAMPLE, CHECK],
         BarKind::Stylesheet => &[KindAction::Command { id: "xml.transform", label: "Run" }, XPATH],
         BarKind::Wsdl => &[KindAction::Command { id: "xml.soap", label: "SOAP Request" }],
@@ -113,6 +117,7 @@ pub(crate) fn bar_kind(kind: DocKind, traits: Traits) -> BarKind {
         DocKind::Xml => BarKind::Xml,
         DocKind::Xsd => BarKind::Xsd,
         DocKind::Dtd => BarKind::Grammar,
+        DocKind::RelaxNgCompact => BarKind::RelaxNg,
         DocKind::Json | DocKind::Yaml if traits.openapi => BarKind::OpenApi,
         DocKind::Json | DocKind::Yaml => BarKind::Data,
         DocKind::Html => BarKind::Html,
@@ -192,6 +197,7 @@ mod tests {
         assert_eq!(ids(BarKind::Xml), [menu, "xml.xpath"]);
         assert_eq!(ids(BarKind::Xsd), ["xml.schema_diagram", "xml.generate_sample", "xml.check"]);
         assert_eq!(ids(BarKind::Grammar), ["xml.generate_sample", "xml.check"]);
+        assert!(ids(BarKind::RelaxNg).is_empty());
         assert_eq!(ids(BarKind::Stylesheet), ["xml.transform", "xml.xpath"]);
         assert_eq!(ids(BarKind::Wsdl), ["xml.soap"]);
         assert_eq!(ids(BarKind::Data), ["[xml.assign_schema file.generate_schema file.generate_sample]", "file.convert"]);
@@ -208,6 +214,7 @@ mod tests {
             BarKind::Xml,
             BarKind::Rendered,
             BarKind::Grammar,
+            BarKind::RelaxNg,
             BarKind::Xsd,
             BarKind::Stylesheet,
             BarKind::Wsdl,
@@ -261,6 +268,7 @@ mod tests {
             BarKind::Xml,
             BarKind::Rendered,
             BarKind::Grammar,
+            BarKind::RelaxNg,
             BarKind::Xsd,
             BarKind::Stylesheet,
             BarKind::Wsdl,

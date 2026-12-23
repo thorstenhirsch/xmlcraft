@@ -36,8 +36,8 @@ pub struct Ignore {
 pub fn family_of(language: Language) -> Family {
     match language {
         // (An XQuery has no tree of its own to compare: it is compared as markup, which its constructors are.)
-        // (Nor has a DTD: no tree is read from it, so it is compared line by line.)
-        Language::Xml | Language::Html | Language::XQuery | Language::Dtd => Family::Xml,
+        // (Nor has a DTD, or a schema in the compact syntax of RELAX NG: no tree is read from them, so they are compared line by line.)
+        Language::Xml | Language::Html | Language::XQuery | Language::Dtd | Language::RelaxNgCompact => Family::Xml,
         Language::Json(_) | Language::Bson => Family::Json,
         Language::Yaml => Family::Yaml,
     }

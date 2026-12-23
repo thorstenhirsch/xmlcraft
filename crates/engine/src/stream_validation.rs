@@ -350,6 +350,12 @@ fn stopped(version: u64, why: Stopped) -> LargeValidation {
 /// The further checks a document of at most the size that is analysed would have had, as far as its head tells.
 fn not_run(head: &SyntaxNode, head_text: &str, invoice_rules: bool) -> Vec<&'static str> {
     let mut out = Vec::new();
+    if !crate::relaxng::named(head, head_text).is_empty() {
+        out.push("The rules of the RELAX NG schema the document names");
+    }
+    if crate::relaxng::is_schema_document(head) {
+        out.push("The rules of RELAX NG for a schema");
+    }
     if !crate::schematron::named(head, head_text).is_empty() {
         out.push("The Schematron rules the document names");
     }
@@ -501,7 +507,10 @@ fn check(
         return result(version, found, Some(LargeGrammar::Dtd));
     }
     let hinted = request.schema.is_none() && !schema_hints(head).is_empty();
+    // A RELAX NG schema that is given takes the place of the grammar, and is not applied to a large document.
+    let relaxng_given = request.schema.is_some_and(crate::relaxng::is_schema_name);
     let explicit = match request.schema {
+        Some(_) if relaxng_given => None,
         Some(schema) => Some(schema.to_owned()),
         None if hinted => None,
         None => implicit_schema(head_text),
@@ -530,6 +539,12 @@ fn check(
             }
             let (diagnostic, note) = match other {
                 Some(Err(why)) => (Diagnostic::new(Code::XsdSchemaUnavailable, root_name_span(head), vec![why.why.clone()]), Some(why.why)),
+                _ if relaxng_given => {
+                    let what = "The document against the RELAX NG schema given".to_owned();
+                    let why = format!("RELAX NG is applied to documents of at most {} MiB", crate::analysis::MAX_ANALYSED_BYTES >> 20);
+                    let note = format!("{what} is not checked: {why}");
+                    (Diagnostic::new(Code::CvcNotChecked, 0..0, vec![what, why]), Some(note))
+                }
                 _ => (Diagnostic::new(Code::VcNoDtd, 0..0, Vec::new()), None),
             };
             let problems = std::iter::once(diagnostic).chain(syntax).map(problem).collect();
@@ -760,6 +775,24 @@ mod tests {
         let checked = large(&format!("{rules}\n<r/>"), None, 4096);
         assert_eq!((checked.validation.found, checked.errors), (1, 1), "{:?}", listed(&checked.validation));
         assert_eq!(listed(&checked.validation), [(None, 0, 0, Code::CvcNotChecked.key())]);
+    }
+
+    #[test]
+    fn a_large_document_is_not_reported_valid_against_a_relax_ng_schema_that_was_not_applied() {
+        let rnc = "<?xml-model href=\"order.rnc\"?>";
+        let not_checked = [(None, 0, 0, Code::CvcNotChecked.key())];
+        // Valid against its XML Schema, but it names a RELAX NG schema too.
+        let checked = large(&format!("{rnc}\n{}", named("<id>1</id>")), None, 4096);
+        assert_eq!((checked.validation.verdict, checked.errors), (Verdict::Invalid, 1), "{:?}", listed(&checked.validation));
+        assert_eq!(listed(&checked.validation), not_checked);
+        // With nothing else named, that is what is said (not that there is no grammar).
+        let checked = large(&format!("{rnc}\n<r/>"), None, 4096);
+        assert_eq!(listed(&checked.validation), not_checked);
+        // A schema that is given, too.
+        let checked = large(&named("<id>1</id>"), Some("order.RNG"), 4096);
+        assert_eq!((checked.validation.verdict, checked.errors), (Verdict::Invalid, 1), "{:?}", listed(&checked.validation));
+        assert_eq!(listed(&checked.validation), not_checked);
+        assert!(checked.note.is_some_and(|n| n.contains("RELAX NG")));
     }
 
     #[test]

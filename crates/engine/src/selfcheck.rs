@@ -35,6 +35,8 @@ pub enum InputKind {
     Xslt,
     /// An XML Schema document.
     Xsd,
+    /// A RELAX NG schema, in the XML or the compact syntax.
+    RelaxNg,
 }
 
 impl InputKind {
@@ -44,6 +46,7 @@ impl InputKind {
             "xquery" => Some(Self::XQuery),
             "xslt" => Some(Self::Xslt),
             "xsd" => Some(Self::Xsd),
+            "relaxng" => Some(Self::RelaxNg),
             _ => None,
         }
     }
@@ -69,6 +72,7 @@ pub fn check_as(kind: InputKind, bytes: &[u8]) -> Result<(), String> {
     };
     match kind {
         InputKind::Xsd => check_schema_text(&text),
+        InputKind::RelaxNg => check_relaxng_text(&text),
         InputKind::XPath => {
             let done = xmlcraft_query::profile(QUERY_DOCUMENT, &text, &xmlcraft_query::Options::default(), &limits);
             match done.result {
@@ -133,6 +137,52 @@ fn check_schema_text(text: &str) -> Result<(), String> {
             let parsed = xmlcraft_syntax::parse(instance);
             for diagnostic in xmlcraft_validate::validate_against_schema(&parsed.syntax(), &assembly.schema) {
                 in_text(instance, "the place of a validity problem", &diagnostic.span)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Gives the schema itself for every name, so that what `include` and `externalRef` do with a document, cycles too, is tried.
+struct Itself<'a>(&'a str);
+
+impl xmlcraft_relaxng::Loader for Itself<'_> {
+    fn load(&mut self, href: &str, _base: &str) -> Result<xmlcraft_relaxng::Loaded, String> {
+        Ok(xmlcraft_relaxng::Loaded { text: self.0.to_owned(), location: href.to_owned() })
+    }
+}
+
+/// Read `text` as a RELAX NG schema (the XML syntax when it starts with `<`, else the compact one) and validate documents against
+/// it: every problem says something and points inside its text, and the colouring keeps to the lines.
+fn check_relaxng_text(text: &str) -> Result<(), String> {
+    use xmlcraft_relaxng::{Syntax, compact_syntax_errors, compile, highlight};
+    let syntax = Syntax::of("schema", text);
+    let compiled = compile(text, "schema", syntax, &mut Itself(text));
+    let as_typed = if syntax == Syntax::Compact { compact_syntax_errors(text) } else { Vec::new() };
+    for error in compiled.errors.iter().chain(&as_typed) {
+        if error.message.is_empty() {
+            return Err("a problem of the schema says nothing".to_owned());
+        }
+        if error.location == "schema" || error.location.is_empty() {
+            in_text(text, "the place of a problem of the schema", &error.span)?;
+        }
+    }
+    let mut mode = highlight::LineMode::default();
+    for line in text.lines() {
+        let (spans, next) = highlight::highlight_line(line, mode);
+        mode = next;
+        for (span, _) in &spans {
+            in_text(line, "a coloured span", span)?;
+        }
+    }
+    if let Some(schema) = compiled.schema {
+        let own = (syntax == Syntax::Xml).then_some(text);
+        for instance in [QUERY_DOCUMENT, "<r/>", "<a n=\"1\"><a><b>1</b></a><a/>text</a>"].into_iter().chain(own) {
+            for problem in schema.validate(&xmlcraft_syntax::parse(instance).syntax()) {
+                if problem.message.is_empty() {
+                    return Err("a validity problem says nothing".to_owned());
+                }
+                in_text(instance, "the place of a validity problem", &problem.span)?;
             }
         }
     }

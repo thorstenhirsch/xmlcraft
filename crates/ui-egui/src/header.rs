@@ -9,6 +9,7 @@ use xmlcraft_engine::analysis::{Analysis, OutlineItem, Skipped};
 use xmlcraft_engine::doc_kind::DocKind;
 use xmlcraft_engine::language::{JsonFlavor, Language};
 use xmlcraft_engine::validation::{Validation, Verdict};
+use xmlcraft_syntax::Code;
 
 use crate::i18n::{fmt, plural, tl};
 use crate::kit::{self, Tone};
@@ -31,6 +32,8 @@ pub(crate) enum GrammarKind {
     Xsd,
     /// The JSON Schema a JSON or YAML document names.
     Json,
+    /// The RELAX NG schema an XML document names with `xml-model`.
+    RelaxNg,
 }
 
 /// The quoted strings of a DOCTYPE declaration, in order (the public identifier and the system identifier).
@@ -125,8 +128,8 @@ pub(crate) struct GrammarChip {
 
 fn grammar_chip(app: &XmlCraftApp) -> Option<GrammarChip> {
     let doc = app.session.active_document()?;
-    // A DTD file is a grammar itself: it follows none.
-    if doc.language().is_dtd() {
+    // A DTD file and a schema in the compact syntax are grammars themselves: they follow none.
+    if doc.language().is_dtd() || doc.language().is_relax_ng_compact() {
         return None;
     }
     let analysis = app.active_analysis()?;
@@ -182,6 +185,17 @@ fn grammar_chip(app: &XmlCraftApp) -> Option<GrammarChip> {
         };
         return Some(GrammarChip { kind: Some(GrammarKind::Xsd), label, tone, tip, clickable: true });
     }
+    if let Some(href) = &analysis.relaxng {
+        let label = schema_label(href, None);
+        // (A validation says when the schema cannot be used.)
+        let unusable = app.active_validation().is_some_and(|v| v.problems.iter().any(|p| p.diagnostic.code == Code::RelaxNgUnavailable));
+        let (tone, tip) = if unusable {
+            (Tone::Warn, fmt(tl!("The RELAX NG schema {name} cannot be used: Messages says why."), &[("name", &label)]))
+        } else {
+            (Tone::Accent, fmt(tl!("This document is checked against the RELAX NG schema {name}. Click to assign another."), &[("name", &label)]))
+        };
+        return Some(GrammarChip { kind: Some(GrammarKind::RelaxNg), label, tone, tip, clickable: true });
+    }
     if let (Some(namespace), true) = (&analysis.root_namespace, helpers.is_some_and(|h| h.xsd.is_some())) {
         let label = schema_label("", Some(namespace));
         return Some(GrammarChip {
@@ -193,8 +207,9 @@ fn grammar_chip(app: &XmlCraftApp) -> Option<GrammarChip> {
         });
     }
     let (language, kind) = (doc.language(), app.active_doc_kind());
-    // A query, a page and a DTD have no schema to be given: nothing is offered for them.
-    if language.is_html() || language == Language::XQuery || kind == Some(DocKind::Dtd) {
+    // A query, a page, a DTD and a RELAX NG schema have no schema to be given: nothing is offered for them.
+    let is_relaxng_schema = analysis.root_namespace.as_deref() == Some(xmlcraft_engine::relaxng::NAMESPACE);
+    if language.is_html() || language == Language::XQuery || kind == Some(DocKind::Dtd) || is_relaxng_schema {
         return None;
     }
     // Where a data file has no place for Assign Schema to write one, the chip is no button.
@@ -329,6 +344,7 @@ pub fn show(app: &mut XmlCraftApp, ui: &mut egui::Ui) {
                         Some(GrammarKind::Dtd) => "file-code",
                         Some(GrammarKind::Xsd) => "book-open",
                         Some(GrammarKind::Json) => "braces",
+                        Some(GrammarKind::RelaxNg) => "book-open",
                         None if chip.clickable => "plus",
                         None => "info",
                     };
@@ -361,6 +377,7 @@ fn grammar_text(chip: &GrammarChip) -> String {
         Some(GrammarKind::Dtd) => format!("DTD · {}", chip.label),
         Some(GrammarKind::Xsd) => format!("XSD · {}", chip.label),
         Some(GrammarKind::Json) => format!("Schema · {}", chip.label),
+        Some(GrammarKind::RelaxNg) => format!("RELAX NG · {}", chip.label),
         None => chip.label.clone(),
     }
 }

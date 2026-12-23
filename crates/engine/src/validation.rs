@@ -90,7 +90,7 @@ impl Validation {
         self.problems.iter().filter(|p| p.file.is_none()).map(|p| &p.diagnostic)
     }
 
-    fn skipped(version: u64, why: Skipped) -> Self {
+    pub(crate) fn skipped(version: u64, why: Skipped) -> Self {
         Self { version, verdict: Verdict::Skipped(why), problems: Vec::new(), truncated: false, found: 0, invoice: None, consulted: Vec::new() }
     }
 }
@@ -695,6 +695,22 @@ fn run_with(resolver: &Resolver, request: Request) -> Validation {
             Validation::skipped(version, Skipped::Failed)
         });
     }
+    if request.language == Language::RelaxNgCompact {
+        let (text, version, location) = (request.text.text(), request.version, request.location);
+        let checked = || {
+            let mut checked = crate::relaxng::check_schema(&text, version, &location, crate::relaxng::Syntax::Compact, resolver).0;
+            // (The window lists the syntax problems from its analysis of the same text; they are not listed twice.)
+            if checked.verdict == Verdict::NotWellFormed {
+                checked.problems.clear();
+                checked.truncated = false;
+            }
+            checked
+        };
+        return crate::guard(checked).unwrap_or_else(|message| {
+            log::error!("checking the RELAX NG schema failed: {message}");
+            Validation::skipped(version, Skipped::Failed)
+        });
+    }
     if request.language != Language::Xml {
         let (text, version, location, language) = (request.text.text(), request.version, request.location, request.language);
         return crate::guard(|| crate::json_validation::validate_data(&text, language, version, &location, resolver)).unwrap_or_else(|message| {
@@ -728,6 +744,14 @@ fn run_with(resolver: &Resolver, request: Request) -> Validation {
             all.extend(extra);
             validation = finish(request.version, all);
         }
+    }
+    // RELAX NG: the schemas the document names, and, for a document that is a schema, whether it is a correct one.
+    if matches!(validation.verdict, Verdict::Valid | Verdict::Invalid) && (text.contains("xml-model") || text.contains(xmlcraft_relaxng::NAMESPACE)) {
+        let checked = || crate::relaxng::add_to(validation.clone(), request.version, &text, &request.location, resolver);
+        validation = crate::guard(checked).unwrap_or_else(|message| {
+            log::error!("the RELAX NG check failed: {message}");
+            validation
+        });
     }
     // An XBRL instance or Inline XBRL document is checked for what the specification says of the instance itself (its taxonomy is its
     // grammar, and is not read here, so "it names no DOCTYPE" is not a finding for it).

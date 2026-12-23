@@ -25,20 +25,25 @@ pub struct Named {
 }
 
 /// The value of a pseudo-attribute (`name="value"`) in the text of a processing instruction.
-fn pseudo(text: &str, name: &str) -> Option<String> {
+pub(crate) fn pseudo(text: &str, name: &str) -> Option<String> {
+    pseudo_spans(text).find(|(found, ..)| *found == name).map(|(_, value, _)| value.to_owned())
+}
+
+/// The pseudo-attributes of `text`, which starts with white space or a name: each name, its value and the byte range of all of
+/// `name="value"`. It ends at the first thing that is not one.
+pub(crate) fn pseudo_spans(text: &str) -> impl Iterator<Item = (&str, &str, Range<usize>)> {
     let mut rest = text;
-    loop {
+    std::iter::from_fn(move || {
         rest = rest.trim_start();
+        let start = text.len().saturating_sub(rest.len());
         let name_end = rest.find(|c: char| c == '=' || c.is_whitespace())?;
-        let (found, after) = rest.split_at_checked(name_end)?;
+        let (name, after) = rest.split_at_checked(name_end)?;
         let value_part = after.trim_start().strip_prefix('=')?.trim_start();
         let quote = value_part.chars().next().filter(|c| matches!(c, '"' | '\''))?;
         let (value, remainder) = value_part.get(1..)?.split_once(quote)?;
-        if found == name {
-            return Some(value.to_owned());
-        }
         rest = remainder;
-    }
+        Some((name, value, start..text.len().saturating_sub(rest.len())))
+    })
 }
 
 /// The Schematron rules the processing instructions before the root element name (`xml-model` with a `schematypens` of Schematron).

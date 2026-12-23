@@ -19,6 +19,7 @@ xmlcraft-xsd = { workspace = true }
 xmlcraft-schema-view = { workspace = true }
 xmlcraft-infer = { workspace = true }
 xmlcraft-sample = { workspace = true }
+xmlcraft-relaxng = { workspace = true }
 xmlcraft-resolve = { workspace = true }
 xmlcraft-grammar = { workspace = true }
 xmlcraft-complete = { workspace = true }

@@ -44,6 +44,8 @@ pub enum Language {
     /// A DTD file on its own (`.dtd`, and the modules and entity sets `.mod` and `.ent`): read as an external subset, its declarations,
     /// parameter entities and conditional sections, not as an XML document.
     Dtd,
+    /// A RELAX NG schema in the compact syntax (`.rnc`): no XML, checked as a schema.
+    RelaxNgCompact,
 }
 
 /// File names (lower case) that are JSON with comments although they end in `.json`: the configuration files editors read that way.
@@ -83,6 +85,7 @@ impl Language {
             Some("html" | "htm") => Language::Html,
             Some("xq" | "xquery" | "xqy" | "xqm" | "xql") => Language::XQuery,
             Some("dtd" | "ent" | "mod") => Language::Dtd,
+            Some("rnc") => Language::RelaxNgCompact,
             _ => Language::Xml,
         }
     }
@@ -106,7 +109,7 @@ impl Language {
             Language::Yaml => xmlcraft_format::yaml::pretty_print(text, options),
             Language::Html if minify => Err(FormatError::Refused { message: "HTML is not minified".to_owned() }),
             Language::Html => xmlcraft_format::html::pretty_print_settled(text, options),
-            Language::XQuery | Language::Dtd => {
+            Language::XQuery | Language::Dtd | Language::RelaxNgCompact => {
                 Err(FormatError::Refused { message: self.not_formatted().unwrap_or("this language is not reformatted").to_owned() })
             }
         }
@@ -130,7 +133,7 @@ impl Language {
             Language::Bson => {
                 return Err(FormatError::Refused { message: "the keys of a BSON document are not sorted: their order can matter there".to_owned() });
             }
-            Language::Xml | Language::Html | Language::XQuery | Language::Dtd => {
+            Language::Xml | Language::Html | Language::XQuery | Language::Dtd | Language::RelaxNgCompact => {
                 return Err(FormatError::Refused { message: "keys are sorted in JSON and YAML documents".to_owned() });
             }
         };
@@ -143,6 +146,7 @@ impl Language {
         match self {
             Language::XQuery => Some("XQuery is not reformatted yet"),
             Language::Dtd => Some("A DTD is not reformatted yet"),
+            Language::RelaxNgCompact => Some("The RELAX NG compact syntax is not reformatted yet"),
             Language::Json(JsonFlavor::Lines) => Some(PRETTY_PRINT_LINES),
             Language::Xml | Language::Html | Language::Json(_) | Language::Bson | Language::Yaml => None,
         }
@@ -182,6 +186,11 @@ impl Language {
         self == Language::Dtd
     }
 
+    /// A RELAX NG schema in the compact syntax.
+    pub fn is_relax_ng_compact(self) -> bool {
+        self == Language::RelaxNgCompact
+    }
+
     /// Whether "well-formed" is the word for a text of this language with no syntax errors. It is XML's (XML 1.0 §2.1): JSON, YAML, a
     /// DTD file, HTML and XQuery have syntax errors, or none.
     pub fn says_well_formed(self) -> bool {
@@ -206,6 +215,7 @@ impl Language {
             Language::Html => "html",
             Language::XQuery => "xquery",
             Language::Dtd => "dtd",
+            Language::RelaxNgCompact => "rnc",
         }
     }
 }
@@ -252,6 +262,7 @@ mod tests {
         assert_eq!(of("a.yaml.xml"), Language::Xml);
         assert_eq!((of("a.dtd"), of("/x/DocBook.MOD"), of("isolat1.ent")), (Language::Dtd, Language::Dtd, Language::Dtd));
         assert_eq!(of("a.dtd.xml"), Language::Xml);
+        assert_eq!((of("a.RNC"), of("a.rng")), (Language::RelaxNgCompact, Language::Xml), "the XML syntax of RELAX NG is XML");
         for xml in ["a.xml", "a.xsd", "Untitled-1", "", "json", ".json.bak", "a.json.xml", "dir.json/a"] {
             assert_eq!(of(xml), Language::Xml, "{xml:?}");
         }
