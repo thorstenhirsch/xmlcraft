@@ -360,3 +360,34 @@ proptest::proptest! {
         }
     }
 }
+
+#[test]
+fn a_recursive_schema_does_not_double_its_alternatives_with_every_level() {
+    // A binary tree: after each start tag either of the two `a?` may be the one that was met.
+    let tree = compiled("start = a\na = element a { a?, a? }", Syntax::Compact);
+    let nested = |levels: usize| format!("{}{}", "<a>".repeat(levels), "</a>".repeat(levels));
+    assert_eq!(problems(&tree, &nested(200)), Vec::<String>::new());
+    // The same where the two elements differ in what may follow.
+    let two = compiled("start = a\na = element a { a?, element b { empty }? } | element a { a?, element c { empty }? }", Syntax::Compact);
+    assert_eq!(problems(&two, &nested(200)), Vec::<String>::new());
+    assert_eq!(problems(&two, "<a><a><c/></a><b/></a>"), Vec::<String>::new());
+    assert!(!problems(&two, "<a><b/><c/></a>").is_empty());
+}
+
+#[test]
+fn documents_up_to_and_past_the_nesting_limit_fit_a_small_stack() {
+    // 1 MiB is what the main thread of a program has on Windows.
+    let run = || {
+        for schema in
+            ["start = a\na = element a { a?, a? }", "start = a\na = element a { a?, element b { empty }? } | element a { a?, element c { empty }? }"]
+        {
+            let schema = compiled(schema, Syntax::Compact);
+            for levels in [450, 1000, 1020] {
+                let found = problems(&schema, &format!("{}{}", "<a>".repeat(levels), "</a>".repeat(levels)));
+                // Past the limit the document is not reported valid.
+                assert!(levels < 500 || found.is_empty() || found.iter().any(|p| p.contains("too complex")), "{found:?}");
+            }
+        }
+    };
+    std::thread::Builder::new().stack_size(1 << 20).spawn(run).expect("a thread").join().expect("no panic");
+}

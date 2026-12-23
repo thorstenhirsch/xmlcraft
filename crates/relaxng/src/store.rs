@@ -1,7 +1,7 @@
 //! The patterns: each is made once (hash consing), and the constructors apply what `notAllowed` and `empty` do (§4.20 and §4.21), so
 //! that equal patterns are one pattern and the derivatives stay small.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 pub(crate) type PatId = u32;
@@ -139,11 +139,39 @@ impl Store {
         }
         all.sort_unstable();
         all.dedup();
+        self.join_same_content(&mut all);
         match all.as_slice() {
             [] => NOT_ALLOWED,
             [one] => *one,
             _ => self.intern(Node::Choice(all.into())),
         }
+    }
+
+    /// Joins the alternatives that have the same content left to match: `After(p, q) | After(p, r)` is `After(p, q | r)`. Without
+    /// this, a recursive schema such as a binary tree doubles the alternatives with every level of the document.
+    fn join_same_content(&mut self, alternatives: &mut Vec<PatId>) {
+        let mut followers: BTreeMap<PatId, Vec<PatId>> = BTreeMap::new();
+        let mut rest = Vec::new();
+        for p in alternatives.iter() {
+            match self.nodes.get(*p as usize) {
+                Some(Node::After(content, follow)) => followers.entry(*content).or_default().push(*follow),
+                _ => rest.push(*p),
+            }
+        }
+        if followers.values().all(|follow| follow.len() < 2) {
+            return;
+        }
+        for (content, follow) in followers {
+            // Each joined choice is nested less deeply than the alternatives, which bounds this recursion.
+            let follow = self.choice_of(follow);
+            let joined = self.after(content, follow);
+            if joined != NOT_ALLOWED {
+                rest.push(joined);
+            }
+        }
+        rest.sort_unstable();
+        rest.dedup();
+        *alternatives = rest;
     }
 
     pub(crate) fn group(&mut self, a: PatId, b: PatId) -> PatId {
