@@ -247,18 +247,18 @@ fn github_login(repository: &str, sha: &str) -> Option<String> {
     (!login.is_empty()).then_some(login)
 }
 
-/// The most commits of one address GitHub is asked about: the newest may not be pushed yet.
+/// The most commits of one address GitHub is asked about (it may not know the address of any of them).
 const ASKED_PER_ADDRESS: u32 = 10;
 
 /// The username of each author's e-mail: a `noreply` address says it, any other is asked (`ask`, of a commit's hash) until one of
-/// its commits tells.
-fn logins_of(commits: &[Commit], ask: &dyn Fn(&str) -> Option<String>) -> BTreeMap<String, Option<String>> {
+/// its commits tells. Only a commit that is `pushed` can be asked about, so only those count towards the limit.
+fn logins_of(commits: &[Commit], pushed: &dyn Fn(&str) -> bool, ask: &dyn Fn(&str) -> Option<String>) -> BTreeMap<String, Option<String>> {
     let mut logins: BTreeMap<String, Option<String>> = BTreeMap::new();
     let mut asked: BTreeMap<&str, u32> = BTreeMap::new();
     for commit in commits {
         let login = logins.entry(commit.email.clone()).or_insert_with(|| login_of_noreply(&commit.email));
         let times = asked.entry(commit.email.as_str()).or_default();
-        if login.is_none() && *times < ASKED_PER_ADDRESS {
+        if login.is_none() && *times < ASKED_PER_ADDRESS && pushed(&commit.sha) {
             *times += 1;
             *login = ask(&commit.sha);
         }
@@ -275,7 +275,9 @@ pub fn run(args: &[String]) -> Result<()> {
     let repository = repository()?;
     let log = git(&["log", "--no-merges", "--numstat", LOG_FORMAT])?;
     let commits = parse_log(&log);
-    let logins = logins_of(&commits, &|sha| if offline { None } else { github_login(&repository, sha) });
+    // The commits GitHub has: those a remote branch leads to.
+    let pushed: BTreeSet<String> = git(&["rev-list", "--remotes"])?.lines().map(str::to_owned).collect();
+    let logins = logins_of(&commits, &|sha| pushed.contains(sha), &|sha| if offline { None } else { github_login(&repository, sha) });
     let login_of = |email: &str| logins.get(&email.to_lowercase()).cloned().flatten();
     let (people, models, unattributed) = aggregate(&commits, &login_of);
 
@@ -433,16 +435,18 @@ mod tests {
             c.sha = sha.to_owned();
             c
         };
-        let mut commits = vec![commit("new", "a@x"), commit("old", "a@x")];
+        // A release branch has more commits that are not pushed than the address is asked about.
+        let mut commits: Vec<Commit> = (0..25).map(|i| commit(&format!("local{i}"), "a@x")).collect();
+        commits.push(commit("old", "a@x"));
         commits.extend((0..30).map(|i| commit(&i.to_string(), "nobody@x")));
         let asked = std::cell::RefCell::new(Vec::new());
-        let logins = logins_of(&commits, &|sha| {
+        let logins = logins_of(&commits, &|sha| !sha.starts_with("local"), &|sha| {
             asked.borrow_mut().push(sha.to_owned());
             (sha == "old").then(|| "alice".to_owned())
         });
         assert_eq!(logins["a@x"].as_deref(), Some("alice"));
         assert_eq!(logins["nobody@x"], None);
-        assert_eq!(asked.borrow().len(), 12, "two for the first address, and no more than ten for the second");
+        assert_eq!(asked.borrow().len(), 11, "the pushed one of the first address, and no more than ten for the second");
     }
 
     #[test]
