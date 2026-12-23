@@ -3,19 +3,16 @@
 //! The line and column of each problem that is listed are found by reading the text a second time.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 
 use serde_json::{Value, json};
-use xmlcraft_engine::analysis::{MAX_ANALYSED_BYTES, Skipped};
-use xmlcraft_engine::language::Language;
+use xmlcraft_engine::analysis::Skipped;
 use xmlcraft_engine::stream_validation::{LargeGrammar, LargeRequest, LargeValidation, StrPieces, TextPieces, check_large, places};
 use xmlcraft_engine::validation::{ValidationOptions, ValidityProblem, Verdict};
-use xmlcraft_platform::large_file::FilePieces;
 use xmlcraft_syntax::Code;
 use xmlcraft_text::Buffer;
 use xmlcraft_xsd::ResolvingLoader;
 
-use crate::documents::{Source, fail, json_result, severity_name, text_arg};
+use crate::documents::{Source, json_result, severity_name};
 use crate::validate::{MAX_PROBLEMS, add_position, schema_resolver};
 use crate::{Automation, Content, Result, ToolError};
 
@@ -23,11 +20,18 @@ use crate::{Automation, Content, Result, ToolError};
 pub(crate) enum Large {
     /// An open document or the text of the call.
     Text(Source),
-    File(PathBuf),
+    /// A file, read in pieces (the web has no files).
+    #[cfg(not(target_arch = "wasm32"))]
+    File(std::path::PathBuf),
 }
 
 /// The file of a call, when it is an XML document too large to be held: it is then read in pieces, not by [`crate::documents::source`].
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn large_file(a: &Automation, args: &Value) -> Result<Option<Large>> {
+    use crate::documents::text_arg;
+    use xmlcraft_engine::analysis::MAX_ANALYSED_BYTES;
+    use xmlcraft_engine::language::Language;
+
     let (None, Some(path), None) = (args.get("id").and_then(Value::as_u64), text_arg(args, "path"), text_arg(args, "text")) else {
         return Ok(None);
     };
@@ -39,6 +43,11 @@ pub(crate) fn large_file(a: &Automation, args: &Value) -> Result<Option<Large>> 
     Ok((language == Language::Xml && !embedded && large).then_some(Large::File(path)))
 }
 
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn large_file(_: &Automation, _: &Value) -> Result<Option<Large>> {
+    Ok(None)
+}
+
 /// Check the document and report as `xml_validate` does.
 pub(crate) fn validate(a: &mut Automation, large: &Large, schema: Option<&str>, options: &ValidationOptions) -> Result<Vec<Content>> {
     let resolver = schema_resolver(a);
@@ -46,6 +55,7 @@ pub(crate) fn validate(a: &mut Automation, large: &Large, schema: Option<&str>, 
     let mut xsd = ResolvingLoader::new(&resolver);
     let path = match large {
         Large::Text(source) => source.path.as_deref(),
+        #[cfg(not(target_arch = "wasm32"))]
         Large::File(path) => Some(path.as_path()),
     };
     let location = path.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
@@ -60,9 +70,11 @@ pub(crate) fn validate(a: &mut Automation, large: &Large, schema: Option<&str>, 
             let at = places(&mut StrPieces(&source.text), &offsets).map_err(ToolError::Failed)?;
             (checked, source.lossy, offsets, at)
         }
+        #[cfg(not(target_arch = "wasm32"))]
         Large::File(path) => {
+            use xmlcraft_platform::large_file::FilePieces;
             let failed = |e: std::io::Error| ToolError::Failed(format!("{}: {e}", path.display()));
-            let changed = || fail(format!("{}: the file changed while it was validated; validate it again", path.display()));
+            let changed = || crate::documents::fail(format!("{}: the file changed while it was validated; validate it again", path.display()));
             let mut pieces = FilePieces::open(path).map_err(failed)?;
             request.length = pieces.len();
             let checked = check(&mut pieces, &request);
