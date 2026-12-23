@@ -74,6 +74,8 @@ pub(crate) enum Dialog {
     /// The new name of an element (drawn by `structure.rs`).
     RenameElement(Box<crate::structure::RenameForm>),
     /// Replace in Files asks before it changes files (drawn by `tools/search.rs`).
+    /// The list of the bookmarks of the open documents (`bookmarks.rs`).
+    Bookmarks(crate::bookmarks::BookmarkList),
     ReplaceInFiles(Box<crate::tools::search::ReplaceConfirm>),
     Message {
         title: String,
@@ -127,7 +129,8 @@ impl Dialog {
             | Dialog::GenerateSchema(_)
             | Dialog::GenerateSample(_)
             | Dialog::RenameElement(_)
-            | Dialog::ReplaceInFiles(_) => false,
+            | Dialog::ReplaceInFiles(_)
+            | Dialog::Bookmarks(_) => false,
         }
     }
 }
@@ -253,7 +256,8 @@ impl XmlCraftApp {
             | Dialog::GenerateSchema(_)
             | Dialog::GenerateSample(_)
             | Dialog::RenameElement(_)
-            | Dialog::ReplaceInFiles(_) => {
+            | Dialog::ReplaceInFiles(_)
+            | Dialog::Bookmarks(_) => {
                 Describe { title: String::new(), text: String::new(), buttons: vec![(tl!("Cancel"), Choice::Cancel)], input: false }
             }
         }
@@ -287,6 +291,10 @@ impl XmlCraftApp {
         }
         if matches!(self.dialog, Some(Dialog::RenameElement(_))) {
             self.show_rename_element(ctx);
+            return;
+        }
+        if matches!(self.dialog, Some(Dialog::Bookmarks(_))) {
+            self.show_bookmarks(ctx);
             return;
         }
         if matches!(self.dialog, Some(Dialog::ReplaceInFiles(_))) {

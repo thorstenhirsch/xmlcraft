@@ -8,6 +8,7 @@ use std::path::PathBuf;
 
 use serde_json::{Value, json};
 use xmlcraft_editor::find::{MAX_MATCHES, Matcher, Query};
+use xmlcraft_editor::whitespace::{Blank, Indentation, guide_step, indent_columns, line_end};
 use xmlcraft_engine::analysis::{Analysis, Skipped, analyze, analyze_as, analyze_guarded_as};
 use xmlcraft_engine::folding::{FoldAction, FoldRange};
 use xmlcraft_engine::language::Language;
@@ -18,6 +19,7 @@ use xmlcraft_format::sort::KeyOrder;
 use xmlcraft_format::{BlankLines, FormatError, Indent, IndentSequences};
 use xmlcraft_syntax::{Diagnostic, Severity};
 use xmlcraft_text::encoding::{Encoding, decode, sniff};
+use xmlcraft_text::eol::Eol;
 use xmlcraft_text::{Buffer, Edit, Position};
 
 use crate::tools::ToolDef;
@@ -173,6 +175,58 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             read_only: true,
             destructive: false,
             handler: doc_wrap,
+        },
+        ToolDef {
+            name: "doc_whitespace",
+            title: "Show a document's whitespace",
+            description: "What View ▸ Show Whitespace and View ▸ Indentation Guides show, for the lines from `from_line` to `to_line` (counted from 1, both \
+                          included; at most 10000 lines and 4 MiB of text): each line's ending (LF, CRLF or none), its indent in display columns (null for \
+                          a blank line), the depth its guides reach (`level`: a blank line takes the depth of the lines around it; a guide stands at every \
+                          `step` columns below it), and its runs of spaces, tabs and other Unicode spaces (no-break, em, ideographic, ...: XML does not \
+                          count those as whitespace) with their column (in characters, from 1), length and whether they trail. A summary counts the line \
+                          endings, lines with trailing blanks, lines whose indent mixes tabs and spaces, and other spaces. The text is not changed.",
+            input_schema: object(json!({ "id": id.clone(), "from_line": position("The first line"), "to_line": position("The last line") }), &["id"]),
+            read_only: true,
+            destructive: false,
+            handler: doc_whitespace,
+        },
+        ToolDef {
+            name: "doc_bookmarks",
+            title: "Bookmarks",
+            description: "The bookmarks of an open document, as Edit ▸ Bookmarks has them: `action` is `list` (the default); `toggle`, `add` or `remove` at `line` \
+                          (counted from 1; without it the lines of the carets); `next` or `previous`, which move the caret to the next bookmark (wrapping \
+                          round); or `clear`. A bookmark moves with its line as the text is edited, comes back with undo, and is never written into the file. \
+                          The result lists each bookmarked line with the start of its text.",
+            input_schema: object(
+                json!({
+                    "id": id.clone(),
+                    "action": { "type": "string", "enum": ["list", "toggle", "add", "remove", "next", "previous", "clear"] },
+                    "line": position("The line, for toggle, add and remove"),
+                }),
+                &["id"],
+            ),
+            read_only: false,
+            destructive: false,
+            handler: doc_bookmarks,
+        },
+        ToolDef {
+            name: "doc_view",
+            title: "Views of a document",
+            description: "The views of an open document, each with its own carets, selections and folds, as the panes of View ▸ Split Editor have them \
+                          (the text is one and the same). `action` is `list` (the default); `switch`, which makes `view` (a number from 0 to 3; a new one \
+                          starts as a copy of the current one) the view the other tools act on; or `close`, which keeps only `view` (the current one \
+                          without it) and numbers it 0. Every edit, undo and redo is carried into all views.",
+            input_schema: object(
+                json!({
+                    "id": id.clone(),
+                    "action": { "type": "string", "enum": ["list", "switch", "close"] },
+                    "view": { "type": "integer", "minimum": 0, "maximum": 3 },
+                }),
+                &["id"],
+            ),
+            read_only: false,
+            destructive: false,
+            handler: doc_view,
         },
         ToolDef {
             name: "doc_edit",
@@ -947,6 +1001,107 @@ fn doc_wrap(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
     json_result(json!({ "id": doc.id(), "width": width, "tab_width": tab, "from_line": from, "to_line": to, "lines": lines }))
 }
 
+/// At most this many runs of blanks are listed at once (lines of alternating words would otherwise make millions of them).
+const MAX_BLANK_RUNS: usize = 50_000;
+
+fn doc_whitespace(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
+    let index = index_of(a, id_arg(args)?)?;
+    let Some(doc) = a.session.document(index) else { return fail("the document disappeared") };
+    let settings = doc.editor().settings();
+    let step = guide_step(settings.tab_width, settings.indent_size, settings.use_tabs);
+    let buffer = doc.editor().buffer();
+    let line_count = buffer.line_count();
+    let from = args.get("from_line").and_then(Value::as_u64).map_or(1, |v| usize::try_from(v).unwrap_or(usize::MAX)).max(1);
+    let to = args.get("to_line").and_then(Value::as_u64).map_or(line_count, |v| usize::try_from(v).unwrap_or(usize::MAX)).min(line_count);
+    if from > to {
+        return fail(format!("from_line {from} is after to_line {to} (the document has {line_count} lines)"));
+    }
+    if to - from >= MAX_WRAP_LINES {
+        return fail(format!("that is {} lines; at most {MAX_WRAP_LINES} are looked at once (ask for fewer lines)", to - from + 1));
+    }
+    let start = buffer.line_start(from - 1).unwrap_or(buffer.len());
+    let end = buffer.line_range(to - 1).map_or(buffer.len(), |r| r.end);
+    if end.saturating_sub(start) > MAX_TEXT_BYTES {
+        return fail(format!("that is {} bytes; at most {MAX_TEXT_BYTES} are looked at once (ask for fewer lines)", end - start));
+    }
+    let mut indentation = Indentation::new(buffer, settings.tab_width, step);
+    let (mut lf, mut crlf, mut trailing_lines, mut mixed_lines, mut other_spaces, mut run_total) = (0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
+    let mut lines = Vec::new();
+    for line in from - 1..to {
+        let text = buffer.line_text(line).unwrap_or_default();
+        // (start column, length, kind, character) of each run; a run is of one character.
+        let mut runs: Vec<(usize, usize, Blank, char)> = Vec::new();
+        let mut last_ink = 0usize;
+        for (i, c) in text.chars().enumerate() {
+            let column = i + 1;
+            let Some(kind) = Blank::of(c) else {
+                last_ink = column;
+                continue;
+            };
+            other_spaces += usize::from(kind == Blank::Other);
+            match runs.last_mut() {
+                Some(run) if run.3 == c && run.0 + run.1 == column => run.1 += 1,
+                _ => {
+                    run_total += 1;
+                    if run_total > MAX_BLANK_RUNS {
+                        return fail(format!("more than {MAX_BLANK_RUNS} runs of blanks by line {}; ask for fewer lines", line + 1));
+                    }
+                    runs.push((column, 1, kind, c));
+                }
+            }
+        }
+        let lead: Vec<char> = text.chars().take_while(|c| matches!(c, ' ' | '\t')).collect();
+        mixed_lines += usize::from(lead.contains(&' ') && lead.contains(&'\t'));
+        trailing_lines += usize::from(runs.iter().any(|run| run.0 > last_ink));
+        let ending = line_end(buffer, line);
+        match ending {
+            Some(Eol::Lf) => lf += 1,
+            Some(Eol::CrLf) => crlf += 1,
+            _ => {}
+        }
+        let blanks: Vec<Value> = runs
+            .iter()
+            .map(|&(column, count, kind, c)| {
+                let kind_name = match kind {
+                    Blank::Space => "space",
+                    Blank::Tab => "tab",
+                    Blank::Other => "other",
+                };
+                let mut run = json!({ "column": column, "count": count, "kind": kind_name, "trailing": column > last_ink });
+                if kind == Blank::Other
+                    && let Some(map) = run.as_object_mut()
+                {
+                    map.insert("codepoint".into(), json!(format!("U+{:04X}", u32::from(c))));
+                }
+                run
+            })
+            .collect();
+        lines.push(json!({
+            "line": line + 1,
+            "end": ending.map(Eol::label),
+            "indent": indent_columns(buffer, line, settings.tab_width),
+            "level": indentation.level(line),
+            "blanks": blanks,
+        }));
+    }
+    json_result(json!({
+        "id": doc.id(),
+        "from_line": from,
+        "to_line": to,
+        "line_count": line_count,
+        "tab_width": settings.tab_width,
+        "step": step,
+        "summary": {
+            "lf": lf,
+            "crlf": crlf,
+            "lines_with_trailing_blanks": trailing_lines,
+            "lines_with_mixed_indent": mixed_lines,
+            "other_spaces": other_spaces,
+        },
+        "lines": lines,
+    }))
+}
+
 fn doc_edit(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
     let index = index_of(a, id_arg(args)?)?;
     let Some(doc) = a.session.document_mut(index) else { return fail("the document disappeared") };
@@ -1356,6 +1511,125 @@ fn doc_fold(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
         "changed": changed, "folded": folded, "visible_lines": doc.editor().visible_rows(), "truncated": truncated,
         "carets": carets_json(doc), "document": describe(doc),
     }))
+}
+
+/// The most characters of a bookmarked line that are shown with it.
+const BOOKMARK_TEXT_CHARS: usize = 200;
+
+fn doc_bookmarks(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
+    let index = index_of(a, id_arg(args)?)?;
+    let Some(doc) = a.session.document_mut(index) else { return fail("the document disappeared") };
+    let action = text_arg(args, "action").unwrap_or("list");
+    let editor = doc.editor_mut();
+    let caret_line = editor.buffer().line_of(editor.primary().head());
+    // `line` (from 1) for the actions that take one.
+    let line = match args.get("line") {
+        None => None,
+        Some(value) => {
+            let given = value.as_u64().filter(|&n| n >= 1).and_then(|n| usize::try_from(n - 1).ok());
+            match given {
+                Some(line) if line < editor.buffer().line_count() => Some(line),
+                _ => return Err(ToolError::InvalidArgs(format!("line: the document has {} lines, counted from 1", editor.buffer().line_count()))),
+            }
+        }
+    };
+    let full = || ToolError::Failed(format!("a document holds at most {} bookmarks", xmlcraft_editor::MAX_BOOKMARKS));
+    let changed = match action {
+        "list" => false,
+        "toggle" => match line {
+            Some(line) if editor.is_bookmarked(line) => editor.remove_bookmark(line),
+            Some(line) => editor.add_bookmark(line).map_err(|_| full())?,
+            None => {
+                editor.toggle_bookmarks_at_carets().map_err(|_| full())?;
+                true
+            }
+        },
+        "add" | "remove" => {
+            let lines: Vec<usize> = match line {
+                Some(line) => vec![line],
+                None => editor.carets().iter().map(|c| editor.buffer().line_of(c.head())).collect(),
+            };
+            let mut changed = false;
+            for line in lines {
+                changed |= if action == "add" { editor.add_bookmark(line).map_err(|_| full())? } else { editor.remove_bookmark(line) };
+            }
+            changed
+        }
+        "next" | "previous" => {
+            let found = if action == "next" { editor.next_bookmark(caret_line) } else { editor.previous_bookmark(caret_line) };
+            match found {
+                Some(found) => {
+                    let at = editor.bookmark_offset(found);
+                    editor.break_undo_group();
+                    editor.set_selection(at, at);
+                    true
+                }
+                None => false,
+            }
+        }
+        "clear" => editor.clear_bookmarks() > 0,
+        other => return Err(ToolError::InvalidArgs(format!("{other}: no such action (list, toggle, add, remove, next, previous, clear)"))),
+    };
+    let buffer = editor.buffer();
+    let bookmarks: Vec<Value> = editor
+        .bookmarked_lines()
+        .into_iter()
+        .map(|line| {
+            let at = editor.bookmark_offset(line);
+            let end = buffer.line_range(line).map_or(at, |r| r.end).min(at.saturating_add(BOOKMARK_TEXT_CHARS * 4));
+            let mut end = end;
+            while end > at && !buffer.is_boundary(end) {
+                end -= 1;
+            }
+            let text: String = buffer.slice(at..end).unwrap_or_default().chars().take(BOOKMARK_TEXT_CHARS).collect();
+            json!({ "line": line + 1, "column": buffer.position(at).col + 1, "text": text })
+        })
+        .collect();
+    json_result(json!({ "changed": changed, "bookmarks": bookmarks, "carets": carets_json(doc), "document": describe(doc) }))
+}
+
+fn doc_view(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
+    let index = index_of(a, id_arg(args)?)?;
+    let Some(doc) = a.session.document_mut(index) else { return fail("the document disappeared") };
+    let view = match args.get("view") {
+        None => None,
+        Some(value) => match value.as_u64().and_then(|v| u32::try_from(v).ok()).filter(|&v| (v as usize) < xmlcraft_editor::MAX_VIEWS) {
+            Some(view) => Some(view),
+            None => return Err(ToolError::InvalidArgs(format!("view: a number from 0 to {}", xmlcraft_editor::MAX_VIEWS - 1))),
+        },
+    };
+    let editor = doc.editor_mut();
+    match text_arg(args, "action").unwrap_or("list") {
+        "list" => {}
+        "switch" => {
+            let Some(view) = view else { return Err(ToolError::InvalidArgs("view: which view to switch to".into())) };
+            if view != editor.view() {
+                if !editor.switch_view(view) {
+                    return fail(format!("a document has at most {} views (close some)", xmlcraft_editor::MAX_VIEWS));
+                }
+                editor.break_undo_group();
+            }
+        }
+        "close" => editor.keep_only_view(view.unwrap_or_else(|| editor.view())),
+        other => return Err(ToolError::InvalidArgs(format!("{other}: no such action (list, switch, close)"))),
+    }
+    let buffer = editor.buffer();
+    let views: Vec<Value> = editor
+        .views()
+        .into_iter()
+        .map(|key| {
+            let carets: Vec<Value> =
+                editor.view_selections(key).unwrap_or_default().iter().map(|s| range_json(buffer, &(s.start()..s.end()))).collect();
+            let folded: Vec<Value> = editor
+                .view_folds(key)
+                .unwrap_or_default()
+                .iter()
+                .map(|f| json!({ "first_line": buffer.line_of(f.hidden.start) + 1, "last_line": buffer.line_of(f.hidden.end) + 1 }))
+                .collect();
+            json!({ "view": key, "current": key == editor.view(), "carets": carets, "folded": folded })
+        })
+        .collect();
+    json_result(json!({ "views": views, "document": describe(doc) }))
 }
 
 fn doc_set_text(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {

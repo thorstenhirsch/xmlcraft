@@ -186,12 +186,16 @@ pub struct Editor {
     /// The names of a start tag and its end tag that are renamed together ([`Editor::link_names`]), kept in step with the text.
     pub(crate) linked: Option<[Range<usize>; 2]>,
     history: History,
+    pub(crate) bookmarks: crate::bookmarks::Bookmarks,
+    /// Which view the carets and folds are those of, and the other views (see `views.rs`).
+    pub(crate) view: u32,
+    pub(crate) parked: Vec<crate::views::Parked>,
     pub(crate) carets: Vec<Caret>,
     pub(crate) primary: usize,
     settings: Settings,
     version: u64,
     time: f64,
-    reveal: bool,
+    pub(crate) reveal: bool,
     /// For recent versions, the first line whose text changed (lines before it are as they were).
     /// and how many lines at its end it left as they were.
     changes: std::collections::VecDeque<(u64, usize, usize)>,
@@ -222,6 +226,9 @@ impl Editor {
             expansions: Vec::new(),
             linked: None,
             expanding: false,
+            bookmarks: Default::default(),
+            view: 0,
+            parked: Vec::new(),
             history: History::new(),
             carets: vec![Caret::at(0)],
             primary: 0,
@@ -427,6 +434,9 @@ impl Editor {
         self.settings.eol = line_ending_of(text, self.settings.eol);
         self.buffer = Buffer::from_text(text);
         self.history.clear();
+        self.parked.clear();
+        self.bookmarks.clear();
+        self.bookmarks.forget_states();
         self.folds.clear();
         self.fold_map = FoldMap::default();
         self.expansions.clear();
@@ -441,7 +451,7 @@ impl Editor {
 
     // --- carets and selections -----------------------------------------------------------------------------------------------
 
-    fn sanitized(&self, sel: Selection) -> Selection {
+    pub(crate) fn sanitized(&self, sel: Selection) -> Selection {
         Selection { anchor: clamp(&self.buffer, sel.anchor), head: clamp(&self.buffer, sel.head) }
     }
 
@@ -618,11 +628,21 @@ impl Editor {
         let still_names = names.filter(|names| names.iter().all(|name| self.names_a_tag(name)));
         self.linked = still_names;
         self.remap_folds(&ordered);
+        self.follow_parked(&ordered);
         self.set_carets_raw(carets, primary);
         let after = self.selections_for_history();
         // (The log takes the lengths before the history takes the edits.)
         let made = EditLog::changes_of(&ordered);
+        let state_before = self.history.state();
+        let steps_before = self.history.undo_len().saturating_add(self.history.dropped_steps());
+        let marks_before = self.bookmarks.snapshot();
+        self.bookmarks.follow(&self.buffer, &ordered);
         self.history.record(ordered, inverse, before, after, kind, self.time);
+        // (A new step was recorded: undoing it goes back to the state before. Typing that was taken into the last step goes back to the
+        // state that was kept when the step began.)
+        if self.history.undo_len().saturating_add(self.history.dropped_steps()) > steps_before {
+            self.bookmarks.remember(state_before, marks_before);
+        }
         self.version += 1;
         self.edit_log.record(self.version, self.history.state(), made);
         // The text before the first edit is unchanged, so that offset is on the same line as before.
@@ -970,18 +990,28 @@ impl Editor {
     // --- history and outside edits -------------------------------------------------------------------------------------------
 
     pub fn undo(&mut self) -> bool {
+        let (leaving, marks) = (self.history.state(), self.bookmarks.snapshot());
         let result = self.history.undo_applied(&mut self.buffer);
-        self.after_history(result)
+        self.after_history(result, leaving, marks)
     }
 
     pub fn redo(&mut self) -> bool {
+        let (leaving, marks) = (self.history.state(), self.bookmarks.snapshot());
         let result = self.history.redo_applied(&mut self.buffer);
-        self.after_history(result)
+        self.after_history(result, leaving, marks)
     }
 
-    fn after_history(&mut self, result: Result<Option<xmlcraft_text::Applied>, xmlcraft_text::TextError>) -> bool {
+    fn after_history(
+        &mut self,
+        result: Result<Option<xmlcraft_text::Applied>, xmlcraft_text::TextError>,
+        leaving: u64,
+        marks: Vec<crate::bookmarks::Mark>,
+    ) -> bool {
         match result {
             Ok(Some(applied)) => {
+                self.bookmarks.remember(leaving, marks);
+                self.bookmarks.follow(&self.buffer, &applied.edits);
+                self.bookmarks.restore(&self.buffer, self.history.state());
                 self.version += 1;
                 self.edit_log.record(self.version, self.history.state(), EditLog::changes_of(&applied.edits));
                 // The names of a pair of tags stay linked through an undo or a redo that changed them alike.
@@ -999,6 +1029,7 @@ impl Editor {
                 let tail_lines = self.unchanged_tail_lines(tail_bytes);
                 self.log_change_with_tail(0, tail_lines);
                 self.remap_folds(&applied.edits);
+                self.follow_parked(&applied.edits);
                 // New line breaks are written as the text has most of them: after an undo (or a redo) of an edit that wrote line breaks,
                 // such as converting them, that is what the text is now.
                 if applied.edits.iter().any(|e| e.text.contains(['\r', '\n'])) {
@@ -1007,7 +1038,12 @@ impl Editor {
                 self.set_selections(&applied.selections);
                 true
             }
-            _ => false,
+            Ok(None) => false,
+            // (What the bookmarks of the states were is not to be trusted after a history that does not fit the text.)
+            Err(_) => {
+                self.bookmarks.forget_states();
+                false
+            }
         }
     }
 

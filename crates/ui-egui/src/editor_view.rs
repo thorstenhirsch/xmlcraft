@@ -139,6 +139,7 @@ pub fn editor_colors(tokens: &Tokens) -> EditorColors {
         caret: tokens.accent,
         gutter_background: tokens.panel,
         gutter_border: tokens.divider,
+        bookmark: tokens.accent,
         ..base
     }
 }

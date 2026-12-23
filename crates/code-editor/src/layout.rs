@@ -7,6 +7,7 @@ use std::sync::Arc;
 use egui::epaint::text::{ByteIndex, LayoutJob, LayoutSection, TextFormat};
 use egui::{Color32, FontId, Galley, Painter, Vec2, vec2};
 use xmlcraft_editor::motion::char_width;
+use xmlcraft_editor::whitespace::Blank;
 
 /// A colour for part of a line, as a byte range of the line's text.
 #[derive(Clone, Debug, PartialEq)]
@@ -81,6 +82,20 @@ pub struct LineLayout {
     byte_of_char: Vec<u32>,
     /// Where the window starts, in pixels from the line's start.
     x_origin: f32,
+    /// The blanks of the window, in logical order: what Show Whitespace marks.
+    blanks: Vec<BlankAt>,
+    /// The left edge of the leftmost character that is not a space (pixels from the line's start), infinite for a blank row.
+    ink_left: f32,
+    /// The right edge of the rightmost character (pixels from the line's start).
+    right: f32,
+}
+
+/// A blank of a laid-out line: which kind, and which characters of the laid-out text it is (a tab is several).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BlankAt {
+    pub kind: Blank,
+    pub first: u32,
+    pub chars: u32,
 }
 
 /// Whether the font may draw `a` followed by `b` as one joined shape (a ligature): any two ASCII punctuation characters.
@@ -154,6 +169,7 @@ impl LineLayout {
         let mut section_color = params.color;
         let mut previous: Option<char> = None;
         let mut laid_out_chars = 0u32;
+        let mut blanks = Vec::new();
         let mut spans = params.spans.iter().peekable();
         let end_byte = base.saturating_add(slice.len());
         for (byte, c) in slice.char_indices() {
@@ -170,6 +186,10 @@ impl LineLayout {
             }
             section_color = color;
             previous = Some(c);
+            if let Some(kind) = Blank::of(c) {
+                let chars = if c == '\t' { char_width('\t', column, tab) as u32 } else { 1 };
+                blanks.push(BlankAt { kind, first: laid_out_chars, chars });
+            }
             match c {
                 '\t' => {
                     let w = char_width('\t', column, tab);
@@ -197,7 +217,47 @@ impl LineLayout {
         laid_out_index.push(laid_out_chars);
         byte_of_char.push(end_byte as u32);
         let galley = painter.layout_job(job);
-        Self { galley, first_char: 0, laid_out_index, byte_of_char, x_origin }
+        // (Where the characters are on screen, not in the text: right-to-left text is drawn in another order.)
+        let (mut ink_left, mut right) = (f32::INFINITY, x_origin);
+        if let Some(row) = galley.rows.first() {
+            for glyph in &row.glyphs {
+                let left = x_origin + row.pos.x + glyph.pos.x;
+                right = right.max(left + glyph.advance_width);
+                if glyph.chr != ' ' {
+                    ink_left = ink_left.min(left);
+                }
+            }
+        }
+        Self { galley, first_char: 0, laid_out_index, byte_of_char, x_origin, blanks, ink_left, right }
+    }
+
+    pub(crate) fn blanks(&self) -> &[BlankAt] {
+        &self.blanks
+    }
+
+    /// Where `blank` is drawn, as its left and right edges in pixels from the line's start. Right-to-left text is drawn in another order
+    /// than it is written, so this is where the glyphs are, not where the cursor before them would be.
+    pub(crate) fn span_of(&self, blank: &BlankAt) -> Option<(f32, f32)> {
+        let row = self.galley.rows.first()?;
+        let first = blank.first as usize;
+        let glyphs = row.glyphs.get(first..first.checked_add(blank.chars as usize)?)?;
+        let (mut left, mut right) = (f32::INFINITY, f32::NEG_INFINITY);
+        for glyph in glyphs {
+            left = left.min(glyph.pos.x);
+            right = right.max(glyph.pos.x + glyph.advance_width);
+        }
+        let start = self.x_origin + row.pos.x;
+        (left <= right).then_some((start + left, start + right))
+    }
+
+    /// The left edge of the leftmost character that is not a space, in pixels from the line's start (infinite when there is none).
+    pub(crate) fn ink_left(&self) -> f32 {
+        self.ink_left
+    }
+
+    /// The right edge of the rightmost character, in pixels from the line's start.
+    pub(crate) fn right(&self) -> f32 {
+        self.right
     }
 
     pub fn galley(&self) -> &Arc<Galley> {
@@ -375,6 +435,40 @@ mod tests {
             (61..61, None),
         ];
         assert_eq!(found, expected);
+    }
+
+    #[test]
+    fn the_blanks_of_a_line_are_found_where_they_are_drawn() {
+        // A space, a tab (to column 4), a no-break space, a wide character and two spaces.
+        let layout = layout("a \t\u{a0}日  ");
+        let kinds: Vec<_> = layout.blanks().iter().map(|b| (b.kind, b.first, b.chars)).collect();
+        assert_eq!(kinds, [(Blank::Space, 1, 1), (Blank::Tab, 2, 2), (Blank::Other, 4, 1), (Blank::Space, 6, 1), (Blank::Space, 7, 1)]);
+        let spans: Vec<_> = layout.blanks().iter().map(|b| layout.span_of(b).expect("on the row")).collect();
+        for pair in spans.windows(2) {
+            // (Glyphs are placed on whole pixels, so a span may reach a pixel into the next.)
+            assert!(pair[0].0 < pair[1].0 && pair[0].1 <= pair[1].0 + 1.0, "left to right: {spans:?}");
+        }
+        assert!(layout.ink_left() < spans[0].0, "`a` is left of the first blank");
+        assert!(layout.right() >= spans[spans.len() - 1].1 - 0.01);
+    }
+
+    #[test]
+    fn a_blank_row_has_no_ink_and_an_empty_one_no_width() {
+        assert_eq!(layout("   \t ").ink_left(), f32::INFINITY);
+        let empty = layout("");
+        assert!(empty.blanks().is_empty() && empty.ink_left().is_infinite() && empty.right() == 0.0);
+        let indented = layout("    <a/>");
+        assert!(indented.ink_left() > 0.0, "the first character is after the indent");
+    }
+
+    #[test]
+    fn the_blanks_of_right_to_left_text_are_where_their_glyphs_are() {
+        // Two Hebrew words with a space between: the space is drawn between them, whatever its place in the text.
+        let layout = layout("\u{5d0}\u{5d1} \u{5d2}\u{5d3}");
+        let blanks = layout.blanks();
+        assert_eq!(blanks.len(), 1);
+        let (left, right) = layout.span_of(&blanks[0]).expect("on the row");
+        assert!(right > left && left > 0.0 && right < layout.right() + 0.01, "{left}..{right} of {}", layout.right());
     }
 
     #[test]

@@ -613,6 +613,7 @@ impl Host for crate::XmlCraftApp {
             "version": crate::VERSION,
             "theme_preference": format!("{:?}", self.theme_preference).to_lowercase(),
             "theme": self.applied_theme().map(|k| format!("{k:?}").to_lowercase()),
+            "split": self.split_state(),
             "tabs": self.tabs().iter().map(|t| json!({ "name": t.name, "dirty": t.dirty })).collect::<Vec<_>>(),
             "active": self.active(),
             "documents": self.session.documents().iter().map(|d| {
@@ -630,6 +631,7 @@ impl Host for crate::XmlCraftApp {
                     "lines": d.editor().buffer().line_count(),
                     "caret": { "line": pos.line + 1, "column": pos.col + 1 },
                     "selected": d.editor().has_selection(),
+                    "bookmarks": d.editor().bookmarked_lines().iter().map(|l| l + 1).collect::<Vec<_>>(),
                     "version": d.editor().version(),
                 })
             }).collect::<Vec<_>>(),
@@ -649,6 +651,8 @@ impl Host for crate::XmlCraftApp {
             // Where each shown panel is: "left", "right" or "bottom" (a side dock or below the editor), "center" for the editor.
             "layout": self.workbench.places().into_iter().map(|(p, place)| (p.key().to_owned(), json!(place.name()))).collect::<serde_json::Map<_, _>>(),
             "palette": { "open": self.palette_open, "query": self.palette_query },
+            // How the editor draws the text: soft wrap, the whitespace marks and the indentation guides.
+            "editor": { "soft_wrap": self.soft_wrap, "show_whitespace": self.show_whitespace, "indent_guides": self.indent_guides },
             // The E-Rechnung tool: its tab, whether it waits for a validation or a PDF, and the last report of an invoice.
             "einvoice": self.einvoice.state(),
             // The Preview tool: how the page is shown, whether the browser view is up.

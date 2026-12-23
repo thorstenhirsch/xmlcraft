@@ -816,9 +816,15 @@ impl Document {
     pub fn reload(&mut self, bytes: &[u8], stamp: Option<FileStamp>) -> Result<(), OpenError> {
         let fresh = Self::from_bytes(self.id, self.path.clone(), bytes, stamp)?;
         let before = self.editor.version();
+        // The bookmarked lines stay marked, where the new text has them.
+        let marked = self.editor.bookmarked_lines();
         *self = fresh;
         // Versions only go up, so nothing that was worked out about the old text can pass for the new one's.
         self.editor.raise_version_above(before);
+        for line in marked {
+            // (A line past the end of the new text gets none; there cannot be more than there were.)
+            let _ = self.editor.add_bookmark(line);
+        }
         Ok(())
     }
 }
@@ -1144,6 +1150,16 @@ mod tests {
         let mut tabs = open(b"<a>\n\t<b>\n\t\t<c/></b>\n</a><!--x-->");
         assert_eq!(tabs.pretty_print(), Ok(true));
         assert_eq!(tabs.editor().text(), "<a>\n\t<b>\n\t\t<c/>\n\t</b>\n</a>\n<!--x-->");
+    }
+
+    #[test]
+    fn a_reload_keeps_the_bookmarked_lines_that_are_still_there() {
+        let mut d = open(b"<a>\n<b/>\n</a>\n");
+        for line in [1, 2] {
+            d.editor_mut().add_bookmark(line).expect("room");
+        }
+        d.reload(b"<a>\n  <c/>", None).expect("reloads");
+        assert_eq!(d.editor().bookmarked_lines(), [1], "the line past the end has none");
     }
 
     #[test]

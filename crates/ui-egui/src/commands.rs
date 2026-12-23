@@ -10,6 +10,7 @@ use xmlcraft_format::sort::KeyOrder;
 
 use crate::after_analysis::Then;
 use crate::i18n::tl;
+use crate::split::Orientation;
 use crate::theme::ThemePreference;
 use crate::{Panel, XmlCraftApp};
 
@@ -62,6 +63,8 @@ impl XmlCraftApp {
             "file.close_folder" => enabled && self.project_folder().is_some(),
             // Only while the validation of a large document runs.
             "xml.stop_validation" => enabled && self.validation_progress().is_some(),
+            "view.close_split" | "view.focus_pane_1" | "view.focus_pane_2" => enabled && self.split.is_some(),
+            "view.next_document" => enabled && self.session.documents().len() > 1,
             _ => enabled,
         }
     }
@@ -76,6 +79,10 @@ impl XmlCraftApp {
             "view.search" => Some(self.panel_visible(Panel::Search)),
             "view.rail_labels" => Some(self.rail_labels),
             "view.soft_wrap" => Some(self.soft_wrap),
+            "view.show_whitespace" => Some(self.show_whitespace),
+            "view.indent_guides" => Some(self.indent_guides),
+            "view.split_side_by_side" => Some(self.split.as_ref().is_some_and(|s| s.orientation == Orientation::SideBySide)),
+            "view.split_stacked" => Some(self.split.as_ref().is_some_and(|s| s.orientation == Orientation::Stacked)),
             _ if Panel::of_command(id).is_some() => Panel::of_command(id).map(|panel| self.panel_visible(panel)),
             "xml.validate_typing" => Some(self.validate_typing),
             "view.theme.system" => Some(self.theme_preference == ThemePreference::System),
@@ -96,6 +103,7 @@ impl XmlCraftApp {
         if !self.command_enabled(spec) {
             return false;
         }
+        self.sync_split();
         // Cleared first, so what the command says ("Saved a.xml") is what the status bar shows afterwards.
         self.status.clear();
         match xmlcraft_engine::guard(|| self.execute_unguarded(id)) {
@@ -164,6 +172,11 @@ impl XmlCraftApp {
                 }
             }
             "edit.go_to_matching_tag" => self.when_analysed(Then::GoToMatchingTag),
+            "edit.toggle_bookmark" => self.toggle_bookmark(),
+            "edit.next_bookmark" => self.step_bookmark(true),
+            "edit.previous_bookmark" => self.step_bookmark(false),
+            "edit.bookmarks" => self.open_bookmarks(),
+            "edit.clear_bookmarks" => self.clear_bookmarks(),
             "xml.go_to_definition" => self.go_to_definition(),
             "xml.go_to_declaration" => self.go_to_declaration(),
             "edit.toggle_comment" => self.toggle_comment(),
@@ -293,6 +306,14 @@ impl XmlCraftApp {
             "view.search" => self.set_panel_visible(Panel::Search, !self.panel_visible(Panel::Search)),
             "view.rail_labels" => self.rail_labels = !self.rail_labels,
             "view.soft_wrap" => self.soft_wrap = !self.soft_wrap,
+            "view.show_whitespace" => self.show_whitespace = !self.show_whitespace,
+            "view.indent_guides" => self.indent_guides = !self.indent_guides,
+            "view.split_side_by_side" => self.split_editor(Orientation::SideBySide),
+            "view.split_stacked" => self.split_editor(Orientation::Stacked),
+            "view.close_split" => return self.close_split(),
+            "view.focus_pane_1" => return self.focus_pane(0),
+            "view.focus_pane_2" => return self.focus_pane(1),
+            "view.next_document" => return self.show_next_document(),
             "view.reset_layout" => {
                 self.workbench.reset();
                 self.status = tl!("The panels are back in their default places").to_owned();
@@ -351,7 +372,10 @@ pub(crate) fn registry_menu(app: &mut XmlCraftApp, ui: &mut egui::Ui, menu: &str
         let mut group = vec![spec];
         group.extend(std::iter::from_fn(|| items.next_if(|next| next.submenu == Some(submenu))));
         ui.menu_button(crate::i18n::t(submenu), |ui| {
-            for spec in group {
+            for (index, spec) in group.into_iter().enumerate() {
+                if index > 0 && spec.separator_before {
+                    ui.separator();
+                }
                 menu_item(app, ui, spec, &mut run);
             }
         });

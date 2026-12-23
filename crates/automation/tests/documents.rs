@@ -1066,3 +1066,105 @@ fn quick_fixes_read_no_schema_outside_the_root() {
     assert_eq!(count(&mut Automation::new()), Some(1));
     assert_eq!(count(&mut Automation::with_root(root.path()).expect("root")), Some(0));
 }
+
+#[test]
+fn doc_whitespace_says_what_show_whitespace_and_the_guides_draw_and_changes_nothing() {
+    let dir = tempfile::tempdir().expect("dir");
+    let text = "<a>\r\n  <b>x\u{A0}y </b>\r\n\r\n\t <c/>  \n</a>";
+    let path = file(dir.path(), "w.xml", text.as_bytes());
+    let mut a = Automation::new();
+    let id = ok(&mut a, "doc_open", json!({ "path": path }))["id"].as_u64().expect("an id");
+    let got = ok(&mut a, "doc_whitespace", json!({ "id": id }));
+    assert_eq!(got["line_count"].as_u64(), Some(5));
+    assert_eq!(got["step"].as_u64(), Some(2), "{got}");
+    assert_eq!(got["summary"], json!({ "lf": 1, "crlf": 3, "lines_with_trailing_blanks": 1, "lines_with_mixed_indent": 1, "other_spaces": 1 }));
+    let lines = got["lines"].as_array().expect("lines");
+    assert_eq!(lines.len(), 5);
+    assert_eq!(
+        lines[1],
+        json!({ "line": 2, "end": "CRLF", "indent": 2, "level": 2, "blanks": [
+            { "column": 1, "count": 2, "kind": "space", "trailing": false },
+            { "column": 7, "count": 1, "kind": "other", "trailing": false, "codepoint": "U+00A0" },
+            { "column": 9, "count": 1, "kind": "space", "trailing": false },
+        ] })
+    );
+    // The blank line takes the depth between what is around it.
+    assert_eq!((&lines[2]["indent"], &lines[2]["level"], &lines[2]["end"]), (&json!(null), &json!(4), &json!("CRLF")));
+    // A tab then a space, and trailing blanks.
+    assert_eq!(
+        lines[3]["blanks"],
+        json!([
+            { "column": 1, "count": 1, "kind": "tab", "trailing": false },
+            { "column": 2, "count": 1, "kind": "space", "trailing": false },
+            { "column": 7, "count": 2, "kind": "space", "trailing": true },
+        ])
+    );
+    assert_eq!((&lines[4]["end"], &lines[4]["level"]), (&json!(null), &json!(0)), "the last line ends without a break");
+    let part = ok(&mut a, "doc_whitespace", json!({ "id": id, "from_line": 2, "to_line": 2 }));
+    assert_eq!(part["lines"].as_array().map(Vec::len), Some(1));
+    assert!(err(&mut a, "doc_whitespace", json!({ "id": id, "from_line": 4, "to_line": 2 })).contains("after"));
+    assert!(err(&mut a, "doc_whitespace", json!({ "id": 999 })).contains("no document"));
+    assert_eq!(ok(&mut a, "doc_text", json!({ "id": id }))["text"].as_str(), Some(text), "nothing changes");
+}
+
+#[test]
+fn doc_bookmarks_mark_lines_that_move_with_the_text_and_come_back_with_undo() {
+    let dir = tempfile::tempdir().expect("dir");
+    let text = "<a>\r\n  <b/>\r\n  <c/>\r\n  <d/>\r\n</a>\r\n";
+    let path = file(dir.path(), "marks.xml", text.as_bytes());
+    let mut a = Automation::new();
+    let id = ok(&mut a, "doc_open", json!({ "path": path }))["id"].as_u64().expect("an id");
+    let lines = |v: &Value| v["bookmarks"].as_array().expect("bookmarks").iter().map(|b| b["line"].as_u64().expect("line")).collect::<Vec<_>>();
+    assert_eq!(lines(&ok(&mut a, "doc_bookmarks", json!({ "id": id }))), [0u64; 0]);
+    let got = ok(&mut a, "doc_bookmarks", json!({ "id": id, "action": "add", "line": 3 }));
+    assert_eq!(got["changed"], json!(true));
+    assert_eq!(got["bookmarks"], json!([{ "line": 3, "column": 3, "text": "<c/>" }]));
+    ok(&mut a, "doc_bookmarks", json!({ "id": id, "action": "toggle", "line": 2 }));
+    assert_eq!(lines(&ok(&mut a, "doc_bookmarks", json!({ "id": id }))), [2, 3]);
+    // Next and previous move the caret, round the end.
+    let got = ok(&mut a, "doc_bookmarks", json!({ "id": id, "action": "next" }));
+    assert_eq!(got["carets"][0]["line"], json!(2), "{got}");
+    let got = ok(&mut a, "doc_bookmarks", json!({ "id": id, "action": "previous" }));
+    assert_eq!(got["carets"][0]["line"], json!(3), "from the first one round to the last: {got}");
+    // A line added above moves them down; undo moves them back.
+    ok(&mut a, "doc_edit", json!({ "id": id, "edits": [{ "line": 1, "column": 1, "text": "<!-- c -->\r\n" }] }));
+    assert_eq!(lines(&ok(&mut a, "doc_bookmarks", json!({ "id": id }))), [3, 4]);
+    ok(&mut a, "doc_undo", json!({ "id": id }));
+    assert_eq!(lines(&ok(&mut a, "doc_bookmarks", json!({ "id": id }))), [2, 3]);
+    // Nothing about the bookmarks is in the file.
+    let got = ok(&mut a, "doc_text", json!({ "id": id }));
+    assert_eq!(got["text"].as_str(), Some(text));
+    let got = ok(&mut a, "doc_bookmarks", json!({ "id": id, "action": "clear" }));
+    assert_eq!((got["changed"].clone(), lines(&got).len()), (json!(true), 0));
+    assert!(err(&mut a, "doc_bookmarks", json!({ "id": id, "action": "add", "line": 99 })).contains("lines"), "out of range");
+    assert!(err(&mut a, "doc_bookmarks", json!({ "id": id, "action": "jump" })).contains("jump"), "no such action");
+}
+
+#[test]
+fn doc_view_keeps_carets_and_folds_per_view_and_carries_every_edit_into_each() {
+    let dir = tempfile::tempdir().expect("dir");
+    let text = "<a>\r\n  <b>\r\n    x\r\n  </b>\r\n</a>\r\n";
+    let path = file(dir.path(), "views.xml", text.as_bytes());
+    let mut a = Automation::new();
+    let id = ok(&mut a, "doc_open", json!({ "path": path }))["id"].as_u64().expect("an id");
+    assert_eq!(ok(&mut a, "doc_view", json!({ "id": id }))["views"].as_array().expect("views").len(), 1);
+    // A second view folds the element and puts its caret at its own place.
+    ok(&mut a, "doc_view", json!({ "id": id, "action": "switch", "view": 1 }));
+    ok(&mut a, "doc_fold", json!({ "id": id, "action": "fold", "line": 2, "column": 3 }));
+    let got = ok(&mut a, "doc_view", json!({ "id": id }));
+    assert_eq!(got["views"][0]["folded"], json!([]), "{got}");
+    assert_eq!(got["views"][1]["folded"], json!([{ "first_line": 2, "last_line": 3 }]), "{got}");
+    // An edit made in the first view moves what the second has.
+    ok(&mut a, "doc_view", json!({ "id": id, "action": "switch", "view": 0 }));
+    ok(&mut a, "doc_edit", json!({ "id": id, "edits": [{ "line": 1, "column": 1, "text": "<!-- c -->\r\n" }] }));
+    let got = ok(&mut a, "doc_view", json!({ "id": id }));
+    assert_eq!(got["views"][1]["folded"], json!([{ "first_line": 3, "last_line": 4 }]), "{got}");
+    assert_eq!(got["views"][0]["current"], json!(true));
+    // Keeping the second view leaves its folds, numbered 0.
+    let got = ok(&mut a, "doc_view", json!({ "id": id, "action": "close", "view": 1 }));
+    let views = got["views"].as_array().expect("views");
+    assert_eq!((views.len(), views[0]["view"].clone()), (1, json!(0)));
+    assert_eq!(views[0]["folded"], json!([{ "first_line": 3, "last_line": 4 }]));
+    assert!(err(&mut a, "doc_view", json!({ "id": id, "action": "switch" })).contains("view"));
+    assert!(err(&mut a, "doc_view", json!({ "id": id, "action": "switch", "view": 9 })).contains("view"));
+}

@@ -1,9 +1,10 @@
 //! Headless screenshot of the editor widget with synthetic text (egui_kittest + wgpu, no window needed).
 //!
 //! ```text
-//! cargo run -p xmlcraft-code-editor --example shot -- out.png [--theme light|dark] [--size 900x420] [--scale 2] [--wrap]
+//! cargo run -p xmlcraft-code-editor --example shot -- out.png [--theme light|dark] [--size 900x420] [--scale 2] [--wrap] [--whitespace]
 //! ```
-//! `--wrap` turns soft wrap on, with a selection that runs over several rows of the long attribute list.
+//! `--wrap` turns soft wrap on, with a selection that runs over several rows of the long attribute list. `--whitespace` shows the
+//! whitespace marks and the indentation guides, with a CRLF line, trailing blanks, a no-break space and right-to-left text.
 
 use egui::{Color32, Id};
 use egui_kittest::Harness;
@@ -26,8 +27,9 @@ const SAMPLE: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
 
 fn main() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
-    let out = args.next().ok_or("usage: shot <out.png> [--theme light|dark] [--size WxH] [--scale N] [--wrap]")?;
+    let out = args.next().ok_or("usage: shot <out.png> [--theme light|dark] [--size WxH] [--scale N] [--wrap] [--whitespace]")?;
     let (mut size, mut scale, mut dark, mut wrap) = (egui::vec2(900.0, 420.0), 2.0f32, false, false);
+    let mut whitespace = false;
     while let Some(a) = args.next() {
         match a.as_str() {
             "--theme" => {
@@ -55,18 +57,27 @@ fn main() -> Result<(), String> {
                 size = egui::vec2(w, h);
             }
             "--wrap" => wrap = true,
+            "--whitespace" => whitespace = true,
             _ => return Err(format!("unexpected argument {a}")),
         }
     }
-    let mut editor = Editor::new(SAMPLE);
+    let sample = if whitespace {
+        SAMPLE.replace(
+            "<author>Franz Kafka</author>\n",
+            "<author>Franz\u{A0}Kafka</author>   \r\n\n\t\t<heb>\u{5E9}\u{5DC}\u{5D5}\u{5DD} \u{5E2}\u{5D5}\u{5DC}\u{5DD}</heb>\t\n",
+        )
+    } else {
+        SAMPLE.to_owned()
+    };
+    let mut editor = Editor::new(&sample);
     // A selection across two lines, and a second caret.
-    let title = SAMPLE.find("Die Verwandlung").unwrap_or(0);
-    let author = SAMPLE.find("Kafka").unwrap_or(0) + 5;
-    editor.set_selections(&[Selection { anchor: title, head: author }, Selection::caret(SAMPLE.find("Moby").unwrap_or(0))]);
+    let title = sample.find("Die Verwandlung").unwrap_or(0);
+    let author = sample.find("Kafka").unwrap_or(0) + 5;
+    editor.set_selections(&[Selection { anchor: title, head: author }, Selection::caret(sample.find("Moby").unwrap_or(0))]);
     if wrap {
         // From inside the long attribute list to the next line: across the rows it wraps into.
-        let year = SAMPLE.find("year").unwrap_or(0);
-        editor.set_selections(&[Selection { anchor: year, head: SAMPLE.find("Moby").unwrap_or(0) }]);
+        let year = sample.find("year").unwrap_or(0);
+        editor.set_selections(&[Selection { anchor: year, head: sample.find("Moby").unwrap_or(0) }]);
     }
     let colors = if dark { EditorColors::dark() } else { EditorColors::light() };
     // A stand-in for the real colouring (the shell's XML styler): tags and attribute values, by simple rules.
@@ -115,6 +126,8 @@ fn main() -> Result<(), String> {
             CodeEditor::new(Id::unique("shot"), &mut state.editor, &mut state.view, colors)
                 .blink(false)
                 .soft_wrap(wrap)
+                .show_whitespace(whitespace)
+                .indent_guides(whitespace)
                 .styler(&mut state.styler)
                 .show(ui);
         },

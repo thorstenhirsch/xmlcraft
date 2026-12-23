@@ -7,6 +7,7 @@ mod after_analysis;
 mod assign;
 mod auto_validate;
 mod bar_actions;
+mod bookmarks;
 mod business_chip;
 mod catalog_ui;
 mod chrome;
@@ -45,6 +46,7 @@ mod preview_host;
 mod problems;
 mod quick_fix;
 mod recovery;
+mod split;
 mod status_pickers;
 mod structure;
 pub mod system_fonts;
@@ -123,6 +125,10 @@ struct Prefs {
     /// Long lines wrap in the editor (View ▸ Soft Wrap). Off unless the person turns it on: XML, JSON and YAML are read by their lines
     /// and their indentation, a file opens as it always has, and a file saved before the switch says nothing about it.
     soft_wrap: bool,
+    /// The editor marks spaces, tabs and line endings (View ▸ Show Whitespace). Off unless the person turns it on.
+    show_whitespace: bool,
+    /// The editor draws a line down each indentation level (View ▸ Indentation Guides). Off unless the person turns it on.
+    indent_guides: bool,
     /// The XPath expressions and XQuery queries run from the Query tool's fields, newest first (never anything of a document).
     xpath_history: Vec<String>,
     xquery_history: Vec<String>,
@@ -144,6 +150,8 @@ impl Default for Prefs {
             rail_labels: true,
             system_fonts: true,
             soft_wrap: false,
+            show_whitespace: false,
+            indent_guides: false,
             xpath_history: Vec::new(),
             xquery_history: Vec::new(),
             project_folder: None,
@@ -170,6 +178,12 @@ pub struct XmlCraftApp {
     system_fonts: bool,
     /// Long lines wrap in the editor (View ▸ Soft Wrap, a saved preference). Only the drawing changes, never the text.
     soft_wrap: bool,
+    /// The editor marks the whitespace (View ▸ Show Whitespace, a saved preference).
+    show_whitespace: bool,
+    /// The editor draws indentation guides (View ▸ Indentation Guides, a saved preference).
+    indent_guides: bool,
+    /// The editor area in two panes (View ▸ Split Editor), while it is split.
+    split: Option<crate::split::Split>,
     pub mode: Mode,
     /// The editor and the panels around it: where each is, and which are shown.
     workbench: Workbench,
@@ -474,6 +488,9 @@ impl XmlCraftApp {
             rail_labels: prefs.rail_labels,
             system_fonts: prefs.system_fonts,
             soft_wrap: prefs.soft_wrap,
+            show_whitespace: prefs.show_whitespace,
+            indent_guides: prefs.indent_guides,
+            split: None,
             transform: tools::transform::TransformTool::default(),
             http_tool: tools::http::HttpTool::default(),
             soap_tool: tools::soap::SoapTool::default(),
@@ -552,6 +569,8 @@ impl XmlCraftApp {
             rail_labels: self.rail_labels,
             system_fonts: self.system_fonts,
             soft_wrap: self.soft_wrap,
+            show_whitespace: self.show_whitespace,
+            indent_guides: self.indent_guides,
             xpath_history: self.query_assist.xpath.history.entries().to_vec(),
             xquery_history: self.query_assist.xquery.history.entries().to_vec(),
             project_folder: self.project.root().and_then(|p| p.to_str().map(str::to_owned)),
@@ -648,7 +667,7 @@ impl XmlCraftApp {
             // Open documents are coloured again, in the new theme's colours.
             for view in self.views.values_mut() {
                 view.styler.set_theme(kind);
-                view.view.highlight_version += 1;
+                view.restyle();
             }
         }
     }
@@ -967,6 +986,24 @@ mod tests {
         let again = app.prefs();
         assert_eq!((again.xpath_history, again.xquery_history), (vec!["//a".to_owned()], vec!["1 + 1".to_owned()]));
         assert!(Prefs::load(Some(r#"{"rail_labels": false}"#)).xpath_history.is_empty(), "a file from before has none");
+    }
+
+    #[test]
+    fn whitespace_marks_and_guides_are_off_until_turned_on_and_then_saved() {
+        assert!(!Prefs::default().show_whitespace && !Prefs::default().indent_guides);
+        let old = Prefs::load(Some(r#"{"soft_wrap": true}"#));
+        assert!(old.soft_wrap && !old.show_whitespace && !old.indent_guides, "a file from before the switches");
+        let on = Prefs { show_whitespace: true, indent_guides: true, ..Prefs::default() };
+        let again = Prefs::load(serde_json::to_string(&on).ok().as_deref());
+        assert!(again.show_whitespace && again.indent_guides);
+        let mut app = XmlCraftApp::with_prefs(again);
+        for id in ["view.show_whitespace", "view.indent_guides"] {
+            assert_eq!(app.command_checked(id), Some(true), "{id}");
+        }
+        assert!(app.prefs().show_whitespace && app.prefs().indent_guides, "it is what the app saves, too");
+        app.show_whitespace = false;
+        assert_eq!(app.command_checked("view.show_whitespace"), Some(false));
+        assert!(!app.prefs().show_whitespace && app.prefs().indent_guides);
     }
 
     #[test]

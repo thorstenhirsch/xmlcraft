@@ -56,6 +56,8 @@ struct App {
     fold_clicks: Vec<usize>,
     /// Soft wrap is on.
     wrap: bool,
+    /// Show Whitespace and Indentation Guides are on.
+    marks: bool,
     /// The editor's area in the last frame (as wide as the view when nothing scrolls sideways).
     rect: Option<egui::Rect>,
 }
@@ -74,6 +76,7 @@ fn harness_with_step(text: &str, step_dt: f32) -> Harness<'static, App> {
         styled: true,
         fold_clicks: Vec::new(),
         wrap: false,
+        marks: false,
         rect: None,
     };
     // The input-method test composes Japanese, which the default fonts cannot draw: a box is what is expected there.
@@ -82,7 +85,9 @@ fn harness_with_step(text: &str, step_dt: f32) -> Harness<'static, App> {
             let editor = CodeEditor::new(Id::unique("editor"), &mut app.editor, &mut app.view, EditorColors::light())
                 .blink(false)
                 .read_only(app.read_only)
-                .soft_wrap(app.wrap);
+                .soft_wrap(app.wrap)
+                .show_whitespace(app.marks)
+                .indent_guides(app.marks);
             let output = if app.styled { editor.styler(&mut app.recorder).show(ui) } else { editor.show(ui) };
             app.fold_clicks.extend(output.fold_clicked);
             app.rect = Some(output.response.rect);
@@ -848,4 +853,198 @@ fn a_caret_in_blanks_that_hang_past_the_edge_stays_in_view() {
         let drawn = caret_rect(&h);
         assert!(drawn.max.x <= edge + 0.5, "{at}: the caret is drawn inside the view: {drawn:?}, edge {edge}");
     }
+}
+
+// --- whitespace marks and indentation guides ---
+
+/// What of the marks is painted: the space dots, the tab arrows' lines, the rings, the line-ending tags and the guides, by colour.
+#[derive(Default, Debug)]
+struct Painted {
+    dots: Vec<egui::Pos2>,
+    rings: Vec<egui::Pos2>,
+    /// The line segments in the whitespace colour (three for a tab arrow).
+    strokes: usize,
+    tags: Vec<(String, egui::Pos2)>,
+    guides: Vec<egui::Rect>,
+    active_guides: Vec<egui::Rect>,
+}
+
+fn painted(h: &Harness<'_, App>) -> Painted {
+    fn walk(shape: &egui::Shape, colors: &EditorColors, out: &mut Painted) {
+        match shape {
+            egui::Shape::Circle(c) if c.fill == colors.whitespace => out.dots.push(c.center),
+            egui::Shape::Circle(c) if c.stroke.color == colors.whitespace => out.rings.push(c.center),
+            egui::Shape::LineSegment { stroke, .. } if stroke.color == colors.whitespace => out.strokes += 1,
+            egui::Shape::Rect(r) if r.fill == colors.indent_guide => out.guides.push(r.rect),
+            egui::Shape::Rect(r) if r.fill == colors.indent_guide_active => out.active_guides.push(r.rect),
+            egui::Shape::Text(text) if text.galley.job.sections.iter().all(|s| s.format.color == colors.whitespace) => {
+                out.tags.push((text.galley.text().to_owned(), text.pos));
+            }
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, colors, out)),
+            _ => {}
+        }
+    }
+    let (colors, mut out) = (EditorColors::light(), Painted::default());
+    h.output().shapes.iter().for_each(|clipped| walk(&clipped.shape, &colors, &mut out));
+    out
+}
+
+fn marked(text: &str) -> Harness<'static, App> {
+    let mut h = harness(text);
+    h.state_mut().marks = true;
+    h.run_steps(3);
+    h
+}
+
+#[test]
+fn whitespace_is_marked_only_when_asked_for_and_the_text_stays_as_it_is() {
+    let text = "<a>\r\n\t<b>x y</b>\u{a0}\n</a>";
+    let h = harness(text);
+    let off = painted(&h);
+    assert!(off.dots.is_empty() && off.rings.is_empty() && off.tags.is_empty() && off.strokes == 0 && off.guides.is_empty(), "{off:?}");
+    let h = marked(text);
+    let on = painted(&h);
+    assert_eq!(on.dots.len(), 1, "one space: {on:?}");
+    assert_eq!(on.rings.len(), 1, "one no-break space");
+    assert_eq!(on.strokes, 3, "one tab arrow");
+    let tags: Vec<&str> = on.tags.iter().map(|(t, _)| t.as_str()).collect();
+    assert_eq!(tags, ["CRLF", "LF"], "the last line ends without a break");
+    let g = h.state().view.geometry().expect("drawn");
+    // Each mark is on its row and after the column before it.
+    let tag = on.tags.iter().find(|(t, _)| t == "LF").map(|(_, p)| *p).expect("the LF tag");
+    assert!(tag.y >= g.point(1, 0).y && tag.y < g.point(2, 0).y, "{tag:?}");
+    assert!(tag.x > g.point(1, 14).x, "after the line's last character: {tag:?}");
+    assert!((on.dots[0].x - g.point(1, 8).x).abs() < g.column_width, "the space is between x and y: {:?}", on.dots);
+    assert_eq!(h.state().editor.text(), text);
+}
+
+#[test]
+fn guides_stand_at_each_indentation_level_and_the_carets_block_is_stronger() {
+    //             0      1          2            3       4          5
+    let text = "<a>\n  <b>\n    <c/>\n\n  </b>\n</a>";
+    let h = marked(text);
+    let p = painted(&h);
+    let g = h.state().view.geometry().expect("drawn");
+    let at = |rects: &[egui::Rect]| {
+        let mut places: Vec<(usize, usize)> = rects
+            .iter()
+            .map(|r| (((r.center().y - g.origin.y) / g.row_height).floor() as usize, ((r.min.x - g.text_x) / g.column_width).round() as usize))
+            .collect();
+        places.sort_unstable();
+        places
+    };
+    // The caret is on line 0, `<a>`: the guide of its content (column 0) is the stronger one.
+    assert_eq!(at(&p.active_guides), [(1, 0), (2, 0), (3, 0), (4, 0)]);
+    // Line 2 is at column 4: guides at 0 and 2; the blank line 3 takes the depth between.
+    assert_eq!(at(&p.guides), [(2, 2), (3, 2)]);
+    assert_eq!(h.state().editor.text(), text);
+}
+
+#[test]
+fn a_guide_does_not_run_through_the_tag_of_a_line_ending() {
+    let text = "<a>\r\n  <b>\r\n\r\n    <c/>\r\n  </b>\r\n</a>";
+    let h = marked(text);
+    let p = painted(&h);
+    let g = h.state().view.geometry().expect("drawn");
+    // Line 2 is empty: its tag stands at its start, and the guide two columns in, which would cross it, is left out.
+    let (_, tag) = p.tags.get(2).expect("the tag of the empty line");
+    let crosses = |rects: &[egui::Rect]| {
+        rects.iter().any(|r| {
+            r.center().y > tag.y - g.row_height / 2.0
+                && r.center().y < tag.y + g.row_height / 2.0
+                && r.min.x > tag.x
+                && r.min.x < tag.x + 2.5 * g.column_width
+        })
+    };
+    assert!(!crosses(&p.guides) && !crosses(&p.active_guides), "{p:?}");
+    assert!(
+        p.active_guides.iter().any(|r| (r.min.x - g.text_x).abs() < 0.5 && (r.center().y - tag.y).abs() < g.row_height),
+        "the first guide goes on: {p:?}"
+    );
+}
+
+#[test]
+fn folded_lines_have_no_marks_and_the_fold_mark_stays_after_the_line_ending_tag() {
+    let text = "<a>\n <b/>\n <c/>\n</a>\n";
+    let mut h = marked(text);
+    assert_eq!(painted(&h).tags.len(), 4);
+    h.state_mut().editor.fold_lines(0, 3);
+    h.run_steps(3);
+    let p = painted(&h);
+    assert_eq!(p.tags.len(), 1, "{p:?}");
+    let g = h.state().view.geometry().expect("drawn");
+    let (tag, at) = p.tags.first().expect("the tag of line 0");
+    assert_eq!(tag, "LF");
+    // The mark of the fold is right of the tag, so neither covers the other; a click on it opens the fold.
+    let galleys = painted_galleys(&h);
+    assert!(galleys.iter().any(|galley| galley.text() == "…"), "the fold mark is drawn");
+    assert!(p.guides.is_empty() && p.active_guides.is_empty(), "no line below to guide: {p:?}");
+    assert!(at.x > g.point(0, 3).x);
+}
+
+#[test]
+fn marks_follow_soft_wrap_and_every_caret_and_only_what_is_on_screen_is_marked() {
+    let line = "word ".repeat(100);
+    let text = format!("  {line}\n{}", "  x\n".repeat(500));
+    let mut h = marked(&text);
+    h.state_mut().wrap = true;
+    h.run_steps(4);
+    let p = painted(&h);
+    // Far fewer than the 500 lines: only the rows on screen.
+    assert!(p.tags.len() < 40, "{}", p.tags.len());
+    let g = h.state().view.geometry().expect("drawn");
+    let width = h.state().rect.map_or(0.0, |r| r.width());
+    for (_, at) in &p.tags {
+        assert!(at.x < g.origin.x + width, "no tag past the right edge: {at:?}");
+    }
+    // Continuation rows are indented like the line, so their guide (column 0) is left of the text.
+    assert!(!p.guides.is_empty() || !p.active_guides.is_empty());
+    h.state_mut().editor.set_selections(&[xmlcraft_text::Selection::caret(3), xmlcraft_text::Selection { anchor: 4, head: 20 }]);
+    h.run_steps(3);
+    assert!(!painted(&h).dots.is_empty(), "marks are drawn over selections");
+}
+
+#[test]
+fn right_to_left_text_has_its_marks_between_its_words() {
+    // Two Hebrew words in an element: the space between them is marked between the glyphs, not where the cursor before it would be.
+    let h = marked("<a>\u{5d0}\u{5d1} \u{5d2}\u{5d3}</a>");
+    let p = painted(&h);
+    assert_eq!(p.dots.len(), 1, "{p:?}");
+    let g = h.state().view.geometry().expect("drawn");
+    let dot = p.dots[0];
+    assert!(dot.x > g.point(0, 3).x && dot.x < g.point(0, 9).x, "inside the content: {dot:?}");
+}
+
+/// The bookmark ribbons drawn: the filled ones and the hollow ones.
+fn ribbons(h: &Harness<'_, App>) -> (usize, usize) {
+    fn walk(shape: &egui::Shape, colors: &EditorColors, out: &mut (usize, usize)) {
+        match shape {
+            // (The caret has the same colour in the light theme, and is thinner.)
+            egui::Shape::Rect(r) if r.fill == colors.bookmark && (r.rect.width() - 6.0).abs() < 0.01 => out.0 += 1,
+            egui::Shape::Path(p) if p.closed && p.stroke.color == egui::epaint::ColorMode::Solid(colors.bookmark) => out.1 += 1,
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, colors, out)),
+            _ => {}
+        }
+    }
+    let (colors, mut out) = (EditorColors::light(), (0, 0));
+    h.output().shapes.iter().for_each(|clipped| walk(&clipped.shape, &colors, &mut out));
+    out
+}
+
+#[test]
+fn bookmarked_lines_have_a_ribbon_and_a_fold_over_one_a_hollow_ribbon() {
+    let mut h = harness("<a>\n <b/>\n <c/>\n</a>\n");
+    assert_eq!(ribbons(&h), (0, 0));
+    h.state_mut().editor.add_bookmark(1).expect("room");
+    h.state_mut().editor.add_bookmark(2).expect("room");
+    h.run_steps(2);
+    assert_eq!(ribbons(&h), (2, 0));
+    // Folded away, the line that stands for them has a hollow ribbon.
+    h.state_mut().editor.fold_lines(0, 3);
+    h.run_steps(2);
+    assert_eq!(ribbons(&h), (0, 1));
+    // A bookmarked line that is folded over keeps its own, filled.
+    h.state_mut().editor.add_bookmark(0).expect("room");
+    h.run_steps(2);
+    assert_eq!(ribbons(&h), (1, 0));
 }

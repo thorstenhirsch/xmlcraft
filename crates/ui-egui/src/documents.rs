@@ -62,6 +62,9 @@ pub(crate) struct DocView {
     pub(crate) bar_traits: crate::business_chip::Settled<crate::bar_actions::Traits>,
     /// What the Outline keeps of this document: what is collapsed, the rows it shows.
     pub(crate) outline: crate::outline::OutlineState,
+    /// Which pane `view` and `grid` are those of (see `split.rs`), and the other pane's.
+    pane: usize,
+    parked: Option<(ViewState, Option<crate::grid_view::GridState>)>,
 }
 
 /// What is known of validating a document while it is typed in.
@@ -96,6 +99,48 @@ impl DocView {
             business: Default::default(),
             bar_traits: Default::default(),
             outline: Default::default(),
+            pane: 0,
+            parked: None,
+        }
+    }
+
+    /// Make `view` and `grid` those of pane `pane`.
+    pub(crate) fn show_pane(&mut self, pane: usize) {
+        if pane == self.pane {
+            return;
+        }
+        let (view, grid) = self.parked.take().unwrap_or_else(|| (ViewState::new(), None));
+        self.parked = Some((std::mem::replace(&mut self.view, view), std::mem::replace(&mut self.grid, grid)));
+        self.pane = pane;
+    }
+
+    /// Keep what pane `pane` had as the view of the unsplit editor.
+    pub(crate) fn keep_pane(&mut self, pane: usize) {
+        if self.parked.is_some() {
+            self.show_pane(pane);
+        }
+        self.parked = None;
+        self.pane = 0;
+    }
+
+    /// The view state of pane `pane`, if the document was shown there.
+    pub(crate) fn view_of(&self, pane: usize) -> Option<&ViewState> {
+        if pane == self.pane { Some(&self.view) } else { self.parked.as_ref().map(|(view, _)| view) }
+    }
+
+    /// Every pane's view lays its lines out again (the colours changed).
+    pub(crate) fn restyle(&mut self) {
+        self.view.highlight_version += 1;
+        if let Some((view, _)) = self.parked.as_mut() {
+            view.highlight_version += 1;
+        }
+    }
+
+    /// Every pane's view forgets what it knew of the text (it was read again).
+    pub(crate) fn forget_text(&mut self) {
+        self.view.reset();
+        if let Some((view, _)) = self.parked.as_mut() {
+            view.reset();
         }
     }
 
@@ -944,6 +989,7 @@ impl XmlCraftApp {
 
     /// The middle of the window: the editor of the document being shown, or the home view.
     pub(crate) fn central(&mut self, ui: &mut egui::Ui) {
+        self.sync_split();
         let Some(index) = self.session.active() else {
             match crate::home::show(ui, self.session.recent().paths()) {
                 Some(crate::home::Choice::Open(path)) => drop(self.open_path(&path)),
@@ -952,31 +998,55 @@ impl XmlCraftApp {
             }
             return;
         };
+        let grid = self.views.get(&self.session.document(index).map_or(0, Document::id)).is_some_and(|v| v.grid.is_some());
+        // The find bar is above the editor (both panes of a split one); what it looks for is shown in the text.
+        if !grid {
+            self.find_bar(ui);
+            // The keys of a completion popup that is open go to it, not to the editor.
+            self.completion_keys(ui);
+        }
+        if self.split.is_some() {
+            self.split_panes(ui);
+        } else {
+            self.editor_pane(ui, index, 0, true);
+        }
+    }
+
+    /// The editor (or the grid) of the document at `index` in pane `pane`; `focused` says it is the one with the keyboard, the only one
+    /// that offers completions and hints. Whether its editor has egui's focus.
+    pub(crate) fn editor_pane(&mut self, ui: &mut egui::Ui, index: usize, pane: usize, focused: bool) -> bool {
         let kind = self.applied.unwrap_or(ThemeKind::Light);
         // Not in the frame of a click: egui takes the focus back from the editor at a click that is not on it (a clicked message or
         // outline entry asks for the editor in that very frame), so the request waits one frame.
-        let focus = self.focus_editor && !ui.input(|i| i.pointer.any_click());
+        let focus = focused && self.focus_editor && !ui.input(|i| i.pointer.any_click());
         if focus {
             self.focus_editor = false;
             // The editor is given the keyboard in this frame: a list at the caret that was just opened from a menu is its.
             self.editor_has_focus = true;
-        } else if self.focus_editor {
+        } else if focused && self.focus_editor {
             ui.ctx().request_repaint();
         }
         let tokens = Tokens::get(ui.ctx());
         let colors = editor_colors(&tokens);
         let zoom = self.editor_zoom;
-        let soft_wrap = self.soft_wrap;
+        let (soft_wrap, show_whitespace, indent_guides) = (self.soft_wrap, self.show_whitespace, self.indent_guides);
         // A document shown as a grid has no editor: the grid is the view of its text.
-        if self.views.get(&self.session.document(index).map_or(0, |d| d.id())).is_some_and(|v| v.grid.is_some()) {
+        let id = self.session.document(index).map_or(0, Document::id);
+        if let Some(grid) = self.views.get_mut(&id).and_then(|v| v.grid.as_mut()) {
+            // (A grid reads the keys when no field has them: only the grid of the focused pane does.)
+            grid.passive = !focused;
+            // The editor of the other pane gives the keyboard up, or the grid could not have it.
+            if focus {
+                ui.memory_mut(|m| {
+                    if let Some(had) = m.focused() {
+                        m.surrender_focus(had);
+                    }
+                });
+            }
             self.show_grid(ui, index);
-            return;
+            return false;
         }
-        // The find bar is above the editor; what it looks for is shown in the text.
-        self.find_bar(ui);
-        // The keys of a completion popup that is open go to it, not to the editor.
-        self.completion_keys(ui);
-        let Some(doc) = self.session.document_mut(index) else { return };
+        let Some(doc) = self.session.document_mut(index) else { return false };
         let (id, version) = (doc.id(), doc.editor().version());
         let matches = self.find.shown_matches(id, version);
         let view = self.views.entry(id).or_insert_with(|| DocView::new(kind));
@@ -988,7 +1058,7 @@ impl XmlCraftApp {
             l if l.is_relax_ng_compact() => crate::editor_view::Colouring::RelaxNgCompact,
             _ => crate::editor_view::Colouring::Xml,
         }) {
-            view.view.highlight_version += 1;
+            view.restyle();
         }
         view.styler.set_matches(matches);
         view.styler.set_tag_match(Self::matching_tag_names(view, doc.editor()));
@@ -996,7 +1066,8 @@ impl XmlCraftApp {
         let shown = self.workbench.is_visible(crate::Panel::Query);
         view.styler.set_origins(crate::tools::query::origin_marks(&mut self.query, shown, doc));
         Self::link_tag_names(view, doc.editor_mut());
-        let salt = egui::Id::unique(("xmlcraft-editor", id));
+        // (The second pane's editor is its own widget: its own focus and scroll.)
+        let salt = if pane == 0 { egui::Id::unique(("xmlcraft-editor", id)) } else { egui::Id::unique(("xmlcraft-editor", id, pane)) };
         if focus {
             let widget = ui.make_persistent_id(salt);
             ui.memory_mut(|m| m.request_focus(widget));
@@ -1004,6 +1075,8 @@ impl XmlCraftApp {
         let output = CodeEditor::new(salt, doc.editor_mut(), &mut view.view, colors)
             .font(theme::mono(13.0 * zoom))
             .soft_wrap(soft_wrap)
+            .show_whitespace(show_whitespace)
+            .indent_guides(indent_guides)
             .styler(&mut view.styler)
             .show(ui);
         if output.response.clicked() || output.selection_changed {
@@ -1011,11 +1084,19 @@ impl XmlCraftApp {
             crate::tools::query::origin_clicked(&mut self.query, id, output.response.clicked());
             ui.ctx().request_repaint();
         }
+        let has_focus = output.response.has_focus();
         // The mark of something that can be folded was clicked: fold it, knowing how far it goes from the analysis of the text as it is.
         if let Some(line) = output.fold_clicked {
+            // (The fold is made in the view of the pane that was clicked.)
+            if !focused {
+                self.move_to_pane(pane);
+            }
             self.when_analysed(Then::FoldLine(line));
         }
-        self.editor_has_focus = output.response.has_focus();
+        if !focused {
+            return has_focus || output.response.clicked();
+        }
+        self.editor_has_focus = has_focus;
         // A completion is offered after typing, and goes when the text or the caret changed in any other way.
         if output.typed {
             self.update_completion();
@@ -1053,6 +1134,13 @@ impl XmlCraftApp {
                 });
             }
         }
+        has_focus
+    }
+
+    /// Where things were on the screen in the last frame of the editor of pane `pane` of a split editor (for tests).
+    pub fn pane_geometry(&self, pane: usize) -> Option<xmlcraft_code_editor::Geometry> {
+        let id = *self.split.as_ref()?.docs.get(pane)?;
+        self.views.get(&id)?.view_of(pane)?.geometry()
     }
 
     /// While files are dragged over the window, say that dropping opens them.
@@ -1293,7 +1381,7 @@ impl XmlCraftApp {
                     }
                 }
                 if let Some(view) = self.views.get_mut(&id) {
-                    view.view.reset();
+                    view.forget_text();
                     view.styler.reset();
                     // What was worked out about the old text (its outline, its problems) is not about this one.
                     view.analysis = None;

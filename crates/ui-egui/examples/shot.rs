@@ -2,10 +2,11 @@
 //!
 //! ```text
 //! cargo run -p xmlcraft-ui-egui --example shot -- out.png [--size 1440x900] [--scale 2] [--theme light|dark|system]
-//!     [--tabs a.xml,b.xml] [--active 0] [--width 1200] [--open FILE.xml [--find TEXT] [--goto LINE:COL] [--command ID]]
+//!     [--tabs a.xml,b.xml] [--active 0] [--width 1200] [--open FILE.xml [--find TEXT] [--goto LINE:COL] [--command ID]...]
 //!     [--panes outline,entry_helpers,problems,search] [--right entry_helpers] [--search TEXT [--search-in DIR]]
 //!     [--activate problems] [--project DIR] [--also FILE]... [--type LABEL=TEXT]... [--click LABEL]... [--wait TEXT [--wait-secs N]] [--wait-before TEXT]...
 //! ```
+//! `--bookmarks 3,8` bookmarks those lines (from 1) of the `--open` file before the commands run.
 //! `--activate PANEL` makes that panel the shown tab of its group; `--click LABEL` (repeatable) clicks the widget with that accessible
 //! name once everything else is done (`--click "Collapse book b1"` collapses a row of the Outline). `--until LABEL::TEXT` (repeatable, after
 //! the waits) clicks the first widget whose name contains LABEL until a label contains TEXT (stepping a debugger to a place).
@@ -19,7 +20,7 @@
 //! `--project DIR` opens DIR as the project folder before any file is opened (use a synthetic folder).
 //! `--width N` downscales the image to N pixels wide (README screenshots). `--tabs` shows sample document tabs (the engine's
 //! documents replace them with milestone M1.12). `--open` reads a real file from disk and opens it (use a synthetic one), and `--find`,
-//! which needs `--open`, opens the find bar with that text; `--goto`, also with `--open`, puts the caret at a line and column (from 1), and `--command`, also with `--open`, runs a registered command (`edit.fold_all`) once the file has been analysed. Only synthetic names and files are ever shown.
+//! which needs `--open`, opens the find bar with that text; `--goto`, also with `--open`, puts the caret at a line and column (from 1), and `--command`, also with `--open` (repeatable), runs registered commands (`edit.fold_all`) in order once the file has been analysed. Only synthetic names and files are ever shown.
 
 use std::time::Duration;
 
@@ -58,7 +59,8 @@ fn main() -> Result<(), String> {
     let mut open: Option<std::path::PathBuf> = None;
     let mut find: Option<String> = None;
     let mut goto: Option<(usize, usize)> = None;
-    let mut command: Option<String> = None;
+    let mut commands: Vec<String> = Vec::new();
+    let mut bookmarks: Vec<usize> = Vec::new();
     let mut panes: Option<Vec<Panel>> = None;
     let mut right: Vec<Panel> = Vec::new();
     let mut search: Option<String> = None;
@@ -84,7 +86,12 @@ fn main() -> Result<(), String> {
             Some("find") => find = Some(args.next().ok_or("--find needs the text to look for")?),
             Some("panes") => panes = Some(panels(&args.next().unwrap_or_default())?),
             Some("right") => right = panels(&args.next().ok_or("--right needs panels")?)?,
-            Some("command") => command = Some(args.next().ok_or("--command needs a command id")?),
+            Some("command") => commands.push(args.next().ok_or("--command needs a command id")?),
+            Some("bookmarks") => {
+                for line in args.next().ok_or("--bookmarks needs lines")?.split(',') {
+                    bookmarks.push(line.trim().parse().map_err(|_| format!("--bookmarks: {line:?} is not a line number"))?);
+                }
+            }
             Some("search") => search = Some(args.next().ok_or("--search needs the text to look for")?),
             Some("activate") => activate = panels(&args.next().ok_or("--activate needs panels")?)?,
             Some("also") => also.push(args.next().ok_or("--also needs a file")?.into()),
@@ -138,7 +145,7 @@ fn main() -> Result<(), String> {
             _ => return Err(format!("unexpected argument {a}")),
         }
     }
-    if (find.is_some() || goto.is_some() || command.is_some()) && open.is_none() {
+    if (find.is_some() || goto.is_some() || !commands.is_empty()) && open.is_none() {
         return Err("--find, --goto and --command need --open FILE: they work on that file".into());
     }
     let mut harness = Harness::builder().with_size(size).with_pixels_per_point(scale).build_eframe(move |cc| {
@@ -201,16 +208,21 @@ fn main() -> Result<(), String> {
             std::thread::sleep(Duration::from_millis(20));
             harness.run_steps(1);
         }
-        if command.is_some() && harness.state().problems().is_none() {
+        if !commands.is_empty() && harness.state().problems().is_none() {
             return Err("the analysis of the file did not arrive in five seconds: a command that needs it would not have run".into());
         }
         harness.run_steps(4);
-        if let Some(id) = &command
-            && !harness.state_mut().execute(id)
-        {
-            return Err(format!("the command {id} is not known or not enabled"));
+        if let Some(doc) = harness.state_mut().session.active_document_mut() {
+            for line in &bookmarks {
+                doc.editor_mut().add_bookmark(line.saturating_sub(1)).map_err(|e| e.to_string())?;
+            }
         }
-        harness.run_steps(4);
+        for id in &commands {
+            if !harness.state_mut().execute(id) {
+                return Err(format!("the command {id} is not known or not enabled"));
+            }
+            harness.run_steps(4);
+        }
     }
     if let Some(shown) = &panes {
         for panel in Panel::tools() {
