@@ -1,6 +1,6 @@
 # XmlCraft architecture
 
-> **Last reviewed:** 2026-11-18 · **Last updated:** 2026-12-19 · **Change:** the rail dims only closed tool windows; before that, `invoice-pdf` on craft-libs' `craft-pdf`; before that, the XBRL tool window; "Query engines": XQuery 3.1 as our own front-end on `xee` (`xquery`, M7.17); before that, the Preview tool window and the webview host and the interpreter hook (M7.12, M7.13) · **Target:** the leading commercial XML editors (public documentation)
+> **Last reviewed:** 2026-12-23 · **Last updated:** 2026-12-23 · **Change:** `relaxng` among the L3 core services (M21). · **Target:** the leading commercial XML editors (public documentation)
 
 This file describes the layered workspace. Until a crate's milestone lands, the row below is the plan, not the code; each crate gets a `README.md` when it is created.
 

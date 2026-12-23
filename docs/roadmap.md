@@ -1,6 +1,6 @@
 # XmlCraft roadmap: milestones and what's next
 
-> **Last reviewed:** 2026-12-22 · **Last updated:** 2026-12-22 · **Change:** M7 row: XSLT modules and `document()` · **Target:** the feature set of the leading commercial XML editors (public documentation)
+> **Last reviewed:** 2026-12-23 · **Last updated:** 2026-12-23 · **Change:** rows M19 (editing comfort), M20 (large-file validation) and M21 (RELAX NG) added. · **Target:** the feature set of the leading commercial XML editors (public documentation)
 
 Each milestone is a series of one-PR tasks with ids like `M1.4`. A milestone is done when its **exit criteria** are met and measured, not when its tasks are merged. [ROADMAP.md](../ROADMAP.md) is the one-page summary.
 

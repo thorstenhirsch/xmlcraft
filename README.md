@@ -25,6 +25,7 @@ An open-source, clean-room editor for XML, JSON and YAML, built to match the fea
 |---|---|
 | W3C XML conformance (xmlconf) | 100% |
 | W3C XML Schema, 1.0 and 1.1 | 99.6% and 99.7% |
+| RELAX NG (James Clark's tests) | 99% |
 | W3C XQuery and XPath (QT3, the cases in scope) | 95% |
 | W3C XSLT 3.0 (the cases in scope) | 77% |
 | YAML Test Suite | 100% |

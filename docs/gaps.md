@@ -1,6 +1,6 @@
 # Where XmlCraft falls short of the leading commercial XML editors
 
-> **Last reviewed:** 2026-12-22 · **Last updated:** 2026-12-22 · **Change:** gaps 6, 7 and 8 narrowed: XSLT back-mapping, read-only schema diagrams and documentation, the project window.
+> **Last reviewed:** 2026-12-23 · **Last updated:** 2026-12-23 · **Change:** gap 17 narrowed (large documents are validated as they are read); gaps 25 (RELAX NG) and 26 (editing comfort) added.
 
 The ranked gaps. Prefer fixing these over adding new features. Every gap states what is missing, why it matters and how it will be measured. The first entries were "the MVP" when the application did not exist; at 0.1.0 they are what is left of it.
 

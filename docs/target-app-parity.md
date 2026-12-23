@@ -1,6 +1,6 @@
 # XmlCraft parity with the leading commercial XML editors
 
-> **Last reviewed:** 2026-12-22 · **Last updated:** 2026-12-22 · **Change:** XSD diagrams and documentation, XSLT back-mapping and the project window (M15–M17); faults of the query engines that fuzzing found are fixed, and back-references are matched by XmlCraft's own engine (QT3 95.2%, XSLT 77.4%); XSD findings from the W3C suite fixed (xsdtests 99.58%, XSD 1.1 99.66%) and XSD 1.1 restriction checked on the content models; the XBRL 2.1 conformance suite is measured and ratcheted (327 of 404); folder comparison (`project.diff-directories` planned → partial); written XML keeps tabs and line breaks as character references; made-up namespace prefixes are numbered the same way every time and `xml:` names stay as written (QT3 95.1%) · **Target:** the leading commercial XML editors, 2026 (public documentation)
+> **Last reviewed:** 2026-12-23 · **Last updated:** 2026-12-23 · **Change:** the figures of 0.6.0 as merged: large-file validation, RELAX NG with its test suites, editing comfort (M19–M21). · **Target:** the leading commercial XML editors, 2026 (public documentation)
 
 The authoritative assessment of how close XmlCraft is to the leading commercial XML editors. [ROADMAP.md](../ROADMAP.md) summarizes it and [gaps.md](gaps.md) lists every shortfall.
 
