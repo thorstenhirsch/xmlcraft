@@ -22,6 +22,7 @@
 //!
 //! The view (`xmlcraft-code-editor`) turns key presses and mouse gestures into calls on the editor and draws what it holds.
 
+mod bookmarks;
 mod caret;
 mod columns;
 mod editor;
@@ -35,6 +36,7 @@ mod typing;
 pub mod whitespace;
 pub mod wrap;
 
+pub use bookmarks::{MAX_BOOKMARKS, TooManyBookmarks};
 pub use caret::Caret;
 pub use columns::MAX_COLUMN_LINES;
 pub use editor::{Editor, Motion, Settings, Syntax};

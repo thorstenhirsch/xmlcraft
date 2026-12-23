@@ -766,8 +766,14 @@ impl<'a> CodeEditor<'a> {
                     }
                     let color = if caret_lines.contains(&row.line) { colors.gutter_text_current } else { colors.gutter_text };
                     painter.text(pos2(number_right, y + row_h / 2.0), Align2::RIGHT_CENTER, row.line + 1, font.clone(), color);
+                    // A bookmark at the left of the gutter; hollow when a bookmarked line is folded away under this one.
+                    let hidden = editor.hidden_lines_after(row.line);
+                    let marked = editor.is_bookmarked(row.line);
+                    if marked || (hidden > 0 && editor.has_bookmark_between(row.line, row.line.saturating_add(hidden))) {
+                        bookmark_ribbon(&painter, gutter_rect.min.x, y, row_h, colors.bookmark, marked);
+                    }
                     // The mark of a fold (pointing right: it can be opened) or of something that can be folded (pointing down).
-                    let folded = editor.hidden_lines_after(row.line) > 0;
+                    let folded = hidden > 0;
                     let foldable =
                         folded || frame.styler.borrow_mut().as_mut().is_some_and(|styler| styler.fold_at(editor.buffer(), row.line).is_some());
                     if foldable {
@@ -823,6 +829,23 @@ impl<'a> CodeEditor<'a> {
 fn gutter_width(line_count: usize, column_w: f32) -> f32 {
     let digits = line_count.max(1).to_string().len().max(3);
     digits as f32 * column_w + GUTTER_PADDING * 1.5 + FOLD_STRIP
+}
+
+/// The mark of a bookmark, a ribbon with a notch, in the padding left of the line numbers of the row whose top is `y`.
+fn bookmark_ribbon(painter: &egui::Painter, left: f32, y: f32, row_h: f32, color: Color32, filled: bool) {
+    let (x, width) = (left + 2.0, 6.0);
+    let (top, bottom) = (y + row_h * 0.22, y + row_h * 0.78);
+    let notch = pos2(x + width / 2.0, bottom - width * 0.55);
+    if filled {
+        painter.rect_filled(Rect::from_min_max(pos2(x, top), pos2(x + width, notch.y)), 0.0, color);
+        for side in [x, x + width] {
+            let points = vec![pos2(side, notch.y), pos2(side, bottom), notch];
+            painter.add(egui::Shape::convex_polygon(points, color, Stroke::NONE));
+        }
+    } else {
+        let outline = vec![pos2(x + 0.5, top), pos2(x + width - 0.5, top), pos2(x + width - 0.5, bottom), notch, pos2(x + 0.5, bottom)];
+        painter.add(egui::Shape::closed_line(outline, Stroke::new(1.0, color)));
+    }
 }
 
 /// The mark of a fold in the gutter: a chevron that points right when the lines after it are hidden, down when it can hide them.

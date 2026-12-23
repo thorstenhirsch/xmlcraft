@@ -30,6 +30,8 @@ pub struct EditorColors {
     /// The lines of Indentation Guides, and the one of the block the caret is in.
     pub indent_guide: Color32,
     pub indent_guide_active: Color32,
+    /// The gutter's mark of a bookmarked line.
+    pub bookmark: Color32,
 }
 
 impl EditorColors {
@@ -52,6 +54,7 @@ impl EditorColors {
             whitespace: Color32::from_rgb(0xAE, 0xB0, 0xBC),
             indent_guide: Color32::from_rgb(0xE3, 0xE4, 0xEA),
             indent_guide_active: Color32::from_rgb(0xB3, 0xB7, 0xC6),
+            bookmark: Color32::from_rgb(0x1B, 0x63, 0xE0),
         }
     }
 
@@ -74,6 +77,7 @@ impl EditorColors {
             whitespace: Color32::from_rgb(0x5C, 0x5E, 0x69),
             indent_guide: Color32::from_rgb(0x34, 0x35, 0x3D),
             indent_guide_active: Color32::from_rgb(0x5A, 0x5D, 0x6B),
+            bookmark: Color32::from_rgb(0x4B, 0x8B, 0xF5),
         }
     }
 }

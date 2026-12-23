@@ -191,6 +191,25 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             handler: doc_whitespace,
         },
         ToolDef {
+            name: "doc_bookmarks",
+            title: "Bookmarks",
+            description: "The bookmarks of an open document, as Edit ▸ Bookmarks has them: `action` is `list` (the default); `toggle`, `add` or `remove` at `line` \
+                          (counted from 1; without it the lines of the carets); `next` or `previous`, which move the caret to the next bookmark (wrapping \
+                          round); or `clear`. A bookmark moves with its line as the text is edited, comes back with undo, and is never written into the file. \
+                          The result lists each bookmarked line with the start of its text.",
+            input_schema: object(
+                json!({
+                    "id": id.clone(),
+                    "action": { "type": "string", "enum": ["list", "toggle", "add", "remove", "next", "previous", "clear"] },
+                    "line": position("The line, for toggle, add and remove"),
+                }),
+                &["id"],
+            ),
+            read_only: false,
+            destructive: false,
+            handler: doc_bookmarks,
+        },
+        ToolDef {
             name: "doc_edit",
             title: "Edit a document",
             description: "Replace parts of a document's text, as one undoable step. Each edit replaces the text from (line, column) up to (end_line, end_column) \
@@ -1473,6 +1492,81 @@ fn doc_fold(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
         "changed": changed, "folded": folded, "visible_lines": doc.editor().visible_rows(), "truncated": truncated,
         "carets": carets_json(doc), "document": describe(doc),
     }))
+}
+
+/// The most characters of a bookmarked line that are shown with it.
+const BOOKMARK_TEXT_CHARS: usize = 200;
+
+fn doc_bookmarks(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
+    let index = index_of(a, id_arg(args)?)?;
+    let Some(doc) = a.session.document_mut(index) else { return fail("the document disappeared") };
+    let action = text_arg(args, "action").unwrap_or("list");
+    let editor = doc.editor_mut();
+    let caret_line = editor.buffer().line_of(editor.primary().head());
+    // `line` (from 1) for the actions that take one.
+    let line = match args.get("line") {
+        None => None,
+        Some(value) => {
+            let given = value.as_u64().filter(|&n| n >= 1).and_then(|n| usize::try_from(n - 1).ok());
+            match given {
+                Some(line) if line < editor.buffer().line_count() => Some(line),
+                _ => return Err(ToolError::InvalidArgs(format!("line: the document has {} lines, counted from 1", editor.buffer().line_count()))),
+            }
+        }
+    };
+    let full = || ToolError::Failed(format!("a document holds at most {} bookmarks", xmlcraft_editor::MAX_BOOKMARKS));
+    let changed = match action {
+        "list" => false,
+        "toggle" => match line {
+            Some(line) if editor.is_bookmarked(line) => editor.remove_bookmark(line),
+            Some(line) => editor.add_bookmark(line).map_err(|_| full())?,
+            None => {
+                editor.toggle_bookmarks_at_carets().map_err(|_| full())?;
+                true
+            }
+        },
+        "add" | "remove" => {
+            let lines: Vec<usize> = match line {
+                Some(line) => vec![line],
+                None => editor.carets().iter().map(|c| editor.buffer().line_of(c.head())).collect(),
+            };
+            let mut changed = false;
+            for line in lines {
+                changed |= if action == "add" { editor.add_bookmark(line).map_err(|_| full())? } else { editor.remove_bookmark(line) };
+            }
+            changed
+        }
+        "next" | "previous" => {
+            let found = if action == "next" { editor.next_bookmark(caret_line) } else { editor.previous_bookmark(caret_line) };
+            match found {
+                Some(found) => {
+                    let at = editor.bookmark_offset(found);
+                    editor.break_undo_group();
+                    editor.set_selection(at, at);
+                    true
+                }
+                None => false,
+            }
+        }
+        "clear" => editor.clear_bookmarks() > 0,
+        other => return Err(ToolError::InvalidArgs(format!("{other}: no such action (list, toggle, add, remove, next, previous, clear)"))),
+    };
+    let buffer = editor.buffer();
+    let bookmarks: Vec<Value> = editor
+        .bookmarked_lines()
+        .into_iter()
+        .map(|line| {
+            let at = editor.bookmark_offset(line);
+            let end = buffer.line_range(line).map_or(at, |r| r.end).min(at.saturating_add(BOOKMARK_TEXT_CHARS * 4));
+            let mut end = end;
+            while end > at && !buffer.is_boundary(end) {
+                end -= 1;
+            }
+            let text: String = buffer.slice(at..end).unwrap_or_default().chars().take(BOOKMARK_TEXT_CHARS).collect();
+            json!({ "line": line + 1, "column": buffer.position(at).col + 1, "text": text })
+        })
+        .collect();
+    json_result(json!({ "changed": changed, "bookmarks": bookmarks, "carets": carets_json(doc), "document": describe(doc) }))
 }
 
 fn doc_set_text(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {

@@ -7,6 +7,7 @@ mod after_analysis;
 mod assign;
 mod auto_validate;
 mod bar_actions;
+mod bookmarks;
 mod business_chip;
 mod catalog_ui;
 mod chrome;

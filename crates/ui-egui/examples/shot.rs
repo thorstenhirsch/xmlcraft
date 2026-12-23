@@ -6,6 +6,7 @@
 //!     [--panes outline,entry_helpers,problems,search] [--right entry_helpers] [--search TEXT [--search-in DIR]]
 //!     [--activate problems] [--project DIR] [--also FILE]... [--type LABEL=TEXT]... [--click LABEL]... [--wait TEXT [--wait-secs N]] [--wait-before TEXT]...
 //! ```
+//! `--bookmarks 3,8` bookmarks those lines (from 1) of the `--open` file before the commands run.
 //! `--activate PANEL` makes that panel the shown tab of its group; `--click LABEL` (repeatable) clicks the widget with that accessible
 //! name once everything else is done (`--click "Collapse book b1"` collapses a row of the Outline). `--until LABEL::TEXT` (repeatable, after
 //! the waits) clicks the first widget whose name contains LABEL until a label contains TEXT (stepping a debugger to a place).
@@ -59,6 +60,7 @@ fn main() -> Result<(), String> {
     let mut find: Option<String> = None;
     let mut goto: Option<(usize, usize)> = None;
     let mut commands: Vec<String> = Vec::new();
+    let mut bookmarks: Vec<usize> = Vec::new();
     let mut panes: Option<Vec<Panel>> = None;
     let mut right: Vec<Panel> = Vec::new();
     let mut search: Option<String> = None;
@@ -85,6 +87,11 @@ fn main() -> Result<(), String> {
             Some("panes") => panes = Some(panels(&args.next().unwrap_or_default())?),
             Some("right") => right = panels(&args.next().ok_or("--right needs panels")?)?,
             Some("command") => commands.push(args.next().ok_or("--command needs a command id")?),
+            Some("bookmarks") => {
+                for line in args.next().ok_or("--bookmarks needs lines")?.split(',') {
+                    bookmarks.push(line.trim().parse().map_err(|_| format!("--bookmarks: {line:?} is not a line number"))?);
+                }
+            }
             Some("search") => search = Some(args.next().ok_or("--search needs the text to look for")?),
             Some("activate") => activate = panels(&args.next().ok_or("--activate needs panels")?)?,
             Some("also") => also.push(args.next().ok_or("--also needs a file")?.into()),
@@ -205,6 +212,11 @@ fn main() -> Result<(), String> {
             return Err("the analysis of the file did not arrive in five seconds: a command that needs it would not have run".into());
         }
         harness.run_steps(4);
+        if let Some(doc) = harness.state_mut().session.active_document_mut() {
+            for line in &bookmarks {
+                doc.editor_mut().add_bookmark(line.saturating_sub(1)).map_err(|e| e.to_string())?;
+            }
+        }
         for id in &commands {
             if !harness.state_mut().execute(id) {
                 return Err(format!("the command {id} is not known or not enabled"));

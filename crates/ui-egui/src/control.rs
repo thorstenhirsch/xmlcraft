@@ -630,6 +630,7 @@ impl Host for crate::XmlCraftApp {
                     "lines": d.editor().buffer().line_count(),
                     "caret": { "line": pos.line + 1, "column": pos.col + 1 },
                     "selected": d.editor().has_selection(),
+                    "bookmarks": d.editor().bookmarked_lines().iter().map(|l| l + 1).collect::<Vec<_>>(),
                     "version": d.editor().version(),
                 })
             }).collect::<Vec<_>>(),

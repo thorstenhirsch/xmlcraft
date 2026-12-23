@@ -1106,3 +1106,36 @@ fn doc_whitespace_says_what_show_whitespace_and_the_guides_draw_and_changes_noth
     assert!(err(&mut a, "doc_whitespace", json!({ "id": 999 })).contains("no document"));
     assert_eq!(ok(&mut a, "doc_text", json!({ "id": id }))["text"].as_str(), Some(text), "nothing changes");
 }
+
+#[test]
+fn doc_bookmarks_mark_lines_that_move_with_the_text_and_come_back_with_undo() {
+    let dir = tempfile::tempdir().expect("dir");
+    let text = "<a>\r\n  <b/>\r\n  <c/>\r\n  <d/>\r\n</a>\r\n";
+    let path = file(dir.path(), "marks.xml", text.as_bytes());
+    let mut a = Automation::new();
+    let id = ok(&mut a, "doc_open", json!({ "path": path }))["id"].as_u64().expect("an id");
+    let lines = |v: &Value| v["bookmarks"].as_array().expect("bookmarks").iter().map(|b| b["line"].as_u64().expect("line")).collect::<Vec<_>>();
+    assert_eq!(lines(&ok(&mut a, "doc_bookmarks", json!({ "id": id }))), [0u64; 0]);
+    let got = ok(&mut a, "doc_bookmarks", json!({ "id": id, "action": "add", "line": 3 }));
+    assert_eq!(got["changed"], json!(true));
+    assert_eq!(got["bookmarks"], json!([{ "line": 3, "column": 3, "text": "<c/>" }]));
+    ok(&mut a, "doc_bookmarks", json!({ "id": id, "action": "toggle", "line": 2 }));
+    assert_eq!(lines(&ok(&mut a, "doc_bookmarks", json!({ "id": id }))), [2, 3]);
+    // Next and previous move the caret, round the end.
+    let got = ok(&mut a, "doc_bookmarks", json!({ "id": id, "action": "next" }));
+    assert_eq!(got["carets"][0]["line"], json!(2), "{got}");
+    let got = ok(&mut a, "doc_bookmarks", json!({ "id": id, "action": "previous" }));
+    assert_eq!(got["carets"][0]["line"], json!(3), "from the first one round to the last: {got}");
+    // A line added above moves them down; undo moves them back.
+    ok(&mut a, "doc_edit", json!({ "id": id, "edits": [{ "line": 1, "column": 1, "text": "<!-- c -->\r\n" }] }));
+    assert_eq!(lines(&ok(&mut a, "doc_bookmarks", json!({ "id": id }))), [3, 4]);
+    ok(&mut a, "doc_undo", json!({ "id": id }));
+    assert_eq!(lines(&ok(&mut a, "doc_bookmarks", json!({ "id": id }))), [2, 3]);
+    // Nothing about the bookmarks is in the file.
+    let got = ok(&mut a, "doc_text", json!({ "id": id }));
+    assert_eq!(got["text"].as_str(), Some(text));
+    let got = ok(&mut a, "doc_bookmarks", json!({ "id": id, "action": "clear" }));
+    assert_eq!((got["changed"].clone(), lines(&got).len()), (json!(true), 0));
+    assert!(err(&mut a, "doc_bookmarks", json!({ "id": id, "action": "add", "line": 99 })).contains("lines"), "out of range");
+    assert!(err(&mut a, "doc_bookmarks", json!({ "id": id, "action": "jump" })).contains("jump"), "no such action");
+}

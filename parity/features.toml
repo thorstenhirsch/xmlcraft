@@ -131,11 +131,11 @@ title = "Bookmarks"
 area = "A"
 tier = "P2"
 milestone = "M10"
-status = "planned"
-commands = []
-tools = []
-evidence = []
-notes = ""
+status = "shipped"
+commands = ["edit.toggle_bookmark", "edit.next_bookmark", "edit.previous_bookmark", "edit.bookmarks", "edit.clear_bookmarks"]
+tools = ["doc_bookmarks"]
+evidence = ["crates/editor/src/bookmarks.rs::a_bookmark_goes_where_its_line_goes", "crates/editor/src/bookmarks.rs::a_deleted_line_leaves_its_bookmark_on_the_line_in_its_place_and_undo_gives_it_back", "crates/editor/src/bookmarks.rs::toggling_the_lines_of_the_carets_and_going_round_them", "crates/editor/src/bookmarks.rs::a_blank_line_keeps_its_bookmark_when_text_is_typed_or_a_break_is_made_on_it", "crates/code-editor/tests/widget.rs::bookmarked_lines_have_a_ribbon_and_a_fold_over_one_a_hollow_ribbon", "crates/ui-egui/tests/bookmarks.rs::lines_are_marked_from_the_menu_and_the_keys_and_stepped_through", "crates/ui-egui/tests/bookmarks.rs::the_list_jumps_to_a_bookmark_and_removes_it", "crates/automation/tests/documents.rs::doc_bookmarks_mark_lines_that_move_with_the_text_and_come_back_with_undo"]
+notes = "M19.2. Edit ▸ Bookmarks: Toggle Bookmark (Ctrl/⌘+F2) marks the lines of the carets, Next (Shift+F2) and Previous (Ctrl/⌘+Shift+F2) go round them, Show Bookmarks… (Ctrl/⌘+Shift+B) lists those of every open document with the start of each line (jump, remove, remove all), and Remove All Bookmarks clears the document's. A ribbon in the gutter marks each line, hollow over a fold that hides one. A bookmark stands at its line's first non-blank character, so it follows the line through edits above it and on it, Enter at its start included; a deleted line leaves it on the line that takes its place, undo and redo put it back, and a reload of the file keeps the marked line numbers. Never written into the file; kept while the document is open. `doc_bookmarks` lists, adds, removes, toggles, steps and clears them headlessly, and the control channel reports them. Missing: they are not kept between sessions, have no names or groups, a click in the gutter does not set one, and at most 1000 per document."
 
 [[feature]]
 id = "editor.matching-tags"

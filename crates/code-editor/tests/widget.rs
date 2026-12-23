@@ -1014,3 +1014,37 @@ fn right_to_left_text_has_its_marks_between_its_words() {
     let dot = p.dots[0];
     assert!(dot.x > g.point(0, 3).x && dot.x < g.point(0, 9).x, "inside the content: {dot:?}");
 }
+
+/// The bookmark ribbons drawn: the filled ones and the hollow ones.
+fn ribbons(h: &Harness<'_, App>) -> (usize, usize) {
+    fn walk(shape: &egui::Shape, colors: &EditorColors, out: &mut (usize, usize)) {
+        match shape {
+            // (The caret has the same colour in the light theme, and is thinner.)
+            egui::Shape::Rect(r) if r.fill == colors.bookmark && (r.rect.width() - 6.0).abs() < 0.01 => out.0 += 1,
+            egui::Shape::Path(p) if p.closed && p.stroke.color == egui::epaint::ColorMode::Solid(colors.bookmark) => out.1 += 1,
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, colors, out)),
+            _ => {}
+        }
+    }
+    let (colors, mut out) = (EditorColors::light(), (0, 0));
+    h.output().shapes.iter().for_each(|clipped| walk(&clipped.shape, &colors, &mut out));
+    out
+}
+
+#[test]
+fn bookmarked_lines_have_a_ribbon_and_a_fold_over_one_a_hollow_ribbon() {
+    let mut h = harness("<a>\n <b/>\n <c/>\n</a>\n");
+    assert_eq!(ribbons(&h), (0, 0));
+    h.state_mut().editor.add_bookmark(1).expect("room");
+    h.state_mut().editor.add_bookmark(2).expect("room");
+    h.run_steps(2);
+    assert_eq!(ribbons(&h), (2, 0));
+    // Folded away, the line that stands for them has a hollow ribbon.
+    h.state_mut().editor.fold_lines(0, 3);
+    h.run_steps(2);
+    assert_eq!(ribbons(&h), (0, 1));
+    // A bookmarked line that is folded over keeps its own, filled.
+    h.state_mut().editor.add_bookmark(0).expect("room");
+    h.run_steps(2);
+    assert_eq!(ribbons(&h), (1, 0));
+}

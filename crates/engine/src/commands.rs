@@ -184,6 +184,8 @@ const fn c(
 
 /// The submenu of the sort orders other than by code point.
 const SORT_BY: &str = "Sort Keys By";
+/// The submenu of the bookmark commands.
+const BOOKMARKS: &str = "Bookmarks";
 
 impl CommandSpec {
     const fn toggle(mut self) -> Self {
@@ -250,6 +252,11 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("edit.select_all_occurrences", "Select All Occurrences", EDIT, Some(Shortcut::cmd_shift("L")), Needs::Document, "plus"),
     c("edit.go_to_line", "Go to Line…", EDIT, Some(Shortcut::cmd("G")), Needs::Document, "align-left").sep(),
     c("edit.go_to_matching_tag", "Go to Matching Tag", EDIT, Some(Shortcut::cmd_shift("Backslash")), Needs::Document, "code-xml"),
+    c("edit.toggle_bookmark", "Toggle Bookmark", EDIT, Some(Shortcut::cmd("F2")), Needs::Document, "pin").under(BOOKMARKS),
+    c("edit.next_bookmark", "Next Bookmark", EDIT, Some(Shortcut::shift_key("F2")), Needs::Document, "chevron-down").under(BOOKMARKS),
+    c("edit.previous_bookmark", "Previous Bookmark", EDIT, Some(Shortcut::cmd_shift("F2")), Needs::Document, "chevron-up").under(BOOKMARKS),
+    c("edit.bookmarks", "Show Bookmarks…", EDIT, Some(Shortcut::cmd_shift("B")), Needs::Document, "list").under(BOOKMARKS),
+    c("edit.clear_bookmarks", "Remove All Bookmarks", EDIT, None, Needs::Document, "x").under(BOOKMARKS),
     c("edit.quick_fix", "Quick Fix", EDIT, Some(Shortcut::cmd("Period")), Needs::Document, "sparkles"),
     c("edit.complete", "Complete", EDIT, Some(Shortcut::cmd("I")), Needs::Document, "sparkles"),
     c("edit.toggle_comment", "Toggle Comment", EDIT, Some(Shortcut::cmd("Slash")), Needs::Document, "code-xml").sep(),
@@ -483,6 +490,11 @@ mod tests {
                 "edit.select_all_occurrences",
                 "edit.go_to_line",
                 "edit.go_to_matching_tag",
+                "edit.toggle_bookmark",
+                "edit.next_bookmark",
+                "edit.previous_bookmark",
+                "edit.bookmarks",
+                "edit.clear_bookmarks",
                 "edit.quick_fix",
                 "edit.complete",
                 "edit.toggle_comment",

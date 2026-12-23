@@ -166,6 +166,11 @@ impl XmlCraftApp {
                 }
             }
             "edit.go_to_matching_tag" => self.when_analysed(Then::GoToMatchingTag),
+            "edit.toggle_bookmark" => self.toggle_bookmark(),
+            "edit.next_bookmark" => self.step_bookmark(true),
+            "edit.previous_bookmark" => self.step_bookmark(false),
+            "edit.bookmarks" => self.open_bookmarks(),
+            "edit.clear_bookmarks" => self.clear_bookmarks(),
             "xml.go_to_definition" => self.go_to_definition(),
             "xml.go_to_declaration" => self.go_to_declaration(),
             "edit.toggle_comment" => self.toggle_comment(),
