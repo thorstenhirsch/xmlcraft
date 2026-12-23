@@ -108,6 +108,7 @@ fn analyze_json_as(text: &str, version: u64, flavor: JsonFlavor, language: Langu
         root_namespace: None,
         skipped: None,
         large: false,
+        relaxng: None,
     }
 }
 

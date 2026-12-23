@@ -19,6 +19,8 @@ pub enum DocKind {
     Html,
     /// XQuery (`.xq`, `.xquery`, `.xqy`, `.xqm`, `.xql`).
     XQuery,
+    /// A RELAX NG schema in the compact syntax (`.rnc`). One in the XML syntax is [`DocKind::Xml`].
+    RelaxNgCompact,
 }
 
 /// What the document called `name` is: a JSON name or a YAML name (see [`crate::language::Language::of_name`]) is that; otherwise by its extension (`.xsd` is a schema; `.dtd`, `.ent` and `.mod` are DTDs), else by its
@@ -31,6 +33,7 @@ pub fn doc_kind(name: &str, analysis: Option<&Analysis>) -> DocKind {
         crate::language::Language::Html => return DocKind::Html,
         crate::language::Language::XQuery => return DocKind::XQuery,
         crate::language::Language::Dtd => return DocKind::Dtd,
+        crate::language::Language::RelaxNgCompact => return DocKind::RelaxNgCompact,
         crate::language::Language::Xml => {}
     }
     let extension = name.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase());
@@ -59,6 +62,7 @@ mod tests {
             assert_eq!(doc_kind(name, None), DocKind::Dtd, "{name}");
         }
         assert_eq!(doc_kind("a.xml", None), DocKind::Xml);
+        assert_eq!(doc_kind("a.rnc", None), DocKind::RelaxNgCompact);
         assert_eq!(doc_kind("Untitled-1", None), DocKind::Xml);
         assert_eq!(doc_kind("", None), DocKind::Xml);
         // The extension wins over what the text is.

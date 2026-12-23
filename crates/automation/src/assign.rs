@@ -1,8 +1,8 @@
-//! `xml_assign_schema`: a DTD or an XML Schema assigned to a document, as minimal edits (a DOCTYPE, or `xsi:` attributes on the root
-//! element). For an open document the edits are made in it (one undoable step); for a file or text the new text is returned.
+//! `xml_assign_schema`: a DTD, an XML Schema or a RELAX NG schema assigned to a document, as minimal edits (a DOCTYPE, `xsi:`
+//! attributes on the root element, or an `xml-model` instruction). For an open document the edits are made in it (one undoable step); for a file or text the new text is returned.
 
 use serde_json::{Value, json};
-use xmlcraft_engine::assign::{Assignment, assign, is_dtd_location, schema_namespace};
+use xmlcraft_engine::assign::{Assignment, assign, is_dtd_location, is_relaxng_location, schema_namespace};
 
 use crate::documents::{describe, index_of, json_result, language_source_properties, source};
 use crate::tools::ToolDef;
@@ -15,7 +15,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             "schema".into(),
             json!({ "type": "string", "description": "The location to write: a path (relative paths are from the folder of the document) or a URL; a bundled:/… uri from bundled_schemas is written as the public address the bundled catalog maps to it" }),
         );
-        map.insert("kind".into(), json!({ "type": "string", "enum": ["xsd", "dtd"], "description": "A schema or a DTD (default: a DTD when the location ends in .dtd, .ent or .mod)" }));
+        map.insert("kind".into(), json!({ "type": "string", "enum": ["xsd", "dtd", "rng"], "description": "An XML Schema, a DTD or a RELAX NG schema (default: a DTD when the location ends in .dtd, .ent or .mod, RELAX NG when it ends in .rng or .rnc)" }));
         map.insert(
             "namespace".into(),
             json!({ "type": "string", "description": "The target namespace of the schema (default: read from the schema document when it is a file that can be read)" }),
@@ -28,7 +28,8 @@ pub(crate) fn tools() -> Vec<ToolDef> {
                       first-line `# yaml-language-server: $schema=` modeline: `schema` is then the JSON Schema's location, `kind` and `namespace` do not apply): a DTD is `<!DOCTYPE root SYSTEM \"location\">` before \
                       the root element (an existing DOCTYPE keeps its name and internal subset); an XML Schema is `xsi:noNamespaceSchemaLocation` or \
                       `xsi:schemaLocation` on the root element, with the declaration of the `xsi` prefix when it is not there, or the location changed when \
-                      one is. Nothing else of the text changes. For an open document `id` the edit is made in it; for a `path` or `text` the new text is \
+                      one is; RELAX NG is an `<?xml-model href=\"location\" ...?>` before the root element (the first one for RELAX NG is rewritten; the compact \
+                      syntax when the location ends in .rnc). Nothing else of the text changes. For an open document `id` the edit is made in it; for a `path` or `text` the new text is \
                       returned and nothing is written. A document that is not well-formed, or has a DOCTYPE when a schema is assigned, is refused.",
         input_schema: json!({ "type": "object", "properties": properties, "required": ["schema"], "additionalProperties": false }),
         read_only: false,
@@ -62,20 +63,21 @@ fn xml_assign_schema(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
     // A bundled file is named by its publisher's address, which the bundled catalog maps back to it; a bundled:/ URI is never written.
     let written = xmlcraft_engine::bundled::location_to_write(location).map_err(ToolError::Failed)?;
     let location = written.as_str();
-    let is_dtd = match args.get("kind").and_then(Value::as_str) {
-        Some("dtd") => true,
-        Some("xsd") => false,
-        Some(other) => return Err(ToolError::InvalidArgs(format!("kind is xsd or dtd, not {other:?}"))),
-        None => is_dtd_location(location),
+    let (is_dtd, is_relaxng) = match args.get("kind").and_then(Value::as_str) {
+        Some("dtd") => (true, false),
+        Some("xsd") => (false, false),
+        Some("rng") => (false, true),
+        Some(other) => return Err(ToolError::InvalidArgs(format!("kind is xsd, dtd or rng, not {other:?}"))),
+        None => (is_dtd_location(location), is_relaxng_location(location)),
     };
     // The namespace the schema is for: told, or read from the schema document when it can be (through the confinement).
     let mut namespace: Option<String> = args.get("namespace").and_then(Value::as_str).map(str::to_owned);
     let mut read = false;
-    if !is_dtd && namespace.is_none() {
+    if !is_dtd && !is_relaxng && namespace.is_none() {
         namespace = xmlcraft_engine::bundled::namespace_of(location);
         read = namespace.is_some();
     }
-    if !is_dtd && namespace.is_none() {
+    if !is_dtd && !is_relaxng && namespace.is_none() {
         let base = document.path.as_deref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
         let wanted = xmlcraft_resolve::join(&base, location);
         if let Ok(path) = a.confinement.resolve_read(&wanted)
@@ -87,7 +89,9 @@ fn xml_assign_schema(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
     }
     // A DTD the bundled catalog knows by a public identifier is named by it too, as its publisher does.
     let public = if is_dtd { xmlcraft_engine::bundled::public_id_of(location) } else { None };
-    let what = if is_dtd {
+    let what = if is_relaxng {
+        Assignment::RelaxNg { location }
+    } else if is_dtd {
         Assignment::Dtd { public: public.as_deref(), location }
     } else {
         Assignment::Schema { namespace: namespace.as_deref(), location }

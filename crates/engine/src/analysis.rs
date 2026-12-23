@@ -163,6 +163,8 @@ pub struct Analysis {
     /// Large-file mode: an XML text over [`MAX_ANALYSED_BYTES`], read without a syntax tree. It has its well-formedness, outline and
     /// folds, and nothing that needs the tree; it is not checked against a DTD or a schema.
     pub large: bool,
+    /// The RELAX NG schema that an `<?xml-model?>` of an XML document names (the first, as written).
+    pub relaxng: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -217,7 +219,8 @@ impl Analysis {
         (found.name.start <= offset && offset <= found.name.end).then_some([found.name, found.partner_name])
     }
 
-    fn skipped(version: u64, language: Language, why: Skipped) -> Self {
+    /// The analysis of a text that has nothing to be listed, outlined or folded.
+    fn empty(version: u64, language: Language) -> Self {
         Self {
             version,
             language,
@@ -231,9 +234,14 @@ impl Analysis {
             doctype_ids: None,
             schema_hints: Vec::new(),
             root_namespace: None,
-            skipped: Some(why),
+            skipped: None,
             large: false,
+            relaxng: None,
         }
+    }
+
+    fn skipped(version: u64, language: Language, why: Skipped) -> Self {
+        Self { skipped: Some(why), ..Self::empty(version, language) }
     }
 }
 
@@ -314,6 +322,10 @@ fn read_as(language: Language, text: &str, version: u64) -> Analysis {
     if language == Language::Dtd {
         return crate::dtd_analysis::analyze_dtd(text, version);
     }
+    // (The compact syntax is not XML: its own reader says what is wrong with the text; the schema is checked when it is validated.)
+    if language == Language::RelaxNgCompact {
+        return Analysis { diagnostics: crate::relaxng::syntax_diagnostics(text), ..Analysis::empty(version, language) };
+    }
     let parsed = parse_with(text, &Limits::default());
     // The problems of the text and of the declarations of its internal subset (which the DTD reader reads); the external parts of the
     // DTD are not read here.
@@ -327,6 +339,7 @@ fn read_as(language: Language, text: &str, version: u64) -> Analysis {
     let doctype_ids = parts.map(|p| DoctypeIds { public: p.public, system: p.system });
     let schema_hints = xmlcraft_validate::schema_hints(&parsed.syntax());
     let root_namespace = xmlcraft_validate::root_namespace(&parsed.syntax());
+    let relaxng = crate::relaxng::named(&parsed.syntax(), text).into_iter().next().map(|named| named.href);
     Analysis {
         version,
         language,
@@ -342,6 +355,7 @@ fn read_as(language: Language, text: &str, version: u64) -> Analysis {
         root_namespace,
         skipped: None,
         large: false,
+        relaxng,
     }
 }
 

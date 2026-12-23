@@ -38,9 +38,14 @@ pub(crate) enum Decision {
 }
 
 /// Whether `analysis` lets the text of version `version` be validated while it is typed in: it is the analysis of this very text (one of
-/// older text says nothing of this one), the text is well-formed, and it names a grammar (a DOCTYPE or a schema).
+/// older text says nothing of this one), the text is well-formed, and it names a grammar (a DOCTYPE or a schema) or is one (a
+/// RELAX NG schema in the XML syntax).
 pub(crate) fn ready(analysis: &xmlcraft_engine::analysis::Analysis, version: u64) -> bool {
-    analysis.version == version && analysis.is_well_formed() && (analysis.doctype.is_some() || !analysis.schema_hints.is_empty())
+    let grammar = analysis.doctype.is_some()
+        || !analysis.schema_hints.is_empty()
+        || analysis.relaxng.is_some()
+        || analysis.root_namespace.as_deref() == Some(xmlcraft_engine::relaxng::NAMESPACE);
+    analysis.version == version && analysis.is_well_formed() && grammar
 }
 
 /// Whether an XML Schema of version `version` may be checked while it is typed in: its analysis is of this very text and the text is well
@@ -86,6 +91,8 @@ mod tests {
         assert!(!ready(&analysed(dtd, 3), 4), "the analysis of older text says nothing of this text");
         assert!(!ready(&analysed(dtd, 5), 4), "nor does one of newer text");
         assert!(!ready(&analysed("<a><b/></a>", 4), 4), "it names no grammar");
+        assert!(ready(&analysed("<?xml-model href=\"a.rnc\"?><a/>", 4), 4), "an xml-model names a RELAX NG schema");
+        assert!(ready(&analysed("<empty xmlns=\"http://relaxng.org/ns/structure/1.0\"/>", 4), 4), "a RELAX NG schema is checked");
         assert!(!ready(&analysed("<!DOCTYPE a [<!ELEMENT a EMPTY>]><a>", 4), 4), "it is not well-formed");
     }
 

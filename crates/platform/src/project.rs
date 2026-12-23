@@ -76,6 +76,9 @@ const CHECKED: &[&str] = &[
     "dtd",
     "mod",
     "ent",
+    // RELAX NG, in the XML and the compact syntax.
+    "rng",
+    "rnc",
     // JSON, YAML and BSON.
     "json",
     "jsonc",
@@ -426,7 +429,7 @@ impl Checker {
         }
         let kind = doc_kind(&name, Some(&analysis));
         let grammar = match kind {
-            DocKind::Xsd | DocKind::Dtd | DocKind::Xml => true,
+            DocKind::Xsd | DocKind::Dtd | DocKind::Xml | DocKind::RelaxNgCompact => true,
             DocKind::Json | DocKind::Yaml => xmlcraft_engine::json_validation::names_a_schema(&read.text, read.language),
             DocKind::Html | DocKind::XQuery => false,
         };

@@ -200,6 +200,9 @@ pub struct XmlStyler {
     xquery_modes: Vec<xmlcraft_xquery::highlight::LineMode>,
     /// The text is a DTD file, coloured by XML's rules from among declarations.
     dtd: bool,
+    /// The text is in the compact syntax of RELAX NG; what each line is in when it starts, as far as it has been read.
+    rnc: bool,
+    rnc_modes: Vec<xmlcraft_engine::relaxng::highlight::LineMode>,
 }
 
 /// Whose rules colour a text.
@@ -211,6 +214,8 @@ pub enum Colouring {
     Json,
     Yaml,
     XQuery,
+    /// A RELAX NG schema in the compact syntax.
+    RelaxNgCompact,
 }
 
 /// A line this many lines past the lines whose mode is known is coloured as if no comment were open, instead of reading all that is
@@ -239,6 +244,8 @@ impl XmlStyler {
             xquery: false,
             xquery_modes: Vec::new(),
             dtd: false,
+            rnc: false,
+            rnc_modes: Vec::new(),
         }
     }
 
@@ -250,16 +257,17 @@ impl XmlStyler {
     /// Colour the text by the rules of one language. Returns whether that changed.
     pub fn set_syntax(&mut self, colouring: Colouring) -> bool {
         let (json, yaml, xquery) = (colouring == Colouring::Json, colouring == Colouring::Yaml, colouring == Colouring::XQuery);
-        let dtd = colouring == Colouring::Dtd;
-        if self.json == json && self.yaml == yaml && self.xquery == xquery && self.dtd == dtd {
+        let (dtd, rnc) = (colouring == Colouring::Dtd, colouring == Colouring::RelaxNgCompact);
+        if self.json == json && self.yaml == yaml && self.xquery == xquery && self.dtd == dtd && self.rnc == rnc {
             return false;
         }
-        self.dtd = dtd;
+        (self.dtd, self.rnc) = (dtd, rnc);
         self.highlighter.set_dtd_file(dtd);
         (self.json, self.yaml, self.xquery) = (json, yaml, xquery);
         self.json_modes.clear();
         self.yaml_modes.clear();
         self.xquery_modes.clear();
+        self.rnc_modes.clear();
         self.highlighter.reset();
         true
     }
@@ -275,6 +283,7 @@ impl XmlStyler {
         self.json_modes.clear();
         self.yaml_modes.clear();
         self.xquery_modes.clear();
+        self.rnc_modes.clear();
         self.problems.clear();
         self.reach.clear();
         self.folds.clear();
@@ -431,6 +440,26 @@ impl XmlStyler {
         spans.into_iter().filter_map(|(range, class)| self.tokens.color(class).map(|color| StyleSpan { range, color })).collect()
     }
 
+    fn style_rnc_line(&mut self, buffer: &Buffer, line: usize) -> Vec<StyleSpan> {
+        use xmlcraft_engine::relaxng::highlight::{LineMode, highlight_line};
+        let read = |at: usize| buffer.line_range(at).and_then(|r| buffer.slice(r).ok());
+        if self.rnc_modes.is_empty() {
+            self.rnc_modes.push(LineMode::Normal);
+        }
+        // (A line far past what is known is coloured as if no string were open, as for XQuery.)
+        let far = line.saturating_sub(self.rnc_modes.len()) > MAX_JSON_MODE_WALK;
+        while !far && self.rnc_modes.len() <= line {
+            let at = self.rnc_modes.len() - 1;
+            let mode = self.rnc_modes.get(at).copied().unwrap_or_default();
+            let next = read(at).map_or(LineMode::Normal, |text| highlight_line(&text, mode).1);
+            self.rnc_modes.push(next);
+        }
+        let mode = if far { LineMode::Normal } else { self.rnc_modes.get(line).copied().unwrap_or_default() };
+        let Some(text) = read(line) else { return Vec::new() };
+        let (spans, _) = highlight_line(&text, mode);
+        spans.into_iter().filter_map(|(range, class)| self.tokens.color(class).map(|color| StyleSpan { range, color })).collect()
+    }
+
     fn style_json_line(&mut self, buffer: &Buffer, line: usize) -> Vec<StyleSpan> {
         let mode = self.json_mode_at(buffer, line);
         // The spans are of the line without its break (the break is read for the modes only).
@@ -453,6 +482,7 @@ impl LineStyler for XmlStyler {
         self.json_modes.truncate(first_line.saturating_add(1));
         self.yaml_modes.truncate(first_line.saturating_add(1));
         self.xquery_modes.truncate(first_line.saturating_add(1));
+        self.rnc_modes.truncate(first_line.saturating_add(1));
     }
 
     fn style_line(&mut self, buffer: &Buffer, line: usize, _text: &str) -> Vec<StyleSpan> {
@@ -464,6 +494,9 @@ impl LineStyler for XmlStyler {
         }
         if self.xquery {
             return self.style_xquery_line(buffer, line);
+        }
+        if self.rnc {
+            return self.style_rnc_line(buffer, line);
         }
         // A very large text is coloured at a place far from what has been looked at from an estimate, not by reading all that is before.
         self.highlighter.set_far_jump(FarJump::for_len(buffer.len()));

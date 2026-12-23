@@ -468,7 +468,7 @@ impl XmlCraftApp {
         } else if doc.language().is_data() {
             let named = view.data_schema.names_a_schema_at(version);
             view.analysis.as_ref().is_some_and(|a| crate::auto_validate::ready_data(a, version, named))
-        } else if is_schema {
+        } else if is_schema || doc.language().is_relax_ng_compact() {
             view.analysis.as_ref().is_some_and(|a| crate::auto_validate::ready_schema(a, version))
         } else {
             view.analysis.as_ref().is_some_and(|a| crate::auto_validate::ready(a, version))
@@ -985,6 +985,7 @@ impl XmlCraftApp {
             l if l.is_yaml() => crate::editor_view::Colouring::Yaml,
             l if l.is_xquery() => crate::editor_view::Colouring::XQuery,
             l if l.is_dtd() => crate::editor_view::Colouring::Dtd,
+            l if l.is_relax_ng_compact() => crate::editor_view::Colouring::RelaxNgCompact,
             _ => crate::editor_view::Colouring::Xml,
         }) {
             view.view.highlight_version += 1;

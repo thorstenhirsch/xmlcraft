@@ -287,6 +287,11 @@ codes! {
     SchematronInfo => ("schematron.info", Info, "{0}"),
     SchematronUnavailable => ("schematron.unavailable", Warning, "The Schematron rules '{0}' cannot be used: {1}."),
     SchematronProblem => ("schematron.problem", Warning, "A Schematron check could not be run: {0}"),
+    // RELAX NG (`xmlcraft-relaxng`): a document that does not match its schema, a schema that is not correct, and a schema that
+    // cannot be used (the name it is given by, and why).
+    RelaxNgValidity => ("cvc.relaxng", Error, "{0}"),
+    RelaxNgSchema => ("relaxng.schema", Error, "{0}"),
+    RelaxNgUnavailable => ("relaxng.unavailable", Error, "The RELAX NG schema '{0}' cannot be used: {1}."),
     // The rules of an electronic invoice (EN 16931 and its CIUS, run by F8 on an invoice): the rule, what it says (and, not in the
     // message, the rule set)
     EinvoiceRuleFatal => ("einvoice.rule.fatal", Error, "{0}: {1}"),
