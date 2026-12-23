@@ -153,7 +153,9 @@ impl Lexer<'_> {
     }
 
     fn error(&self, from: usize, message: impl Into<String>) -> LexError {
-        (self.cooked.range(from..(from + 1).min(self.cooked.text.len())), message.into())
+        // The whole character at `from`: a place may not cut one in two.
+        let width = self.cooked.text.get(from..).and_then(|r| r.chars().next()).map_or(0, char::len_utf8);
+        (self.cooked.range(from..from.saturating_add(width)), message.into())
     }
 
     /// Skip white space and `#` comments (`##` ones are tokens). A carriage return that is still there was written as an escape,

@@ -391,3 +391,15 @@ fn documents_up_to_and_past_the_nesting_limit_fit_a_small_stack() {
     };
     std::thread::Builder::new().stack_size(1 << 20).spawn(run).expect("a thread").join().expect("no panic");
 }
+
+#[test]
+fn a_problem_of_a_schema_never_cuts_a_character_in_two() {
+    // Found by the fuzzer: a noncharacter, which is no token; its place was one byte long.
+    for text in ["\u{fdd0}", "a = element a { \u{fdd0}", "start = element a { \"\u{65e5}\u{672c}", "\u{65e5}\u{672c} = ??? \u{1f600}"] {
+        let out = compile(text, "main", Syntax::Compact, &mut NoLoader);
+        assert!(!out.errors.is_empty(), "{text:?}");
+        for error in out.errors.iter().chain(&compact_syntax_errors(text)) {
+            assert!(text.get(error.span.clone()).is_some(), "{text:?}: {error:?}");
+        }
+    }
+}
