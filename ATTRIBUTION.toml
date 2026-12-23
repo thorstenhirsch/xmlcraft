@@ -784,7 +784,6 @@ licence = "MIT"
 kind = "font"
 usage = "egui fallback fonts (eframe feature default_fonts)"
 sha256 = "122806555c73df7cef55aa1d945289ae27fbc4dbbd31abbb4204ee0cda829cc8"
-# BEGIN bundled schemas: generated from schemas/manifest.toml by `cargo xtask schemas --update`; do not edit by hand
 
 [[bundled]]
 crate = "hayro-interpret"
@@ -1027,6 +1026,8 @@ licence = "CC0-1.0"
 kind = "data"
 usage = "In the crate source only: compiled with the image feature of the crate, which XmlCraft does not enable"
 sha256 = "73e1ba37d2bad5bab2a964f40a9eed96209666efc067c3322626214bbef234a0"
+
+# BEGIN bundled schemas: generated from schemas/manifest.toml by `cargo xtask schemas --update`; do not edit by hand
 
 [[asset]]
 path = "schemas/cii/CrossIndustryInvoice_100pD16B.xsd"
