@@ -91,6 +91,12 @@ fn named_by(pi: &str) -> Option<(String, bool)> {
     relaxng.then_some((href, compact))
 }
 
+/// Whether a schema given by this name is a RELAX NG schema, in the XML or the compact syntax.
+pub fn is_schema_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".rng") || lower.ends_with(".rnc")
+}
+
 /// The RELAX NG schemas that the processing instructions before the root element name.
 pub fn named(root: &SyntaxNode, text: &str) -> Vec<Named> {
     let mut found = Vec::new();
@@ -223,10 +229,17 @@ pub fn check_schema(text: &str, version: u64, location: &str, syntax: Syntax, re
 /// The problems `extra` added to those of `validation`. What says only that the document names no DTD is left out: it has a grammar.
 pub(crate) fn extend(validation: Validation, version: u64, extra: Vec<ValidityProblem>) -> Validation {
     let truncated = validation.truncated;
+    // What was cut off the list still counts, whatever it said.
+    let unlisted = validation.found.saturating_sub(validation.problems.len());
+    let cut_invalid = unlisted > 0 && validation.verdict == Verdict::Invalid;
     let mut all: Vec<ValidityProblem> = validation.problems.into_iter().filter(|p| p.diagnostic.code != Code::VcNoDtd).collect();
     all.extend(extra);
     let mut out = finish(version, all);
     out.truncated |= truncated;
+    out.found = out.found.saturating_add(unlisted);
+    if cut_invalid {
+        out.verdict = Verdict::Invalid;
+    }
     out
 }
 
@@ -283,6 +296,22 @@ mod tests {
         ] {
             assert_eq!(names(other), None, "{other}");
         }
+    }
+
+    #[test]
+    fn a_verdict_reached_from_problems_that_are_not_listed_stands() {
+        // The errors of this one were all cut off the list.
+        let cut = Validation {
+            version: 1,
+            verdict: Verdict::Invalid,
+            problems: Vec::new(),
+            truncated: true,
+            found: 5,
+            invoice: None,
+            consulted: Vec::new(),
+        };
+        let out = extend(cut, 1, Vec::new());
+        assert_eq!((out.verdict, out.found, out.truncated), (Verdict::Invalid, 5, true));
     }
 
     #[test]

@@ -236,7 +236,7 @@ fn xml_validate(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
     let location = source.path.as_deref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
     let well_formed = !parsed.diagnostics().iter().any(|d| d.severity() == Severity::Error);
     // A RELAX NG schema given takes the place of what the document names.
-    if let Some(given) = schema.filter(|s| is_relaxng_name(s)) {
+    if let Some(given) = schema.filter(|s| relaxng::is_schema_name(s)) {
         let found = well_formed.then(|| relaxng::check(&source.text, &location, &schema_resolver(a), Some(given))).flatten();
         return json_result(relaxng_only(&source, parsed.diagnostics(), found.as_ref()));
     }
@@ -323,12 +323,6 @@ fn xml_validate(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
         add_relaxng(&mut result, &own, named);
     }
     json_result(result)
-}
-
-/// Whether a `schema` argument names a RELAX NG schema.
-fn is_relaxng_name(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    lower.ends_with(".rng") || lower.ends_with(".rnc")
 }
 
 /// The syntax of the RELAX NG schema `source` is, if it is one.
