@@ -10,7 +10,7 @@ The authoritative assessment of how close XmlCraft is to the leading commercial 
 
 | | Value | Kind |
 |---|---|---|
-| **Feature breadth**, unweighted | **13.4%** shipped, 51.5% with partial counted half (26 shipped + 148 partial of 194 counted; 63 P0, 65 P1, 57 P2, 9 P3) | measured (`cargo xtask parity` arithmetic, 2026-12-23) |
+| **Feature breadth**, unweighted | **14.9%** shipped, 53.1% with partial counted half (29 shipped + 148 partial of 194 counted; 63 P0, 65 P1, 57 P2, 9 P3) | measured (`cargo xtask parity` arithmetic, 2026-12-23) |
 | Must-have (P0) features | 22.2% shipped, 61.1% weighted (14 shipped + 49 partial of 63) | measured |
 | W3C xmlconf, not-well-formed | **100%** (1017 of 1017 applicable tests) | measured (`cargo xtask conformance xmlconf`, 2026-10-28) |
 | W3C xmlconf, valid and invalid | **100%** (721 of 721 valid, 227 of 227 invalid): a valid document has no well-formedness or validity error, an invalid one is well-formed and has at least one validity error (which one is not compared; 73 of the 227 are documents with no DOCTYPE, invalid because there is nothing to validate against) | measured (same run) |
@@ -207,6 +207,7 @@ The baseline is empty. How the 359 not-well-formed tests that needed the DTD clo
 
 ## Revision history
 
+- 2026-12-23: M19: `editor.show-whitespace`, `editor.bookmarks` and `view.split-editor` shipped; 29 shipped and 148 partial of 194 counted, 53.1% weighted.
 - 2026-12-23: M21: `validate.relaxng` added as partial; 26 shipped and 148 partial of 194 counted, 51.5% weighted.
 - 2026-12-23: M20: `validate.streaming-large` planned → shipped; 26 shipped and 147 partial of 193 counted, 51.6% weighted.
 - 2026-12-22: `view.text`, `app.six-targets` and `app.file-associations` said planned for what exists: now partial, with what is missing; 25 shipped and 147 partial of 193 counted, 51.0% weighted.

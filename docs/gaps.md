@@ -31,6 +31,7 @@ The ranked gaps. Prefer fixing these over adding new features. Every gap states 
 | 23 | XBRL: instances, Inline XBRL, taxonomies with calculations and dimensions are checked and shown (facts window, labels, presentation trees); the XBRL 2.1 conformance suite reports 79 of its 154 invalid instances; no formula linkbases, taxonomy packages or OIM; e-invoices: validated and rendered, measured on KoSIT's XRechnung tests (86 of 86 valid, with KoSIT's rule levels per XRechnung profile), Peppol and FatturaPA not bundled | P2 | M9 |
 | 24 | Rough edges found by using the tools: a failing Schematron `let` silences its whole rule, terse XPath syntax errors, JSON `format` unchecked and JSON samples that can fail their own schema | P2 | M4, M5, M7 |
 | 25 | RELAX NG (M21) validates in the XML and compact syntax (F8, while typing, tools, CLI). Missing: completion, Entry Helpers, the Info window, Go to Declaration from a problem, Find in Schemas, diagrams, sample and schema generation, conversion between the syntaxes, the DTD compatibility default values and restrictions, `xml-model` alternatives (`group`) and documents above 32 MB | P2 | M10 |
+| 26 | Editing comfort (M19): no marks for zero-width characters; guides follow indentation, not the syntax tree; bookmarks have no names, are not kept between sessions and are not set from the gutter; the split editor has two panes, no dragging of a tab into a pane, no synchronized scrolling and no memory of the split across restarts | P3 | M19 |
 
 ## The gaps
 
@@ -63,6 +64,7 @@ Details are added here as each gap is worked, including known approximations (fo
 
 ## Revision history
 
+- 2026-12-23: gap 26 added: what editing comfort still lacks (M19).
 - 2026-12-23: gap 25 added: what RELAX NG support still lacks (M21).
 - 2026-12-23: gap 17 narrowed: documents above 32 MB are validated as they are read (M20).
 - 2026-12-22: gap 7: what the declaration links and the Info window leave out (M18).

@@ -24,6 +24,7 @@ Each milestone is a series of one-PR tasks with ids like `M1.4`. A milestone is 
 | **M16** XSLT back-mapping | From a place in a transformation's result to the stylesheet instruction and source node behind it, and back | 0.6.0 | **in progress** (M16.1–M16.3: the principal result; not `xsl:result-document`s or character maps) |
 | **M17** Project window | A folder worked with as a whole: file tree, Validate Project, Find in Schemas | 0.6.0 | **in progress** (M17.1–M17.2; no project files, file operations or watching) |
 | **M18** From problem to schema | From a validation problem to the declaration of its rule, and an Info window on the element or attribute at the caret | 0.6.0 | **done** (M18.1–M18.3; XML Schema and DTD, the Info window XML Schema only) |
+| **M19** Editing comfort | Whitespace and indentation guides, bookmarks, split editor | 0.6.0 | **done** (M19.1–M19.4; two panes, bookmarks not kept between sessions) |
 | **M20** Large-file validation | A document too large to be held as a tree is validated against its XML Schema or DTD as it is read | 0.6.0 | **done** (M20.1–M20.8; not Schematron, XBRL or invoice rules, nor JSON and YAML) |
 | **M21** RELAX NG | Validation against RELAX NG in the XML and compact syntax, in the window, the tools and the CLI | 0.6.0 | **done** (M21.1–M21.9; no completion, Entry Helpers, diagrams or generation from RELAX NG) |
 
@@ -53,6 +54,7 @@ Each milestone is a series of one-PR tasks with ids like `M1.4`. A milestone is 
 
 ## Revision history
 
+- 2026-12-23: M19 added: editing comfort.
 - 2026-12-23: M21 added: RELAX NG validation.
 - 2026-12-23: M20 added: large-file validation.
 - 2026-12-22: M18 added: declaration links and the Info window.
