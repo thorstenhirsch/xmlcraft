@@ -7870,7 +7870,7 @@ dependencies = [
 
 [[package]]
 name = "xmlcraft-pdf-render"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "craft-pdf",
  "png 0.18.1",
