@@ -628,11 +628,11 @@ title = "Split editor and side-by-side documents"
 area = "B"
 tier = "P2"
 milestone = "M10"
-status = "planned"
-commands = []
-tools = []
-evidence = []
-notes = ""
+status = "shipped"
+commands = ["view.split_side_by_side", "view.split_stacked", "view.focus_pane_1", "view.focus_pane_2", "view.close_split", "view.next_document"]
+tools = ["doc_view"]
+evidence = ["crates/editor/src/views.rs::each_view_keeps_its_carets_and_folds_and_follows_the_edits_of_the_others", "crates/editor/src/views.rs::there_are_only_so_many_views_and_loading_a_text_keeps_one", "crates/ui-egui/tests/split.rs::edits_show_in_both_panes_and_each_keeps_its_caret_and_folds", "crates/ui-egui/tests/split.rs::a_click_moves_the_keyboard_and_a_second_document_can_be_shown_beside_the_first", "crates/ui-egui/tests/split.rs::closing_the_split_or_a_document_loses_nothing", "crates/ui-egui/tests/split.rs::a_narrow_window_stacks_the_panes_and_a_grid_can_stand_beside_the_text", "crates/automation/tests/documents.rs::doc_view_keeps_carets_and_folds_per_view_and_carries_every_edit_into_each"]
+notes = "M19.3. View ▸ Split Editor: two panes, side by side (Ctrl/⌘+\\) or stacked (stacked by itself when the window is too narrow), of one document or two, with a draggable divider; Ctrl/⌘+1 and 2 move between them. Each pane keeps its own carets, selections, folds, scroll and text or grid view. Missing: more than two panes and nested splits, dragging a tab into a pane, scrolling the two together, comparing them, and remembering the split over a restart."
 
 [[feature]]
 id = "view.grid"

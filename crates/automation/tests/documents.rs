@@ -1139,3 +1139,32 @@ fn doc_bookmarks_mark_lines_that_move_with_the_text_and_come_back_with_undo() {
     assert!(err(&mut a, "doc_bookmarks", json!({ "id": id, "action": "add", "line": 99 })).contains("lines"), "out of range");
     assert!(err(&mut a, "doc_bookmarks", json!({ "id": id, "action": "jump" })).contains("jump"), "no such action");
 }
+
+#[test]
+fn doc_view_keeps_carets_and_folds_per_view_and_carries_every_edit_into_each() {
+    let dir = tempfile::tempdir().expect("dir");
+    let text = "<a>\r\n  <b>\r\n    x\r\n  </b>\r\n</a>\r\n";
+    let path = file(dir.path(), "views.xml", text.as_bytes());
+    let mut a = Automation::new();
+    let id = ok(&mut a, "doc_open", json!({ "path": path }))["id"].as_u64().expect("an id");
+    assert_eq!(ok(&mut a, "doc_view", json!({ "id": id }))["views"].as_array().expect("views").len(), 1);
+    // A second view folds the element and puts its caret at its own place.
+    ok(&mut a, "doc_view", json!({ "id": id, "action": "switch", "view": 1 }));
+    ok(&mut a, "doc_fold", json!({ "id": id, "action": "fold", "line": 2, "column": 3 }));
+    let got = ok(&mut a, "doc_view", json!({ "id": id }));
+    assert_eq!(got["views"][0]["folded"], json!([]), "{got}");
+    assert_eq!(got["views"][1]["folded"], json!([{ "first_line": 2, "last_line": 3 }]), "{got}");
+    // An edit made in the first view moves what the second has.
+    ok(&mut a, "doc_view", json!({ "id": id, "action": "switch", "view": 0 }));
+    ok(&mut a, "doc_edit", json!({ "id": id, "edits": [{ "line": 1, "column": 1, "text": "<!-- c -->\r\n" }] }));
+    let got = ok(&mut a, "doc_view", json!({ "id": id }));
+    assert_eq!(got["views"][1]["folded"], json!([{ "first_line": 3, "last_line": 4 }]), "{got}");
+    assert_eq!(got["views"][0]["current"], json!(true));
+    // Keeping the second view leaves its folds, numbered 0.
+    let got = ok(&mut a, "doc_view", json!({ "id": id, "action": "close", "view": 1 }));
+    let views = got["views"].as_array().expect("views");
+    assert_eq!((views.len(), views[0]["view"].clone()), (1, json!(0)));
+    assert_eq!(views[0]["folded"], json!([{ "first_line": 3, "last_line": 4 }]));
+    assert!(err(&mut a, "doc_view", json!({ "id": id, "action": "switch" })).contains("view"));
+    assert!(err(&mut a, "doc_view", json!({ "id": id, "action": "switch", "view": 9 })).contains("view"));
+}

@@ -187,6 +187,11 @@ impl ViewState {
         }
     }
 
+    /// The line at the top of the view in the last frame, if it was drawn: where another view of the same text starts.
+    pub fn top_line(&self) -> Option<usize> {
+        self.top_line.map(|(line, _)| line)
+    }
+
     /// Whether long lines wrapped in the last frame.
     pub fn is_wrapping(&self) -> bool {
         self.wrap.is_some()

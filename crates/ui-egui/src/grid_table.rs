@@ -329,7 +329,11 @@ pub(crate) fn draw(
                     }
                     continue;
                 }
-                let response = ui.interact(cell_rect, egui::Id::unique("xmlcraft-grid-cell").with((key, row, c)), egui::Sense::click());
+                let response = ui.interact(
+                    cell_rect,
+                    egui::Id::unique("xmlcraft-grid-cell").with((crate::split::pane_salt(ui), key, row, c)),
+                    egui::Sense::click(),
+                );
                 response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Cell, true, cell_label(table, row, c)));
                 let centre = cell_rect.left_center() + egui::vec2(6.0, 0.0);
                 let clip = painter.with_clip_rect(cell_rect.intersect(ui.clip_rect()));
@@ -383,7 +387,8 @@ pub(crate) fn draw(
                 theme::regular(11.5),
                 t.text_muted,
             );
-            let response = ui.interact(number, egui::Id::unique("xmlcraft-grid-number").with((key, row)), egui::Sense::click());
+            let response =
+                ui.interact(number, egui::Id::unique("xmlcraft-grid-number").with((crate::split::pane_salt(ui), key, row)), egui::Sense::click());
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::RowHeader, true, format!("{} {}", tl!("Row"), row + 1)));
             if response.clicked() {
                 action = Some(TableDo::SelectRow(pos, ui.input(|i| i.modifiers.shift)));
@@ -401,7 +406,8 @@ pub(crate) fn draw(
             let (Some(&l), Some(&w), Some(col)) = (lefts.get(c), widths.get(c), table.columns.get(c)) else { continue };
             let cell = egui::Rect::from_min_size(egui::pos2(origin.x + l, sticky_top), egui::vec2(w, HEAD_H));
             let sorted = view.sort.as_ref().filter(|(label, _)| *label == col.label()).map(|(_, asc)| *asc);
-            let response = ui.interact(cell, egui::Id::unique("xmlcraft-grid-head").with((key, c)), egui::Sense::click());
+            let response =
+                ui.interact(cell, egui::Id::unique("xmlcraft-grid-head").with((crate::split::pane_salt(ui), key, c)), egui::Sense::click());
             let state = match sorted {
                 Some(true) => tl!(", sorted ascending"),
                 Some(false) => tl!(", sorted descending"),
@@ -451,7 +457,8 @@ pub(crate) fn draw(
             let (Some(&l), Some(&w), Some(col)) = (lefts.get(c), widths.get(c), table.columns.get(c)) else { continue };
             let edge = origin.x + l + w;
             let grip = egui::Rect::from_center_size(egui::pos2(edge, sticky_top + HEAD_H / 2.0), egui::vec2(GRIP_W, HEAD_H));
-            let response = ui.interact(grip, egui::Id::unique("xmlcraft-grid-grip").with((key, c)), egui::Sense::click_and_drag());
+            let response =
+                ui.interact(grip, egui::Id::unique("xmlcraft-grid-grip").with((crate::split::pane_salt(ui), key, c)), egui::Sense::click_and_drag());
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Splitter, true, format!("{} {}", tl!("Width of column"), col.label())));
             if response.hovered() || response.dragged() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);

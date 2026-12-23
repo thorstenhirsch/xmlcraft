@@ -187,12 +187,15 @@ pub struct Editor {
     pub(crate) linked: Option<[Range<usize>; 2]>,
     history: History,
     pub(crate) bookmarks: crate::bookmarks::Bookmarks,
+    /// Which view the carets and folds are those of, and the other views (see `views.rs`).
+    pub(crate) view: u32,
+    pub(crate) parked: Vec<crate::views::Parked>,
     pub(crate) carets: Vec<Caret>,
     pub(crate) primary: usize,
     settings: Settings,
     version: u64,
     time: f64,
-    reveal: bool,
+    pub(crate) reveal: bool,
     /// For recent versions, the first line whose text changed (lines before it are as they were).
     /// and how many lines at its end it left as they were.
     changes: std::collections::VecDeque<(u64, usize, usize)>,
@@ -224,6 +227,8 @@ impl Editor {
             linked: None,
             expanding: false,
             bookmarks: Default::default(),
+            view: 0,
+            parked: Vec::new(),
             history: History::new(),
             carets: vec![Caret::at(0)],
             primary: 0,
@@ -429,6 +434,7 @@ impl Editor {
         self.settings.eol = line_ending_of(text, self.settings.eol);
         self.buffer = Buffer::from_text(text);
         self.history.clear();
+        self.parked.clear();
         self.bookmarks.clear();
         self.bookmarks.forget_states();
         self.folds.clear();
@@ -445,7 +451,7 @@ impl Editor {
 
     // --- carets and selections -----------------------------------------------------------------------------------------------
 
-    fn sanitized(&self, sel: Selection) -> Selection {
+    pub(crate) fn sanitized(&self, sel: Selection) -> Selection {
         Selection { anchor: clamp(&self.buffer, sel.anchor), head: clamp(&self.buffer, sel.head) }
     }
 
@@ -622,6 +628,7 @@ impl Editor {
         let still_names = names.filter(|names| names.iter().all(|name| self.names_a_tag(name)));
         self.linked = still_names;
         self.remap_folds(&ordered);
+        self.follow_parked(&ordered);
         self.set_carets_raw(carets, primary);
         let after = self.selections_for_history();
         // (The log takes the lengths before the history takes the edits.)
@@ -1022,6 +1029,7 @@ impl Editor {
                 let tail_lines = self.unchanged_tail_lines(tail_bytes);
                 self.log_change_with_tail(0, tail_lines);
                 self.remap_folds(&applied.edits);
+                self.follow_parked(&applied.edits);
                 // New line breaks are written as the text has most of them: after an undo (or a redo) of an edit that wrote line breaks,
                 // such as converting them, that is what the text is now.
                 if applied.edits.iter().any(|e| e.text.contains(['\r', '\n'])) {

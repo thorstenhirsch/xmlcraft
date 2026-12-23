@@ -33,6 +33,7 @@ mod linked;
 pub mod motion;
 mod structure;
 mod typing;
+mod views;
 pub mod whitespace;
 pub mod wrap;
 
@@ -43,3 +44,4 @@ pub use editor::{Editor, Motion, Settings, Syntax};
 pub use folds::{Fold, FoldMap};
 pub use linked::MAX_LINKED_NAME;
 pub use structure::CommentRefused;
+pub use views::MAX_VIEWS;

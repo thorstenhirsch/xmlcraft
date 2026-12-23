@@ -64,6 +64,8 @@ pub(crate) struct GridState {
     active: Option<TableKey>,
     /// The document's own table was considered (opened when it is one).
     started: bool,
+    /// The grid is in a pane that does not have the keyboard: it reads no keys.
+    pub(crate) passive: bool,
 }
 
 impl GridState {
@@ -581,7 +583,7 @@ fn tree(ui: &mut egui::Ui, t: &Tokens, grid: &Grid, state: &mut GridState) -> Op
     }
     let mut action: Option<Do> = None;
     // Keys: only when no cell is being edited (and no text field, a dialog's included, has the keyboard).
-    if state.editing.is_none() && !typing(ui) {
+    if state.editing.is_none() && !state.passive && !typing(ui) {
         let table_keys = state.active.clone().and_then(|k| state.tables.get(&k).and_then(|v| grid_table::keys(ui, v)).map(|d| Do::Table(k, d)));
         action = table_keys.or_else(|| {
             let rows: Vec<&Row> = entries.iter().filter_map(|e| if let Entry::Row(r) = e { Some(r) } else { None }).collect();
@@ -895,11 +897,27 @@ fn draw_row(
         } else {
             ("layout-grid", t.icon, fmt(tl!("Show {name} as a table"), &[("name", &row.name)]))
         };
-        if icon_button(ui, t, toggle_rect, egui::Id::unique("xmlcraft-grid-table-toggle").with(&row.path), icon, tint, toggle_label) {
+        if icon_button(
+            ui,
+            t,
+            toggle_rect,
+            egui::Id::unique("xmlcraft-grid-table-toggle").with((crate::split::pane_salt(ui), &row.path)),
+            icon,
+            tint,
+            toggle_label,
+        ) {
             action = Some(Do::Mode(row.path.clone(), !shown));
         }
         let focus_label = fmt(tl!("Open {name} as a table"), &[("name", &row.name)]);
-        if icon_button(ui, t, focus_rect, egui::Id::unique("xmlcraft-grid-table-focus").with(&row.path), "external-link", t.icon, focus_label) {
+        if icon_button(
+            ui,
+            t,
+            focus_rect,
+            egui::Id::unique("xmlcraft-grid-table-focus").with((crate::split::pane_salt(ui), &row.path)),
+            "external-link",
+            t.icon,
+            focus_label,
+        ) {
             action = Some(Do::Focus((row.path.clone(), None)));
         }
     }

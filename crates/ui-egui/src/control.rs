@@ -613,6 +613,7 @@ impl Host for crate::XmlCraftApp {
             "version": crate::VERSION,
             "theme_preference": format!("{:?}", self.theme_preference).to_lowercase(),
             "theme": self.applied_theme().map(|k| format!("{k:?}").to_lowercase()),
+            "split": self.split_state(),
             "tabs": self.tabs().iter().map(|t| json!({ "name": t.name, "dirty": t.dirty })).collect::<Vec<_>>(),
             "active": self.active(),
             "documents": self.session.documents().iter().map(|d| {

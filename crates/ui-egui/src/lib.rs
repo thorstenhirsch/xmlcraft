@@ -46,6 +46,7 @@ mod preview_host;
 mod problems;
 mod quick_fix;
 mod recovery;
+mod split;
 mod status_pickers;
 mod structure;
 pub mod system_fonts;
@@ -181,6 +182,8 @@ pub struct XmlCraftApp {
     show_whitespace: bool,
     /// The editor draws indentation guides (View ▸ Indentation Guides, a saved preference).
     indent_guides: bool,
+    /// The editor area in two panes (View ▸ Split Editor), while it is split.
+    split: Option<crate::split::Split>,
     pub mode: Mode,
     /// The editor and the panels around it: where each is, and which are shown.
     workbench: Workbench,
@@ -487,6 +490,7 @@ impl XmlCraftApp {
             soft_wrap: prefs.soft_wrap,
             show_whitespace: prefs.show_whitespace,
             indent_guides: prefs.indent_guides,
+            split: None,
             transform: tools::transform::TransformTool::default(),
             http_tool: tools::http::HttpTool::default(),
             soap_tool: tools::soap::SoapTool::default(),
@@ -663,7 +667,7 @@ impl XmlCraftApp {
             // Open documents are coloured again, in the new theme's colours.
             for view in self.views.values_mut() {
                 view.styler.set_theme(kind);
-                view.view.highlight_version += 1;
+                view.restyle();
             }
         }
     }

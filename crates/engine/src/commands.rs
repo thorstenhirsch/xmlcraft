@@ -184,6 +184,8 @@ const fn c(
 
 /// The submenu of the sort orders other than by code point.
 const SORT_BY: &str = "Sort Keys By";
+/// The submenu of the split editor.
+const SPLIT: &str = "Split Editor";
 /// The submenu of the bookmark commands.
 const BOOKMARKS: &str = "Bookmarks";
 
@@ -332,6 +334,15 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("view.soft_wrap", "Soft Wrap", VIEW, Some(Shortcut::alt_or_mac_ctrl_alt("Z")), Nothing, "align-left").toggle(),
     c("view.show_whitespace", "Show Whitespace", VIEW, None, Nothing, "type").toggle(),
     c("view.indent_guides", "Indentation Guides", VIEW, None, Nothing, "list-tree").toggle(),
+    c("view.split_side_by_side", "Split Side by Side", VIEW, Some(Shortcut::cmd("Backslash")), Needs::Document, "columns-2")
+        .toggle()
+        .sep()
+        .under(SPLIT),
+    c("view.split_stacked", "Split Stacked", VIEW, None, Needs::Document, "rows-3").toggle().under(SPLIT),
+    c("view.focus_pane_1", "Focus First Pane", VIEW, Some(Shortcut::cmd("1")), Needs::Document, "chevron-left").sep().under(SPLIT),
+    c("view.focus_pane_2", "Focus Second Pane", VIEW, Some(Shortcut::cmd("2")), Needs::Document, "chevron-right").under(SPLIT),
+    c("view.close_split", "Close Split", VIEW, None, Needs::Document, "x").sep().under(SPLIT),
+    c("view.next_document", "Show Next Document", VIEW, None, Needs::Document, "chevron-right"),
     c("view.zoom_in", "Zoom In", VIEW, Some(Shortcut::cmd("Equals")), Nothing, "plus").sep(),
     c("view.zoom_out", "Zoom Out", VIEW, Some(Shortcut::cmd("Minus")), Nothing, "minus"),
     c("view.zoom_reset", "Actual Size", VIEW, Some(Shortcut::cmd("0")), Nothing, "search"),

@@ -210,6 +210,25 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             handler: doc_bookmarks,
         },
         ToolDef {
+            name: "doc_view",
+            title: "Views of a document",
+            description: "The views of an open document, each with its own carets, selections and folds, as the panes of View ▸ Split Editor have them \
+                          (the text is one and the same). `action` is `list` (the default); `switch`, which makes `view` (a number from 0 to 3; a new one \
+                          starts as a copy of the current one) the view the other tools act on; or `close`, which keeps only `view` (the current one \
+                          without it) and numbers it 0. Every edit, undo and redo is carried into all views.",
+            input_schema: object(
+                json!({
+                    "id": id.clone(),
+                    "action": { "type": "string", "enum": ["list", "switch", "close"] },
+                    "view": { "type": "integer", "minimum": 0, "maximum": 3 },
+                }),
+                &["id"],
+            ),
+            read_only: false,
+            destructive: false,
+            handler: doc_view,
+        },
+        ToolDef {
             name: "doc_edit",
             title: "Edit a document",
             description: "Replace parts of a document's text, as one undoable step. Each edit replaces the text from (line, column) up to (end_line, end_column) \
@@ -1567,6 +1586,50 @@ fn doc_bookmarks(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
         })
         .collect();
     json_result(json!({ "changed": changed, "bookmarks": bookmarks, "carets": carets_json(doc), "document": describe(doc) }))
+}
+
+fn doc_view(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
+    let index = index_of(a, id_arg(args)?)?;
+    let Some(doc) = a.session.document_mut(index) else { return fail("the document disappeared") };
+    let view = match args.get("view") {
+        None => None,
+        Some(value) => match value.as_u64().and_then(|v| u32::try_from(v).ok()).filter(|&v| (v as usize) < xmlcraft_editor::MAX_VIEWS) {
+            Some(view) => Some(view),
+            None => return Err(ToolError::InvalidArgs(format!("view: a number from 0 to {}", xmlcraft_editor::MAX_VIEWS - 1))),
+        },
+    };
+    let editor = doc.editor_mut();
+    match text_arg(args, "action").unwrap_or("list") {
+        "list" => {}
+        "switch" => {
+            let Some(view) = view else { return Err(ToolError::InvalidArgs("view: which view to switch to".into())) };
+            if view != editor.view() {
+                if !editor.switch_view(view) {
+                    return fail(format!("a document has at most {} views (close some)", xmlcraft_editor::MAX_VIEWS));
+                }
+                editor.break_undo_group();
+            }
+        }
+        "close" => editor.keep_only_view(view.unwrap_or_else(|| editor.view())),
+        other => return Err(ToolError::InvalidArgs(format!("{other}: no such action (list, switch, close)"))),
+    }
+    let buffer = editor.buffer();
+    let views: Vec<Value> = editor
+        .views()
+        .into_iter()
+        .map(|key| {
+            let carets: Vec<Value> =
+                editor.view_selections(key).unwrap_or_default().iter().map(|s| range_json(buffer, &(s.start()..s.end()))).collect();
+            let folded: Vec<Value> = editor
+                .view_folds(key)
+                .unwrap_or_default()
+                .iter()
+                .map(|f| json!({ "first_line": buffer.line_of(f.hidden.start) + 1, "last_line": buffer.line_of(f.hidden.end) + 1 }))
+                .collect();
+            json!({ "view": key, "current": key == editor.view(), "carets": carets, "folded": folded })
+        })
+        .collect();
+    json_result(json!({ "views": views, "document": describe(doc) }))
 }
 
 fn doc_set_text(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
