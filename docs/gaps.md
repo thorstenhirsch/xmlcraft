@@ -30,6 +30,7 @@ The ranked gaps. Prefer fixing these over adding new features. Every gap states 
 | 22 | HTML has completion, Entry Helpers, formatting and a preview (inside the app on macOS and Windows, in the system browser elsewhere); OpenAPI is validated and called; WSDL is read, SOAP sent and debugged. Missing: the page inside the app on Linux, sign-in flows, SOAP response validation and WS-* headers, breakpoints per operation | P2 | M8 |
 | 23 | XBRL: instances, Inline XBRL, taxonomies with calculations and dimensions are checked and shown (facts window, labels, presentation trees); the XBRL 2.1 conformance suite reports 79 of its 154 invalid instances; no formula linkbases, taxonomy packages or OIM; e-invoices: validated and rendered, measured on KoSIT's XRechnung tests (86 of 86 valid, with KoSIT's rule levels per XRechnung profile), Peppol and FatturaPA not bundled | P2 | M9 |
 | 24 | Rough edges found by using the tools: a failing Schematron `let` silences its whole rule, terse XPath syntax errors, JSON `format` unchecked and JSON samples that can fail their own schema | P2 | M4, M5, M7 |
+| 25 | RELAX NG (M21) validates in the XML and compact syntax (F8, while typing, tools, CLI). Missing: completion, Entry Helpers, the Info window, Go to Declaration from a problem, Find in Schemas, diagrams, sample and schema generation, conversion between the syntaxes, the DTD compatibility default values and restrictions, `xml-model` alternatives (`group`) and documents above 32 MB | P2 | M10 |
 
 ## The gaps
 
@@ -62,6 +63,7 @@ Details are added here as each gap is worked, including known approximations (fo
 
 ## Revision history
 
+- 2026-12-23: gap 25 added: what RELAX NG support still lacks (M21).
 - 2026-12-23: gap 17 narrowed: documents above 32 MB are validated as they are read (M20).
 - 2026-12-22: gap 7: what the declaration links and the Info window leave out (M18).
 - 2026-12-22: gaps 6, 7 and 8 narrowed (M15–M17): XSLT back-mapping, read-only XSD diagrams and HTML documentation, the project window.
