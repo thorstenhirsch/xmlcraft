@@ -8,6 +8,7 @@ use egui::{Align, Layout, Sense, Stroke, vec2};
 use xmlcraft_engine::analysis::{Analysis, OutlineItem, Skipped};
 use xmlcraft_engine::doc_kind::DocKind;
 use xmlcraft_engine::language::{JsonFlavor, Language};
+use xmlcraft_engine::validation::{Validation, Verdict};
 
 use crate::i18n::{fmt, plural, tl};
 use crate::kit::{self, Tone};
@@ -231,10 +232,23 @@ pub(crate) fn standing(analysis: Option<&Analysis>, validation: Option<(usize, b
             }
             Some((_, true)) => plain(Tone::Good, "circle-check", tl!("Valid")),
             _ if analysis.is_some_and(|a| !a.language.says_well_formed()) => plain(Tone::Good, "check", tl!("No syntax errors")),
-            // (A large document is not checked against a DTD or a schema.)
+            // (A large document is not validated unasked.)
             _ if analysis.is_some_and(|a| a.large) => plain(Tone::Good, "check", tl!("Well-formed (large file)")),
             _ => plain(Tone::Good, "check", tl!("Well-formed")),
         },
+    }
+}
+
+/// [`standing`] of the validation that is shown. Where its list of problems was cut short the length of the list says nothing: the
+/// number that were found does, and an error that is not listed is one all the same.
+fn standing_of(analysis: Option<&Analysis>, validation: Option<&Validation>) -> Standing {
+    let listed = standing(analysis, validation.map(|v| (v.error_count(), v.is_valid())));
+    let checked = analysis.is_some_and(|a| a.skipped.is_none() && a.error_count() == 0);
+    match validation {
+        Some(v) if checked && v.truncated && v.verdict == Verdict::Invalid => {
+            Standing { tone: Tone::Bad, icon: "circle-x", text: fmt(tl!("{found} problems"), &[("found", &v.found.to_string())]) }
+        }
+        _ => listed,
     }
 }
 
@@ -263,8 +277,15 @@ pub fn show(app: &mut XmlCraftApp, ui: &mut egui::Ui) {
                 around.into_iter().map(|i| (i.name.clone(), i.label.clone(), shift.map_range(&i.name_range))).collect()
             })
             .unwrap_or_default();
-        let validation = app.active_validation().map(|v| (v.error_count(), v.is_valid()));
-        (path, grammar_chip(app), standing(app.active_analysis(), validation))
+        let standing_now = match app.validation_progress() {
+            Some(progress) => Standing {
+                tone: Tone::Neutral,
+                icon: "clock",
+                text: fmt(tl!("Validating… {percent}%"), &[("percent", &progress.percent().to_string())]),
+            },
+            None => standing_of(app.active_analysis(), app.active_validation()),
+        };
+        (path, grammar_chip(app), standing_now)
     };
     let mut jump = None;
     let mut command: Option<&'static str> = None;
@@ -597,6 +618,26 @@ mod tests {
         assert_eq!(fit([140.0, 170.0, 110.0], 0.0), [0.0, 0.0, 34.0], "the last stays");
         assert_eq!(fit([0.0, 0.0, 110.0], 50.0), [0.0, 0.0, 50.0], "chips that are not there take no room or gap");
         assert_eq!(fit([140.0, 0.0, 110.0], -1.0), [0.0, 0.0, 34.0]);
+    }
+
+    #[test]
+    fn a_list_of_problems_that_was_cut_short_is_counted_by_what_was_found() {
+        let good = xmlcraft_engine::analysis::analyze("<r/>", 0);
+        // (None of the listed problems is an error: the one that makes it invalid is past the list.)
+        let mut validation = Validation {
+            version: 0,
+            verdict: Verdict::Invalid,
+            problems: Vec::new(),
+            truncated: true,
+            found: 340_003,
+            invoice: None,
+            consulted: Vec::new(),
+        };
+        let shown = standing_of(Some(&good), Some(&validation));
+        assert_eq!((shown.tone, shown.text.as_str()), (Tone::Bad, "340003 problems"));
+        validation.verdict = Verdict::Valid;
+        validation.truncated = false;
+        assert_eq!(standing_of(Some(&good), Some(&validation)).text, "Valid");
     }
 
     #[test]

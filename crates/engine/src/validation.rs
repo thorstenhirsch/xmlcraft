@@ -7,8 +7,10 @@
 //! asking for it (F8) never makes the window wait: a request replaces any older one for the same document, a panic becomes a failed
 //! result, and a result says which version of the text it is about.
 
+use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use xmlcraft_dtd::{ResolvingSubsetLoader, SubsetLoader};
 use xmlcraft_resolve::{Buffers, Consulted, Resolver, normalized};
@@ -21,6 +23,7 @@ use crate::analysis::{MAX_ANALYSED_BYTES, Skipped};
 use crate::language::Language;
 pub use crate::rule_places::DeclarationPlace;
 use crate::rule_places::Recording;
+use crate::stream_validation::{BufferPieces, LargeRequest, StrPieces, validate_large};
 use crate::worker::Worker;
 
 /// The most problems kept.
@@ -58,8 +61,10 @@ pub struct Validation {
     pub verdict: Verdict,
     /// The validity problems, and the notes about the DTD (a part of it that could not be read), document first, in order of position.
     pub problems: Vec<ValidityProblem>,
-    /// There were more than [`MAX_PROBLEMS`].
+    /// There were more than are listed (at most [`MAX_PROBLEMS`]).
     pub truncated: bool,
+    /// How many problems were found, listed or not.
+    pub found: usize,
     /// For an electronic invoice validated with its rules ([`with_invoice_rules`]: F8 on an invoice), the whole report of the e-invoice
     /// pipeline: the stages, the findings, the checks that were not evaluated. The app hands it to the E-Rechnung tool.
     pub invoice: Option<Box<xmlcraft_einvoice::validate::Report>>,
@@ -86,7 +91,7 @@ impl Validation {
     }
 
     fn skipped(version: u64, why: Skipped) -> Self {
-        Self { version, verdict: Verdict::Skipped(why), problems: Vec::new(), truncated: false, invoice: None, consulted: Vec::new() }
+        Self { version, verdict: Verdict::Skipped(why), problems: Vec::new(), truncated: false, found: 0, invoice: None, consulted: Vec::new() }
     }
 }
 
@@ -119,6 +124,7 @@ pub fn install_schema_xpath() {
 
 /// Validate `text` (version `version` of a document at `location`, which relative identifiers in its DOCTYPE, or the locations of its
 /// schemas, are taken from; empty when it has none). `loader` reads the external parts of the DTD, `schemas` the schema documents.
+/// A text longer than [`MAX_ANALYSED_BYTES`] is validated as it is read, with no syntax tree of it (see [`crate::stream_validation`]).
 pub fn validate(text: &str, version: u64, location: &str, loader: &mut dyn SubsetLoader, schemas: &mut dyn SchemaLoader) -> Validation {
     validate_with(text, version, location, loader, schemas, &ValidationOptions::default())
 }
@@ -133,7 +139,9 @@ pub fn validate_with(
     options: &ValidationOptions,
 ) -> Validation {
     if text.len() > MAX_ANALYSED_BYTES {
-        return Validation::skipped(version, Skipped::TooLarge);
+        let request =
+            LargeRequest { length: text.len() as u64, version, location, invoice_rules: false, schema: None, list_syntax: false, options: *options };
+        return validate_large(&mut StrPieces(text), &request, loader, schemas, &mut |_| true);
     }
     install_schema_xpath();
     let parsed = parse(text);
@@ -151,7 +159,15 @@ pub fn validate_with(
     let found = xmlcraft_validate::check(&root, text, parsed.diagnostics(), location, &mut loader);
     let well_formed = found.well_formedness.iter().all(|p| p.diagnostic.severity() != Severity::Error);
     if !well_formed {
-        return Validation { version, verdict: Verdict::NotWellFormed, problems: Vec::new(), truncated: false, invoice: None, consulted: Vec::new() };
+        return Validation {
+            version,
+            verdict: Verdict::NotWellFormed,
+            problems: Vec::new(),
+            truncated: false,
+            found: 0,
+            invoice: None,
+            consulted: Vec::new(),
+        };
     }
     let declaration = |found_at: &Option<xmlcraft_validate::Declaration>| match found_at {
         // A declaration of the internal subset is in the document.
@@ -190,7 +206,15 @@ pub fn check_dtd_file(text: &str, version: u64, location: &str, loader: &mut dyn
         p.source == FILE && !p.diagnostic.code.is_validity() && !crate::dtd_analysis::is_about_what_was_not_read(p.diagnostic.code)
     };
     if parsed.diagnostics.iter().any(|p| in_the_file(p) && p.diagnostic.severity() == Severity::Error) {
-        return Validation { version, verdict: Verdict::NotWellFormed, problems: Vec::new(), truncated: false, invoice: None, consulted: Vec::new() };
+        return Validation {
+            version,
+            verdict: Verdict::NotWellFormed,
+            problems: Vec::new(),
+            truncated: false,
+            found: 0,
+            invoice: None,
+            consulted: Vec::new(),
+        };
     }
     let problems = parsed
         .diagnostics
@@ -229,12 +253,13 @@ pub fn check_schema_with(text: &str, version: u64, location: &str, schemas: &mut
         // What is wrong with the syntax is the answer: a schema that is not well-formed is not assembled, but the reasons are kept.
         let problems: Vec<ValidityProblem> =
             parsed.diagnostics().iter().map(|d| ValidityProblem { diagnostic: d.clone(), file: None, declaration: None }).collect();
-        let truncated = problems.len() > MAX_PROBLEMS;
+        let found = problems.len();
         return Validation {
             version,
             verdict: Verdict::NotWellFormed,
             problems: problems.into_iter().take(MAX_PROBLEMS).collect(),
-            truncated,
+            truncated: found > MAX_PROBLEMS,
+            found,
             invoice: None,
             consulted: Vec::new(),
         };
@@ -288,9 +313,15 @@ fn validate_with_schema(
     let mut schemas = Recording::new(schemas);
     let found = check_against_schema_with(root, syntax, location, explicit, &mut schemas, options.xsd_version);
     match &found.outcome {
-        SchemaOutcome::NotWellFormed => {
-            Validation { version, verdict: Verdict::NotWellFormed, problems: Vec::new(), truncated: false, invoice: None, consulted: Vec::new() }
-        }
+        SchemaOutcome::NotWellFormed => Validation {
+            version,
+            verdict: Verdict::NotWellFormed,
+            problems: Vec::new(),
+            truncated: false,
+            found: 0,
+            invoice: None,
+            consulted: Vec::new(),
+        },
         SchemaOutcome::NoSchema(why) => {
             // Where the schema is named: the root element's name.
             let span = root_name_span(root);
@@ -336,14 +367,16 @@ pub(crate) fn finish(version: u64, mut problems: Vec<ValidityProblem>) -> Valida
             b.diagnostic.span.end,
         ))
     });
-    let truncated = problems.len() > MAX_PROBLEMS;
-    problems.truncate(MAX_PROBLEMS);
+    let found = problems.len();
+    // (Before the list is cut: an error past the most that are listed makes the document invalid all the same.)
     let invalid = problems.iter().any(|p| p.diagnostic.severity() == Severity::Error);
+    problems.truncate(MAX_PROBLEMS);
     Validation {
         version,
         verdict: if invalid { Verdict::Invalid } else { Verdict::Valid },
         problems,
-        truncated,
+        truncated: found > MAX_PROBLEMS,
+        found,
         invoice: None,
         consulted: Vec::new(),
     }
@@ -354,7 +387,8 @@ pub(crate) fn finish(version: u64, mut problems: Vec<ValidityProblem>) -> Valida
 /// rule findings among the problems ([`invoice_problems`]). A text that is no invoice is left as it is. What F8 runs on an invoice (and
 /// the E-Rechnung tool, which runs F8): the rules of a long invoice take seconds, so validating while typing does not.
 pub fn with_invoice_rules(mut validation: Validation, text: &str, location: &str) -> Validation {
-    if crate::einvoice::detect_einvoice(text).is_none() {
+    // (A large document is not read whole again: its validation says that the rules are not run.)
+    if text.len() > MAX_ANALYSED_BYTES || crate::einvoice::detect_einvoice(text).is_none() {
         return validation;
     }
     let report = match crate::einvoice::einvoice_validate(text, location, None, xmlcraft_einvoice::validate::MAX_FINDINGS) {
@@ -462,25 +496,117 @@ struct Request {
     invoice_rules: bool,
 }
 
-/// Runs [`validate`] on a worker thread. `submit` returns at once; `poll` collects what has finished.
+/// How far the validation of a large document has come.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Progress {
+    /// The bytes of the text that have been read.
+    pub done: u64,
+    /// The bytes of the text.
+    pub total: u64,
+}
+
+impl Progress {
+    /// How much is done, from 0 to 100.
+    pub fn percent(self) -> u64 {
+        self.done.saturating_mul(100).checked_div(self.total).unwrap_or(0).min(100)
+    }
+}
+
+/// What a running validation of a large document shares with whoever asked for it.
+struct Control {
+    done: AtomicU64,
+    total: u64,
+    cancel: AtomicBool,
+}
+
+type Running = Mutex<HashMap<u64, Arc<Control>>>;
+
+fn lock(running: &Running) -> MutexGuard<'_, HashMap<u64, Arc<Control>>> {
+    running.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Runs [`validate`] on a worker thread. `submit` returns at once; `poll` collects what has finished. A document longer than
+/// [`MAX_ANALYSED_BYTES`] is validated on a thread of its own, so that the others do not wait for it, and says how far it has come
+/// ([`Validator::progress`]); it can be stopped ([`Validator::cancel`]).
 pub struct Validator {
     worker: Worker<Request, Validation>,
+    large: Worker<(Request, Arc<Control>), (Validation, Arc<Control>)>,
+    /// The validations of large documents that are asked for and not collected, by document.
+    running: Running,
+}
+
+impl Drop for Validator {
+    fn drop(&mut self) {
+        for control in lock(&self.running).values() {
+            control.cancel.store(true, Ordering::Relaxed);
+        }
+    }
 }
 
 impl Validator {
     /// A validator whose requests find the external parts of DTDs and the schema documents with the resolvers `resolvers` makes.
     pub fn new(resolvers: ResolverFactory) -> Self {
-        Self { worker: Worker::new("validation", move |request| run(&resolvers, request)) }
+        let for_large = resolvers.clone();
+        Self {
+            worker: Worker::new("validation", move |request| run(&resolvers, request)),
+            large: Worker::new("validation-large", move |(request, control)| run_large(&for_large, request, control)),
+            running: Running::default(),
+        }
     }
 
     /// A validator with no thread: `submit` validates in the caller's thread (what the web does, and handy for tests).
     pub fn inline(resolvers: ResolverFactory) -> Self {
-        Self { worker: Worker::inline(move |request| run(&resolvers, request)) }
+        let for_large = resolvers.clone();
+        Self {
+            worker: Worker::inline(move |request| run(&resolvers, request)),
+            large: Worker::inline(move |(request, control)| run_large(&for_large, request, control)),
+            running: Running::default(),
+        }
     }
 
     /// Called whenever a result is ready (the app asks for a repaint).
     pub fn on_done(&self, notify: impl Fn() + Send + Sync + 'static) {
-        self.worker.on_done(notify);
+        let notify = Arc::new(notify);
+        let large = notify.clone();
+        self.worker.on_done(move || notify());
+        self.large.on_done(move || large());
+    }
+
+    /// Whatever is asked for a document takes the place of a validation of a large one that is running for it.
+    fn send(&self, document: u64, request: Request) {
+        self.cancel_and_forget(document);
+        if request.language != Language::Xml || request.self_check || request.text.len() <= MAX_ANALYSED_BYTES {
+            self.worker.submit(document, request);
+            return;
+        }
+        let control = Arc::new(Control { done: AtomicU64::new(0), total: request.text.len() as u64, cancel: AtomicBool::new(false) });
+        lock(&self.running).insert(document, control.clone());
+        self.large.submit(document, (request, control));
+    }
+
+    fn cancel_and_forget(&self, document: u64) {
+        if let Some(old) = lock(&self.running).remove(&document) {
+            old.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// How far the validation of the large document with this id has come; none when none is running.
+    pub fn progress(&self, document: u64) -> Option<Progress> {
+        lock(&self.running).get(&document).map(|c| Progress { done: c.done.load(Ordering::Relaxed), total: c.total })
+    }
+
+    /// Ask the validation of the large document with this id to stop: its result is then [`Skipped::Cancelled`]. `false` when none
+    /// is running.
+    pub fn cancel(&self, document: u64) -> bool {
+        let running = lock(&self.running);
+        let Some(control) = running.get(&document) else { return false };
+        control.cancel.store(true, Ordering::Relaxed);
+        true
+    }
+
+    /// The document with this id is closed: stop what is running for it, and do not report it.
+    pub fn forget(&self, document: u64) {
+        self.cancel_and_forget(document);
     }
 
     /// Ask for `text` (version `version` of the document with this id, saved at `path` if it is) to be validated. `open` are the
@@ -493,17 +619,14 @@ impl Validator {
     /// Schema they name (see [`crate::json_validation`]).
     pub fn submit_as(&self, document: u64, version: u64, text: &Buffer, path: Option<&Path>, open: Vec<(String, Buffer)>, language: Language) {
         let location = path.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-        self.worker.submit(document, Request { version, text: text.clone(), location, open, language, self_check: false, invoice_rules: false });
+        self.send(document, Request { version, text: text.clone(), location, open, language, self_check: false, invoice_rules: false });
     }
 
     /// Ask for `text`, an XML Schema document, to be checked as a schema itself: its components and the documents it includes or imports,
     /// rather than as an XML document against a grammar.
     pub fn submit_schema(&self, document: u64, version: u64, text: &Buffer, path: Option<&Path>, open: Vec<(String, Buffer)>) {
         let location = path.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-        self.worker.submit(
-            document,
-            Request { version, text: text.clone(), location, open, language: Language::Xml, self_check: true, invoice_rules: false },
-        );
+        self.send(document, Request { version, text: text.clone(), location, open, language: Language::Xml, self_check: true, invoice_rules: false });
     }
 
     /// [`Self::submit`] for F8 and the E-Rechnung tool: an electronic invoice is checked with the rules of its standard as well
@@ -511,15 +634,21 @@ impl Validator {
     /// validated as [`Self::submit`] does.
     pub fn submit_with_invoice_rules(&self, document: u64, version: u64, text: &Buffer, path: Option<&Path>, open: Vec<(String, Buffer)>) {
         let location = path.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-        self.worker.submit(
-            document,
-            Request { version, text: text.clone(), location, open, language: Language::Xml, self_check: false, invoice_rules: true },
-        );
+        self.send(document, Request { version, text: text.clone(), location, open, language: Language::Xml, self_check: false, invoice_rules: true });
     }
 
     /// The validations that finished since the last call, oldest first.
     pub fn poll(&self) -> Vec<(u64, Validation)> {
-        self.worker.poll()
+        let mut finished = self.worker.poll();
+        for (document, (validation, control)) in self.large.poll() {
+            let mut running = lock(&self.running);
+            // (One that another request has taken the place of is not reported.)
+            if running.get(&document).is_some_and(|c| Arc::ptr_eq(c, &control)) {
+                running.remove(&document);
+                finished.push((document, validation));
+            }
+        }
+        finished
     }
 }
 
@@ -529,6 +658,32 @@ fn run(resolvers: &ResolverFactory, mut request: Request) -> Validation {
     // (Whatever was checked: a DTD file's modules are listed like a document's grammar.)
     validation.consulted = resolver.consulted();
     validation
+}
+
+fn run_large(resolvers: &ResolverFactory, mut request: Request, control: Arc<Control>) -> (Validation, Arc<Control>) {
+    let resolver = resolvers(Arc::new(OpenDocuments(std::mem::take(&mut request.open))));
+    let mut subsets = ResolvingSubsetLoader::new(&resolver);
+    let mut schemas = ResolvingLoader::new(&resolver);
+    let mut pieces = BufferPieces::new(&request.text);
+    let large = LargeRequest {
+        length: control.total,
+        version: request.version,
+        location: &request.location,
+        invoice_rules: request.invoice_rules,
+        schema: None,
+        list_syntax: false,
+        options: ValidationOptions::default(),
+    };
+    let mut progress = |done| {
+        control.done.store(done, Ordering::Relaxed);
+        !control.cancel.load(Ordering::Relaxed)
+    };
+    let mut validation = crate::guard(|| validate_large(&mut pieces, &large, &mut subsets, &mut schemas, &mut progress)).unwrap_or_else(|message| {
+        log::error!("validation failed: {message}");
+        Validation::skipped(request.version, Skipped::Failed)
+    });
+    validation.consulted = resolver.consulted();
+    (validation, control)
 }
 
 fn run_with(resolver: &Resolver, request: Request) -> Validation {
@@ -1133,9 +1288,28 @@ mod tests {
     }
 
     #[test]
-    fn a_text_that_is_too_large_is_skipped() {
-        let big = format!("<r>{}</r>", "a".repeat(MAX_ANALYSED_BYTES));
-        assert_eq!(validate(&big, 2, "", &mut NoLoader, &mut NoSchemas).verdict, Verdict::Skipped(Skipped::TooLarge));
+    fn a_large_text_is_validated_as_it_is_read() {
+        let text = |padding: usize| format!("<!DOCTYPE r [<!ELEMENT r (#PCDATA)>]><r>{}<x/></r>", "a".repeat(padding));
+        let big = text(MAX_ANALYSED_BYTES);
+        let v = validate(&big, 2, "", &mut NoLoader, &mut NoSchemas);
+        assert_eq!(v.verdict, Verdict::Invalid);
+        // As the same document is when it is small enough for the tree.
+        assert_eq!(codes(&v), codes(&validate(&text(1), 2, "", &mut NoLoader, &mut NoSchemas)));
+        assert_eq!(codes(&v), [Code::VcElementNotDeclared]);
+        assert_eq!(v.problems.first().map(|p| p.diagnostic.span.start), Some(big.len() - "x/></r>".len()));
+    }
+
+    #[test]
+    fn an_error_past_the_most_problems_listed_still_makes_the_document_invalid() {
+        let problem = |code, at| ValidityProblem {
+            diagnostic: Diagnostic::new(code, at..at, vec![String::new(), String::new()]),
+            file: None,
+            declaration: None,
+        };
+        let mut problems: Vec<_> = (0..MAX_PROBLEMS).map(|at| problem(Code::DtdExternalNotRead, at)).collect();
+        problems.push(problem(Code::VcElementNotDeclared, MAX_PROBLEMS));
+        let v = finish(1, problems);
+        assert_eq!((v.verdict, v.truncated, v.found), (Verdict::Invalid, true, MAX_PROBLEMS + 1));
     }
 
     #[test]

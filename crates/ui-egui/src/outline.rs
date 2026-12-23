@@ -388,7 +388,9 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
         Some(Skipped::TooLarge) => {
             return widgets::empty_state(ui, 8.0, tl!("Not checked"), tl!("The document is too large for an outline while typing."));
         }
-        Some(Skipped::Failed) => return widgets::empty_state(ui, 8.0, tl!("The check failed"), tl!("This is a bug. The document is unchanged.")),
+        Some(Skipped::Failed | Skipped::Cancelled) => {
+            return widgets::empty_state(ui, 8.0, tl!("The check failed"), tl!("This is a bug. The document is unchanged."));
+        }
         None => {}
     }
     if analysis.outline.is_empty() {

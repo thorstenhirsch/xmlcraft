@@ -307,13 +307,63 @@ impl<'a> Checker<'a> {
     }
 }
 
+/// The references to general entities of a document, checked one at a time as they are met (a document read in pieces), and then the
+/// default values of the attributes its DTD declares. What is kept grows with the DTD, not with the document.
+pub struct References<'a> {
+    checker: Checker<'a>,
+    dtd: &'a Dtd,
+    out: Vec<DtdDiagnostic>,
+}
+
+impl<'a> References<'a> {
+    /// `root` is the syntax tree of the document, or of its head (the XML declaration is what is read from it), `location` is where
+    /// the document is, and `loader` gives the external entities that the document refers to in text.
+    pub fn new(root: &SyntaxNode, dtd: &'a Dtd, location: &'a str, loader: &'a mut dyn SubsetLoader) -> Self {
+        let facts = facts_of(root);
+        Self { checker: Checker::new(dtd, &facts, location, loader), dtd, out: Vec::new() }
+    }
+
+    fn full(&self) -> bool {
+        self.out.len() > MAX_DIAGNOSTICS
+    }
+
+    /// A reference in the document (not in its DOCTYPE) to the entity `name`, written at `range`, in an attribute value or in text.
+    pub fn reference(&mut self, name: &str, in_attribute: bool, range: Range<usize>) {
+        if self.full() {
+            return;
+        }
+        let spot = if in_attribute { Spot::Attribute } else { Spot::Content };
+        let problem = self.checker.use_entity(name, spot, Site { declared_matters: true, before: None });
+        self.checker.report(&mut self.out, 0, range, problem);
+    }
+
+    /// The end of the document: the problems found, those of the default values after those of the references.
+    pub fn finish(mut self) -> Vec<DtdDiagnostic> {
+        for list in &self.dtd.attlists {
+            for def in &list.defs {
+                if self.full() {
+                    return self.out;
+                }
+                let (Default::Value(value) | Default::Fixed(value)) = &def.default else { continue };
+                let site = Site { declared_matters: def.place.source == 0, before: Some((def.place.source, def.place.range.start)) };
+                let problem = match attribute_refs(value) {
+                    Ok(names) => names.into_iter().find_map(|name| self.checker.use_entity(name, Spot::Attribute, site)),
+                    // A `<` written in a default value is the reader's to report.
+                    Err(Scan::LessThan) => None,
+                    Err(Scan::Bad(why)) => Some(Problem::new(Code::DtdBadAttlist, &[&why])),
+                };
+                self.checker.report(&mut self.out, def.place.source, def.place.range.clone(), problem);
+            }
+        }
+        self.out
+    }
+}
+
 /// The problems with the references to general entities in a document that has a DOCTYPE, and in the default values of the attributes its
 /// DTD declares. `dtd` is what was read of the DTD, `location` is where the document is, and `loader` gives the external entities that
 /// the document refers to in text (what is not read is not checked, and said so with a warning).
 pub fn check_references(root: &SyntaxNode, dtd: &Dtd, location: &str, loader: &mut dyn SubsetLoader) -> Vec<DtdDiagnostic> {
-    let facts = facts_of(root);
-    let mut checker = Checker::new(dtd, &facts, location, loader);
-    let mut out = Vec::new();
+    let mut references = References::new(root, dtd, location, loader);
     let doctype = root.children().find(|n| n.kind() == SyntaxKind::Doctype).map(|n| range_of(&n));
     for token in root.descendants_with_tokens().filter_map(|element| element.into_token()) {
         if token.kind() != SyntaxKind::EntityRef {
@@ -324,29 +374,9 @@ pub fn check_references(root: &SyntaxNode, dtd: &Dtd, location: &str, loader: &m
         if doctype.as_ref().is_some_and(|d| d.contains(&range.start)) {
             continue;
         }
-        let spot = if token.parent().is_some_and(|p| p.kind() == SyntaxKind::AttrValue) { Spot::Attribute } else { Spot::Content };
+        let in_attribute = token.parent().is_some_and(|p| p.kind() == SyntaxKind::AttrValue);
         let name = token.text().trim_start_matches('&').trim_end_matches(';');
-        let problem = checker.use_entity(name, spot, Site { declared_matters: true, before: None });
-        checker.report(&mut out, 0, range, problem);
-        if out.len() > MAX_DIAGNOSTICS {
-            return out;
-        }
+        references.reference(name, in_attribute, range);
     }
-    for list in &dtd.attlists {
-        for def in &list.defs {
-            let (Default::Value(value) | Default::Fixed(value)) = &def.default else { continue };
-            let site = Site { declared_matters: def.place.source == 0, before: Some((def.place.source, def.place.range.start)) };
-            let problem = match attribute_refs(value) {
-                Ok(names) => names.into_iter().find_map(|name| checker.use_entity(name, Spot::Attribute, site)),
-                // A `<` written in a default value is the reader's to report.
-                Err(Scan::LessThan) => None,
-                Err(Scan::Bad(why)) => Some(Problem::new(Code::DtdBadAttlist, &[&why])),
-            };
-            checker.report(&mut out, def.place.source, def.place.range.clone(), problem);
-            if out.len() > MAX_DIAGNOSTICS {
-                return out;
-            }
-        }
-    }
-    out
+    references.finish()
 }

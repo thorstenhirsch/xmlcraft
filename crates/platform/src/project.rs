@@ -416,7 +416,9 @@ impl Checker {
         }
         match analysis.skipped {
             Some(Skipped::TooLarge) => return Outcome { status: Status::Skipped("too large to check".to_owned()), problems: Vec::new() },
-            Some(Skipped::Failed) => return Outcome { status: Status::Skipped("the analysis failed (a bug)".to_owned()), problems: Vec::new() },
+            Some(Skipped::Failed | Skipped::Cancelled) => {
+                return Outcome { status: Status::Skipped("the analysis failed (a bug)".to_owned()), problems: Vec::new() };
+            }
             None => {}
         }
         if analysis.error_count() > 0 {

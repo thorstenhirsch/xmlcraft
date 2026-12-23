@@ -16,6 +16,7 @@
 //!   [`Limits::max_bytes`] gets an empty tree and one [`Code::TooLarge`] diagnostic, and diagnostics past [`Limits::max_diagnostics`] are
 //!   dropped after one note saying so.
 //! - [`read_events`] is the same reading for a text too large for a tree: it reports the nodes and tokens to an [`Events`] instead.
+//!   [`PieceReader`] reads a text given in pieces (a file too large for memory) the same way.
 //!
 //! The lexer reports no errors itself: a construct that is not well-formed becomes a token of an error kind ([`TokenKind::BareLt`],
 //! [`TokenKind::BareAmp`], [`TokenKind::Error`]) or lacks its closing token (an unterminated comment has no
@@ -35,4 +36,4 @@ pub use highlight::{FarJump, HighlightClass, Highlighter, Span, highlight_line};
 pub use kinds::{SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, XmlLanguage};
 pub use lexer::{Checkpoint, Lexer, Mode, Quote, Return, Token, TokenKind};
 pub use ns::{NsScope, XML_NAMESPACE, XMLNS_NAMESPACE, is_ncname, split_qname};
-pub use parser::{Events, Limits, Parse, char_ref_value, decode_references, parse, parse_with, read_events};
+pub use parser::{Events, Limits, Parse, PieceReader, PieceTooLong, char_ref_value, decode_references, parse, parse_with, read_events};

@@ -3,6 +3,7 @@
 What only a native build can do (L7; on the web the same functions exist and say "not available").
 
 - `files`: read a file with a size limit, write it atomically, notice that something else changed or removed it.
+- `large_file::FilePieces` (native only): a file too large to be opened, read in pieces and decoded as it goes, for a streaming validation; only as much as it held when opened is read, and a change is noticed.
 - `file_uri`, `schema_files`: the path a `file:` URI names, and the files the resolver reads.
 - `http::HttpFetcher`: the resolver's `Fetcher` over `ureq` and rustls, trusting the operating system's certificate roots (no list is bundled). It asks only for `http` and `https` addresses without a user name, 30 s a request, 5 redirects (each checked again, never from https to http), a size limit, and a server that could not be reached is left alone for a minute. It sends no cookies, credentials or referrer. **A document cannot make it call this computer or the local network**: loopback, private, link-local (the metadata service of cloud hosts), shared and reserved addresses are refused, and so is a host name that leads to one (looked up first; behind a proxy only the written address is checked, since the proxy looks the name up).
 - `walk`, `search`, `replace`, `folder_compare`: work over a folder (Find and Replace in Files, Compare Folders). Links are never followed, dot folders, `node_modules` and `target` are not entered, and everything is bounded.

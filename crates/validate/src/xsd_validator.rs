@@ -4,7 +4,6 @@
 //! types and the values that are fixed are as fixed, `xsi:nil` is used where the declaration allows it, and the IDs and ID references
 //! of the document match. It knows nothing of trees or files; a driver feeds it.
 
-use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
@@ -13,6 +12,7 @@ use std::sync::Arc;
 use xmlcraft_datatypes::{NamespaceContext, SimpleType, Value, XsdVersion, collapse};
 use xmlcraft_grammar::Name;
 use xmlcraft_syntax::{Code, Diagnostic, is_xml_space};
+use xmlcraft_xsd::model::IdentityKind;
 use xmlcraft_xsd::model::{ProcessContents, QName};
 use xmlcraft_xsd::schema::{
     AttributeDecl, AttributeUse, ConstraintId, ContentType, ElementDecl, ElementId, NamespaceSet, Schema, TypeId, TypeKind, ValueConstraint, Wildcard,
@@ -21,15 +21,36 @@ use xmlcraft_xsd::xdm::{TreeAttribute, Typed, TypedAtomic, XPathExpression, XPat
 use xmlcraft_xsd::{ContentModel, ModelState, Symbol};
 
 use crate::declaration::Declaration;
+use crate::findings::{ENTRY_BYTES, Findings, Tally};
 use crate::xsd_declarations::{of_element, of_origin};
 use crate::xsd_identity::{RowRef, Run};
-use crate::xsd_xpath::Recorder;
+use crate::xsd_xpath::{MAX_COPIED_NODES, Recorder};
 
 /// The namespace of `xsi:type`, `xsi:nil` and the other attributes the schema language gives every element.
 pub const XSI_NAMESPACE: &str = "http://www.w3.org/2001/XMLSchema-instance";
 
 /// How many elements may be open at once.
 pub const MAX_OPEN: usize = 10_000;
+
+/// What a validator keeps of a document. A document validated from a syntax tree is bounded in size and keeps everything; one read in
+/// pieces must not grow with its length, and what is left out for that is said (`cvc.not-checked`, an error), never passed over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct XsdLimits {
+    /// The problems kept: the first ones in the order of the text (all of them are counted).
+    pub problems: usize,
+    /// The bytes of the keys, IDs and references kept for the identity constraints and for ID and IDREF.
+    pub tables: usize,
+    /// The bytes of the text of one element that are kept to be checked.
+    pub text: usize,
+    /// The nodes copied for the assertions of XSD 1.1, in all (see `xsd_xpath`).
+    pub copied: usize,
+}
+
+impl Default for XsdLimits {
+    fn default() -> Self {
+        Self { problems: usize::MAX, tables: usize::MAX, text: usize::MAX, copied: MAX_COPIED_NODES }
+    }
+}
 
 /// How many names a message lists before it says there are more.
 const LISTED: usize = 6;
@@ -91,6 +112,8 @@ pub(crate) struct Frame<'s> {
     pub(crate) text: String,
     /// A reference to an entity was in the text, which is not known here, so the text is not checked.
     pub(crate) unknown_text: bool,
+    /// The text was longer than is kept ([`XsdLimits::text`]), so it is not checked.
+    pub(crate) capped: bool,
     /// What was wrong with the content has been said; nothing more is said of it.
     pub(crate) reported: bool,
     /// XSD 1.1: the assertions of the governing type, checked when the element ends.
@@ -174,9 +197,8 @@ pub struct XsdValidator<'s> {
     /// XSD 1.1: the unparsed entities the document's DTD declares, which an `ENTITY` value must name; none when that is not known (no
     /// DTD is not "not known": it declares none).
     unparsed_entities: Option<HashSet<String>>,
-    diagnostics: Vec<Diagnostic>,
-    /// Where the rule each of the `diagnostics` is about is declared, in the same order.
-    declarations: Vec<Option<Declaration>>,
+    /// The problems found, and the bytes of tables kept.
+    tally: Tally,
     limit_reported: bool,
     /// That the schema uses XSD 1.1 that is not checked has been said.
     unsupported_reported: bool,
@@ -190,6 +212,16 @@ pub struct XsdValidator<'s> {
     pub(crate) not_checked_reported: bool,
     /// The typed values of the attributes of the element being opened, until its frame is pushed.
     pending_attribute_types: Vec<Typed>,
+    /// What is kept of the document.
+    pub(crate) limits: XsdLimits,
+    /// Identity constraints some of whose keys could not be kept: a keyref that does not find one of theirs says nothing.
+    pub(crate) partial: HashSet<ConstraintId>,
+    /// Some IDs could not be kept: an IDREF that finds none says nothing.
+    ids_partial: bool,
+    /// The keys and uniques that a keyref refers to: the others' keys are needed only where they are declared.
+    pub(crate) referred: HashSet<ConstraintId>,
+    /// An element that nests deeper than the tree does has been said to be not checked.
+    not_nested_reported: bool,
 }
 
 impl<'s> XsdValidator<'s> {
@@ -203,8 +235,7 @@ impl<'s> XsdValidator<'s> {
             idrefs: Vec::new(),
             started: 0,
             unparsed_entities: None,
-            diagnostics: Vec::new(),
-            declarations: Vec::new(),
+            tally: Tally::default(),
             limit_reported: false,
             unsupported_reported: false,
             xpath: schema.xpath.as_deref(),
@@ -212,7 +243,19 @@ impl<'s> XsdValidator<'s> {
             copied: 0,
             not_checked_reported: false,
             pending_attribute_types: Vec::new(),
+            limits: XsdLimits::default(),
+            partial: HashSet::new(),
+            ids_partial: false,
+            referred: schema.constraints.iter().filter(|c| c.kind == IdentityKind::Keyref).filter_map(|c| c.refer).collect(),
+            not_nested_reported: false,
         }
+    }
+
+    /// Keep only `limits` of the document (everything, by default).
+    pub fn set_limits(&mut self, limits: XsdLimits) {
+        self.limits = limits;
+        self.tally.listed = limits.problems;
+        self.tally.tables = limits.tables;
     }
 
     /// The unparsed entities the document declares (XSD 1.1: an `ENTITY` value must name one); `None`, the default, when they are not
@@ -240,7 +283,7 @@ impl<'s> XsdValidator<'s> {
             listed.push_str(&format!(" and {more} more"));
         }
         let declared = self.schema.unsupported.first().and_then(|(_, origin)| of_origin(origin));
-        self.report_at(Code::CvcUnsupported11, range.clone(), &[&listed], declared);
+        self.note(Code::CvcUnsupported11, range.clone(), &[&listed], declared);
     }
 
     /// Report a problem that comes from no declaration of the schema.
@@ -250,8 +293,52 @@ impl<'s> XsdValidator<'s> {
 
     /// Report a problem with the rule that is declared at `declared`.
     pub(crate) fn report_at(&mut self, code: Code, range: Range<usize>, args: &[&str], declared: Option<Declaration>) {
-        self.diagnostics.push(Diagnostic::new(code, range, args.iter().map(|a| (*a).to_owned()).collect()));
-        self.declarations.push(declared);
+        self.tally.report(code, range, args, declared);
+    }
+
+    /// A problem that says something as a whole was not checked: it is never left out of a list that is too long.
+    pub(crate) fn note(&mut self, code: Code, range: Range<usize>, args: &[&str], declared: Option<Declaration>) {
+        self.tally.note(code, range, args, declared);
+    }
+
+    /// Count a problem that is not kept at all.
+    pub(crate) fn left_out(&mut self, errors: usize) {
+        self.tally.left_out(errors);
+    }
+
+    /// Room in the tables for `bytes` more, which is then taken.
+    pub(crate) fn keep(&mut self, bytes: usize, at: &Range<usize>) -> bool {
+        match self.tally.keep(bytes) {
+            Ok(()) => true,
+            Err(first) => {
+                if first {
+                    let why = format!(
+                        "the document has more keys, IDs and references than the {} MiB of tables that are kept while it is read in pieces",
+                        self.limits.tables >> 20
+                    );
+                    let what = "Part of the uniqueness of IDs and keys, and of the references to them,";
+                    self.note(Code::CvcNotChecked, at.clone(), &[what, &why], None);
+                }
+                false
+            }
+        }
+    }
+
+    pub(crate) fn release(&mut self, bytes: usize) {
+        self.tally.release(bytes);
+    }
+
+    /// Elements nested deeper than a syntax tree nests them are not validated (a document read in pieces nests them all): what is in
+    /// the open element cannot be judged, and it says nothing more.
+    pub(crate) fn not_nested(&mut self, range: Range<usize>) {
+        if let Some(frame) = self.stack.last_mut() {
+            frame.reported = true;
+            frame.unknown_text = true;
+        }
+        if !std::mem::replace(&mut self.not_nested_reported, true) {
+            let what = format!("What is nested more than {} elements deep", xmlcraft_syntax::Limits::default().max_depth);
+            self.note(Code::CvcNotChecked, range, &[&what, "it is not in the tree the document is validated from"], None);
+        }
     }
 
     fn push(&mut self, name: &QName, shown: &str, range: &Range<usize>, content: Content<'s>) {
@@ -272,6 +359,7 @@ impl<'s> XsdValidator<'s> {
             retyped: false,
             text: String::new(),
             unknown_text: false,
+            capped: false,
             reported: false,
             assertions: &[],
             node: None,
@@ -297,7 +385,7 @@ impl<'s> XsdValidator<'s> {
         if self.stack.len() >= MAX_OPEN {
             if !self.limit_reported {
                 self.limit_reported = true;
-                self.report(Code::CvcLimit, range.clone(), &[&format!("more than {MAX_OPEN} elements open at once")]);
+                self.note(Code::CvcLimit, range.clone(), &[&format!("more than {MAX_OPEN} elements open at once")], None);
             }
             self.push(name, shown, &range, Content::Skip);
             return;
@@ -784,20 +872,27 @@ impl<'s> XsdValidator<'s> {
     fn bind_ids(&mut self, atoms: &[TypedAtomic], element: Option<usize>, range: &Range<usize>, what: &str, declared: Option<Declaration>) {
         for atom in atoms {
             match atom.type_name {
-                "ID" => match self.bindings.entry(atom.lexical.clone()) {
-                    Entry::Vacant(free) => {
-                        free.insert(Binding { element, range: range.clone(), declared: declared.clone() });
-                    }
-                    Entry::Occupied(mut taken) => match (taken.get().element, element) {
-                        (Some(first), Some(this)) if first != this => {
-                            let id = taken.key().clone();
-                            self.report_at(Code::CvcDuplicateId, range.clone(), &[&id], declared.clone());
+                "ID" => {
+                    if !self.bindings.contains_key(&atom.lexical) {
+                        if self.keep(atom.lexical.len().saturating_add(ENTRY_BYTES), range) {
+                            self.bindings.insert(atom.lexical.clone(), Binding { element, range: range.clone(), declared: declared.clone() });
+                        } else {
+                            self.ids_partial = true;
                         }
-                        (None, Some(_)) => taken.get_mut().element = element,
+                        continue;
+                    }
+                    let Some(taken) = self.bindings.get_mut(&atom.lexical) else { continue };
+                    match (taken.element, element) {
+                        (Some(first), Some(this)) if first != this => {
+                            self.report_at(Code::CvcDuplicateId, range.clone(), &[&atom.lexical], declared.clone());
+                        }
+                        (None, Some(_)) => taken.element = element,
                         _ => {}
-                    },
-                },
-                "IDREF" => self.idrefs.push((atom.lexical.clone(), range.clone(), declared.clone())),
+                    }
+                }
+                // (A reference to an ID that is there already needs no more looking at.)
+                "IDREF" if self.bindings.get(&atom.lexical).is_some_and(|b| b.element.is_some()) => {}
+                "IDREF" => self.keep_idref(atom.lexical.clone(), range, declared.clone()),
                 "ENTITY" if self.unparsed_entities.as_ref().is_some_and(|known| !known.contains(&atom.lexical)) => {
                     let why = format!("'{}' is not the name of an unparsed entity the DTD declares", atom.lexical);
                     self.report_at(Code::CvcInvalidValue, range.clone(), &[what, &why], declared.clone());
@@ -811,21 +906,31 @@ impl<'s> XsdValidator<'s> {
     fn track_ids(&mut self, ty: &SimpleType, lexical: &str, range: &Range<usize>, declared: Option<Declaration>) {
         if ty.is_derived_from_builtin("ID") {
             let id = collapse(lexical);
-            match self.ids.entry(id) {
-                Entry::Occupied(taken) => {
-                    let id = taken.key().clone();
-                    self.report_at(Code::CvcDuplicateId, range.clone(), &[&id], declared);
-                }
-                Entry::Vacant(free) => {
-                    free.insert(range.clone());
-                }
+            if self.ids.contains_key(&id) {
+                self.report_at(Code::CvcDuplicateId, range.clone(), &[&id], declared);
+            } else if self.keep(id.len().saturating_add(ENTRY_BYTES), range) {
+                self.ids.insert(id, range.clone());
+            } else {
+                self.ids_partial = true;
             }
         } else if ty.is_derived_from_builtin("IDREF") {
-            self.idrefs.push((collapse(lexical), range.clone(), declared));
+            let id = collapse(lexical);
+            if !self.ids.contains_key(&id) {
+                self.keep_idref(id, range, declared);
+            }
         } else if ty.is_derived_from_builtin("IDREFS") {
             for token in lexical.split(is_xml_space).filter(|t| !t.is_empty()) {
-                self.idrefs.push((token.to_owned(), range.clone(), declared.clone()));
+                if !self.ids.contains_key(token) {
+                    self.keep_idref(token.to_owned(), range, declared.clone());
+                }
             }
+        }
+    }
+
+    /// Keep a reference to an ID that has not been met, to be looked up at the end.
+    fn keep_idref(&mut self, id: String, range: &Range<usize>, declared: Option<Declaration>) {
+        if self.keep(id.len().saturating_add(ENTRY_BYTES), range) {
+            self.idrefs.push((id, range.clone(), declared));
         }
     }
 
@@ -836,7 +941,7 @@ impl<'s> XsdValidator<'s> {
         let (type_id, decl) = (frame.type_id, frame.decl);
         match &frame.content {
             Content::Skip | Content::Lax => {}
-            Content::Simple(_) => frame.text.push_str(text),
+            Content::Simple(_) => self.keep_text(text, range),
             Content::Empty => {
                 if !std::mem::replace(&mut frame.reported, true) {
                     let shown = frame.shown.clone();
@@ -858,10 +963,28 @@ impl<'s> XsdValidator<'s> {
             // Kept when a fixed value has to be compared with it.
             Content::Elements { mixed: true, .. } => {
                 if frame.constraint.is_some_and(|c| c.fixed) {
-                    frame.text.push_str(text);
+                    self.keep_text(text, range);
                 }
             }
         }
+    }
+
+    /// Keep `text` of the open element, to be checked when it ends, as far as [`XsdLimits::text`] allows.
+    fn keep_text(&mut self, text: &str, range: Range<usize>) {
+        let Some(frame) = self.stack.last_mut() else { return };
+        if frame.capped {
+            return;
+        }
+        if frame.text.len().saturating_add(text.len()) <= self.limits.text {
+            frame.text.push_str(text);
+            return;
+        }
+        frame.text = String::new();
+        frame.capped = true;
+        frame.unknown_text = true;
+        let what = format!("The value of the element '{}'", frame.shown);
+        let why = format!("it is longer than the {} MiB of one element that are kept while the document is read in pieces", self.limits.text >> 20);
+        self.note(Code::CvcNotChecked, range, &[&what, &why], None);
     }
 
     /// A reference to an entity in the open element: what it stands for is not known here.
@@ -1004,7 +1127,12 @@ impl<'s> XsdValidator<'s> {
     }
 
     /// [`Self::finish`] with, for each problem, where the rule it is about is declared (none when that is not known).
-    pub fn finish_linked(mut self) -> (Vec<Diagnostic>, Vec<Option<Declaration>>) {
+    pub fn finish_linked(self) -> (Vec<Diagnostic>, Vec<Option<Declaration>>) {
+        self.finish_counted().into_lists()
+    }
+
+    /// [`Self::finish_linked`] with the problems counted, and the notes of what was not checked apart.
+    pub fn finish_counted(mut self) -> Findings {
         type Missing = (String, Range<usize>, Option<Declaration>);
         let missing: Vec<Missing> = if self.schema.version == XsdVersion::V1_1 {
             // Validation Root Valid (ID/IDREF), §3.3.4.5: no ID or IDREF value is bound to no element.
@@ -1020,9 +1148,11 @@ impl<'s> XsdValidator<'s> {
         } else {
             self.idrefs.iter().filter(|(id, ..)| !self.ids.contains_key(id)).cloned().collect()
         };
-        for (id, range, declared) in missing {
+        // With IDs that were not kept, a reference that finds none may well find one of them.
+        let known = !self.ids_partial;
+        for (id, range, declared) in missing.into_iter().filter(|_| known) {
             self.report_at(Code::CvcIdrefNotFound, range, &[&id], declared);
         }
-        (self.diagnostics, self.declarations)
+        self.tally.finish()
     }
 }

@@ -265,13 +265,22 @@ pub fn validate_data(text: &str, language: Language, version: u64, location: &st
             verdict: Verdict::Skipped(Skipped::TooLarge),
             problems: Vec::new(),
             truncated: false,
+            found: 0,
             invoice: None,
             consulted: Vec::new(),
         };
     }
     let Some(instance) = read(text, language) else { return finish(version, Vec::new()) };
     if instance.broken {
-        return Validation { version, verdict: Verdict::NotWellFormed, problems: Vec::new(), truncated: false, invoice: None, consulted: Vec::new() };
+        return Validation {
+            version,
+            verdict: Verdict::NotWellFormed,
+            problems: Vec::new(),
+            truncated: false,
+            found: 0,
+            invoice: None,
+            consulted: Vec::new(),
+        };
     }
     let Some((span, reference)) = instance.reference else { return finish(version, Vec::new()) };
     if let Some(why) = instance.note {

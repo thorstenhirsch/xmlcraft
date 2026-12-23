@@ -70,7 +70,9 @@ impl XmlCraftApp {
                     Then::GoToMatchingTag => fmt(tl!("{name} is too large to look for matching tags in"), &[("name", &name)]),
                     Then::Fold(_) | Then::FoldLine(_) => fmt(tl!("{name} is too large to fold"), &[("name", &name)]),
                 },
-                Skipped::Failed => fmt(tl!("Analysing {name} failed. This is a bug; the document is unchanged."), &[("name", &name)]),
+                Skipped::Failed | Skipped::Cancelled => {
+                    fmt(tl!("Analysing {name} failed. This is a bug; the document is unchanged."), &[("name", &name)])
+                }
             };
             return;
         }

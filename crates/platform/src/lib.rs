@@ -18,6 +18,7 @@
 //!   there, and its replacements come back as edits for its buffer instead of being written.
 //! - [`project`]: a folder worked with as a whole: its files listed one folder at a time, every file the engine checks validated, and
 //!   the declarations of its schemas found by name.
+//! - `large_file` (native only): a file too large to be opened, read in pieces for a streaming check.
 
 pub mod client;
 #[cfg(not(target_arch = "wasm32"))]
@@ -27,6 +28,8 @@ pub mod files;
 pub mod folder_compare;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod http;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod large_file;
 pub mod network;
 pub mod project;
 pub mod proxy;

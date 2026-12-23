@@ -273,6 +273,31 @@ impl Buffer {
         Position { line, col: self.rope.byte_slice(start..offset.min(content_end).max(start)).chars().count() }
     }
 
+    /// [`Self::position`] of each of `offsets`. Offsets in ascending order are found by reading each line once, however many of them
+    /// are on it (a document of one very long line with thousands of problems would otherwise read it thousands of times).
+    pub fn positions(&self, offsets: &[usize]) -> Vec<Position> {
+        let mut out = Vec::with_capacity(offsets.len());
+        // The line, the offset and the column of the one before.
+        let mut before: Option<(usize, usize, usize)> = None;
+        for &offset in offsets {
+            let mut offset = offset.min(self.len());
+            while !self.rope.is_char_boundary(offset) {
+                offset -= 1;
+            }
+            let line = self.rope.line_of_byte(offset);
+            let start = self.line_start(line).unwrap_or(0);
+            let at = offset.min(self.line_range(line).map_or(offset, |r| r.end)).max(start);
+            let (from, col) = match before {
+                Some((l, o, col)) if l == line && o <= at => (o, col),
+                _ => (start, 0),
+            };
+            let col = col + self.rope.byte_slice(from..at).chars().count();
+            before = Some((line, at, col));
+            out.push(Position { line, col });
+        }
+        out
+    }
+
     /// The offset of `pos`. A line past the end is the end of the text; a column past the end of the line is the end of the line
     /// (before its line break).
     pub fn offset_of(&self, pos: Position) -> usize {
@@ -411,6 +436,17 @@ mod tests {
         // A column past the end of the line stops at the line's end, before its break.
         assert_eq!(buf.offset_of(Position { line: 0, col: 99 }), 3);
         assert_eq!(buf.offset_of(Position { line: 9, col: 0 }), buf.len());
+    }
+
+    #[test]
+    fn many_positions_are_those_of_each() {
+        let buf = b("aé\n日本x日本\r\nlast");
+        let ascending: Vec<usize> = (0..=buf.len() + 2).collect();
+        let descending: Vec<usize> = ascending.iter().rev().copied().collect();
+        for offsets in [ascending, descending] {
+            let one_by_one: Vec<Position> = offsets.iter().map(|&o| buf.position(o)).collect();
+            assert_eq!(buf.positions(&offsets), one_by_one);
+        }
     }
 
     #[test]

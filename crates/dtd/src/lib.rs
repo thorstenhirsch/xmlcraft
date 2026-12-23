@@ -33,10 +33,11 @@ pub use model::{
     AttDef, AttType, AttlistDecl, ContentSpec, Default, Dtd, ElementDecl, EntityDecl, EntityValue, ExternalId, NotationDecl, Occurs, Particle,
     ParticleKind, Place,
 };
+pub use namespaces::{NamespaceCheck, namespaces_need_grammar};
 pub use parse::{
     DoctypeInput, DtdDiagnostic, ExternalRef, LoadRequest, Loaded, MAX_DECLARATIONS, MAX_DIAGNOSTICS, MAX_EXPANDED_BYTES, MAX_GROUP_DEPTH,
     MAX_LOADED_BYTES, MAX_LOADS, MAX_PE_DEPTH, NoLoader, Parsed, SubsetLoader, parse_doctype, parse_dtd_file, parse_external_subset,
     parse_internal_subset,
 };
-pub use references::{check_references, is_standalone};
+pub use references::{References, check_references, is_standalone};
 pub use resolving::{MAX_EXTERNAL_BYTES, ResolvingSubsetLoader};

@@ -49,6 +49,7 @@ pub mod schemastore;
 pub mod schematron;
 pub mod selfcheck;
 pub mod soap;
+pub mod stream_validation;
 mod tag_context;
 pub mod templates;
 pub mod validation;

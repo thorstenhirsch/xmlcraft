@@ -19,7 +19,7 @@ use crate::tools::ToolDef;
 use crate::{Automation, Content, Result};
 
 /// The most problems one call lists.
-const MAX_PROBLEMS: usize = 500;
+pub(crate) const MAX_PROBLEMS: usize = 500;
 
 pub(crate) fn tools() -> Vec<ToolDef> {
     vec![
@@ -32,7 +32,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
                       and as 1.0 otherwise; what XSD 1.1 adds and is not supported yet is reported, and a document is then not reported valid) (an electronic invoice in UBL 2.1 that names none is checked against the UBL schema that ships with the app; the schema documents it includes and imports \
                       are found as files, in the open documents, or among the schemas that ship with the app); otherwise against the DTD its DOCTYPE declares: the internal \
                       subset and the external subset and parameter entities that are files. Nothing is downloaded. A document with neither has nothing to be valid against. \
-                      Returns the counts and the problems with their position and message; `kind` says whether a problem is about well-formedness, validity or the schema \
+                      A document larger than 32 MiB is validated as it is read, not held (`streamed` is then true; a file named by `path` is read in pieces and may be larger than what can be opened): against the DTD or the XML Schema as above, with memory that does not grow with the document. What cannot be checked that way (an XSD 1.1 assertion or alternative over more than is kept, a limit that was reached, Schematron rules, XBRL consistency) is reported as an error, never passed over, and only the first problems are listed (`errors` counts all). Returns the counts and the problems with their position and message; `kind` says whether a problem is about well-formedness, validity or the schema \
                       (`schema_errors` counts those), and `file` names the external text a problem is in; `schemas` lists the schema documents that were read. A validity problem of a rule that is declared somewhere has a \
                       `declaration` with the `file` (null for the document itself, whose internal DTD subset declares it), `line` and `column` of the element, attribute, type, facet or \
                       DTD declaration; there is none where that is not known.",
@@ -186,9 +186,17 @@ fn schema_check(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
 
 fn xml_validate(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
     let options = validation_options(args)?;
+    let schema = args.get("schema").and_then(Value::as_str);
+    // A large XML file is read in pieces: all of it is never held, and it may be larger than what is opened.
+    if let Some(large) = crate::validate_large::large_file(a, args)? {
+        return crate::validate_large::validate(a, &large, schema, &options);
+    }
     let source = source(a, args)?;
     if source.text.len() > xmlcraft_engine::analysis::MAX_ANALYSED_BYTES {
-        return fail("the text is too large to analyse");
+        if source.language != xmlcraft_engine::language::Language::Xml {
+            return fail("the text is too large to analyse");
+        }
+        return crate::validate_large::validate(a, &crate::validate_large::Large::Text(source), schema, &options);
     }
     if source.language == xmlcraft_engine::language::Language::Dtd {
         if args.get("schema").is_some() {
@@ -197,7 +205,6 @@ fn xml_validate(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
         return check_dtd_file(a, &source);
     }
     let parsed = parse(&source.text);
-    let schema = args.get("schema").and_then(Value::as_str);
     let root = parsed.syntax();
     let has_doctype = root.children().any(|c| c.kind() == SyntaxKind::Doctype);
     if schema.is_some() || (!has_doctype && !schema_hints(&root).is_empty()) {
@@ -334,14 +341,18 @@ fn describe_problem(kind: &str, diagnostic: &Diagnostic, file: Option<String>, b
         "end": diagnostic.span.end,
     });
     if let Some(buffer) = buffer {
-        let (line, column) = position_json(buffer, diagnostic.span.start.min(buffer.len()));
-        let (end_line, end_column) = position_json(buffer, diagnostic.span.end.min(buffer.len()));
-        value["line"] = json!(line);
-        value["column"] = json!(column);
-        value["end_line"] = json!(end_line);
-        value["end_column"] = json!(end_column);
+        let position = |offset: usize| position_json(buffer, offset.min(buffer.len()));
+        add_position(&mut value, position(diagnostic.span.start), position(diagnostic.span.end));
     }
     value
+}
+
+/// Where a problem starts and ends, as line and column.
+pub(crate) fn add_position(value: &mut Value, (line, column): (usize, usize), (end_line, end_column): (usize, usize)) {
+    value["line"] = json!(line);
+    value["column"] = json!(column);
+    value["end_line"] = json!(end_line);
+    value["end_column"] = json!(end_column);
 }
 
 /// The resolver the schema documents of a call are found with: the documents that are open (as they are being edited, not as saved), the
