@@ -2,7 +2,7 @@
 
 **Stage: 0.5.0 released** (XQuery Update, modules and completion, the XSLT and XQuery debuggers and profilers, soft wrap, fonts for other scripts, `xs:redefine` and restriction checks; the Windows builds are unsigned, the macOS app is ad-hoc signed) · now: the way to the next release (M5–M10, docs/roadmap.md); what is left of M3 and M4 (quick fixes beyond the common ones: elements in the wrong order, wrong values of a type, undeclared entities; XSD authoring, the OASIS and other bundled sets that need the owner's decision, Preferences ▸ Schemas, the xsdtests failures in gap 21); M0's release dry run builds all six targets, install-and-launch is verified on Windows ARM64 only
 
-> **Last reviewed:** 2026-12-23 · **Last updated:** 2026-12-23 · **Change:** 0.6.0 features in: schema view, XSLT back-mapping, project window, declaration links, large-file validation, RELAX NG, editing comfort. Earlier changes are in the progress log. · **Target:** the leading commercial XML editors, 2026 (public documentation)
+> **Last reviewed:** 2026-12-23 · **Last updated:** 2026-12-23 · **Change:** the pages of the invoice PDF (M13.20–M13.22). Earlier changes are in the progress log. · **Target:** the leading commercial XML editors, 2026 (public documentation)
 
 XmlCraft is a clean-room, open-source XML editor built to match the feature set of the leading commercial XML editors, written in Rust with egui, like its sibling [PdfCraft](https://github.com/storytold/pdfcraft). The first release (0.1.0) is an XML editor with XSD and DTD support, validation, schema generation from XML, and sample XML generation from schemas. JSON and YAML follow.
 
@@ -23,6 +23,7 @@ XmlCraft is a clean-room, open-source XML editor built to match the feature set 
 
 ## Progress log
 
+- 2026-12-23: M13.20–M13.22, the pages of the invoice PDF: `pdf-render` draws a page within limits (craft-libs' `hayro`), the tool `pdf_render_page` writes it as a PNG, and the E-Rechnung window's new Pages tab shows it with previous and next, fit width and zoom. Two more CC0 colour profiles and the standard-14 width tables were approved by the owner for it.
 - 2026-12-23: M19, editing comfort: show whitespace, line endings and indentation guides; bookmarks that move with edits and undo; a split editor, side by side or stacked, with carets, folds and scroll of its own in each pane.
 - 2026-12-23: M21, RELAX NG validation in the XML and compact syntax (`xmlcraft-relaxng`): `xml-model` and Assign Schema, F8 and Validate While Typing saying what was expected where, `.rng`/`.rnc` checked as schemas, the same in the tools and CLI; `cargo xtask conformance relaxng`: 960 of 965 and 132 of 133. Not for documents above 32 MiB, which is said.
 - 2026-12-23: M20, a document above 32 MiB is validated against its XML Schema or DTD as it is read (F8 with progress and Stop; `xml_validate` and `xmlcraft-cli validate` read a file of any size in pieces). The streaming and the tree validator give the same problems on every instance of the W3C suites. Also fixed: an error past the most problems kept did not make a document invalid, and elements nested deeper than 1,024 were not validated.
