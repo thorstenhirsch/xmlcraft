@@ -59,10 +59,11 @@ xmlcraft-grid = { path = "crates/grid", version = "0.6.0" }
 xmlcraft-einvoice = { path = "crates/einvoice", version = "0.6.0" }
 xmlcraft-pdf = { path = "crates/pdf", version = "0.6.0" }
 xmlcraft-invoice-pdf = { path = "crates/invoice-pdf", version = "0.6.0" }
-# The PDF object layer of craft-libs (`craft-pdf`'s `cos`, where PdfCraft moved its `pdfcraft-cos`; MIT OR Apache-2.0), at craft-atomic's
-# revision: the invoice PDF is written with it (`xmlcraft-invoice-pdf`). Its bounded JBIG2 decoder comes with it as a path dependency
-# inside craft-libs, so no `[patch]` is needed.
-craft-pdf = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "89c680e0392db955963003201de92deb17a3028a", default-features = false, features = ["cos"] }
+xmlcraft-pdf-render = { path = "crates/pdf-render", version = "0.6.0" }
+# The PDF layer of craft-libs (MIT OR Apache-2.0), at craft-atomic's revision. Each crate names the features it needs: `cos` (the object
+# layer, where PdfCraft moved its `pdfcraft-cos`) writes the invoice PDF (`xmlcraft-invoice-pdf`), and `raster` (hayro) draws the pages
+# of one for the preview (`xmlcraft-pdf-render`). The renderer is taken from the same revision by the patch table below.
+craft-pdf = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "89c680e0392db955963003201de92deb17a3028a", default-features = false }
 # Font tables (metrics, character map) for the embedded Inter face of the invoice PDF; already in the tree through egui.
 skrifa = "0.50"
 xmlcraft-infer = { path = "crates/infer", version = "0.6.0" }
@@ -149,6 +150,17 @@ egui_extras = { git = "https://github.com/storytold/egui.git", rev = "c4550042e0
 egui_kittest = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
 eframe = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
 winit = { git = "https://github.com/storytold/winit.git", rev = "3fd7ae64762f82a73b78bd24f453f82c4291067d" }
+# The PDF renderer of `craft-pdf`'s `raster` feature, from craft-libs at the revision above: hayro with PdfCraft's patches for hostile
+# files (depth, size and loop guards; vendor/README.md in PdfCraft), and the rasterizer it draws with (vello_cpu 0.0.8, apart from the
+# 0.2 egui draws with). One copy of each, as `craft-stream-codecs` already takes hayro-jbig2 from there.
+hayro = { git = "https://github.com/storytold/craft-libs", rev = "89c680e0392db955963003201de92deb17a3028a" }
+hayro-interpret = { git = "https://github.com/storytold/craft-libs", rev = "89c680e0392db955963003201de92deb17a3028a" }
+hayro-syntax = { git = "https://github.com/storytold/craft-libs", rev = "89c680e0392db955963003201de92deb17a3028a" }
+hayro-jbig2 = { git = "https://github.com/storytold/craft-libs", rev = "89c680e0392db955963003201de92deb17a3028a" }
+hayro-cmap = { git = "https://github.com/storytold/craft-libs", rev = "89c680e0392db955963003201de92deb17a3028a" }
+hayro-postscript = { git = "https://github.com/storytold/craft-libs", rev = "89c680e0392db955963003201de92deb17a3028a" }
+vello_common = { git = "https://github.com/storytold/craft-libs", rev = "89c680e0392db955963003201de92deb17a3028a" }
+vello_cpu = { git = "https://github.com/storytold/craft-libs", rev = "89c680e0392db955963003201de92deb17a3028a" }
 # The XPath engine with its NaN comparisons fixed (vendor/README.md): `NaN gt 0` was true.
 xee-interpreter = { path = "vendor/xee-interpreter" }
 # The XPath parser (vendor/README.md), vendored to fix its exponential parse time in bracket nesting (#217).

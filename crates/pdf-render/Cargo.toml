@@ -1,0 +1,19 @@
+[package]
+name = "xmlcraft-pdf-render"
+description = "XmlCraft's bounded rendering of one page of a PDF to pixels, for the preview of an invoice PDF"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+craft-pdf = { workspace = true, features = ["raster"] }
+# Writing a page as an image (the version the UI's control channel already encodes screenshots with).
+png = "0.18"
+
+[dev-dependencies]
+xmlcraft-invoice-pdf = { workspace = true }

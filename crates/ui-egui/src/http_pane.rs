@@ -122,6 +122,11 @@ pub(crate) enum Outcome {
         path: std::path::PathBuf,
         result: Result<(), String>,
     },
+    /// A page of an invoice PDF the E-Rechnung tool asked to have drawn.
+    PdfPage {
+        serial: u64,
+        result: Box<Result<xmlcraft_pdf_render::Page, String>>,
+    },
     /// A hybrid PDF the E-Rechnung tool made.
     InvoicePdf {
         serial: u64,
@@ -272,6 +277,11 @@ pub(crate) fn answer_extension(body: &str) -> &'static str {
 impl XmlCraftApp {
     /// Run `job` on a thread (without one, on the web, at once); its outcome comes back through `pump_http`.
     pub(crate) fn spawn_http(&self, job: impl FnOnce() -> Outcome + Send + 'static) -> Result<(), String> {
+        self.spawn_worker("http", None, job)
+    }
+
+    /// [`Self::spawn_http`] on a thread with a name and, when `stack` is given, that much stack.
+    pub(crate) fn spawn_worker(&self, name: &str, stack: Option<usize>, job: impl FnOnce() -> Outcome + Send + 'static) -> Result<(), String> {
         let (tx, ctx) = (self.http.tx.clone(), self.ctx.clone());
         let run = move |job: Job| {
             let _ = tx.send(job());
@@ -281,14 +291,18 @@ impl XmlCraftApp {
         };
         #[cfg(target_arch = "wasm32")]
         {
+            let _ = (name, stack);
             run(Box::new(job));
             Ok(())
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
             let slot: Arc<Mutex<Option<Job>>> = Arc::new(Mutex::new(Some(Box::new(job))));
-            std::thread::Builder::new()
-                .name("http".into())
+            let mut builder = std::thread::Builder::new().name(name.to_owned());
+            if let Some(stack) = stack {
+                builder = builder.stack_size(stack);
+            }
+            builder
                 .spawn(move || {
                     let taken = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
                     if let Some(job) = taken {
@@ -422,6 +436,10 @@ impl XmlCraftApp {
             }
             if let Outcome::SchemaExport { path, result } = outcome {
                 self.schema_exported(&path, result);
+                continue;
+            }
+            if let Outcome::PdfPage { serial, result } = outcome {
+                self.einvoice.preview.drawn(serial, *result);
                 continue;
             }
             if let Outcome::InvoicePdf { serial, result } = outcome {

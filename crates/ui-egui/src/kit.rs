@@ -231,9 +231,24 @@ pub fn toggle_chip(ui: &mut egui::Ui, selected: bool, label: &str) -> Response {
 
 /// Exclusive choices side by side: the chosen one is filled. Each segment is a labelled button. True when the choice changed.
 pub fn segmented<T: Copy + PartialEq>(ui: &mut egui::Ui, current: &mut T, options: &[(T, &str)]) -> bool {
+    segments(ui, current, options, SEGMENT_PADDING)
+}
+
+/// [`segmented`] that draws its segments closer together when the width left is too small for them.
+pub fn segmented_fit<T: Copy + PartialEq>(ui: &mut egui::Ui, current: &mut T, options: &[(T, &str)]) -> bool {
+    let font = theme::medium(12.5);
+    let text: f32 = options.iter().map(|(_, label)| widgets::text_width(ui, label, &font)).sum();
+    let padding = ((ui.available_width() - 6.0 - text) / options.len().max(1) as f32).floor().clamp(8.0, SEGMENT_PADDING);
+    segments(ui, current, options, padding)
+}
+
+/// The room beside the label of a segment.
+const SEGMENT_PADDING: f32 = 28.0;
+
+fn segments<T: Copy + PartialEq>(ui: &mut egui::Ui, current: &mut T, options: &[(T, &str)], padding: f32) -> bool {
     let t = Tokens::get(ui.ctx());
     let font = theme::medium(12.5);
-    let widths: Vec<f32> = options.iter().map(|(_, label)| widgets::text_width(ui, label, &font) + 28.0).collect();
+    let widths: Vec<f32> = options.iter().map(|(_, label)| widgets::text_width(ui, label, &font) + padding).collect();
     let total: f32 = widths.iter().sum::<f32>() + 6.0;
     let (track, _) = ui.allocate_exact_size(vec2(total, PILL_HEIGHT + 2.0), Sense::hover());
     ui.painter().rect(track, CornerRadius::same(((PILL_HEIGHT + 2.0) / 2.0) as u8), t.field, Stroke::new(1.0, t.border), StrokeKind::Inside);

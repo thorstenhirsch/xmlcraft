@@ -18,6 +18,7 @@ mcp = []
 [dependencies]
 xmlcraft-catalog = { workspace = true }
 xmlcraft-pdf = { workspace = true }
+xmlcraft-pdf-render = { workspace = true }
 xmlcraft-convert = { workspace = true }
 xmlcraft-query = { workspace = true }
 xmlcraft-xquery = { workspace = true }
@@ -59,4 +60,6 @@ getrandom = "0.4"
 
 [dev-dependencies]
 xmlcraft-avro = { workspace = true }
+# Reading back the pictures `pdf_render_page` writes.
+png = "0.18"
 tempfile = "3"

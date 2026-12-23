@@ -64,6 +64,7 @@ pub const TABLE: &[(&str, Class)] = &[
     ("einvoice", Class::Layer(4)),
     ("schema-view", Class::Layer(4)),
     ("invoice-pdf", Class::Layer(4)),
+    ("pdf-render", Class::Layer(4)),
     ("infer", Class::Layer(4)),
     ("sample", Class::Layer(4)),
     ("format", Class::Layer(4)),
@@ -133,6 +134,8 @@ pub const SIDEWAYS: &[(&str, &str)] = &[
     ("einvoice", "schematron"),
     // The visual invoice reads the neutral model of an e-invoice.
     ("invoice-pdf", "einvoice"),
+    // The tests of the page renderer draw the PDF that invoice-pdf makes (dev-dependency only).
+    ("pdf-render", "invoice-pdf"),
     // Completion asks the validator for the context at the cursor.
     ("complete", "validate"),
     // Generators write their output through the formatter, and their tests validate it.

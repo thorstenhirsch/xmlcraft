@@ -6,6 +6,7 @@
 
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use xmlcraft_editor::{Editor, Settings, Syntax};
@@ -132,8 +133,8 @@ pub struct Document {
 
 /// What a PDF document came from: the whole file, and the embedded XML as it was.
 struct PdfSource {
-    /// The bytes of the PDF as they were read (or last written).
-    file: Vec<u8>,
+    /// The bytes of the PDF as they were read (or last written). Shared, so that a preview of its pages does not copy them.
+    file: Arc<Vec<u8>>,
     /// The name of the embedded file shown.
     name: String,
     /// The bytes of that embedded file, as they were read (or last written): text that encodes to the same is not a change.
@@ -323,7 +324,7 @@ impl Document {
         editor.load(&decoded.text);
         editor.set_syntax(Syntax::Xml);
         let source = PdfSource {
-            file: bytes.to_vec(),
+            file: Arc::new(bytes.to_vec()),
             name: chosen.name.clone(),
             xml: data,
             not_editable: pdf.why_not_editable(),
@@ -359,6 +360,12 @@ impl Document {
             xml_bytes: p.xml.len(),
             pdf_bytes: p.file.len(),
         })
+    }
+
+    /// For a PDF document, the bytes of the PDF as they were read (or last saved): what its pages show. An edit of the embedded XML
+    /// does not change them until the document is saved, and never changes what the pages say.
+    pub fn pdf_file(&self) -> Option<Arc<Vec<u8>>> {
+        self.pdf.as_ref().map(|p| p.file.clone())
     }
 
     /// For a PDF document, why saving it as a PDF would be refused (it is encrypted, signed, certified or damaged), if it would.
@@ -699,12 +706,13 @@ impl Document {
     fn pdf_bytes(&self, source: &PdfSource, now: i64) -> Result<Vec<u8>, SaveError> {
         let text = self.to_bytes_as(Language::Xml)?;
         if text == source.xml {
-            return Ok(source.file.clone());
+            return Ok(source.file.as_ref().clone());
         }
         if let Some(why) = &source.not_editable {
             return Err(SaveError::Invalid(format!("this PDF is not changed: {why}. Save the XML as a file of its own instead")));
         }
-        let pdf = xmlcraft_pdf::Pdf::open(source.file.clone()).map_err(|e| SaveError::Invalid(format!("the PDF cannot be read again ({e})")))?;
+        let pdf =
+            xmlcraft_pdf::Pdf::open(source.file.as_ref().clone()).map_err(|e| SaveError::Invalid(format!("the PDF cannot be read again ({e})")))?;
         let files = pdf.embedded_files();
         let file = files
             .iter()
@@ -772,7 +780,7 @@ impl Document {
                 (true, Some(bytes)) => {
                     let xml = self.to_bytes_as(Language::Xml).unwrap_or_default();
                     Some(PdfSource {
-                        file: bytes.to_vec(),
+                        file: Arc::new(bytes.to_vec()),
                         name: source.name,
                         xml,
                         not_editable: source.not_editable,
