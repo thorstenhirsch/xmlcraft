@@ -1,6 +1,7 @@
 //! Bookmarks in the shell: the commands and the list to jump from. The bookmarks themselves belong to the editor
 //! (`xmlcraft_editor`): they move with the text and live as long as the document is open.
 
+use egui::epaint::text::{ByteIndex, LayoutJob, LayoutSection, TextFormat};
 use egui::{Align2, Key, Modifiers, Rect, Sense, pos2, vec2};
 
 use crate::dialog::Dialog;
@@ -277,22 +278,31 @@ impl XmlCraftApp {
     }
 }
 
-/// `text` on one line, cut with "…" at `width`. Punctuation is set in sections of its own, as the editor does, so that `<!--` is not
-/// drawn as arrows.
+/// `text` on one line, cut with "…" at `width`.
 fn cut(ui: &egui::Ui, text: &str, font: egui::FontId, color: egui::Color32, width: f32) -> std::sync::Arc<egui::Galley> {
-    let format = egui::TextFormat::simple(font, color);
-    let mut job = egui::text::LayoutJob::default();
+    let mut job = one_by_one(text, font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(0.0));
+    ui.painter().layout_job(job)
+}
+
+/// A layout of `text` that sets adjacent punctuation in sections of its own, as the editor does, so that `<!--` is not drawn as
+/// arrows. (`LayoutJob::append` would join sections of one format again.)
+fn one_by_one(text: &str, font: egui::FontId, color: egui::Color32) -> LayoutJob {
+    let format = TextFormat::simple(font, color);
+    let section = |from: usize, to: usize| LayoutSection { leading_space: 0.0, byte_range: ByteIndex(from)..ByteIndex(to), format: format.clone() };
+    let mut job = LayoutJob { text: text.to_owned(), ..LayoutJob::default() };
     let (mut start, mut previous) = (0, ' ');
     for (at, c) in text.char_indices() {
         if previous.is_ascii_punctuation() && c.is_ascii_punctuation() {
-            job.append(text.get(start..at).unwrap_or_default(), 0.0, format.clone());
+            job.sections.push(section(start, at));
             start = at;
         }
         previous = c;
     }
-    job.append(text.get(start..).unwrap_or_default(), 0.0, format);
-    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(0.0));
-    ui.painter().layout_job(job)
+    if start < text.len() {
+        job.sections.push(section(start, text.len()));
+    }
+    job
 }
 
 /// A small bookmark: a ribbon with a notch at the bottom, its top left at `at`.
@@ -303,5 +313,24 @@ fn ribbon(ui: &egui::Ui, at: egui::Pos2, color: egui::Color32) {
     let base = at.y + h - notch;
     for x in [at.x, at.x + w] {
         painter.add(egui::Shape::convex_polygon(vec![pos2(x, base), pos2(x, at.y + h), pos2(at.x + w / 2.0, base)], color, egui::Stroke::NONE));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_two_punctuation_characters_share_a_section_so_none_are_joined() {
+        for text in ["<!-- a -->", "a=\"b\"/>", "é<=ü!", ""] {
+            let job = one_by_one(text, egui::FontId::monospace(12.0), egui::Color32::BLACK);
+            let parts: Vec<&str> =
+                job.sections.iter().map(|s| text.get(s.byte_range.start.0..s.byte_range.end.0).expect("whole characters")).collect();
+            assert_eq!(parts.concat(), text, "every byte is in a section, in order");
+            for part in parts {
+                let together = part.chars().zip(part.chars().skip(1)).any(|(a, b)| a.is_ascii_punctuation() && b.is_ascii_punctuation());
+                assert!(!together, "{part:?} of {text:?}");
+            }
+        }
     }
 }
