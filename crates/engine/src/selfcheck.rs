@@ -333,6 +333,26 @@ fn carets_are_in_the_text(editor: &Editor) -> Result<(), String> {
     Ok(())
 }
 
+/// The carets of every pane are in the text too, and every bookmark is on a line of it, each line once.
+fn panes_and_bookmarks_are_in_the_text(editor: &Editor) -> Result<(), String> {
+    let buffer = editor.buffer();
+    for view in editor.views() {
+        for selection in editor.view_selections(view).unwrap_or_default() {
+            for offset in [selection.anchor, selection.head] {
+                if !is_a_place_in(buffer, offset) {
+                    return Err(format!("a caret of pane {view} at {offset} is not on a character boundary of the {} bytes", buffer.len()));
+                }
+            }
+        }
+    }
+    let lines = editor.bookmarked_lines();
+    let in_order = lines.iter().zip(lines.iter().skip(1)).all(|(before, after)| before < after);
+    if !in_order || lines.last().is_some_and(|&line| line >= buffer.line_count()) {
+        return Err(format!("the bookmarks {lines:?} are not lines of the {} of the text, each once", buffer.line_count()));
+    }
+    Ok(())
+}
+
 /// The longest document `edit` mode edits: the history keeps 64 MiB and then drops its oldest steps, and a run of steps that each touch
 /// much of a large document would pass that, so undoing all of it could not give back the original. 160 steps of at most this much
 /// (twice, for the inverses) stay well within.
@@ -346,7 +366,18 @@ fn stress(bytes: &[u8]) -> Result<(), String> {
     }
     let original = doc.editor().text();
     let mut rng = Rng(fxhash(bytes) | 1);
+    // Panes and bookmarks have numbers of their own, so that a finding's steps of editing stay what they were.
+    let mut side = Rng(fxhash(bytes).rotate_left(17) | 1);
     for step in 0..STEPS {
+        match side.below(12) {
+            0 => drop(doc.editor_mut().switch_view(side.below(3) as u32)),
+            1 => drop(doc.editor_mut().toggle_bookmarks_at_carets()),
+            2 if side.below(8) == 0 => {
+                let shown = doc.editor().view();
+                doc.editor_mut().keep_only_view(shown);
+            }
+            _ => {}
+        }
         let len = doc.editor().buffer().len();
         let (at, other) = (rng.below(len.saturating_add(1)), rng.below(len.saturating_add(1)));
         let kind = rng.below(24);
@@ -405,6 +436,7 @@ fn stress(bytes: &[u8]) -> Result<(), String> {
             _ => drop(doc.editor_mut().select_next_occurrence()),
         }
         carets_are_in_the_text(doc.editor()).map_err(|e| format!("step {step} (kind {kind}): {e}"))?;
+        panes_and_bookmarks_are_in_the_text(doc.editor()).map_err(|e| format!("step {step} (kind {kind}): {e}"))?;
     }
     // Saving after the edits must not panic; it may refuse (a character the encoding cannot hold).
     drop(doc.to_bytes());
