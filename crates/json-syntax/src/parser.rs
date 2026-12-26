@@ -1,11 +1,15 @@
 //! A tolerant reader: whatever the text, it gives back the values it could make out and the problems it found, with their places.
 
+use std::collections::HashSet;
 use std::ops::Range;
 
 use xmlcraft_syntax::{Code, Diagnostic};
 
 use crate::lexer::{Kind, Lexer, Token};
 use crate::value::{Data, Member, Value};
+
+/// How many members an object has before their names are kept in a set.
+const WIDE: usize = 16;
 
 /// How strictly a text is read.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -35,6 +39,23 @@ impl Default for Options {
     }
 }
 
+/// The name a value has as a member of an object, and where the name is written.
+pub struct Key<'a> {
+    pub name: &'a str,
+    pub span: Range<usize>,
+}
+
+/// What a reading tells as it goes, for a text too large to be kept as a tree ([`read`]).
+pub trait Listener {
+    /// An object (`object`) or an array starts at `start`: the value of the member `key`, or, without one, an item of an array or the
+    /// value of the text.
+    fn open(&mut self, object: bool, start: usize, key: Option<Key<'_>>);
+    /// The object or array that opened last, and has not ended, ends at `end` (with its closing bracket, when it has one).
+    fn close(&mut self, end: usize);
+    /// A value that holds no others.
+    fn scalar(&mut self, value: &Value, key: Option<Key<'_>>);
+}
+
 /// What a reading made of a text.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Parse {
@@ -52,11 +73,26 @@ struct Reader<'a> {
     depth: usize,
     /// A comment was reported already (one problem says it).
     commented: bool,
+    /// Told what is read, and then nothing is kept.
+    listener: Option<&'a mut dyn Listener>,
+    /// The name of the member whose value is read next (kept for the listener).
+    key: Option<(String, Range<usize>)>,
 }
 
 /// Read a text that holds one value.
 pub fn parse(text: &str, options: &Options) -> Parse {
+    run(text, options, None)
+}
+
+/// Read a text that holds one value, telling `listener` what is there and keeping none of it; the problems are those [`parse`] finds.
+pub fn read(text: &str, options: &Options, listener: &mut dyn Listener) -> Vec<Diagnostic> {
+    run(text, options, Some(listener)).diagnostics
+}
+
+fn run<'a>(text: &'a str, options: &Options, listener: Option<&'a mut dyn Listener>) -> Parse {
     let mut reader = Reader {
+        listener,
+        key: None,
         lexer: Lexer::new(text, options.dialect == Dialect::Json5),
         peeked: None,
         options: *options,
@@ -79,14 +115,22 @@ pub fn parse(text: &str, options: &Options) -> Parse {
     Parse { root, diagnostics: reader.diagnostics }
 }
 
+/// The lines of JSON Lines that hold a value (those that are not blank), with where each is (without its break).
+pub fn lines(text: &str) -> impl Iterator<Item = (Range<usize>, &str)> {
+    let mut start = 0;
+    text.split_inclusive('\n').filter_map(move |line| {
+        let at = start;
+        start += line.len();
+        let content = line.trim_end_matches(['\n', '\r']);
+        (!content.trim().is_empty()).then(|| (at..at + content.len(), content))
+    })
+}
+
 /// Read JSON Lines: every line that is not blank is a value of its own. The range is the line (without its break).
 pub fn parse_lines(text: &str, options: &Options) -> Vec<(Range<usize>, Parse)> {
-    let mut out = Vec::new();
-    let mut start = 0;
-    for line in text.split_inclusive('\n') {
-        let end = start + line.len();
-        let content = line.trim_end_matches(['\n', '\r']);
-        if !content.trim().is_empty() {
+    lines(text)
+        .map(|(range, content)| {
+            let start = range.start;
             let mut parse = parse(content, options);
             // Places are those of the whole text.
             for d in &mut parse.diagnostics {
@@ -95,11 +139,9 @@ pub fn parse_lines(text: &str, options: &Options) -> Vec<(Range<usize>, Parse)> 
             if let Some(root) = &mut parse.root {
                 shift(root, start);
             }
-            out.push((start..start + content.len(), parse));
-        }
-        start = end;
-    }
-    out
+            (range, parse)
+        })
+        .collect()
 }
 
 fn shift(value: &mut Value, by: usize) {
@@ -187,13 +229,37 @@ impl Reader<'_> {
             Kind::LBracket => Some(self.array()),
             Kind::Str { quote, closed } => {
                 self.bump();
-                Some(self.string_value(&token, quote, closed))
+                let value = self.string_value(&token, quote, closed);
+                self.tell_scalar(&value);
+                Some(value)
             }
             Kind::Word => {
                 self.bump();
-                Some(self.word_value(&token))
+                let value = self.word_value(&token);
+                self.tell_scalar(&value);
+                Some(value)
             }
             Kind::RBrace | Kind::RBracket | Kind::Colon | Kind::Comma | Kind::LineComment | Kind::BlockComment { .. } => None,
+        }
+    }
+
+    fn tell_scalar(&mut self, value: &Value) {
+        if let Some(listener) = self.listener.as_deref_mut() {
+            let key = self.key.take();
+            listener.scalar(value, key.as_ref().map(|(name, span)| Key { name, span: span.clone() }));
+        }
+    }
+
+    fn tell_open(&mut self, object: bool, start: usize) {
+        if let Some(listener) = self.listener.as_deref_mut() {
+            let key = self.key.take();
+            listener.open(object, start, key.as_ref().map(|(name, span)| Key { name, span: span.clone() }));
+        }
+    }
+
+    fn tell_close(&mut self, end: usize) {
+        if let Some(listener) = self.listener.as_deref_mut() {
+            listener.close(end);
         }
     }
 
@@ -320,11 +386,17 @@ impl Reader<'_> {
     fn object(&mut self) -> Value {
         let open = self.bump().map(|t| t.span).unwrap_or(0..0);
         let mut members: Vec<Member> = Vec::new();
+        self.tell_open(true, open.start);
         if self.depth >= self.options.max_depth {
             let end = self.skip_nested(&open);
             self.report(Code::JsonTooDeep, open.clone(), vec![self.options.max_depth.to_string()]);
+            self.tell_close(end);
             return Value { span: open.start..end, data: Data::Object(members) };
         }
+        // The names seen: in a set for an object that is not kept, or once it is wide (comparing each name with every one before it
+        // takes a time that grows with the square of their number).
+        let keep = self.listener.is_none();
+        let mut names: Option<HashSet<String>> = (!keep).then(HashSet::new);
         self.depth += 1;
         let mut end = open.end;
         let mut closed = false;
@@ -360,11 +432,20 @@ impl Reader<'_> {
                         end = self.peeked.as_ref().map_or(end.max(member_start), |t| t.span.start);
                         continue;
                     };
-                    if members.iter().any(|m| m.key == member.key) {
+                    let seen = match &mut names {
+                        Some(names) => !names.insert(member.key.clone()),
+                        None => members.iter().any(|m| m.key == member.key),
+                    };
+                    if seen {
                         self.report(Code::JsonDuplicateKey, member.key_span.clone(), vec![member.key.clone()]);
                     }
                     end = member.value.span.end.max(member.key_span.end);
-                    members.push(member);
+                    if keep {
+                        members.push(member);
+                        if names.is_none() && members.len() >= WIDE {
+                            names = Some(members.iter().map(|m| m.key.clone()).collect());
+                        }
+                    }
                     after_comma = None;
                     match self.peek().cloned() {
                         Some(next) if next.kind == Kind::Comma => {
@@ -388,6 +469,7 @@ impl Reader<'_> {
         if !closed {
             self.report(Code::JsonUnclosedObject, open.clone(), vec![]);
         }
+        self.tell_close(end);
         Value { span: open.start..end, data: Data::Object(members) }
     }
 
@@ -415,6 +497,10 @@ impl Reader<'_> {
             }
         };
         let start = key_span.end;
+        // (The name the listener is told with the value. Taken back below if no value is there to take it.)
+        if self.listener.is_some() {
+            self.key = Some((key.clone(), key_span.clone()));
+        }
         let colon_seen = match self.peek().cloned() {
             Some(t) if t.kind == Kind::Colon => {
                 self.bump();
@@ -433,7 +519,9 @@ impl Reader<'_> {
                 if colon_seen || self.peek().is_some() {
                     self.report(Code::JsonExpectedValue, at..at, vec![]);
                 }
-                Value { span: key_span.end..key_span.end, data: Data::Null }
+                let value = Value { span: key_span.end..key_span.end, data: Data::Null };
+                self.tell_scalar(&value);
+                value
             }
         };
         Some(Member { key, key_span, value })
@@ -442,11 +530,14 @@ impl Reader<'_> {
     fn array(&mut self) -> Value {
         let open = self.bump().map(|t| t.span).unwrap_or(0..0);
         let mut items: Vec<Value> = Vec::new();
+        self.tell_open(false, open.start);
         if self.depth >= self.options.max_depth {
             let end = self.skip_nested(&open);
             self.report(Code::JsonTooDeep, open.clone(), vec![self.options.max_depth.to_string()]);
+            self.tell_close(end);
             return Value { span: open.start..end, data: Data::Array(items) };
         }
+        let keep = self.listener.is_none();
         self.depth += 1;
         let mut end = open.end;
         let mut closed = false;
@@ -477,7 +568,9 @@ impl Reader<'_> {
                 _ => {
                     let Some(item) = self.value() else { break };
                     end = item.span.end;
-                    items.push(item);
+                    if keep {
+                        items.push(item);
+                    }
                     after_comma = None;
                     match self.peek().cloned() {
                         Some(next) if next.kind == Kind::Comma => {
@@ -500,6 +593,7 @@ impl Reader<'_> {
         if !closed {
             self.report(Code::JsonUnclosedArray, open.clone(), vec![]);
         }
+        self.tell_close(end);
         Value { span: open.start..end, data: Data::Array(items) }
     }
 

@@ -1319,3 +1319,19 @@ fn a_name_of_a_dtd_file_is_described_followed_and_renamed_as_what_it_is() {
     let text = text["text"].as_str().expect("text");
     assert!(text.contains("<!ELEMENT memo-note (#PCDATA)>") && text.contains("(memo-note*)") && text.contains("(note|memo) \"note\""), "{text}");
 }
+
+#[test]
+fn a_json_file_too_large_for_a_tree_still_has_problems_and_an_outline() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut a = Automation::with_root(dir.path()).expect("root");
+    let row = format!("  {{\"id\": 1, \"note\": \"{}\"}},\n", "x".repeat(400));
+    let whole = format!("[\n{}  null\n]\n", row.repeat(33 * 1024 * 1024 / row.len() + 1));
+    std::fs::write(dir.path().join("big.json"), &whole).expect("writes");
+    std::fs::write(dir.path().join("broken.json"), whole.replacen("\"id\": 1", "\"id\": ", 1)).expect("writes");
+    let checked = ok(&mut a, "xml_wellformed", json!({ "path": "big.json" }));
+    assert_eq!((checked["large"].as_bool(), checked["errors"].as_u64()), (Some(true), Some(0)), "{checked}");
+    let broken = ok(&mut a, "xml_wellformed", json!({ "path": "broken.json" }));
+    assert_eq!((broken["errors"].as_u64(), broken["problems"][0]["line"].as_u64()), (Some(1), Some(2)), "{broken}");
+    let outline = ok(&mut a, "xml_outline", json!({ "path": "big.json" }));
+    assert_eq!(outline["truncated"], true, "there are more rows than are listed");
+}
