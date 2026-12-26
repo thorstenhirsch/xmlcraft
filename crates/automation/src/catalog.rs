@@ -59,6 +59,26 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             handler: catalog_add_entry,
         },
         ToolDef {
+            name: "schema_cache_status",
+            title: "What the download cache holds",
+            description: "The schemas and DTDs that were downloaded and are kept, so that they are not downloaded again: how many `files`, their `bytes`, and `limit_bytes` (past it, the \
+                      ones downloaded longest ago are deleted). `available` is false when this session keeps nothing.",
+            input_schema: json!({ "type": "object", "properties": {}, "additionalProperties": false }),
+            read_only: true,
+            destructive: false,
+            handler: schema_cache_status,
+        },
+        ToolDef {
+            name: "schema_cache_clear",
+            title: "Empty the download cache",
+            description: "Delete every downloaded schema and DTD (they are downloaded again when a document asks for one), and ask again for the addresses servers refused. Answers how \
+                      many files were `removed`.",
+            input_schema: json!({ "type": "object", "properties": {}, "additionalProperties": false }),
+            read_only: false,
+            destructive: true,
+            handler: schema_cache_clear,
+        },
+        ToolDef {
             name: "catalog_lookup",
             title: "Look up a catalog entry",
             description: "Where XML catalogs (OASIS XML Catalogs 1.1) map an external identifier (`public` and/or `system`) or a `uri` such as a namespace name: the answer, \
@@ -141,6 +161,17 @@ impl Loader for FileLoader<'_> {
             self.notes.push(format!("more than {} problems with the named catalogs: the rest are not listed", MAX_NOTES - 1));
         }
     }
+}
+
+fn schema_cache_status(a: &mut Automation, _: &Value) -> Result<Vec<Content>> {
+    let network = a.network();
+    let stats = network.cache_stats();
+    let limit = network.cache_limit();
+    json_result(json!({ "available": limit.is_some() || stats.entries > 0, "files": stats.entries, "bytes": stats.bytes, "limit_bytes": limit }))
+}
+
+fn schema_cache_clear(a: &mut Automation, _: &Value) -> Result<Vec<Content>> {
+    json_result(json!({ "removed": a.network().clear_cache() }))
 }
 
 fn catalog_lookup(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {

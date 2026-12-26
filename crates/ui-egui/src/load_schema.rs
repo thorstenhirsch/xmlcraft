@@ -38,6 +38,7 @@ impl XmlCraftApp {
             self.status = tl!("The document is still being read. Try again in a moment.").to_owned();
             return;
         }
+        self.network.forget_refusals();
         self.generate_serial += 1;
         let serial = self.generate_serial;
         self.loading_schema = Some(serial);

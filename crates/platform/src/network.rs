@@ -134,6 +134,25 @@ impl Network {
         self.inner.cache.as_ref().map(|c| c.stats()).unwrap_or_default()
     }
 
+    /// Ask again for what servers refused lately: the person asked for a check or a load.
+    pub fn forget_refusals(&self) {
+        if let Some(cache) = &self.inner.cache {
+            cache.forget_refusals();
+        }
+    }
+
+    /// The most bytes the download cache keeps (none, when there is no cache or it has no limit).
+    pub fn cache_limit(&self) -> Option<u64> {
+        self.inner.cache.as_ref().and_then(|c| c.max_bytes())
+    }
+
+    /// Keep at most `bytes` of downloads from now on.
+    pub fn set_cache_limit(&self, bytes: u64) {
+        if let Some(cache) = &self.inner.cache {
+            cache.set_max_bytes(bytes);
+        }
+    }
+
     /// Delete every downloaded copy; how many there were.
     pub fn clear_cache(&self) -> usize {
         self.inner.cache.as_ref().map_or(0, |c| c.clear())

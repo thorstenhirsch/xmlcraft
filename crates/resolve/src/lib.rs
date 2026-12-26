@@ -20,7 +20,7 @@ mod resolver;
 mod trail;
 
 pub use budget::{Budget, MAX_DOWNLOAD_BYTES, MAX_RESOURCES, MAX_TOTAL_BYTES};
-pub use cache::{CacheEntry, CacheStats, MemoryCache, ResourceCache};
+pub use cache::{CacheEntry, CacheStats, MemoryCache, REFUSAL_SECS, Refusals, ResourceCache};
 pub use env::{Buffers, Clock, Conditions, FetchError, FetchLimits, FetchOutcome, Fetched, Fetcher, FileAccess, FixedClock, NoBuffers, NoFiles};
 pub use location::{file_path, is_path, join, normalized, scheme_of, without_verbatim};
 pub use resolver::{Consulted, Environment, Failure, Kind, MAX_CONSULTED, Origin, Policy, Request, Resolved, Resolver};

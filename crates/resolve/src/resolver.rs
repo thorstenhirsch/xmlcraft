@@ -17,7 +17,7 @@ use xmlcraft_catalog::{Catalog, Catalogs, Loader};
 
 use crate::budget::{Budget, MAX_DOWNLOAD_BYTES};
 use crate::cache::{CacheEntry, ResourceCache};
-use crate::env::{Buffers, Clock, Conditions, FetchLimits, FetchOutcome, Fetcher, FileAccess};
+use crate::env::{Buffers, Clock, Conditions, FetchError, FetchLimits, FetchOutcome, Fetcher, FileAccess};
 use crate::location::{file_path, https_of, join, network_share, normalized, scheme_of};
 use crate::trail::{Outcome, Stage, Trail};
 
@@ -454,11 +454,23 @@ impl Resolver {
                 };
             }
         };
+        if let Some(status) = self.env.cache.as_ref().and_then(|c| c.refused(url, now)) {
+            trail.push(Stage::Network, url, Outcome::Skipped(format!("the server answered {status} a moment ago: not asked again yet")));
+            return match &cached {
+                Some(entry) => {
+                    trail.push(Stage::Cache, url, Outcome::Found);
+                    Ok(from_cache(entry, true))
+                }
+                None => Err(format!("{url}: the server answered {status}")),
+            };
+        }
         let conditions = cached.as_ref().map(|e| Conditions { etag: e.etag.clone(), last_modified: e.last_modified.clone() }).unwrap_or_default();
         let limits = FetchLimits { max_bytes: MAX_DOWNLOAD_BYTES };
         // https is tried first for an http URL, then the URL as written.
         let candidates: Vec<String> = https_of(url).into_iter().chain(std::iter::once(url.to_owned())).collect();
         let mut last = String::new();
+        // The status a server said no with (not a fault of its own, and not a connection that failed).
+        let mut refused = None;
         for candidate in &candidates {
             match fetcher.fetch(candidate, &conditions, &limits) {
                 Ok(FetchOutcome::NotModified) => match &cached {
@@ -496,10 +508,18 @@ impl Resolver {
                     return Ok(Found { location: entry.final_url, bytes: entry.body, origin: Origin::Network });
                 }
                 Err(error) => {
+                    if let FetchError::Status(status @ 400..=499) = error
+                        && status != 408
+                    {
+                        refused = Some(status);
+                    }
                     last = format!("{candidate}: {error}");
                     trail.push(Stage::Network, candidate.clone(), Outcome::Failed(error.to_string()));
                 }
             }
+        }
+        if let (Some(status), Some(cache)) = (refused, &self.env.cache) {
+            cache.refuse(url, status, now);
         }
         // The server could not be asked: a copy past its time is better than none.
         match &cached {
