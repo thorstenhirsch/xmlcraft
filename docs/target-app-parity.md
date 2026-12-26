@@ -18,7 +18,7 @@ The authoritative assessment of how close XmlCraft is to the leading commercial 
 | W3C xsdtests (XSD 1.1, w3c/xsdtests at 7bc3365) | **99.7%** (41,242 of 41,382 accepted and stable tests for a 1.1 processor: schemas 99.4%, instances 99.8%) | measured (`cargo xtask conformance xsdtests11`, 2026-12-22) |
 | RELAX NG (James Clark's spectest.xml and compacttest.xml, relaxng/jing-trang at a pinned commit) | **99.5%** (960 of 965 checks); compact syntax **99.2%** (132 of 133) | measured (`cargo xtask conformance relaxng`, 2026-12-23; known failures in `xtask/baselines/relaxng.txt`) |
 | W3C QT3 (XQuery 3.1, `prod/` and `fn/`, cases in scope) | **95.2%** (19,834 of 20,839; fn 96.16%, prod 94.29%; 2,503 skipped as out of scope) | measured (`cargo xtask conformance xquery`, 2026-12-22) |
-| W3C XSLT 3.0 (xslt30-test, cases in scope) | **77.4%** (3,522 of 4,552; 10,049 skipped as out of scope) | measured (`cargo xtask conformance xslt`, 2026-12-22) |
+| W3C XSLT 3.0 (xslt30-test, cases in scope) | **77.4%** (3,521 of 4,551; 10,050 skipped as out of scope) | measured (`cargo xtask conformance xslt`, 2026-12-26) |
 | YAML Test Suite (data-2022-01-17, 402 cases) | **100%** of each check: 308 of 308 valid cases read with no error, 94 of 94 invalid ones reported, 279 of 279 cases with `in.json` read to its data (256 one-document, 23 multi-document or empty), 402 of 402 with every place between characters; the event stream is not compared | measured (`cargo xtask conformance yaml`, 2026-12-06) |
 | KoSIT XRechnung tests (testsuite 2026-08-31, 86 valid invoices; XRechnung Schematron 2.6.0 unit tests, 1,108 xmute instructions) | testsuite **100%** valid (86 of 86: every stage passes, every rule evaluated, with KoSIT's rule levels per profile); unit tests: the rule an instruction says must fire is reported **99.8%** (952 of 954), the rule it says must stay quiet is quiet **100%** (839 of 839); 2 not evaluated | measured (`cargo xtask conformance einvoice`, 2026-12-11) |
 | XBRL 2.1 conformance suite (release 2025-07-16, the 404 variations that have an instance) | **80.9%** (327 of 404: 248 of 250 valid instances accepted, 79 of 154 invalid ones reported) | measured (`cargo xtask conformance xbrl`, 2026-12-22) |
@@ -184,14 +184,14 @@ Pinned at `fddf1cf9`, fetched and ratcheted by `cargo xtask conformance xslt` (`
 |---|---|---|---|
 | expr | 504 | 569 | 88.6% |
 | fn | 533 | 660 | 80.8% |
-| type | 504 | 607 | 83.0% |
+| type | 503 | 606 | 83.0% |
 | misc | 316 | 399 | 79.2% |
 | attr | 547 | 687 | 79.6% |
 | decl | 382 | 586 | 65.2% |
 | insn | 736 | 1,044 | 70.5% |
-| **all** | **3,522** | **4,552** | **77.4%** |
+| **all** | **3,521** | **4,551** | **77.4%** |
 
-10,049 cases are out of scope and not counted: streaming (2,896), Unicode 9.0 numbering data (1,460), XSLT 2.0-only behaviour (1,097), schema awareness (667), packages and other features the engine does not declare. About 2,300 more are skipped by the runner, not the engine: they pass stylesheet parameters (1,207) or name an initial template (1,111), which the runner does not do yet. `insn` and `decl` are low mostly for what is not implemented (see gap 6 in [gaps.md](gaps.md)).
+10,050 cases are out of scope and not counted: streaming (2,896), Unicode 9.0 numbering data (1,460), XSLT 2.0-only behaviour (1,097), schema awareness (667), packages and other features the engine does not declare. One (`date/date-018`) is skipped because its expected result stopped being true: it takes 2026-12-23 to be in the future. About 2,300 more are skipped by the runner, not the engine: they pass stylesheet parameters (1,207) or name an initial template (1,111), which the runner does not do yet. `insn` and `decl` are low mostly for what is not implemented (see gap 6 in [gaps.md](gaps.md)).
 
 ## W3C XML conformance (xmlconf, 23 September 2013)
 
@@ -207,6 +207,7 @@ The baseline is empty. How the 359 not-well-formed tests that needed the DTD clo
 
 ## Revision history
 
+- 2026-12-26: the XSLT figures without `date/date-018`, whose expected result expired on 2026-12-23: 3,521 of 4,551.
 - 2026-12-23: M19: `editor.show-whitespace`, `editor.bookmarks` and `view.split-editor` shipped; 29 shipped and 148 partial of 194 counted, 53.1% weighted.
 - 2026-12-23: M21: `validate.relaxng` added as partial; 26 shipped and 148 partial of 194 counted, 51.5% weighted.
 - 2026-12-23: M20: `validate.streaming-large` planned → shipped; 26 shipped and 147 partial of 193 counted, 51.6% weighted.

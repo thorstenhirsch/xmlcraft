@@ -333,7 +333,7 @@ impl ValidityFixer {
             let slash = range_of_token(&slash);
             let from = self.text.get(..slash.start)?.trim_end_matches([' ', '\t', '\r', '\n']).len();
             let name = name_token(&start)?.text().to_owned();
-            let inner = outer.map_or_else(|| snippets.concat(), &block);
+            let inner = outer.map_or_else(|| snippets.concat(), block);
             return Some((from..slash.end, format!(">{inner}</{name}>")));
         }
         let end = range_of(&child(parent, SyntaxKind::EndTag)?).start;
