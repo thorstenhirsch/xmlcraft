@@ -56,3 +56,31 @@ fn the_encoding_menu_changes_how_the_file_is_written() {
     assert!(h.query_by_label("UTF-8 BOM").is_some());
     assert_eq!(text(&h), "<a/>", "the text is not touched by a mark");
 }
+
+/// Run frames until `done`, for what is worked out in the background.
+fn until(h: &mut Harness<'static, XmlCraftApp>, what: &str, done: impl Fn(&Harness<'static, XmlCraftApp>) -> bool) {
+    let started = std::time::Instant::now();
+    while !done(h) {
+        assert!(started.elapsed() < std::time::Duration::from_secs(10), "waiting for {what}");
+        h.run_steps(1);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn the_status_bar_says_which_grammar_a_document_follows_and_how_it_stands() {
+    let mut h = shell_with(b"<!DOCTYPE a [<!ELEMENT a (b)><!ELEMENT b EMPTY>]>\n<a/>");
+    until(&mut h, "the validation", |h| h.query_by_label("Validity: 1 validity error").is_some());
+    assert!(h.query_by_label("Schema: DTD \u{b7} declared in the document").is_some(), "the grammar is named");
+    // A click on how it stands shows the problems; a second click leaves them shown.
+    for _ in 0..2 {
+        h.get_by_label("Validity: 1 validity error").click();
+        h.run_steps(3);
+        assert!(h.state().panel_visible(xmlcraft_ui_egui::Panel::Problems));
+    }
+    h.get_by_label("Schema: DTD \u{b7} declared in the document").click();
+    h.run_steps(3);
+    h.get_by_label("Assign Schema\u{2026}").click();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("Assign Schema").is_some(), "the dialog is open");
+}

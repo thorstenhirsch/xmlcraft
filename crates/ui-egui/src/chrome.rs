@@ -764,15 +764,22 @@ pub fn status_bar(app: &mut XmlCraftApp, ui: &mut egui::Ui) {
         .show(ui, |ui| {
             ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing.x = 14.0;
+                if app.session.active_document().is_some() && status_standing(app, ui) {
+                    picked = Some(StatusChoice::ShowProblems);
+                }
                 let status = if app.status.is_empty() { tl!("Ready") } else { app.status.as_str() };
                 ui.label(egui::RichText::new(status).font(theme::regular(11.5)).color(t.text_muted));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     ui.label(egui::RichText::new(format!("{} {}", crate::APP_NAME, crate::VERSION)).font(theme::regular(11.5)).color(t.text_faint));
                     // About the document being shown: where the caret is, and how the file is written.
+                    let grammar = crate::header::grammar_chip(app);
                     if let Some(doc) = app.session.active_document() {
                         ui.spacing_mut().item_spacing.x = 10.0;
-                        picked = status_parts(ui, doc);
+                        picked = status_parts(ui, doc).or(picked);
+                        if let Some(chip) = &grammar {
+                            picked = status_grammar(ui, chip).or(picked);
+                        }
                     }
                 });
             });
@@ -785,9 +792,60 @@ pub fn status_bar(app: &mut XmlCraftApp, ui: &mut egui::Ui) {
 /// What a click in the status bar chose.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StatusChoice {
+    ShowProblems,
+    AssignSchema,
+    Validate,
     LineEnding(xmlcraft_text::eol::Eol),
     Indent { tabs: bool, size: usize },
     Encoding(xmlcraft_text::encoding::Encoding, bool),
+}
+
+/// The most characters of a grammar's name the status bar shows.
+const STATUS_NAME: usize = 40;
+
+/// How the document stands (the words and the colour of the header's pill), at the left of the status bar. True when it was clicked.
+fn status_standing(app: &XmlCraftApp, ui: &mut egui::Ui) -> bool {
+    let t = Tokens::get(ui.ctx());
+    let standing = crate::header::standing_now(app);
+    let (ink, _) = crate::kit::tone_colors(&t, standing.tone);
+    let (_, warnings) = problem_counts(app);
+    let mut text = standing.text;
+    if warnings > 0 {
+        let warnings = plural(warnings, tl!("{count} warning"), tl!("{count} warnings"));
+        text = fmt(tl!("{standing}, {warnings}"), &[("standing", &text), ("warnings", &warnings)]);
+    }
+    let (icon_rect, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
+    icons::paint(ui, icon_rect, standing.icon, 12.0, ink);
+    let response = ui.add(egui::Button::new(egui::RichText::new(&text).font(theme::regular(11.5)).color(ink)).frame(false));
+    // (The header says it too: read out, this one says what it is about.)
+    let label = fmt(tl!("Validity: {standing}"), &[("standing", &text)]);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+    theme::hand(response).on_hover_text(tl!("Show the problems")).clicked()
+}
+
+/// The grammar the document follows, with what can be done about it in a menu.
+fn status_grammar(ui: &mut egui::Ui, chip: &crate::header::GrammarChip) -> Option<StatusChoice> {
+    let text = crate::header::grammar_text(chip);
+    // (A long name is cut in the bar, not to crowd out the rest; hover and a screen reader give it all.)
+    let cut = text.chars().count() > STATUS_NAME;
+    let shown = if cut { format!("{}…", text.chars().take(STATUS_NAME - 1).collect::<String>()) } else { text.clone() };
+    let tip = if cut { format!("{text}\n{}", chip.tip) } else { chip.tip.clone() };
+    let response = status_chip(ui, &shown, &tip);
+    let label = fmt(tl!("Schema: {name}"), &[("name", &text)]);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+    let mut chosen = None;
+    egui::Popup::menu(&response).show(|ui| {
+        ui.set_min_width(180.0);
+        if ui.add_enabled(chip.clickable, egui::Button::new(tl!("Assign Schema…"))).clicked() {
+            chosen = Some(StatusChoice::AssignSchema);
+            ui.close();
+        }
+        if ui.button(tl!("Validate")).clicked() {
+            chosen = Some(StatusChoice::Validate);
+            ui.close();
+        }
+    });
+    chosen
 }
 
 /// A piece of the status bar that can be clicked: its text, with a menu.

@@ -67,7 +67,7 @@ fn a_schema_is_assigned_and_f8_says_what_it_expects() {
     assert_eq!(h.state().validity(), Some((1, 0)), "{}", h.state().status);
     let found = h.state().problem_messages_at(text(&h).find("n=\"0\"").expect("the attribute") + 1);
     assert!(found.iter().any(|m| m.starts_with("the value '0' of the attribute 'n' is not valid; expected a positive whole number")), "{found:?}");
-    assert!(h.query_by_label_contains("RELAX NG · list.rnc").is_some(), "the chip names the schema");
+    assert!(h.query_by_label("RELAX NG · list.rnc").is_some(), "the chip names the schema");
 }
 
 #[test]

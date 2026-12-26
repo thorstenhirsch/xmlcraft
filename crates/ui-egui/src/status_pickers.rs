@@ -2,14 +2,27 @@
 //! encoding. None of them touches text the user did not ask to change: only the line breaks that differ are rewritten (one undo step),
 //! indentation is a setting for what is typed from now on, and an encoding is how the text is written when it is saved.
 
-use crate::XmlCraftApp;
 use crate::chrome::StatusChoice;
 use crate::i18n::{fmt, plural, tl};
+use crate::{Panel, XmlCraftApp};
 
 impl XmlCraftApp {
     pub(crate) fn apply_status_choice(&mut self, choice: StatusChoice) {
+        match choice {
+            StatusChoice::ShowProblems => return self.set_panel_visible(Panel::Problems, true),
+            StatusChoice::AssignSchema => {
+                self.execute("xml.assign_schema");
+                return;
+            }
+            StatusChoice::Validate => {
+                self.execute("xml.validate");
+                return;
+            }
+            _ => {}
+        }
         let Some(doc) = self.session.active_document_mut() else { return };
         match choice {
+            StatusChoice::ShowProblems | StatusChoice::AssignSchema | StatusChoice::Validate => {}
             StatusChoice::LineEnding(eol) => {
                 let changed = doc.editor_mut().convert_line_endings(eol);
                 self.status = if changed == 0 {

@@ -14,7 +14,7 @@ use xmlcraft_syntax::Code;
 use crate::i18n::{fmt, plural, tl};
 use crate::kit::{self, Tone};
 use crate::theme::{self, Tokens};
-use crate::{XmlCraftApp, icons};
+use crate::{Panel, XmlCraftApp, icons};
 
 const HEADER_HEIGHT: f32 = 40.0;
 /// The most elements of the path shown; a deeper one is cut at its top with "…".
@@ -126,7 +126,7 @@ pub(crate) struct GrammarChip {
     pub clickable: bool,
 }
 
-fn grammar_chip(app: &XmlCraftApp) -> Option<GrammarChip> {
+pub(crate) fn grammar_chip(app: &XmlCraftApp) -> Option<GrammarChip> {
     let doc = app.session.active_document()?;
     // A DTD file and a schema in the compact syntax are grammars themselves: they follow none.
     if doc.language().is_dtd() || doc.language().is_relax_ng_compact() {
@@ -292,18 +292,11 @@ pub fn show(app: &mut XmlCraftApp, ui: &mut egui::Ui) {
                 around.into_iter().map(|i| (i.name.clone(), i.label.clone(), shift.map_range(&i.name_range))).collect()
             })
             .unwrap_or_default();
-        let standing_now = match app.validation_progress() {
-            Some(progress) => Standing {
-                tone: Tone::Neutral,
-                icon: "clock",
-                text: fmt(tl!("Validating… {percent}%"), &[("percent", &progress.percent().to_string())]),
-            },
-            None => standing_of(app.active_analysis(), app.active_validation()),
-        };
-        (path, grammar_chip(app), standing_now)
+        (path, grammar_chip(app), standing_now(app))
     };
     let mut jump = None;
     let mut command: Option<&'static str> = None;
+    let mut show_problems = false;
     egui::Panel::top("document_header")
         .exact_size(HEADER_HEIGHT)
         .frame(egui::Frame::NONE.fill(t.panel).inner_margin(egui::Margin::symmetric(14, 0)).stroke(Stroke::new(1.0, t.divider)))
@@ -327,14 +320,14 @@ pub fn show(app: &mut XmlCraftApp, ui: &mut egui::Ui) {
             let chips = ui.scope_builder(egui::UiBuilder::new().max_rect(full).layout(Layout::right_to_left(Align::Center)), |ui| {
                 ui.spacing_mut().item_spacing.x = CHIP_GAP;
                 if header_chip(ui, standing_now.tone, standing_now.icon, &standing_now.text, tl!("Show the problems"), true, standing_width) {
-                    command = Some("view.messages");
+                    show_problems = true;
                 }
                 if let Some(chip) = &business
                     && business_width > 0.0
                 {
                     let (icon, tone) = if chip.warn { ("triangle-alert", Tone::Warn) } else { ("file-check", Tone::Accent) };
                     if header_chip(ui, tone, icon, &chip.label, &chip.tip, true, business_width) {
-                        command = Some("view.messages");
+                        show_problems = true;
                     }
                 }
                 if let Some(chip) = &grammar
@@ -369,10 +362,26 @@ pub fn show(app: &mut XmlCraftApp, ui: &mut egui::Ui) {
     if let Some(id) = command {
         app.execute(id);
     }
+    // (Shown, never hidden: what was clicked says there is something to read.)
+    if show_problems {
+        app.set_panel_visible(Panel::Problems, true);
+    }
+}
+
+/// How the document being shown stands right now, a validation that is running included.
+pub(crate) fn standing_now(app: &XmlCraftApp) -> Standing {
+    match app.validation_progress() {
+        Some(progress) => {
+            Standing {
+                tone: Tone::Neutral, icon: "clock", text: fmt(tl!("Validating… {percent}%"), &[("percent", &progress.percent().to_string())])
+            }
+        }
+        None => standing_of(app.active_analysis(), app.active_validation()),
+    }
 }
 
 /// What the grammar chip reads.
-fn grammar_text(chip: &GrammarChip) -> String {
+pub(crate) fn grammar_text(chip: &GrammarChip) -> String {
     match chip.kind {
         Some(GrammarKind::Dtd) => format!("DTD · {}", chip.label),
         Some(GrammarKind::Xsd) => format!("XSD · {}", chip.label),

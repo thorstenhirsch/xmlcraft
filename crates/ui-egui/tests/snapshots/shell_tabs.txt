@@ -11,12 +11,14 @@ Button "Schema…"
 Button "More schema actions"
 Button "XPath"
 Button "Find tools and commands"
+Button "Validity: Well-formed"
 Label value="Ready"
 Label value="XmlCraft {version}"
 Button "Spaces: 2"
 Button "LF"
 Button "UTF-8"
 Label value="Ln 1, Col 2"
+Button "Schema: No schema"
 Button "Toggle Outline" [toggled=true]
 Button "Toggle Entry Helpers" [toggled=true]
 Button "Toggle Problems" [toggled=true]

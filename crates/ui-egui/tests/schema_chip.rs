@@ -33,7 +33,7 @@ fn a_ubl_invoice_names_the_schema_that_ships_with_the_app() {
     let dir = tempfile::tempdir().expect("dir");
     let mut h = shell();
     open(&mut h, dir.path(), "i.xml", INVOICE, |app| app.has_grammar());
-    assert!(h.query_by_label_contains("UBL 2.1 Invoice").is_some(), "the chip names the bundled schema");
+    assert!(h.query_by_label("XSD · UBL 2.1 Invoice").is_some(), "the chip names the bundled schema");
     assert!(h.query_by_label("No schema").is_none());
     open(&mut h, dir.path(), "plain.xml", "<a/>", |app| app.problems().is_some());
     assert!(h.query_by_label("No schema").is_some(), "a document that follows none still says so");
@@ -45,7 +45,7 @@ fn a_json_document_names_its_schema_and_one_that_names_none_says_so() {
     std::fs::write(dir.path().join("s.json"), r#"{"type": "object"}"#).expect("writes");
     let mut h = shell();
     open(&mut h, dir.path(), "d.json", r#"{"$schema": "s.json", "a": 1}"#, |app| app.has_data_schema());
-    assert!(h.query_by_label_contains("Schema · s.json").is_some(), "the chip names the schema file");
+    assert!(h.query_by_label("Schema · s.json").is_some(), "the chip names the schema file");
     assert!(h.query_by_label("No schema").is_none());
     open(&mut h, dir.path(), "e.json", r#"{"a": 1}"#, |app| app.problems().is_some());
     assert!(h.query_by_label("No schema").is_some());
