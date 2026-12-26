@@ -49,7 +49,6 @@ as/as-0501a
 as/as-0601
 as/as-0801a
 as/as-0802a
-as/as-1210
 as/as-1222
 as/as-1303
 as/as-1304
@@ -161,7 +160,6 @@ collations/collations-1006
 construct-node/construct-node-007
 construct-node/construct-node-017
 construct-node/construct-node-022
-construct-node/construct-node-026
 context-item/context-item-003
 context-item/context-item-004
 context-item/context-item-005
@@ -198,13 +196,8 @@ copy/copy-1216
 copy/copy-1217
 copy/copy-1218
 copy/copy-1219
-copy/copy-1601
-copy/copy-1602
 copy/copy-3002
 copy/copy-3003
-copy/copy-3601
-copy/copy-3602
-copy/copy-3603
 copy/copy-3701
 copy/copy-3803
 copy/copy-4307
@@ -447,7 +440,6 @@ match/match-093
 match/match-094
 match/match-095
 match/match-105
-match/match-106
 match/match-121
 match/match-234
 match/match-235
@@ -631,10 +623,8 @@ namespace/namespace-5902
 namespace/namespace-6002
 namespace/namespace-6202
 next-match/next-match-029
-node/node-0301
 node/node-1802
 node/node-1906
-nodetest/nodetest-003
 number/number-0301
 number/number-0403
 number/number-0701
@@ -661,7 +651,6 @@ number/number-3301
 number/number-3405
 number/number-3501
 number/number-4001
-number/number-4701
 on-empty/on-empty-001
 on-empty/on-empty-002
 on-empty/on-empty-003
@@ -873,9 +862,6 @@ select/select-1402
 select/select-2003
 select/select-2027
 select/select-2028
-select/select-2201
-select/select-2202
-select/select-2203
 select/select-3301
 select/select-3401
 select/select-6101
@@ -1018,9 +1004,7 @@ xpath-compat/xpath-compat-0401
 xpath-compat/xpath-compat-0601
 xpath-default-namespace/xpath-default-namespace-0201
 xpath-default-namespace/xpath-default-namespace-0401
-xsl-document/xsl-document-0102
 xsl-document/xsl-document-0106
-xsl-document/xsl-document-0301
 xsl-document/xsl-document-0501
 xsl-document/xsl-document-0603
 xsl-document/xsl-document-0606
