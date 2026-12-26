@@ -45,6 +45,7 @@ mod schematron;
 mod script;
 mod soap_proxy;
 mod tools;
+mod update;
 mod validate;
 mod validate_large;
 mod wsdl;

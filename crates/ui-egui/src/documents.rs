@@ -1240,14 +1240,20 @@ impl XmlCraftApp {
         let Some(index) = self.session.position_of(id) else { return };
         let Some(doc) = self.session.document(index) else { return };
         let same_file = doc.path() == Some(path.as_path());
+        // What the file looked like when it was found unchanged: it must still be that file when the new bytes take its place.
+        let mut expected = None;
         if same_file
             && !force
             && let Some(stamp) = doc.stamp()
-            && matches!(files::changed_on_disk(&path, stamp), DiskChange::Modified | DiskChange::Missing)
-            && path.exists()
         {
-            self.dialog = Some(Dialog::OverwriteChanged { id, path, then });
-            return;
+            match files::changed_on_disk(&path, stamp) {
+                DiskChange::Unchanged | DiskChange::Touched(_) => expected = Some(*stamp),
+                DiskChange::Modified | DiskChange::Missing if path.exists() => {
+                    self.dialog = Some(Dialog::OverwriteChanged { id, path, then });
+                    return;
+                }
+                DiskChange::Modified | DiskChange::Missing => {}
+            }
         }
         let Some(doc) = self.session.document_mut(index) else { return };
         let prep = doc.prepare_save_as(&path);
@@ -1271,7 +1277,11 @@ impl XmlCraftApp {
                 return;
             }
         };
-        match files::write_file(&path, &bytes) {
+        let outcome = match &expected {
+            Some(stamp) => files::write_file_if_unchanged_since(&path, &bytes, stamp),
+            None => files::write_file(&path, &bytes).map_err(files::UnlessChanged::Io),
+        };
+        match outcome {
             Ok(written) => {
                 let canonical = std::fs::canonicalize(&path).unwrap_or(path);
                 if let Some(doc) = self.session.document_mut(index) {
@@ -1296,7 +1306,14 @@ impl XmlCraftApp {
                     self.offer_assignment(id);
                 }
             }
-            Err(e) => {
+            Err(files::UnlessChanged::Changed) => {
+                // Another program wrote the file while this one was saving it: ask, as if it had been found before.
+                if let Some(doc) = self.session.document_mut(index) {
+                    doc.undo_save_as(prep);
+                }
+                self.dialog = Some(Dialog::OverwriteChanged { id, path, then });
+            }
+            Err(files::UnlessChanged::Io(e)) => {
                 if let Some(doc) = self.session.document_mut(index) {
                     doc.undo_save_as(prep);
                 }

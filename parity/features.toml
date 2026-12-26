@@ -1884,11 +1884,11 @@ title = "Screen-reader and keyboard accessibility"
 area = "K"
 tier = "P1"
 milestone = "M1"
-status = "planned"
+status = "partial"
 commands = []
 tools = []
-evidence = []
-notes = "AccessKit text node for the editor."
+evidence = ["crates/code-editor/tests/widget.rs::a_screen_reader_gets_the_text_and_what_is_selected_in_it", "crates/code-editor/tests/widget.rs::only_the_rows_on_screen_are_told_and_the_caret_only_when_it_is_among_them", "crates/code-editor/tests/widget.rs::long_and_wrapped_lines_are_told_whole"]
+notes = "The window's controls are in the accessibility tree, and so is the text of the editor: the rows on screen with the caret or selection in them. Missing: nobody has tried it with a real screen reader (VoiceOver, NVDA, Orca); what is scrolled out of view is not in the tree; carets after the first are not told; the grid and keyboard-only use of every pane are not checked."
 
 [[feature]]
 id = "app.keyboard-shortcuts"
@@ -1932,11 +1932,11 @@ title = "Update check on request"
 area = "K"
 tier = "P2"
 milestone = "M10"
-status = "planned"
-commands = []
-tools = []
-evidence = []
-notes = "craft-update."
+status = "shipped"
+commands = ["help.check_updates"]
+tools = ["update_check"]
+evidence = ["crates/engine/src/update.rs::a_newer_release_is_told_from_this_one_and_from_an_older_one", "crates/engine/src/update.rs::what_cannot_be_asked_or_understood_says_so", "crates/ui-egui/tests/updates.rs::a_newer_release_is_announced_and_its_page_is_opened_on_request_only", "crates/automation/tests/update.rs::a_newer_release_is_reported_with_the_page_to_get_it_from"]
+notes = "Help ▸ Check for Updates and `update_check` ask GitHub for the newest release, only when chosen, and lead to its page; nothing is downloaded or installed. craft-libs' update crate is not used: it is the download-and-install machinery of the craft apps."
 
 [[feature]]
 id = "app.localization"
