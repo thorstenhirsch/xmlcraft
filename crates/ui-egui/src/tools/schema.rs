@@ -1166,6 +1166,12 @@ fn laid_out(ui: &egui::Ui, tool: &mut SchemaTool) {
     tool.drawn = Some(Drawn { diagram, layout });
 }
 
+/// Where the top of a diagram `height` high goes in a canvas `room` high. One that fits is centred, also when that leaves less than
+/// the usual margin: all of it is better seen than any of it cut off. A taller one starts with its root in the middle.
+fn top_of(height: f32, room: f32, root_centre: f32) -> f32 {
+    if height <= room { (room - height) / 2.0 } else { (room / 2.0 - root_centre).clamp((room - height - MARGIN).min(MARGIN), MARGIN) }
+}
+
 /// Put the diagram where it is to be seen: after a change of root, a fit, a node that moved or a selection from elsewhere.
 fn place(tool: &mut SchemaTool, canvas: Vec2) {
     let Some(drawn) = &tool.drawn else { return };
@@ -1188,14 +1194,8 @@ fn place(tool: &mut SchemaTool, canvas: Vec2) {
         tool.place = false;
         let scaled = size * tool.zoom;
         let root = drawn.diagram.roots.first().and_then(|&r| drawn.layout.boxes.get(r).copied().flatten());
-        let y = if scaled.y + 2.0 * MARGIN <= canvas.y {
-            (canvas.y - scaled.y) / 2.0
-        } else {
-            // A tall diagram starts with its root in the middle.
-            let centre = root.map_or(0.0, |r| r.center_y()) * tool.zoom;
-            (canvas.y / 2.0 - centre).clamp((canvas.y - scaled.y - MARGIN).min(MARGIN), MARGIN)
-        };
-        tool.pan = vec2(MARGIN, y);
+        let root_centre = root.map_or(0.0, |r| r.center_y()) * tool.zoom;
+        tool.pan = vec2(MARGIN, top_of(scaled.y, canvas.y, root_centre));
     }
     if tool.reveal {
         tool.reveal = false;
@@ -1556,5 +1556,22 @@ fn inspector(ui: &mut egui::Ui, tool: &mut SchemaTool, asked: &mut Asked) {
     if !said.is_empty() {
         let label = egui::Label::new(egui::RichText::new(&said).font(theme::regular(12.0)).color(t.text)).truncate();
         ui.add(label).on_hover_text(&said);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MARGIN, top_of};
+
+    #[test]
+    fn a_diagram_that_fits_is_shown_whole_however_little_room_is_left_around_it() {
+        for height in [1.0, 200.0, 266.0, 275.0] {
+            let top = top_of(height, 275.0, 140.0);
+            assert!(top >= 0.0 && top + height <= 275.0, "{height}: {top}");
+        }
+        // A taller one has its root in the middle, and no gap above it or below it.
+        assert_eq!(top_of(1000.0, 275.0, 500.0), 137.5 - 500.0);
+        assert_eq!(top_of(1000.0, 275.0, 0.0), MARGIN);
+        assert_eq!(top_of(1000.0, 275.0, 1000.0), 275.0 - 1000.0 - MARGIN);
     }
 }
