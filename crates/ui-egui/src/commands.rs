@@ -280,6 +280,15 @@ impl XmlCraftApp {
             "view.zoom_in" => self.zoom_editor(Some(1)),
             "view.zoom_out" => self.zoom_editor(Some(-1)),
             "view.zoom_reset" => self.zoom_editor(None),
+            // The window system is asked for the clipboard, and what it sends is handled as the keys are: the document has the keyboard for it.
+            "edit.cut" | "edit.copy" | "edit.paste" => {
+                self.focus_editor = true;
+                ctx.send_viewport_cmd(match id {
+                    "edit.cut" => egui::ViewportCommand::RequestCut,
+                    "edit.copy" => egui::ViewportCommand::RequestCopy,
+                    _ => egui::ViewportCommand::RequestPaste,
+                });
+            }
             "edit.select_all" => {
                 if let Some(doc) = self.session.active_document_mut() {
                     doc.editor_mut().select_all();
