@@ -483,7 +483,14 @@ impl XmlCraftApp {
             Some(items) => items,
             None => {
                 // An element goes where the `<` is (what is typed is not a tag yet); the rest is about the place of the caret.
-                let choices = if ctx.kind == Kind::Element { self.helper_choices_at(ctx.start) } else { self.helper_choices() };
+                let mut choices = if ctx.kind == Kind::Element { self.helper_choices_at(ctx.start) } else { self.helper_choices() };
+                // Asked at the root's `<` with nothing typed: what is there is the root, and there is no second one.
+                if ctx.kind == Kind::Element
+                    && ctx.start == head
+                    && let Some(choices) = choices.as_mut().filter(|c| c.root_written)
+                {
+                    choices.elements.clear();
+                }
                 self.completion_items(&ctx.kind, choices.as_ref(), &ctx.partial)
             }
         };

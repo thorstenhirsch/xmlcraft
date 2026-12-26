@@ -43,6 +43,18 @@ fn the_elements_that_may_come_are_listed_with_the_text_that_would_be_put() {
 }
 
 #[test]
+fn outside_the_root_element_that_is_there_no_other_is_offered() {
+    let mut a = Automation::new();
+    let text = format!("<?xml version=\"1.0\"?>\n{DTD}<r><a id='1'/></r>");
+    for offset in [0, text.len()] {
+        let result = call(&mut a, json!({ "text": text, "offset": offset })).expect("runs");
+        assert_eq!((result["root_written"].clone(), names(&result["elements"])), (json!(true), Vec::new()), "{offset}: {result}");
+    }
+    let empty = call(&mut a, json!({ "text": DTD, "offset": DTD.len() })).expect("runs");
+    assert_eq!((empty["root_written"].clone(), names(&empty["elements"])), (json!(false), vec![("r".to_owned(), false)]), "{empty}");
+}
+
+#[test]
 fn the_attributes_of_the_start_tag_say_which_are_given_and_where_a_new_one_goes() {
     let mut a = Automation::new();
     let text = format!("{DTD}<r><a id='1' /></r>");

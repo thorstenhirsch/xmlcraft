@@ -410,12 +410,17 @@ pub fn xsd_choices_at(root: &SyntaxNode, offset: usize, schema: &Schema) -> Choi
     let first = root.children().find(|c| c.kind() == SyntaxKind::Element);
     // Before the root element (or where there is none): any global element may be the root.
     if first.as_ref().is_none_or(|e| offset <= range_of(e).start) {
-        out.elements = root_choices(schema);
+        out.root_written = first.is_some();
+        // Ahead of the `<` of a root that is there, nothing can be written as another.
+        if first.is_none_or(|e| offset == range_of(&e).start) {
+            out.elements = root_choices(schema);
+        }
         return out;
     }
     let Some((element, place)) = locate(root, offset) else { return out };
     let Some(shown) = name_of(&element) else { return out };
     if matches!(place, Place::Nowhere) {
+        out.root_written = true;
         return out;
     }
     out.element = Some(shown.clone());

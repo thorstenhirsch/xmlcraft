@@ -226,6 +226,7 @@ pub fn choices_at(text: &str, offset: usize) -> Choices {
     // What the parent has already, for the elements there is one of.
     let children: Vec<&str> = document.elements.iter().filter(|e| e.parent == place.parent).map(|e| e.name.as_str()).collect();
     let has_html = document.elements.iter().any(|e| e.name == "html");
+    choices.root_written = place.around.is_empty() && has_html;
     // A whole page has nothing beside `html`; a fragment or an empty file may start one.
     let mut names = if place.around.is_empty() && has_html { Vec::new() } else { allowed(&place.around) };
     if place.around.is_empty() && !has_html {

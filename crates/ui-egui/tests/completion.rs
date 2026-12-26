@@ -370,6 +370,21 @@ fn edit_complete_asks_for_the_popup_in_content_and_after_a_space_in_a_start_tag(
 }
 
 #[test]
+fn asked_at_the_start_of_a_document_that_has_its_root_no_second_one_is_offered() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut h = shell();
+    open_at(&mut h, dir.path(), "<!DOCTYPE r [<!ELEMENT r EMPTY>]>\n¦<r/>");
+    assert!(h.state_mut().execute("edit.complete"));
+    h.run_steps(4);
+    assert!(h.query_by_label("Complete r").is_none());
+    // In an empty document it is what is asked for.
+    open_at(&mut h, dir.path(), "<!DOCTYPE r [<!ELEMENT r EMPTY>]>\n¦");
+    assert!(h.state_mut().execute("edit.complete"));
+    h.run_steps(4);
+    assert!(h.query_by_label("Complete r").is_some());
+}
+
+#[test]
 fn true_and_false_are_offered_for_a_boolean_attribute_of_an_xml_schema() {
     let dir = tempfile::tempdir().expect("dir");
     std::fs::write(

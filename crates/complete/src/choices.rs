@@ -70,6 +70,9 @@ pub struct Choices {
     pub attribute_at: Option<usize>,
     /// The position is inside a start tag (so that elements and entities are not offered there).
     pub in_start_tag: bool,
+    /// The document has its root element and the position is outside its start tag and content: before it, at its `<`, in its end
+    /// tag or after it. No other root can be written there. (At the `<`, `elements` still says what the root may be called.)
+    pub root_written: bool,
 }
 
 pub(crate) fn range_of(node: &SyntaxNode) -> Range<usize> {
@@ -165,9 +168,12 @@ const MAX_ID_ELEMENTS: usize = 20_000;
 pub fn choices_at(root: &SyntaxNode, offset: usize, grammar: &Grammar) -> Choices {
     let mut out = Choices::default();
     // Before the root element (or where there is none): the root element may be written, if the DOCTYPE names it.
-    let before_root = root.children().find(|c| c.kind() == SyntaxKind::Element).is_none_or(|e| offset <= range_of(&e).start);
-    if before_root {
-        if let Some(name) = &grammar.root
+    let first = root.children().find(|c| c.kind() == SyntaxKind::Element);
+    if first.as_ref().is_none_or(|e| offset <= range_of(e).start) {
+        out.root_written = first.is_some();
+        // Ahead of the `<` of a root that is there, nothing can be written as another.
+        if first.is_none_or(|e| offset == range_of(&e).start)
+            && let Some(name) = &grammar.root
             && let Some(decl) = grammar.element(name)
         {
             out.elements.push(ElementChoice {
@@ -188,6 +194,8 @@ pub fn choices_at(root: &SyntaxNode, offset: usize, grammar: &Grammar) -> Choice
     out.in_start_tag = matches!(place, Place::StartTag);
     if matches!(place, Place::Nowhere) {
         out.element = None;
+        // (Only the root element is found this way: within it, a child that has nothing here leaves its parent.)
+        out.root_written = true;
         return out;
     }
     // The attributes of the element: those it declares, and which of them the start tag has.

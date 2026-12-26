@@ -496,8 +496,8 @@ struct Group {
     title: String,
     /// The name of the document that the title holds, or empty.
     name: String,
-    /// The grammar offers nothing here (whatever the filter says).
-    empty: bool,
+    /// Said under the heading when the grammar offers nothing here (whatever the filter says).
+    note: Option<&'static str>,
     entries: Vec<Entry>,
 }
 
@@ -508,16 +508,19 @@ fn groups_of(choices: &Choices) -> Vec<Group> {
     let mut groups = Vec::new();
     // Inside a start tag no element can go: the section is left out rather than headed by an element that is not there.
     if !choices.in_start_tag {
+        // Where the root is written already there is no second one to write: said, rather than offered.
+        let taken = choices.parent.is_none() && choices.root_written;
         groups.push(Group {
             title: choices
                 .parent
                 .as_deref()
                 .map_or_else(|| tl!("Root element").to_owned(), |name| crate::i18n::fmt(tl!("Elements in {name}"), &[("name", name)])),
             name: choices.parent.clone().unwrap_or_default(),
-            empty: choices.elements.is_empty(),
+            note: if taken { Some(tl!("The document has its root element.")) } else { nothing_if(choices.elements.is_empty()) },
             entries: choices
                 .elements
                 .iter()
+                .filter(|_| !taken)
                 .map(|c| Entry {
                     name: c.name.clone(),
                     detail: if c.blocked { Some(tl!("does not fit here").to_owned()) } else { c.empty.then(|| "EMPTY".to_owned()) },
@@ -533,7 +536,7 @@ fn groups_of(choices: &Choices) -> Vec<Group> {
         groups.push(Group {
             title: crate::i18n::fmt(tl!("Attributes of {name}"), &[("name", element)]),
             name: element.clone(),
-            empty: choices.attributes.is_empty(),
+            note: nothing_if(choices.attributes.is_empty()),
             entries: choices
                 .attributes
                 .iter()
@@ -559,7 +562,7 @@ fn groups_of(choices: &Choices) -> Vec<Group> {
         groups.push(Group {
             title: crate::i18n::fmt(tl!("Values of {name}"), &[("name", element)]),
             name: element.clone(),
-            empty: false,
+            note: None,
             entries: choices
                 .values
                 .iter()
@@ -578,7 +581,7 @@ fn groups_of(choices: &Choices) -> Vec<Group> {
         groups.push(Group {
             title: tl!("Entities").to_owned(),
             name: String::new(),
-            empty: false,
+            note: None,
             entries: choices
                 .entities
                 .iter()
@@ -660,7 +663,7 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
             })
             .collect();
         let title = crate::i18n::fmt(tl!("Values for {name}"), &[("name", &values.attribute)]);
-        groups.insert(0, Group { title, name: values.attribute.clone(), empty: values.items.is_empty(), entries });
+        groups.insert(0, Group { title, name: values.attribute.clone(), note: nothing_if(values.items.is_empty()), entries });
     }
     filter_groups(&mut groups, &filter);
     let order = choosable(&groups);
@@ -715,7 +718,7 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
             if !filter.is_empty() && group.entries.is_empty() {
                 continue;
             }
-            section(ui, &group.title, &group.name, group.empty);
+            section(ui, &group.title, &group.name, group.note);
             for (i, entry) in group.entries.iter().enumerate() {
                 let chosen = selected == Some((g, i)) && had_focus;
                 let mut response = row(ui, entry, chosen, moved);
@@ -761,13 +764,17 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
     }
 }
 
+fn nothing_if(empty: bool) -> Option<&'static str> {
+    empty.then(|| tl!("Nothing here"))
+}
+
 /// A section heading, with a note when there is nothing in it.
-fn section(ui: &mut egui::Ui, title: &str, name: &str, empty: bool) {
+fn section(ui: &mut egui::Ui, title: &str, name: &str, note: Option<&str>) {
     let t = Tokens::get(ui.ctx());
     egui::Frame::NONE.inner_margin(egui::Margin::symmetric(MARGIN as i8, 0)).show(ui, |ui| {
         widgets::section_title_naming(ui, title, name);
-        if empty {
-            ui.label(egui::RichText::new(tl!("Nothing here")).font(theme::regular(TEXT)).color(t.text_muted));
+        if let Some(note) = note {
+            ui.label(egui::RichText::new(note).font(theme::regular(TEXT)).color(t.text_muted));
         }
     });
 }
@@ -807,7 +814,7 @@ mod tests {
             in_start_tag: true,
             ..Choices::default()
         };
-        let titles = |c: &Choices| groups_of(c).iter().map(|g| (g.title.clone(), g.empty)).collect::<Vec<_>>();
+        let titles = |c: &Choices| groups_of(c).iter().map(|g| (g.title.clone(), g.note.is_some())).collect::<Vec<_>>();
         assert_eq!(titles(&choices), [("Attributes of cbc:PayableAmount".to_owned(), false)]);
         // In the content, what may come there is a section too.
         choices.in_start_tag = false;
