@@ -7,6 +7,9 @@ use saphyr_parser::{Event, Marker, Parser, ScalarStyle, Span as YamlSpan, Spanne
 use xmlcraft_json_syntax::{Data, Member, Value};
 use xmlcraft_syntax::{Code, Diagnostic};
 
+/// From this many members on, a mapping's names are kept in a set.
+const WIDE: usize = 16;
+
 /// What to read and how far.
 #[derive(Clone, Copy, Debug)]
 pub struct Options {
@@ -196,6 +199,9 @@ enum Frame {
     Map {
         start: usize,
         members: Vec<Member>,
+        /// The names of the members, once the mapping is wide: comparing each name with every one before it takes a time that
+        /// grows with the square of their number.
+        names: Option<HashSet<String>>,
         key: Option<(String, Range<usize>)>,
         anchor: usize,
         /// The values of `<<` keys: applied when the mapping ends, so that its own keys win whatever the order.
@@ -281,7 +287,7 @@ impl<'a> Builder<'a> {
         match self.stack.last_mut() {
             None => self.documents.push(value),
             Some(Frame::Seq { items, .. }) => items.push(value),
-            Some(Frame::Map { members, key, merges, .. }) => match key.take() {
+            Some(Frame::Map { members, names, key, merges, .. }) => match key.take() {
                 None => {
                     // A key: a scalar's text, or the text of a node that is not one.
                     let span = value.span.clone();
@@ -299,12 +305,17 @@ impl<'a> Builder<'a> {
                         merges.push((key_span, value));
                         return;
                     }
-                    if members.iter().any(|m| m.key == name) {
-                        let (span, shown) = (key_span.clone(), name.clone());
-                        members.push(Member { key: name, key_span, value });
+                    let seen = match names {
+                        Some(names) => !names.insert(name.clone()),
+                        None => members.iter().any(|m| m.key == name),
+                    };
+                    let repeated = seen.then(|| (key_span.clone(), name.clone()));
+                    members.push(Member { key: name, key_span, value });
+                    if names.is_none() && members.len() >= WIDE {
+                        *names = Some(members.iter().map(|m| m.key.clone()).collect());
+                    }
+                    if let Some((span, shown)) = repeated {
                         self.report(Code::YamlDuplicateKey, span, vec![shown]);
-                    } else {
-                        members.push(Member { key: name, key_span, value });
                     }
                 }
             },
@@ -343,7 +354,7 @@ impl<'a> Builder<'a> {
         }
         let start = span.start;
         self.stack.push(if map {
-            Frame::Map { start, members: Vec::new(), key: None, anchor, merges: Vec::new() }
+            Frame::Map { start, members: Vec::new(), names: None, key: None, anchor, merges: Vec::new() }
         } else {
             Frame::Seq { start, items: Vec::new(), anchor }
         });

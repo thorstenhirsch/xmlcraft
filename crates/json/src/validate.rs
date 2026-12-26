@@ -816,7 +816,10 @@ impl Run<'_> {
         ann: &mut Ann,
     ) {
         let names: Vec<&str> = last_of_each(object).into_iter().map(|m| m.key.as_str()).collect();
-        let value_of = |name: &str| find(object, name);
+        // What each name holds (the last written, as `find` says), looked up by name: searching the object for every name of a wide
+        // one takes a time that grows with the square of their number.
+        let values: HashMap<&str, &Value> = object.iter().map(|m| (m.key.as_str(), &m.value)).collect();
+        let value_of = |name: &str| values.get(name).copied();
         let count = |key: &str| find(members, key).and_then(number_of).and_then(|n| n.is_integer().then_some(n.to_f64()));
         if let Some(min) = count("minProperties")
             && (names.len() as f64) < min
@@ -832,7 +835,7 @@ impl Run<'_> {
         }
         if let Some(Data::Array(required)) = find(members, "required").map(|v| &v.data) {
             for name in required.iter().filter_map(text_of) {
-                if !names.contains(&name) {
+                if !values.contains_key(name) {
                     self.fail(ip, sp, "required", format!("The property '{name}' is required."));
                     ann.valid = false;
                 }
@@ -938,13 +941,13 @@ impl Run<'_> {
             }
         }
         for (name, requirement, keyword) in dependencies {
-            if !names.contains(&name) {
+            if !values.contains_key(name) {
                 continue;
             }
             match &requirement.data {
                 Data::Array(required) => {
                     for need in required.iter().filter_map(text_of) {
-                        if !names.contains(&need) {
+                        if !values.contains_key(need) {
                             self.fail(ip, sp, keyword, format!("The property '{need}' is required when '{name}' is present."));
                             ann.valid = false;
                         }
