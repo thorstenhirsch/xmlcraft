@@ -291,6 +291,22 @@ mod tests {
         }
     }
 
+    proptest::proptest! {
+        /// Whatever the text, the two readings say the same about it.
+        #[test]
+        fn whatever_the_text_the_two_readings_agree(
+            pieces in proptest::collection::vec(
+                proptest::sample::select(&["{", "}", "[", "]", ",", ":", "\"a\"", "\"b\"", "1", "true", " ", "\n", "/*", "*/", "//", "'", "\"", "x", "é", "\\"][..]),
+                0..40,
+            )
+        ) {
+            let text = pieces.concat();
+            for flavor in [JsonFlavor::Json, JsonFlavor::Jsonc, JsonFlavor::Json5, JsonFlavor::Lines] {
+                same(flavor, &text);
+            }
+        }
+    }
+
     #[test]
     fn deep_and_wide_texts_are_read_without_a_tree() {
         same(JsonFlavor::Json, &format!("{}1{}", "[".repeat(600), "]".repeat(600)));
