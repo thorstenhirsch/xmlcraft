@@ -1,6 +1,6 @@
 # XmlCraft roadmap: milestones and what's next
 
-> **Last reviewed:** 2026-12-26 · **Last updated:** 2026-12-26 · **Change:** M10 row: editing in the schema diagram. · **Target:** the feature set of the leading commercial XML editors (public documentation)
+> **Last reviewed:** 2026-12-26 · **Last updated:** 2026-12-26 · **Change:** M15 row: editing in the schema diagram. · **Target:** the feature set of the leading commercial XML editors (public documentation)
 
 Each milestone is a series of one-PR tasks with ids like `M1.4`. A milestone is done when its **exit criteria** are met and measured, not when its tasks are merged. [ROADMAP.md](../ROADMAP.md) is the one-page summary.
 
@@ -20,7 +20,7 @@ Each milestone is a series of one-PR tasks with ids like `M1.4`. A milestone is 
 | **M11** Workbench | Workbench: docking, tool windows, rail, Outline v2, menus by topic (the panes hosted by `craft_ui::docking` around a protected editor, Find in Files as the Search tool, the activity rail from the panel table, Lucide icons, tab legibility, Outline v2, menus by topic and a command bar that adapts to the document) | next release | **in progress** (M11.1–M11.13: the tool windows Search, Query, Compare, Transform, HTTP & OpenAPI, SOAP) |
 | **M13** E-Rechnung window | The e-invoice tools in the Workbench: a tool window with a summary and readable invoice, the validation stages and rule findings, the hybrid PDF; F8 runs the invoice rules into Problems; the command bar's invoice actions | 0.6.0 | **in progress** (M13.1–M13.4: panel and rail icon, F8 with the rules, the window with Overview, Validate and PDF; M13.20–M13.22: the pages of the invoice PDF; missing: FatturaPA and Peppol rules (licence), and in the page preview text selection, search, thumbnails and printing) |
 | **M12** Compare and merge: side by side, per-hunk resolution | The Compare tool shows the two documents side by side (aligned rows, the editor's colouring, a change ribbon, Previous/Next change, per-hunk copying as one undoable edit, a file on disk as a read-only side), `diff_hunks`; the Merge tab lists the conflicts of the result and settles each one (Take ours, theirs, both, base), `diff_merge` with `resolve` | next release | **in progress** (M12.1–M12.3) |
-| **M15** Schema view and documentation | Content-model diagrams of XML Schemas (the Schema tool window, SVG export) and HTML schema documentation | 0.6.0 | **in progress** (M15.1–M15.5: read-only diagrams and documentation; no editing in the diagram, no DTDs) |
+| **M15** Schema view and documentation | Content-model diagrams of XML Schemas (the Schema tool window, SVG export) and HTML schema documentation | 0.6.0 | **in progress** (M15.1–M15.5: diagrams and documentation; since 0.7.0 the schema is also edited from its diagram; no DTDs) |
 | **M16** XSLT back-mapping | From a place in a transformation's result to the stylesheet instruction and source node behind it, and back | 0.6.0 | **in progress** (M16.1–M16.3: the principal result; not `xsl:result-document`s or character maps) |
 | **M17** Project window | A folder worked with as a whole: file tree, Validate Project, Find in Schemas | 0.6.0 | **in progress** (M17.1–M17.3: the tree, checks, file operations and outside changes; no project files) |
 | **M18** From problem to schema | From a validation problem to the declaration of its rule, and an Info window on the element or attribute at the caret | 0.6.0 | **done** (M18.1–M18.3; XML Schema and DTD, the Info window XML Schema only) |
@@ -54,6 +54,7 @@ Each milestone is a series of one-PR tasks with ids like `M1.4`. A milestone is 
 
 ## Revision history
 
+- 2026-12-26: M15 row: editing in the schema diagram.
 - 2026-12-26: M1 row: large-file mode for JSON.
 - 2026-12-26: M2 row: the download cache and the resolution trail.
 - 2026-12-26: M2 row: external general entities.

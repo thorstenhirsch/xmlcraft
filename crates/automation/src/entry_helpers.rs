@@ -30,7 +30,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
                       element the position is in (`required`, `used` when the start tag has it, the values an enumeration lists), and the entities that can be \
                       referred to, each with the text a double click in Entry Helpers would put in. `required_content` (default true) says whether an element's \
                       text also has the children it requires. The DTD is the DOCTYPE's internal subset and the external parts that are files (a relative system \
-                      identifier is taken from the folder of the document; nothing is downloaded). `kind` says \"dtd\" or \"xsd\": with an XML Schema names are written as the document writes them (with the prefix the namespace has there, `declare` giving the namespace \
+                      identifier is taken from the folder of the document; nothing is downloaded). `root_written` is true outside a root element that is there: no other is to be written (at its `<` itself, `elements` still says what it may be called). `kind` says \"dtd\" or \"xsd\": with an XML Schema names are written as the document writes them (with the prefix the namespace has there, `declare` giving the namespace \
                       declaration the text brings when it has none), attributes also say the `values` their type lists, and `values` says what the text of the \
                       element the position is in may be. An HTML page (`language: html`) with neither has `kind` \"html\": the elements HTML allows there, \
                       the attributes HTML gives the element, and common character references. Any other document with neither, or one that cannot be \
@@ -139,6 +139,7 @@ fn answer(kind: &str, choices: &Choices, texts: &[String], buffer: &Buffer, offs
         "parent": choices.parent,
         "element": choices.element,
         "in_start_tag": choices.in_start_tag,
+        "root_written": choices.root_written,
         "elements": choices.elements.iter().zip(texts).map(|(e, text)| {
             let fits = !e.blocked;
             json!({ "name": e.name, "required": e.mandatory, "empty": e.empty, "fits": fits, "text": text, "declare": declaration_json(&e.declare) })

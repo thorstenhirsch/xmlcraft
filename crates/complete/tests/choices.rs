@@ -69,6 +69,8 @@ fn before_the_root_element_the_root_is_offered() {
     assert_eq!(names(&c), [pair("r", false)]);
     assert!(at(&g, "<r/>|").elements.is_empty(), "after the root element there is nothing to write");
     assert_eq!(names(&at(&g, "|")), [pair("r", false)], "in an empty document too");
+    assert!(at(&g, "|<?xml version=\"1.0\"?>\n<r/>").elements.is_empty(), "not before what stands before a root that is there");
+    assert!(at(&g, "<!-- a -->|\n<r/>").elements.is_empty());
 }
 
 #[test]
