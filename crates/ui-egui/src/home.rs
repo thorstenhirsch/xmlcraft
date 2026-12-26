@@ -113,6 +113,7 @@ fn action_card(ui: &mut egui::Ui, t: &Tokens, width: f32, icon: &str, title: &st
     ui.painter().text(card.min + vec2(16.0, 66.0), egui::Align2::LEFT_TOP, title, theme::semibold(14.0), t.text);
     let galley = ui.painter().layout(text.to_owned(), theme::regular(12.0), t.text_muted, card.width() - 32.0);
     ui.painter().galley(card.min + vec2(16.0, 88.0), galley, t.text_muted);
+    theme::focus_ring(ui, &response, card, 12);
     theme::hand(response).clicked()
 }
 
@@ -198,6 +199,7 @@ fn recent_row(ui: &mut egui::Ui, t: &Tokens, path: &Path) -> bool {
     // What a screen reader says: the name and where the file is, so that two files of one name can be told apart.
     let label = format!("{name}, {}", path.display());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+    theme::focus_ring(ui, &response, rect.shrink(3.0), 8);
     response.on_hover_text(path.display().to_string()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 

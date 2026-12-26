@@ -88,6 +88,7 @@ pub fn pill_sized(ui: &mut egui::Ui, kind: PillKind, icon: Option<&str>, label: 
         x += icon_w;
     }
     ui.painter().galley(egui::pos2(x, body.center().y - galley.size().y / 2.0), galley, text);
+    theme::focus_ring(ui, &resp, rect, radius);
     theme::hand(resp)
 }
 
@@ -122,6 +123,8 @@ pub fn split_pill(ui: &mut egui::Ui, icon: Option<&str>, label: &str, more: &str
     }
     ui.painter().galley(egui::pos2(x, main_rect.center().y - galley.size().y / 2.0), galley, t.text);
     icons::paint(ui, Rect::from_center_size(arrow_rect.center(), vec2(14.0, 14.0)), "chevron-down", 13.0, t.icon);
+    theme::focus_ring(ui, &main, main_rect, left);
+    theme::focus_ring(ui, &arrow, arrow_rect, right);
     (theme::hand(main), theme::hand(arrow))
 }
 
@@ -200,6 +203,7 @@ pub fn chip_within(ui: &mut egui::Ui, tone: Tone, icon: Option<&str>, label: &st
     if !icon_only {
         ui.painter().galley(egui::pos2(x, rect.center().y - galley.size().y / 2.0), galley, fg);
     }
+    theme::focus_ring(ui, &resp, rect, CornerRadius::same(12));
     (if clickable { theme::hand(resp) } else { resp }, cut)
 }
 
@@ -224,6 +228,7 @@ pub fn toggle_chip(ui: &mut egui::Ui, selected: bool, label: &str) -> Response {
         );
     }
     ui.painter().galley(rect.center() - galley.size() / 2.0 + press.offset(), galley, color);
+    theme::focus_ring(ui, &resp, rect, CornerRadius::same(12));
     theme::hand(resp)
 }
 
@@ -269,6 +274,7 @@ fn segments<T: Copy + PartialEq>(ui: &mut egui::Ui, current: &mut T, options: &[
         }
         let color = if selected { Color32::WHITE } else { t.text };
         ui.painter().text(rect.translate(press.offset()).center(), Align2::CENTER_CENTER, label, font.clone(), color);
+        theme::focus_ring(ui, &resp, rect, radius);
         if theme::hand(resp).clicked() && !selected {
             *current = *value;
             changed = true;
@@ -501,7 +507,7 @@ pub fn tool_footer_actions(ui: &mut egui::Ui, actions: &[FooterAction<'_>]) -> O
     let t = Tokens::get(ui.ctx());
     let margin = TOOL_PADDING as i8;
     let frame = egui::Frame::NONE.inner_margin(egui::Margin { left: margin, right: margin, top: 0, bottom: 0 });
-    egui::Panel::bottom(ui.scope_id().with("tool-footer"))
+    let clicked = egui::Panel::bottom(ui.scope_id().with("tool-footer"))
         .exact_size(TOOL_CONTROL + 2.0 * GAP)
         .resizable(false)
         .show_separator_line(false)
@@ -522,7 +528,9 @@ pub fn tool_footer_actions(ui: &mut egui::Ui, actions: &[FooterAction<'_>]) -> O
             })
             .inner
         })
-        .inner
+        .inner;
+    crate::tools::past_footer(ui);
+    clicked
 }
 
 /// A form section: a small caps title and the rows under it, with the space above that separates sections.

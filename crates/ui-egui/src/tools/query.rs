@@ -226,6 +226,16 @@ pub(crate) struct QueryTool {
 }
 
 impl QueryTool {
+    /// Whether the tab shown is in its Debug mode, where the debugger's keys work.
+    pub(crate) fn debugging(&self) -> bool {
+        let mode = match self.tab {
+            Tab::XPath => self.mode,
+            Tab::Xslt => self.xslt.mode,
+            Tab::XQuery => self.xquery.mode,
+        };
+        mode == Mode::Debug
+    }
+
     /// What the last mapped transformation said (the XSLT tab).
     pub(crate) fn origins(&self) -> Option<&Origins> {
         self.xslt.origins.as_deref()

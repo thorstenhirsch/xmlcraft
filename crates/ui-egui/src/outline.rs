@@ -99,6 +99,8 @@ pub(crate) struct OutlineState {
     /// The item that has (or is to get) the keyboard, and whether it is to be given the keyboard and scrolled to at the next frame.
     cursor: Option<u64>,
     focus_pending: bool,
+    /// A row is to be given the keyboard at the next frame: the caret's, else the one that had it, else the first.
+    take_keyboard: bool,
     /// Scroll the row of this path into view at the next frame (when it is outside the visible part).
     reveal: Option<u64>,
 }
@@ -370,6 +372,16 @@ fn row_label(item: &OutlineItem) -> String {
     }
 }
 
+impl XmlCraftApp {
+    /// Have the Outline give one of its rows the keyboard when it next lists them, or no longer.
+    pub(crate) fn outline_take_keyboard(&mut self, take: bool) {
+        let document = self.session.active_document().map(|d| d.id());
+        if let Some(view) = document.and_then(|id| self.views.get_mut(&id)) {
+            view.outline.take_keyboard = take;
+        }
+    }
+}
+
 pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
     let Some(doc) = app.session.active_document() else {
         widgets::empty_state(ui, 16.0, tl!("No document open"), tl!("The element tree of the open file appears here."));
@@ -540,6 +552,13 @@ fn list(ui: &mut egui::Ui, state: &mut OutlineState, outline: &[OutlineItem], ro
     let mut asked = Asked::default();
     let filtering = !rows.key.filter.is_empty();
     let pointer_over = ui.rect_contains_pointer(ui.available_rect_before_wrap());
+    if std::mem::take(&mut state.take_keyboard) {
+        let shown = |key: Option<u64>| key.filter(|k| rows.rows.iter().any(|r| state.key(r.index) == Some(*k)));
+        let at_caret = current.and_then(|index| state.key(index));
+        let row = shown(at_caret).or_else(|| shown(state.cursor)).or_else(|| rows.rows.first().and_then(|r| state.key(r.index)));
+        state.cursor = row;
+        state.focus_pending = row.is_some();
+    }
     // The row to bring into view: the caret's (not while the pointer is over the list), or the one given the keyboard.
     let target = if state.focus_pending { state.cursor } else { state.reveal.take().filter(|_| !pointer_over) };
     let target_row = target.and_then(|key| rows.rows.iter().position(|r| state.key(r.index) == Some(key)));
