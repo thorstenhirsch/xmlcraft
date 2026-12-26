@@ -1,6 +1,6 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
-//! xmlcraft-infer: an XML Schema or a DTD generated from one or more documents.
+//! xmlcraft-infer: an XML Schema or a DTD generated from one or more documents, and each written as the other ([`translate`]).
 //!
 //! - **Layer:** L4, no UI and no I/O, so it compiles for the web too.
 //! - [`infer`] reads the documents (each must be well-formed) and writes the schema: for an XML Schema one document per namespace
@@ -14,6 +14,7 @@
 mod content;
 mod dtd;
 mod observe;
+pub mod translate;
 mod values;
 mod xsd;
 

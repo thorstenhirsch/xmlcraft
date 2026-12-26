@@ -7801,6 +7801,7 @@ dependencies = [
  "proptest",
  "xmlcraft-datatypes",
  "xmlcraft-dtd",
+ "xmlcraft-grammar",
  "xmlcraft-syntax",
  "xmlcraft-validate",
  "xmlcraft-xsd",

@@ -1,16 +1,22 @@
 //! Transform, the tool window of converting between formats: the document being shown, written as XML, JSON, YAML or BSON (its Extended
-//! JSON text), made into a new document in another of them (`xmlcraft_convert`). The form is the target format and its options; beside
+//! JSON text), made into a new document in another of them (`xmlcraft_convert`); a DTD or an XML Schema is written in the other of the
+//! two languages (`xmlcraft_engine::schema_convert`). The form is the target format and its options; beside
 //! it (or under it, in a narrow panel) a read-only preview of the start of the result, which is worked out on a thread a moment after
 //! the last change to the form or the text, so typing and clicking never wait for a conversion. "Open as New Document" opens the whole
 //! result; nothing is changed in the document itself.
 
 use std::hash::{Hash, Hasher};
 
+use std::sync::Arc;
+
 use xmlcraft_convert::{ConvertOptions, DataToXml, Format, XmlToData, convert};
+use xmlcraft_engine::doc_kind::DocKind;
 use xmlcraft_engine::language::{JsonFlavor, Language};
+use xmlcraft_engine::schema_convert::{GrammarKind, convert_grammar, translated_to};
+use xmlcraft_engine::validation::OpenDocuments;
 
 use crate::http_pane::Outcome;
-use crate::i18n::{fmt, tl};
+use crate::i18n::{fmt, plural, tl};
 use crate::kit::{self, Tone};
 use crate::tools::{self, Bound};
 use crate::{Panel, XmlCraftApp, widgets};
@@ -30,6 +36,17 @@ pub(crate) struct Preview {
     pub lines: usize,
     /// Things the conversion could not keep as they were.
     pub warnings: Vec<String>,
+    /// The whole of a translated grammar, which is what "Open as New Document" opens (making it reads files, so it is not made again
+    /// while the window waits).
+    pub whole: Option<String>,
+}
+
+/// What the document is converted to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Target {
+    Data(Format),
+    /// The other grammar language: the document is a DTD or an XML Schema.
+    Grammar(GrammarKind),
 }
 
 /// The preview being worked out or shown.
@@ -48,8 +65,8 @@ struct PreviewState {
 /// The form of the Transform tool window.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct TransformTool {
-    /// The target; until one is chosen, JSON (YAML for a JSON document).
-    to: Option<Format>,
+    /// The target; until one is chosen, the usual one for the document.
+    to: Option<Target>,
     /// Between XML and data: the mapping of XPath 3.1 (`fn:json-to-xml`) instead of the natural one.
     standard: bool,
     guess_types: bool,
@@ -104,10 +121,51 @@ fn label(format: Format) -> &'static str {
     }
 }
 
+/// How many things could not be kept as they were, and the first of them.
+fn not_kept(count: usize, first: &str) -> String {
+    let counted = plural(count, tl!("{count} thing could not be kept as it was"), tl!("{count} things could not be kept as they were"));
+    format!("{counted}: {first}")
+}
+
+/// The grammar language a document of `kind` is written in, if it is a grammar this translates.
+fn grammar_of(kind: Option<DocKind>) -> Option<GrammarKind> {
+    match kind {
+        Some(DocKind::Dtd) => Some(GrammarKind::Dtd),
+        Some(DocKind::Xsd) => Some(GrammarKind::Xsd),
+        _ => None,
+    }
+}
+
+/// What a document can be converted to, in the order offered.
+fn targets(grammar: Option<GrammarKind>) -> Vec<Target> {
+    let data = [Format::Xml, Format::Json, Format::Yaml, Format::Bson].map(Target::Data);
+    match grammar {
+        Some(GrammarKind::Dtd) => vec![Target::Grammar(GrammarKind::Xsd)],
+        // (A schema is XML too, and can be read as data.)
+        Some(GrammarKind::Xsd) => std::iter::once(Target::Grammar(GrammarKind::Dtd)).chain(data.into_iter().skip(1)).collect(),
+        None => data.to_vec(),
+    }
+}
+
+fn target_extension(to: Target) -> &'static str {
+    match to {
+        Target::Data(format) => extension(format),
+        Target::Grammar(kind) => kind.name(),
+    }
+}
+
+fn target_label(to: Target) -> &'static str {
+    match to {
+        Target::Data(format) => label(format),
+        Target::Grammar(GrammarKind::Xsd) => tl!("XML Schema"),
+        Target::Grammar(GrammarKind::Dtd) => "DTD",
+    }
+}
+
 /// The name of the converted document: that of the source with the extension of the target.
-fn converted_name(name: &str, to: Format) -> String {
+fn converted_name(name: &str, to: Target) -> String {
     let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
-    format!("{stem}.{}", extension(to))
+    format!("{stem}.{}", target_extension(to))
 }
 
 /// The first `lines` lines of `text`, and how many lines it has.
@@ -117,14 +175,12 @@ fn start_of(text: &str, lines: usize) -> (String, usize) {
 }
 
 impl TransformTool {
-    /// Whether either side is XML.
-    fn involves_xml(&self, from: Format, to: Format) -> bool {
-        from == Format::Xml || to == Format::Xml
-    }
-
-    /// The target now: the one chosen, else JSON (YAML for JSON).
-    fn target(&self, from: Format) -> Format {
-        self.to.unwrap_or(if from == Format::Json { Format::Yaml } else { Format::Json })
+    /// The target now: the one chosen if this document can have it, else the other grammar language, or JSON (YAML for JSON).
+    fn target(&self, from: Format, grammar: Option<GrammarKind>) -> Target {
+        self.to.filter(|to| targets(grammar).contains(to)).unwrap_or_else(|| match grammar {
+            Some(kind) => Target::Grammar(translated_to(kind)),
+            None => Target::Data(if from == Format::Json { Format::Yaml } else { Format::Json }),
+        })
     }
 
     fn options(&self, json_lines: bool) -> ConvertOptions {
@@ -143,9 +199,9 @@ impl TransformTool {
     }
 
     /// A number that changes when anything the result depends on changes.
-    fn key(&self, bound: &Bound, version: u64, from: Format, json_lines: bool, to: Format) -> u64 {
+    fn key(&self, bound: &Bound, version: u64, from: Format, json_lines: bool, to: Target) -> u64 {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        (bound.id, version, extension(from), json_lines, extension(to)).hash(&mut hasher);
+        (bound.id, version, extension(from), json_lines, target_extension(to)).hash(&mut hasher);
         (self.standard, self.guess_types, self.declaration, &self.root, self.indent).hash(&mut hasher);
         hasher.finish()
     }
@@ -159,39 +215,50 @@ impl XmlCraftApp {
 
     /// Convert with the form and open the result.
     fn run_convert(&mut self) {
+        let grammar = grammar_of(self.active_doc_kind());
         let Some(doc) = self.session.active_document() else { return };
         let (from, json_lines) = format_of(doc.language());
-        let to = self.transform.target(from);
+        let to = self.transform.target(from, grammar);
         let (text, name) = (doc.editor().text(), doc.name().to_owned());
         if text.len() > MAX_BYTES {
             let limit = (MAX_BYTES / (1024 * 1024)).to_string();
             self.transform.error = Some(fmt(tl!("The document is larger than {limit} MB."), &[("limit", &limit)]));
             return;
         }
-        let options = self.transform.options(json_lines);
-        match convert(&text, from, to, &options) {
-            Ok(done) => {
+        let made = match to {
+            Target::Data(to) => convert(&text, from, to, &self.transform.options(json_lines))
+                .map(|done| (done.text, done.warnings.iter().map(ToString::to_string).collect::<Vec<_>>()))
+                .map_err(|e| fmt(tl!("The document cannot be converted: {why}"), &[("why", &e.to_string())])),
+            // The translation is the one the preview shows.
+            Target::Grammar(_) => match &self.transform.preview.shown {
+                Some((key, Ok(Preview { whole: Some(whole), warnings, .. }))) if *key == self.transform.preview.key => {
+                    Ok((whole.clone(), warnings.clone()))
+                }
+                _ => return,
+            },
+        };
+        match made {
+            Ok((text, warnings)) => {
                 let name = converted_name(&name, to);
                 self.transform.error = None;
-                self.open_generated(&name, &done.text);
-                self.status = match done.warnings.first() {
-                    Some(first) => fmt(
-                        tl!("Converted to {name}; {count} things could not be kept as they were: {first}"),
-                        &[("name", &name), ("count", &done.warnings.len().to_string()), ("first", first)],
-                    ),
+                self.open_generated(&name, &text);
+                self.status = match warnings.first() {
+                    Some(first) => format!("{}; {}", fmt(tl!("Converted to {name}"), &[("name", &name)]), not_kept(warnings.len(), first)),
                     None => fmt(tl!("Converted to {name}"), &[("name", &name)]),
                 };
             }
-            Err(e) => self.transform.error = Some(fmt(tl!("The document cannot be converted: {why}"), &[("why", &e.to_string())])),
+            Err(why) => self.transform.error = Some(why),
         }
     }
 
     /// Work out the preview on a thread: the whole conversion, of which the start is kept.
     fn start_preview(&mut self, key: u64) {
+        let grammar = grammar_of(self.active_doc_kind());
         let Some(doc) = self.session.active_document() else { return };
         let (from, json_lines) = format_of(doc.language());
-        let to = self.transform.target(from);
+        let to = self.transform.target(from, grammar);
         let text = doc.editor().text();
+        let location = doc.path().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
         if text.len() > MAX_BYTES {
             let limit = (MAX_BYTES / (1024 * 1024)).to_string();
             let message = fmt(tl!("The document is larger than {limit} MB."), &[("limit", &limit)]);
@@ -199,14 +266,26 @@ impl XmlCraftApp {
             return;
         }
         let options = self.transform.options(json_lines);
+        // (A grammar is read with what it includes, as validation reads it: open documents as they are edited.)
+        let (network, open) = (self.network.clone(), self.open_documents());
         let serial = self.next_http_serial();
         let started = self.spawn_http(move || {
-            let result = xmlcraft_engine::guard(|| convert(&text, from, to, &options))
+            let made = xmlcraft_engine::guard(|| match to {
+                Target::Data(to) => convert(&text, from, to, &options)
+                    .map(|done| (done.text, done.warnings.iter().map(ToString::to_string).collect::<Vec<_>>()))
+                    .map_err(|e| e.to_string()),
+                Target::Grammar(kind) => {
+                    let resolver = network.resolver(Arc::new(OpenDocuments::new(open)));
+                    let from = translated_to(kind);
+                    convert_grammar(&text, &location, from, &resolver).map(|done| (done.text, done.notes))
+                }
+            });
+            let result = made
                 .map_err(|_| tl!("the conversion failed (a bug); nothing was changed").to_owned())
-                .and_then(|made| made.map_err(|e| fmt(tl!("The document cannot be converted: {why}"), &[("why", &e.to_string())])))
-                .map(|done| {
-                    let (start, lines) = start_of(&done.text, PREVIEW_LINES);
-                    Preview { text: start, lines, warnings: done.warnings.iter().map(ToString::to_string).collect() }
+                .and_then(|made| made.map_err(|why| fmt(tl!("The document cannot be converted: {why}"), &[("why", &why)])))
+                .map(|(whole, warnings)| {
+                    let (start, lines) = start_of(&whole, PREVIEW_LINES);
+                    Preview { text: start, lines, warnings, whole: matches!(to, Target::Grammar(_)).then_some(whole) }
                 });
             Outcome::Preview { serial, result }
         });
@@ -227,18 +306,28 @@ impl XmlCraftApp {
 /// The body of the Transform panel.
 pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
     let bound = tools::bound(app);
+    let grammar = grammar_of(app.active_doc_kind());
     let language = app.session.active_document().map(|d| (d.language(), d.editor().version()));
     let Some((bound, (language, version))) = bound.zip(language) else {
         kit::tool_body(ui, false, |ui| {
-            tools::needs(ui, tl!("Transform needs a document"), tl!("Open an XML, JSON, YAML or BSON document to convert it."))
+            tools::needs(
+                ui,
+                tl!("Transform needs a document"),
+                tl!("Open an XML, JSON, YAML or BSON document, a DTD or an XML Schema to convert it."),
+            )
         });
         return;
     };
     let (from, json_lines) = format_of(language);
-    let to = app.transform.target(from);
-    let same = from == to && !json_lines;
-    let why_not = tl!("Choose another format than the one the document is in.");
-    let run = kit::tool_footer(ui, tl!("Open as New Document"), Some("arrow-left-right"), !same, why_not);
+    let to = app.transform.target(from, grammar);
+    let same = to == Target::Data(from) && !json_lines;
+    // A translated grammar is opened once the preview has made it.
+    let ready = match to {
+        Target::Data(_) => true,
+        Target::Grammar(_) => matches!(&app.transform.preview.shown, Some((key, Ok(_))) if *key == app.transform.preview.key),
+    };
+    let why_not = if same { tl!("Choose another format than the one the document is in.") } else { tl!("There is no result to open yet.") };
+    let run = kit::tool_footer(ui, tl!("Open as New Document"), Some("arrow-left-right"), !same && ready, why_not);
     // The preview: a new key starts the wait for a quiet moment; when it is over, the thread starts.
     let key = app.transform.key(&bound, version, from, json_lines, to);
     let now = ui.input(|i| i.time);
@@ -259,7 +348,12 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
     kit::tool_body(ui, false, |ui| {
         tools::bound_line(ui, &bound.name);
         ui.add_space(kit::GAP);
-        tools::columns(ui, &mut app.transform, |ui, tool| form(ui, tool, from, to, json_lines, same), |ui, tool| preview(ui, tool, key, same));
+        tools::columns(
+            ui,
+            &mut app.transform,
+            |ui, tool| form(ui, tool, (from, grammar), to, json_lines, same),
+            |ui, tool| preview(ui, tool, key, same),
+        );
     });
     if run && !same {
         app.run_convert();
@@ -271,25 +365,44 @@ fn caption(ui: &mut egui::Ui, text: &str) {
     ui.label(egui::RichText::new(text).font(crate::theme::medium(11.5)).color(t.text_muted));
 }
 
-fn form(ui: &mut egui::Ui, tool: &mut TransformTool, from: Format, to: Format, json_lines: bool, same: bool) {
+fn form(ui: &mut egui::Ui, tool: &mut TransformTool, (from, grammar): (Format, Option<GrammarKind>), to: Target, json_lines: bool, same: bool) {
     caption(ui, tl!("Convert to"));
-    let formats = [Format::Xml, Format::Json, Format::Yaml, Format::Bson];
-    let options: Vec<(Format, &str)> = formats.iter().map(|f| (*f, label(*f))).collect();
+    let options: Vec<(Target, &str)> = targets(grammar).into_iter().map(|t| (t, target_label(t))).collect();
     let mut chosen = to;
     if kit::segmented(ui, &mut chosen, &options) {
         tool.to = Some(chosen);
     }
     ui.add_space(4.0);
-    let from_line =
-        if json_lines { fmt(tl!("From {from} (lines)."), &[("from", label(from))]) } else { fmt(tl!("From {from}."), &[("from", label(from))]) };
+    let source = grammar.map_or_else(|| label(from), |kind| target_label(Target::Grammar(kind)));
+    let from_line = if json_lines { fmt(tl!("From {from} (lines)."), &[("from", source)]) } else { fmt(tl!("From {from}."), &[("from", source)]) };
     kit::help(ui, &from_line);
+    let to = match to {
+        Target::Data(to) => to,
+        Target::Grammar(kind) => {
+            kit::help(
+                ui,
+                match kind {
+                    GrammarKind::Xsd => {
+                        tl!("The declarations of the DTD as an XML Schema. What a schema cannot say is listed at the top of the result.")
+                    }
+                    GrammarKind::Dtd => {
+                        tl!(
+                            "The elements and attributes of the schema as a DTD. What a DTD cannot say (data types, exact counts) is listed at the top."
+                        )
+                    }
+                },
+            );
+            form_error(ui, tool);
+            return;
+        }
+    };
     if same {
         kit::help(ui, tl!("Choose another format than the one the document is in."));
     }
     if from == Format::Bson || to == Format::Bson {
         kit::help(ui, tl!("BSON is shown as MongoDB Extended JSON text; its types are plain values in the other formats."));
     }
-    if tool.involves_xml(from, to) {
+    if from == Format::Xml || to == Format::Xml {
         ui.add_space(kit::GAP);
         caption(ui, tl!("XML and data"));
         kit::segmented(ui, &mut tool.standard, &[(false, tl!("Natural")), (true, tl!("XPath 3.1 (json-to-xml)"))]);
@@ -318,6 +431,11 @@ fn form(ui: &mut egui::Ui, tool: &mut TransformTool, from: Format, to: Format, j
     caption(ui, tl!("Indentation"));
     kit::segmented(ui, &mut tool.indent, &[(0, tl!("One line")), (2, tl!("2 spaces")), (4, tl!("4 spaces"))]);
     kit::help(ui, tl!("One line is for JSON and XML; YAML is always indented."));
+    form_error(ui, tool);
+}
+
+/// What the last run of the form said was wrong.
+fn form_error(ui: &mut egui::Ui, tool: &TransformTool) {
     // (A refusal the preview already shows is not said twice.)
     let previewed = matches!(&tool.preview.shown, Some((key, Err(_))) if *key == tool.preview.key);
     if let Some(message) = tool.error.as_ref().filter(|_| !previewed) {
@@ -355,13 +473,7 @@ fn preview(ui: &mut egui::Ui, tool: &mut TransformTool, key: u64, same: bool) {
                 );
             }
             if let Some(first) = done.warnings.first() {
-                kit::help(
-                    ui,
-                    &fmt(
-                        tl!("{count} things could not be kept as they were: {first}"),
-                        &[("count", &done.warnings.len().to_string()), ("first", first)],
-                    ),
-                );
+                kit::help(ui, &not_kept(done.warnings.len(), first));
             }
             let mut text = done.text.as_str();
             let size = egui::vec2(ui.available_width(), ui.available_height());
@@ -380,10 +492,26 @@ mod tests {
 
     #[test]
     fn the_new_document_is_named_after_the_source() {
-        assert_eq!(converted_name("order.xml", Format::Json), "order.json");
-        assert_eq!(converted_name("a.b.json", Format::Yaml), "a.b.yaml");
-        assert_eq!(converted_name("data", Format::Bson), "data.bson");
-        assert_eq!(converted_name("Untitled-1", Format::Xml), "Untitled-1.xml");
+        assert_eq!(converted_name("order.xml", Target::Data(Format::Json)), "order.json");
+        assert_eq!(converted_name("a.b.json", Target::Data(Format::Yaml)), "a.b.yaml");
+        assert_eq!(converted_name("data", Target::Data(Format::Bson)), "data.bson");
+        assert_eq!(converted_name("Untitled-1", Target::Data(Format::Xml)), "Untitled-1.xml");
+        assert_eq!(converted_name("book.dtd", Target::Grammar(GrammarKind::Xsd)), "book.xsd");
+        assert_eq!(converted_name("book.xsd", Target::Grammar(GrammarKind::Dtd)), "book.dtd");
+    }
+
+    #[test]
+    fn a_grammar_is_offered_the_other_language_first_and_a_choice_that_does_not_fit_is_not_kept() {
+        let mut tool = TransformTool::default();
+        assert_eq!(tool.target(Format::Xml, Some(GrammarKind::Dtd)), Target::Grammar(GrammarKind::Xsd));
+        assert_eq!(tool.target(Format::Xml, Some(GrammarKind::Xsd)), Target::Grammar(GrammarKind::Dtd));
+        assert_eq!(targets(Some(GrammarKind::Dtd)), [Target::Grammar(GrammarKind::Xsd)], "a DTD is not XML");
+        assert!(!targets(Some(GrammarKind::Xsd)).contains(&Target::Data(Format::Xml)), "it is XML already");
+        tool.to = Some(Target::Data(Format::Yaml));
+        assert_eq!(tool.target(Format::Xml, Some(GrammarKind::Xsd)), Target::Data(Format::Yaml));
+        assert_eq!(tool.target(Format::Xml, Some(GrammarKind::Dtd)), Target::Grammar(GrammarKind::Xsd), "a DTD has no YAML");
+        tool.to = Some(Target::Grammar(GrammarKind::Dtd));
+        assert_eq!(tool.target(Format::Json, None), Target::Data(Format::Yaml), "a data file has no DTD");
     }
 
     #[test]
@@ -408,12 +536,13 @@ mod tests {
     fn the_key_changes_with_the_text_the_target_and_the_options_but_not_with_a_repeat() {
         let tool = TransformTool::default();
         let bound = Bound { id: 1, name: "a.json".into(), xml: false };
-        let base = tool.key(&bound, 3, Format::Json, false, Format::Yaml);
-        assert_eq!(base, tool.key(&bound, 3, Format::Json, false, Format::Yaml));
-        assert_ne!(base, tool.key(&bound, 4, Format::Json, false, Format::Yaml), "the text changed");
-        assert_ne!(base, tool.key(&bound, 3, Format::Json, false, Format::Xml), "another target");
-        assert_ne!(base, tool.key(&Bound { id: 2, ..bound.clone() }, 3, Format::Json, false, Format::Yaml), "another document");
+        let yaml = Target::Data(Format::Yaml);
+        let base = tool.key(&bound, 3, Format::Json, false, yaml);
+        assert_eq!(base, tool.key(&bound, 3, Format::Json, false, yaml));
+        assert_ne!(base, tool.key(&bound, 4, Format::Json, false, yaml), "the text changed");
+        assert_ne!(base, tool.key(&bound, 3, Format::Json, false, Target::Data(Format::Xml)), "another target");
+        assert_ne!(base, tool.key(&Bound { id: 2, ..bound.clone() }, 3, Format::Json, false, yaml), "another document");
         let other = TransformTool { indent: 4, ..TransformTool::default() };
-        assert_ne!(base, other.key(&bound, 3, Format::Json, false, Format::Yaml), "an option changed");
+        assert_ne!(base, other.key(&bound, 3, Format::Json, false, yaml), "an option changed");
     }
 }

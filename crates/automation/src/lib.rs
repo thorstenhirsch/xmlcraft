@@ -40,6 +40,7 @@ mod resolution;
 mod sample;
 mod schema;
 mod schema_assist;
+mod schema_convert;
 mod schema_view;
 mod schemastore;
 mod schematron;

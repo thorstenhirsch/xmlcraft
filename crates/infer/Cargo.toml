@@ -12,10 +12,11 @@ workspace = true
 
 [dependencies]
 xmlcraft-datatypes = { workspace = true }
+xmlcraft-dtd = { workspace = true }
+xmlcraft-grammar = { workspace = true }
 xmlcraft-syntax = { workspace = true }
 xmlcraft-xsd = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
-xmlcraft-dtd = { workspace = true }
 xmlcraft-validate = { workspace = true }

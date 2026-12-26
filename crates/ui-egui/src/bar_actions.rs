@@ -69,10 +69,10 @@ pub(crate) fn kind_actions(kind: BarKind) -> &'static [KindAction] {
     match kind {
         BarKind::Xml => &[XML_SCHEMA_MENU, XPATH],
         BarKind::Rendered => &[XML_SCHEMA_MENU, XPATH, PREVIEW],
-        BarKind::Grammar => &[SAMPLE, CHECK],
+        BarKind::Grammar => &[SAMPLE, CHECK, CONVERT],
         // (Validate, which every document has, checks it as a schema; there is nothing else to offer yet.)
         BarKind::RelaxNg => &[],
-        BarKind::Xsd => &[DIAGRAM, SAMPLE, CHECK],
+        BarKind::Xsd => &[DIAGRAM, SAMPLE, CHECK, CONVERT],
         BarKind::Stylesheet => &[KindAction::Command { id: "xml.transform", label: "Run" }, XPATH],
         BarKind::Wsdl => &[KindAction::Command { id: "xml.soap", label: "SOAP Request" }],
         BarKind::Data => &[DATA_SCHEMA_MENU, CONVERT],
@@ -195,8 +195,8 @@ mod tests {
     fn each_kind_of_document_gets_its_actions() {
         let menu = "[xml.assign_schema xml.generate_schema xml.load_schema xml.schema_resolution xml.map_schema xml.schema_diagram]";
         assert_eq!(ids(BarKind::Xml), [menu, "xml.xpath"]);
-        assert_eq!(ids(BarKind::Xsd), ["xml.schema_diagram", "xml.generate_sample", "xml.check"]);
-        assert_eq!(ids(BarKind::Grammar), ["xml.generate_sample", "xml.check"]);
+        assert_eq!(ids(BarKind::Xsd), ["xml.schema_diagram", "xml.generate_sample", "xml.check", "file.convert"]);
+        assert_eq!(ids(BarKind::Grammar), ["xml.generate_sample", "xml.check", "file.convert"]);
         assert!(ids(BarKind::RelaxNg).is_empty());
         assert_eq!(ids(BarKind::Stylesheet), ["xml.transform", "xml.xpath"]);
         assert_eq!(ids(BarKind::Wsdl), ["xml.soap"]);

@@ -48,6 +48,7 @@ pub mod relaxng;
 pub mod rest;
 mod rule_places;
 pub mod schema;
+pub mod schema_convert;
 pub mod schema_fetch;
 pub mod schema_info;
 pub mod schema_link;
