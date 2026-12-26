@@ -17,17 +17,18 @@ pub(crate) fn kind_test(kind_test: &ast::KindTest, xot: &Xot, node: xot::Node) -
         // comment() matches any comment node
         ast::KindTest::Comment => xot.is_comment(node),
         ast::KindTest::NamespaceNode => xot.is_namespace_node(node),
+        // XmlCraft patch: a test with a name was a TODO that matched nothing.
         ast::KindTest::PI(pi_test) => {
-            if !xot.is_processing_instruction(node) {
+            let xot::Value::ProcessingInstruction(instruction) = xot.value(node) else {
                 return false;
-            }
-            if let Some(_pi_test) = pi_test {
-                // processing-instruction N matches any processing-instruction node
-                // whose PITarget is equal to fn:normalize-space(N)
-                // TODO
-                return false;
-            }
-            true
+            };
+            // `processing-instruction(N)` matches an instruction whose target is fn:normalize-space(N).
+            let name = match pi_test {
+                None => return true,
+                Some(ast::PITest::Name(name) | ast::PITest::StringLiteral(name)) => name,
+            };
+            let words: Vec<&str> = name.split([' ', '\t', '\r', '\n']).filter(|word| !word.is_empty()).collect();
+            xot.local_name_str(instruction.target()) == words.join(" ")
         }
     }
 }

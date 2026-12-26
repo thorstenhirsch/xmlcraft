@@ -662,3 +662,20 @@ fn a_page_with_no_dtd_is_offered_what_html_allows_at_the_caret() {
     filtered(&mut h, "hidden");
     assert_eq!(text(&h), "<!DOCTYPE html>\n<ul><li hidden></li></ul>");
 }
+
+#[test]
+fn resting_on_a_choice_says_what_it_is_before_it_is_taken() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut h = shell();
+    open_at(&mut h, dir.path(), "<!DOCTYPE r [<!ELEMENT r (box)><!ELEMENT box (lid+)><!ELEMENT lid EMPTY>]><r>¦</r>");
+    let before = text(&h);
+    let at = h.get_by_label("box (required)").rect().center();
+    h.hover_at(at);
+    let started = Instant::now();
+    while h.query_by_label_contains("content: (lid+)").is_none() {
+        assert!(started.elapsed() < Duration::from_secs(5), "no tip on the choice");
+        h.run_steps(1);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(text(&h), before, "looking changes nothing");
+}

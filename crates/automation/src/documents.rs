@@ -12,6 +12,7 @@ use xmlcraft_editor::whitespace::{Blank, Indentation, guide_step, indent_columns
 use xmlcraft_engine::analysis::{Analysis, Skipped, analyze, analyze_as, analyze_guarded_as};
 use xmlcraft_engine::folding::{FoldAction, FoldRange};
 use xmlcraft_engine::language::Language;
+use xmlcraft_engine::node_path::node_path;
 use xmlcraft_engine::quickfix::QuickFix;
 use xmlcraft_engine::validity_fix::ValidityFixer;
 use xmlcraft_engine::{Document, SaveError};
@@ -325,7 +326,8 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             description: "Act on the element the caret is in (or the one at `line` and `column`, from 1) in an open document, as one undoable edit. `action` is `rename` \
                           (both its tags, to `name`), `wrap` (the selection, or the caret, in a new element called `name`, default `element`; the selection is \
                           `line`/`column` to `end_line`/`end_column`), `unwrap` (takes its two tags away and keeps what is inside), `select` (selects it) or \
-                          `xpath` (returns its path, such as /library/book[2]/title, and changes nothing). Returns where the caret is.",
+                          `xpath` (returns the path of what is at the place, such as /library/book[2]/title, `…/@id`, `…/comment()` or `…/text()[2]`; a name \
+                          in a default namespace is written `*:name`; changes nothing). Returns where the caret is.",
             input_schema: object(
                 json!({
                     "id": id.clone(),
@@ -1373,7 +1375,9 @@ fn doc_element(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
             doc.editor_mut().set_selection(range.start, range.end);
         }
         "xpath" => {
-            let Some(path) = elements::xpath(&analysis.outline, position) else { return fail("no path for that element") };
+            // (The attribute, comment or piece of mixed text at the place has a path of its own; a page is read by its own rules.)
+            let found = if doc.language() == Language::Xml { node_path(&text, caret) } else { elements::xpath(&analysis.outline, position) };
+            let Some(path) = found else { return fail("nothing with a path is there") };
             return json_result(json!({ "xpath": path, "element": item.name, "carets": carets_json(doc), "document": describe(doc) }));
         }
         other => return fail(format!("{other}: no such action (rename, wrap, unwrap, select, xpath)")),

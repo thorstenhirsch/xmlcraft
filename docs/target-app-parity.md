@@ -17,8 +17,8 @@ The authoritative assessment of how close XmlCraft is to the leading commercial 
 | W3C xsdtests (XSD 1.0) | **99.6%** (38,277 of 38,438 accepted tests: schemas 99.4%, instances 99.7%) | measured (`cargo xtask conformance xsdtests`, 2026-12-22) |
 | W3C xsdtests (XSD 1.1, w3c/xsdtests at 7bc3365) | **99.7%** (41,242 of 41,382 accepted and stable tests for a 1.1 processor: schemas 99.4%, instances 99.8%) | measured (`cargo xtask conformance xsdtests11`, 2026-12-22) |
 | RELAX NG (James Clark's spectest.xml and compacttest.xml, relaxng/jing-trang at a pinned commit) | **99.5%** (960 of 965 checks); compact syntax **99.2%** (132 of 133) | measured (`cargo xtask conformance relaxng`, 2026-12-23; known failures in `xtask/baselines/relaxng.txt`) |
-| W3C QT3 (XQuery 3.1, `prod/` and `fn/`, cases in scope) | **95.2%** (19,834 of 20,839; fn 96.16%, prod 94.29%; 2,503 skipped as out of scope) | measured (`cargo xtask conformance xquery`, 2026-12-22) |
-| W3C XSLT 3.0 (xslt30-test, cases in scope) | **77.4%** (3,521 of 4,551; 10,050 skipped as out of scope) | measured (`cargo xtask conformance xslt`, 2026-12-26) |
+| W3C QT3 (XQuery 3.1, `prod/` and `fn/`, cases in scope) | **95.2%** (19,840 of 20,839; fn 96.17%, prod 94.34%; 2,503 skipped as out of scope) | measured (`cargo xtask conformance xquery`, 2026-12-22) |
+| W3C XSLT 3.0 (xslt30-test, cases in scope) | **77.7%** (3,537 of 4,551; 10,050 skipped as out of scope) | measured (`cargo xtask conformance xslt`, 2026-12-26) |
 | YAML Test Suite (data-2022-01-17, 402 cases) | **100%** of each check: 308 of 308 valid cases read with no error, 94 of 94 invalid ones reported, 279 of 279 cases with `in.json` read to its data (256 one-document, 23 multi-document or empty), 402 of 402 with every place between characters; the event stream is not compared | measured (`cargo xtask conformance yaml`, 2026-12-06) |
 | KoSIT XRechnung tests (testsuite 2026-08-31, 86 valid invoices; XRechnung Schematron 2.6.0 unit tests, 1,108 xmute instructions) | testsuite **100%** valid (86 of 86: every stage passes, every rule evaluated, with KoSIT's rule levels per profile); unit tests: the rule an instruction says must fire is reported **99.8%** (952 of 954), the rule it says must stay quiet is quiet **100%** (839 of 839); 2 not evaluated | measured (`cargo xtask conformance einvoice`, 2026-12-11) |
 | XBRL 2.1 conformance suite (release 2025-07-16, the 404 variations that have an instance) | **80.9%** (327 of 404: 248 of 250 valid instances accepted, 79 of 154 invalid ones reported) | measured (`cargo xtask conformance xbrl`, 2026-12-22) |
@@ -168,11 +168,11 @@ The XQuery profiler and debugger (M7.23, in the same entries as XPath's) use the
 
 | Test sets | Passed | Run |
 |---|---|---|
-| `fn/` | 9,475 (96.16%) | 9,853 |
-| `prod/` | 10,359 (94.29%) | 10,986 |
-| all | **19,834 (95.18%)** | 20,839 (2,503 skipped) |
+| `fn/` | 9,476 (96.17%) | 9,853 |
+| `prod/` | 10,364 (94.34%) | 10,986 |
+| all | **19,840 (95.21%)** | 20,839 (2,503 skipped) |
 
-The 1,005 that fail are listed in `xtask/baselines/xquery.txt` (a new failure fails the run, a fixed one still listed too). Regular expressions run on a linear-time translation since #216 (vendored patch 18): 5 regex tests that the backtracking engine failed pass (four refuse a `-` in a class that is neither a range, first, last nor a subtraction, as `[a-d-b-c]`, and one is a composite of Perl-derived patterns), and none fails that passed. The functions of F&O 3.1 the engines lacked were added on 2026-12-20 (vendored patches 19–23), measured step by step: `format-number` with decimal formats 18,896 → 19,166; `format-integer`, `format-date`, `format-dateTime`, `format-time` → 19,335; `unparsed-text`, `-lines`, `-available` and `json-doc` → 19,527 (the runner now gives tests their resources, so 140 more tests are in scope, 20,699 → 20,839: 103 of them pass, 37 fail and are listed); `json-to-xml` and `xml-to-json` → 19,692; `nilled`, `default-language`, `collation-key` → 19,751. No test that passed before fails. What still fails in their sets: `json-doc` 19 (the gaps of `parse-json`, which it reads with), `unparsed-text` and its kin 13 (environments with a static base URI, which the runner does not give; XML encoding detection of a `text/xml` resource), `json-to-xml` 6, `xml-to-json` 5, the formatting of dates and times 12 (years past chrono's range, a timezone table, one width case), `format-number` 2 and `prod-DecimalFormatDecl` 1 (decimal formats per module), `collation-key` 4 (UCA keys). The largest groups now: `fn:function-lookup` and named references to declared functions, namespaces in direct constructors, `fn:serialize` and `fn:parse-json`, annotations. What is missing is in [gaps.md](gaps.md) (gap 6).
+The 999 that fail are listed in `xtask/baselines/xquery.txt` (a new failure fails the run, a fixed one still listed too). Regular expressions run on a linear-time translation since #216 (vendored patch 18): 5 regex tests that the backtracking engine failed pass (four refuse a `-` in a class that is neither a range, first, last nor a subtraction, as `[a-d-b-c]`, and one is a composite of Perl-derived patterns), and none fails that passed. The functions of F&O 3.1 the engines lacked were added on 2026-12-20 (vendored patches 19–23), measured step by step: `format-number` with decimal formats 18,896 → 19,166; `format-integer`, `format-date`, `format-dateTime`, `format-time` → 19,335; `unparsed-text`, `-lines`, `-available` and `json-doc` → 19,527 (the runner now gives tests their resources, so 140 more tests are in scope, 20,699 → 20,839: 103 of them pass, 37 fail and are listed); `json-to-xml` and `xml-to-json` → 19,692; `nilled`, `default-language`, `collation-key` → 19,751. No test that passed before fails. What still fails in their sets: `json-doc` 19 (the gaps of `parse-json`, which it reads with), `unparsed-text` and its kin 13 (environments with a static base URI, which the runner does not give; XML encoding detection of a `text/xml` resource), `json-to-xml` 6, `xml-to-json` 5, the formatting of dates and times 12 (years past chrono's range, a timezone table, one width case), `format-number` 2 and `prod-DecimalFormatDecl` 1 (decimal formats per module), `collation-key` 4 (UCA keys). The largest groups now: `fn:function-lookup` and named references to declared functions, namespaces in direct constructors, `fn:serialize` and `fn:parse-json`, annotations. What is missing is in [gaps.md](gaps.md) (gap 6).
 
 The XQuery Update Facility 3.0 (M7.24, `query.xquery-update`) is not measured by a W3C suite: QT3 has no update tests (its `XQUpdate` feature marks none at the pinned commit), and the Update Facility's own test suite is not fetched. It is measured by its tests: every static error and dynamic error code, each primitive and the order of application (`crates/xquery/tests/update_static.rs`, `update_eval.rs`), and a property test that generates documents and updates and checks that the minimal edits of the text, read again, give the tree applying the list gives, and change no byte outside the targets (`update_text.rs`; each run of `update` makes the same check before it gives an edit).
 
@@ -182,14 +182,14 @@ Pinned at `fddf1cf9`, fetched and ratcheted by `cargo xtask conformance xslt` (`
 
 | Group | Passed | In scope | Rate |
 |---|---|---|---|
-| expr | 504 | 569 | 88.6% |
+| expr | 505 | 569 | 88.8% |
 | fn | 533 | 660 | 80.8% |
-| type | 503 | 606 | 83.0% |
+| type | 504 | 606 | 83.2% |
 | misc | 316 | 399 | 79.2% |
-| attr | 547 | 687 | 79.6% |
+| attr | 552 | 687 | 80.3% |
 | decl | 382 | 586 | 65.2% |
-| insn | 736 | 1,044 | 70.5% |
-| **all** | **3,521** | **4,551** | **77.4%** |
+| insn | 745 | 1,044 | 71.4% |
+| **all** | **3,537** | **4,551** | **77.7%** |
 
 10,050 cases are out of scope and not counted: streaming (2,896), Unicode 9.0 numbering data (1,460), XSLT 2.0-only behaviour (1,097), schema awareness (667), packages and other features the engine does not declare. One (`date/date-018`) is skipped because its expected result stopped being true: it takes 2026-12-23 to be in the future. About 2,300 more are skipped by the runner, not the engine: they pass stylesheet parameters (1,207) or name an initial template (1,111), which the runner does not do yet. `insn` and `decl` are low mostly for what is not implemented (see gap 6 in [gaps.md](gaps.md)).
 
@@ -207,6 +207,7 @@ The baseline is empty. How the 359 not-well-formed tests that needed the DTD clo
 
 ## Revision history
 
+- 2026-12-26: `processing-instruction(name)` matches (vendored patch 43): QT3 19,834 → 19,840, XSLT 3,521 → 3,537; no test that passed fails.
 - 2026-12-26: 0.7.0: 123 shipped and 56 partial of 194 counted, 77.8% weighted (find in a selection, Check for Updates).
 - 2026-12-26: the checklist audited: 121 shipped and 56 partial of 194 counted, 76.8% weighted (92 entries promoted, stale notes corrected).
 - 2026-12-26: the XSLT figures without `date/date-018`, whose expected result expired on 2026-12-23: 3,521 of 4,551.

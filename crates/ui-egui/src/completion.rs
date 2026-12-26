@@ -74,6 +74,8 @@ impl XmlCraftApp {
             (Kind::Element, Some(choices)) => choices
                 .elements
                 .iter()
+                // (While typing, only what leaves room for what follows is offered.)
+                .filter(|c| !c.blocked)
                 .filter_map(|c| {
                     let snippet = self.element_snippet_for(c, &choices.scope)?;
                     Some(Item {

@@ -369,3 +369,15 @@ fn a_node_that_is_not_the_documents_has_no_place_in_it_and_is_shown_as_it_is() {
     assert_eq!(item.text, "<b>mine</b>");
     assert!(item.path.is_some() && item.span.is_some());
 }
+
+#[test]
+fn a_processing_instruction_is_found_by_its_target() {
+    let doc = "<?top a?><r><?go now?><?stop?></r>";
+    let count = |e: &str| evaluate(doc, e, &Options::default()).unwrap_or_else(|why| panic!("{e}: {why}")).count;
+    assert_eq!(count("//processing-instruction()"), 3);
+    for test in ["processing-instruction(go)", "processing-instruction('go')", "processing-instruction(' go ')"] {
+        assert_eq!(count(&format!("/r/{test}")), 1, "{test}");
+    }
+    assert_eq!(count("/r/processing-instruction('no')"), 0);
+    assert_eq!(count("/processing-instruction(top)"), 1);
+}

@@ -2,7 +2,10 @@
 
 use std::ops::Range;
 
-use xmlcraft_grammar::{AttributeDefault, AttributeType, Content, EntityKind, Grammar, Name, Term};
+use xmlcraft_grammar::{AttributeDefault, AttributeType, Content, EntityKind, Grammar, Name, State, Term};
+
+/// The most following children that a choice is checked against.
+const MAX_FOLLOWING: usize = 200;
 use xmlcraft_syntax::{SyntaxKind, SyntaxNode};
 
 use crate::scope::{Declaration, attributes_of};
@@ -20,6 +23,9 @@ pub struct ElementChoice {
     pub id: Option<usize>,
     /// The namespace declaration the name needs where it is put, if the namespace is not in scope there.
     pub declare: Option<Declaration>,
+    /// Putting it here would leave what comes after the position with no place (it may still be wanted, to take the place of what
+    /// is selected).
+    pub blocked: bool,
 }
 
 /// An attribute of the element at the position.
@@ -68,6 +74,17 @@ pub struct Choices {
 
 pub(crate) fn range_of(node: &SyntaxNode) -> Range<usize> {
     usize::from(node.text_range().start())..usize::from(node.text_range().end())
+}
+
+/// Whether `child` comes after `offset`: it starts behind it, or right at it and is written out (one whose start tag is not closed
+/// is what is being typed there).
+pub(crate) fn follows(child: &SyntaxNode, offset: usize) -> bool {
+    let start = range_of(child).start;
+    start > offset
+        || (start == offset
+            && child.children().find(|c| c.kind() == SyntaxKind::StartTag).is_some_and(|tag| {
+                tag.children_with_tokens().filter_map(|c| c.into_token()).any(|t| matches!(t.kind(), SyntaxKind::Gt | SyntaxKind::SlashGt))
+            }))
 }
 
 /// The name in a start tag.
@@ -159,6 +176,7 @@ pub fn choices_at(root: &SyntaxNode, offset: usize, grammar: &Grammar) -> Choice
                 empty: matches!(decl.content, Content::Empty),
                 id: None,
                 declare: None,
+                blocked: false,
             });
         }
         return out;
@@ -222,6 +240,7 @@ fn elements_in(element: &SyntaxNode, offset: usize, content: Option<&Content>, g
         empty: grammar.element(&Name::local(name)).is_some_and(|d| matches!(d.content, Content::Empty)),
         id: None,
         declare: None,
+        blocked: false,
     };
     match content {
         None | Some(Content::Empty) => Vec::new(),
@@ -240,12 +259,32 @@ fn elements_in(element: &SyntaxNode, offset: usize, content: Option<&Content>, g
                     None => break,
                 }
             }
+            // When the children after the position can be read on as they are, what would leave them no place is marked.
+            let following: Vec<Name> = element
+                .children()
+                .filter(|c| c.kind() == SyntaxKind::Element && follows(c, offset))
+                .take(MAX_FOLLOWING)
+                .filter_map(|child| name_of(&child).map(|n| Name::local(&n)))
+                .collect();
+            let reads = |mut state: State| {
+                following.iter().all(|name| match model.automaton.step(&state, name) {
+                    Some(step) => {
+                        state = step.state;
+                        true
+                    }
+                    None => false,
+                })
+            };
+            let must_leave_room = !following.is_empty() && reads(state.clone());
             model
                 .automaton
                 .expected(&state)
                 .iter()
                 .filter_map(|e| match e.term {
-                    Term::Element(n) => Some(choice(&n.local, e.mandatory)),
+                    Term::Element(n) => {
+                        let blocked = must_leave_room && !model.automaton.step(&state, n).is_some_and(|s| reads(s.state));
+                        Some(ElementChoice { blocked, ..choice(&n.local, e.mandatory && !blocked) })
+                    }
                     Term::Wildcard(_) => None,
                 })
                 .collect()

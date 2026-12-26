@@ -246,7 +246,7 @@ pub fn choices_at(text: &str, offset: usize) -> Choices {
             continue;
         }
         let mandatory = matches!((parent.as_deref(), name), (Some("html"), "head" | "body") | (Some("head"), "title"));
-        choices.elements.push(ElementChoice { name: name.to_owned(), mandatory, empty: is_void(name), id: None, declare: None });
+        choices.elements.push(ElementChoice { name: name.to_owned(), mandatory, empty: is_void(name), id: None, declare: None, blocked: false });
     }
     choices.entities = REFERENCES.iter().map(|(name, c)| EntityChoice { name: (*name).to_owned(), value: Some(c.to_string()) }).collect();
     choices

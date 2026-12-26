@@ -26,7 +26,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
         name: "xml_entry_helpers",
         title: "What the DTD or schema allows here",
         description: "What the DTD (or, with no DOCTYPE, the XML Schema a document names) of a document allows at a position (an open document `id`, a file `path` or `text`; give the position as `line` and `column` from 1, \
-                      or a byte `offset`): the elements that may come there, with `required` for those the content model cannot do without, the attributes of the \
+                      or a byte `offset`): the elements that may come there, with `required` for those the content model cannot do without and `fits` false for those that would leave what follows with no place, the attributes of the \
                       element the position is in (`required`, `used` when the start tag has it, the values an enumeration lists), and the entities that can be \
                       referred to, each with the text a double click in Entry Helpers would put in. `required_content` (default true) says whether an element's \
                       text also has the children it requires. The DTD is the DOCTYPE's internal subset and the external parts that are files (a relative system \
@@ -140,7 +140,8 @@ fn answer(kind: &str, choices: &Choices, texts: &[String], buffer: &Buffer, offs
         "element": choices.element,
         "in_start_tag": choices.in_start_tag,
         "elements": choices.elements.iter().zip(texts).map(|(e, text)| {
-            json!({ "name": e.name, "required": e.mandatory, "empty": e.empty, "text": text, "declare": declaration_json(&e.declare) })
+            let fits = !e.blocked;
+            json!({ "name": e.name, "required": e.mandatory, "empty": e.empty, "fits": fits, "text": text, "declare": declaration_json(&e.declare) })
         }).collect::<Vec<_>>(),
         "attributes": choices.attributes.iter().map(|t| {
             json!({ "name": t.name, "required": t.mandatory, "used": t.used, "values": t.values, "declare": declaration_json(&t.declare) })

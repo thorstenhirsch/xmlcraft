@@ -223,7 +223,6 @@ fn-parse-json/fn-parse-json-942
 fn-parse-json/fn-parse-json-943
 fn-parse-json/fn-parse-json-945
 fn-parse-xml-fragment/parse-xml-fragment-001
-fn-parse-xml-fragment/parse-xml-fragment-010
 fn-parse-xml-fragment/parse-xml-fragment-012
 fn-parse-xml-fragment/parse-xml-fragment-013
 fn-parse-xml-fragment/parse-xml-fragment-014
@@ -848,9 +847,7 @@ prod-ModuleImport/cbcl-module-002
 prod-ModuleImport/modules-31
 prod-ModuleImport/modules-32
 prod-ModuleImport/modules-33
-prod-NameTest/K2-NameTest-19
 prod-NameTest/K2-NameTest-21
-prod-NameTest/K2-NameTest-22
 prod-NameTest/K2-NameTest-23
 prod-NameTest/K2-NameTest-24
 prod-NameTest/K2-NameTest-25
@@ -937,8 +934,6 @@ prod-NodeTest/K2-NodeTest-6
 prod-NodeTest/K2-NodeTest-7
 prod-NodeTest/K2-NodeTest-8
 prod-NodeTest/K2-NodeTest-9
-prod-NodeTest/NodeTest007-2
-prod-NodeTest/NodeTest013-1
 prod-NodeTest/NodeTest013-2
 prod-OptionDecl.serialization/Serialization-003
 prod-OptionDecl.serialization/Serialization-023
@@ -954,7 +949,6 @@ prod-OrderByClause/orderbylocal-60
 prod-OrderingModeDecl/K-DefaultOrderingProlog-3
 prod-OrderingModeDecl/orderDecl-1
 prod-PathExpr/PathExprErr-2
-prod-Predicate/K2-FilterExpr-8
 prod-ReturnClause/ReturnExpr009
 prod-SequenceType/sequence-type-10
 prod-SequenceType/sequence-type-12

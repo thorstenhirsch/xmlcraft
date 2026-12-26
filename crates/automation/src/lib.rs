@@ -24,6 +24,7 @@ pub mod file_access;
 mod files_find;
 mod files_replace;
 mod grid;
+mod hover;
 mod infer;
 mod json_assist;
 mod json_infer;

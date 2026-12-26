@@ -1217,3 +1217,87 @@ fn doc_view_keeps_carets_and_folds_per_view_and_carries_every_edit_into_each() {
     assert!(err(&mut a, "doc_view", json!({ "id": id, "action": "switch" })).contains("view"));
     assert!(err(&mut a, "doc_view", json!({ "id": id, "action": "switch", "view": 9 })).contains("view"));
 }
+
+#[test]
+fn what_is_under_the_pointer_is_described_from_the_dtd_or_the_schema() {
+    let mut a = Automation::new();
+    let dtd = "<!DOCTYPE library [<!ELEMENT library (book+)><!ELEMENT book EMPTY><!ATTLIST book kind (old|new) \"new\">]>\n<library><book kind=\"old\"/></library>\n";
+    let id = ok(&mut a, "doc_new", json!({ "text": dtd }))["id"].as_u64().expect("id");
+    let found = ok(&mut a, "xml_hover", json!({ "id": id, "line": 2, "column": 17 }));
+    assert_eq!(found["title"], "kind : one of", "{found}");
+    assert_eq!(found["values"], json!(["old", "new"]));
+    let nothing = ok(&mut a, "xml_hover", json!({ "id": id, "line": 1, "column": 3 }));
+    assert_eq!(nothing["found"], false, "{nothing}");
+    let dir = tempfile::tempdir().expect("dir");
+    std::fs::write(
+        dir.path().join("n.xsd"),
+        "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\"><xs:element name=\"n\" type=\"xs:int\"><xs:annotation><xs:documentation>A count.</xs:documentation></xs:annotation></xs:element></xs:schema>",
+    )
+    .expect("writes");
+    std::fs::write(
+        dir.path().join("n.xml"),
+        "<n xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:noNamespaceSchemaLocation=\"n.xsd\">7</n>",
+    )
+    .expect("writes");
+    let found = ok(&mut a, "xml_hover", json!({ "path": dir.path().join("n.xml"), "line": 1, "column": 2 }));
+    assert_eq!(found["title"], "n : xs:int", "{found}");
+    assert_eq!(found["documentation"], "A count.");
+}
+
+#[test]
+fn entry_helpers_offer_wildcard_names_and_nothing_that_would_break_what_follows() {
+    let mut a = Automation::new();
+    let dtd = "<!DOCTYPE r [<!ELEMENT r (a, b*, c)><!ELEMENT a EMPTY><!ELEMENT b EMPTY><!ELEMENT c EMPTY>]>\n<r><a/><c/></r>\n";
+    let id = ok(&mut a, "doc_new", json!({ "text": dtd }))["id"].as_u64().expect("id");
+    let found = ok(&mut a, "xml_entry_helpers", json!({ "id": id, "line": 2, "column": 8 }));
+    let names = |v: &serde_json::Value| {
+        v["elements"].as_array().expect("elements").iter().map(|e| e["name"].as_str().unwrap_or("").to_owned()).collect::<Vec<_>>()
+    };
+    assert_eq!(names(&found), ["b", "c"], "{found}");
+    assert_eq!((&found["elements"][0]["fits"], &found["elements"][1]["fits"]), (&json!(true), &json!(false)), "a second c would have nowhere to go");
+    let dir = tempfile::tempdir().expect("dir");
+    std::fs::write(
+        dir.path().join("w.xsd"),
+        "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\"><xs:element name=\"box\"><xs:complexType><xs:sequence><xs:any processContents=\"lax\" maxOccurs=\"unbounded\"/></xs:sequence></xs:complexType></xs:element><xs:element name=\"pen\" type=\"xs:string\"/></xs:schema>",
+    )
+    .expect("writes");
+    std::fs::write(
+        dir.path().join("w.xml"),
+        "<box xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:noNamespaceSchemaLocation=\"w.xsd\">\n\n</box>\n",
+    )
+    .expect("writes");
+    let found = ok(&mut a, "xml_entry_helpers", json!({ "path": dir.path().join("w.xml"), "line": 2, "column": 1 }));
+    assert_eq!(names(&found), ["box", "pen"], "what the wildcard lets in: {found}");
+}
+
+#[test]
+fn entry_helpers_offer_the_types_that_stand_for_an_abstract_one() {
+    let mut a = Automation::new();
+    let dir = tempfile::tempdir().expect("dir");
+    std::fs::write(
+        dir.path().join("p.xsd"),
+        "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\"><xs:complexType name=\"Pet\" abstract=\"true\"/>\
+         <xs:complexType name=\"Cat\"><xs:complexContent><xs:extension base=\"Pet\"/></xs:complexContent></xs:complexType>\
+         <xs:element name=\"pet\" type=\"Pet\"/></xs:schema>",
+    )
+    .expect("writes");
+    std::fs::write(
+        dir.path().join("p.xml"),
+        "<pet xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:noNamespaceSchemaLocation=\"p.xsd\"/>\n",
+    )
+    .expect("writes");
+    let found = ok(&mut a, "xml_entry_helpers", json!({ "path": dir.path().join("p.xml"), "line": 1, "column": 5 }));
+    let first = &found["attributes"][0];
+    assert_eq!((&first["name"], &first["required"], &first["values"]), (&json!("xsi:type"), &json!(true), &json!(["Cat"])), "{found}");
+}
+
+#[test]
+fn the_path_of_an_attribute_and_of_an_element_in_a_default_namespace_can_be_asked_for() {
+    let mut a = Automation::new();
+    let id = ok(&mut a, "doc_new", json!({ "text": "<r xmlns=\"urn:r\"><a/><a k=\"1\"/></r>" }))["id"].as_u64().expect("id");
+    let found = ok(&mut a, "doc_element", json!({ "id": id, "action": "xpath", "line": 1, "column": 27 }));
+    assert_eq!(found["xpath"], "/*:r/*:a[2]/@k", "{found}");
+    // What the tool answers is what the XPath tool finds.
+    let selected = ok(&mut a, "xpath_eval", json!({ "id": id, "expression": found["xpath"] }));
+    assert_eq!(selected["count"], 1, "{selected}");
+}

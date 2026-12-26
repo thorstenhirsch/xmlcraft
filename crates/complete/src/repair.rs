@@ -227,6 +227,7 @@ pub fn insertions(parent: &SyntaxNode, before: Option<&SyntaxNode>, rules: Rules
                 empty: grammar.element(&sym.name).is_some_and(|d| matches!(d.content, Content::Empty)),
                 id: None,
                 declare: None,
+                blocked: false,
             }),
             Rules::Xsd(schema) => element_choice(schema, ElementId(sym.id?), true, &content.scope),
         }

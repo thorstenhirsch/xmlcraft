@@ -143,7 +143,9 @@ fn a_document_that_names_a_schema_is_answered_from_it() {
     let at = text.find("<customer>").expect("a place");
     let first = call(&mut a, json!({ "path": path_str(&doc), "offset": at })).expect("runs");
     assert_eq!((first["grammar"].clone(), first["kind"].clone()), (json!(true), json!("xsd")), "{first}");
-    assert_eq!(names(&first["elements"]), [("customer".to_owned(), true)], "{first}");
+    // The document has it right after the place: it is listed, and marked as not fitting.
+    assert_eq!(names(&first["elements"]), [("customer".to_owned(), false)], "{first}");
+    assert_eq!(first["elements"][0]["fits"], false, "{first}");
     assert_eq!(first["elements"][0]["text"], "<customer></customer>", "{first}");
     assert_eq!(first["parent"], "order");
     // After the two elements the content may go on with items, and the text says what an item needs.

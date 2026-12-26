@@ -1111,7 +1111,9 @@ impl XmlCraftApp {
             let messages = crate::problems::messages_at(self, offset);
             // (What the JSON Schema of a JSON or YAML document says of the name or value is said too.)
             let words = self.data_hover(offset).or_else(|| self.xquery_hover(offset));
-            if !messages.is_empty() || words.is_some() {
+            // (What the DTD or XML Schema declares for the element or attribute under the pointer.)
+            let declared = self.grammar_hover(ui.ctx(), offset);
+            if !messages.is_empty() || words.is_some() || declared.is_some() {
                 let syntax = crate::editor_view::SyntaxTokens::for_kind(tokens.kind);
                 output.response.clone().on_hover_ui_at_pointer(|ui| {
                     ui.set_max_width(380.0);
@@ -1132,6 +1134,12 @@ impl XmlCraftApp {
                             ui.separator();
                         }
                         ui.label(words);
+                    }
+                    if let Some(tip) = &declared {
+                        if !messages.is_empty() {
+                            ui.separator();
+                        }
+                        crate::hover_help::show(ui, tip);
                     }
                 });
             }
