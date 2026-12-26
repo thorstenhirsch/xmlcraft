@@ -54,14 +54,15 @@ fn hits(app: &XmlCraftApp, ctx: &egui::Context, query: &str) -> Vec<Hit> {
     for spec in COMMANDS {
         let label = XmlCraftApp::command_label(spec);
         if let Some(s) = score(label, &needle).or_else(|| score(spec.id, &needle).map(|s| s + 50)) {
-            let detail =
-                spec.shortcut.map(|k| crate::commands::shortcut_label(ctx, k)).unwrap_or_else(|| tl!(spec.menu.unwrap_or("Command")).to_owned());
+            let shortcut = crate::commands::command_shortcut_label(ctx, spec.id);
+            let keys = !shortcut.is_empty();
+            let detail = if keys { shortcut } else { tl!(spec.menu.unwrap_or("Command")).to_owned() };
             let hit = Hit {
                 target: Target::Command(spec),
                 label: label.to_owned(),
                 spoken: label.to_owned(),
                 detail,
-                keys: spec.shortcut.is_some(),
+                keys,
                 icon: spec.icon,
                 ready: app.command_enabled(spec),
             };

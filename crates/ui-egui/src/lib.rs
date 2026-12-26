@@ -46,6 +46,7 @@ mod preview_host;
 mod problems;
 mod quick_fix;
 mod recovery;
+mod shortcuts;
 mod split;
 mod status_pickers;
 mod structure;
@@ -152,6 +153,8 @@ struct Prefs {
     validation_delay_ms: u64,
     /// Schemas may be downloaded from this computer and the local network too.
     local_network: bool,
+    /// The keyboard shortcuts the person chose, by command id (empty: none).
+    shortcuts: std::collections::BTreeMap<String, String>,
 }
 
 /// The shortest and the longest pause after which a document is validated.
@@ -185,6 +188,7 @@ impl Default for Prefs {
             auto_close: true,
             validation_delay_ms: auto_validate::DELAY_MS,
             local_network: false,
+            shortcuts: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -349,6 +353,12 @@ pub struct XmlCraftApp {
     validate_delay: std::time::Duration,
     /// The page of the Preferences window that is shown.
     preferences_page: preferences::Page,
+    /// The keyboard shortcuts the person chose, and the Keyboard page of Preferences: the command whose keys are being recorded,
+    /// what was said about the last ones, and the filter.
+    shortcuts: std::sync::Arc<shortcuts::Shortcuts>,
+    recording: Option<&'static str>,
+    shortcut_note: String,
+    shortcut_filter: String,
     /// The text typed into the Outline's filter box.
     outline_filter: String,
     /// Which problems the Problems panel lists, and the one last gone to (where it starts in the text).
@@ -594,6 +604,10 @@ impl XmlCraftApp {
             network,
             validate_delay: std::time::Duration::from_millis(prefs.validation_delay_ms),
             preferences_page: preferences::Page::default(),
+            shortcuts: std::sync::Arc::new(shortcuts::Shortcuts::load(&prefs.shortcuts)),
+            recording: None,
+            shortcut_note: String::new(),
+            shortcut_filter: String::new(),
             waiting: None,
             views: HashMap::new(),
             dialog: None,
@@ -642,6 +656,7 @@ impl XmlCraftApp {
             auto_close: self.session.editor_preferences().auto_close,
             validation_delay_ms: u64::try_from(self.validate_delay.as_millis()).unwrap_or(*VALIDATION_DELAYS.end()),
             local_network: self.network.private_hosts(),
+            shortcuts: self.shortcuts.save(),
         }
     }
 
@@ -744,6 +759,7 @@ impl XmlCraftApp {
 impl eframe::App for XmlCraftApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.sync_theme(ctx);
+        shortcuts::publish(ctx, &self.shortcuts);
         if let Some(mut control) = self.control.take() {
             control.tick(ctx, self);
             self.control = Some(control);
@@ -822,6 +838,14 @@ impl eframe::App for XmlCraftApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chosen_shortcuts_are_saved_with_the_preferences_and_read_back() {
+        let app = XmlCraftApp::with_prefs(Prefs::load(Some(r#"{"shortcuts":{"xml.validate":"Cmd+Alt+U","file.save":"K","no.such":"F6"}}"#)));
+        let saved = app.prefs().shortcuts;
+        // A letter alone would make typing run a command, and a command that is gone is forgotten.
+        assert_eq!(saved.into_iter().collect::<Vec<_>>(), [("xml.validate".to_owned(), "Cmd+Alt+U".to_owned())]);
+    }
 
     #[test]
     fn the_recent_files_are_saved_with_the_preferences_and_read_back() {

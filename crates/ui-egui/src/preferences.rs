@@ -16,6 +16,7 @@ pub(crate) enum Page {
     Appearance,
     Editing,
     Schemas,
+    Keyboard,
 }
 
 impl XmlCraftApp {
@@ -91,9 +92,17 @@ impl XmlCraftApp {
         kit::segmented(
             ui,
             &mut self.preferences_page,
-            &[(Page::Appearance, tl!("Appearance")), (Page::Editing, tl!("Editing")), (Page::Schemas, tl!("Schemas"))],
+            &[
+                (Page::Appearance, tl!("Appearance")),
+                (Page::Editing, tl!("Editing")),
+                (Page::Schemas, tl!("Schemas")),
+                (Page::Keyboard, tl!("Keyboard")),
+            ],
         );
         ui.add_space(10.0);
+        if self.preferences_page == Page::Keyboard {
+            self.keyboard_header(ui);
+        }
         // A page scrolls in a low window; Done stays in sight below it.
         let room = kit::dialog_room(ui) - kit::FOOTER_HEIGHT - (ui.cursor().top() - top);
         kit::show_overflow(ui);
@@ -106,6 +115,7 @@ impl XmlCraftApp {
             Page::Appearance => self.appearance_page(ui),
             Page::Editing => self.editing_page(ui),
             Page::Schemas => self.schemas_page(ctx, ui),
+            Page::Keyboard => self.keyboard_page(ui),
         });
         kit::close_footer(ui, tl!("Done"))
     }

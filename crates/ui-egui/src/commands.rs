@@ -25,9 +25,10 @@ pub(crate) fn shortcut_label(ctx: &egui::Context, s: Shortcut) -> String {
     s.label(mac_shortcuts(ctx))
 }
 
-/// How a registered command's shortcut is written on this platform ("" without one).
+/// How a registered command's shortcut (the person's, or its own) is written on this platform ("" without one).
 pub(crate) fn command_shortcut_label(ctx: &egui::Context, id: &str) -> String {
-    commands::command(id).and_then(|c| c.shortcut).map(|s| shortcut_label(ctx, s)).unwrap_or_default()
+    let chosen = crate::shortcuts::published(ctx);
+    commands::command(id).and_then(|c| chosen.of(c)).map(|s| shortcut_label(ctx, s)).unwrap_or_default()
 }
 
 /// The egui key and modifiers for a registry shortcut on this platform (`mac`: macOS); `None` for a key name egui does not know.
@@ -278,6 +279,13 @@ impl XmlCraftApp {
                     self.dialog = Some(crate::dialog::Dialog::Preferences);
                 }
             }
+            "app.keyboard_shortcuts" => {
+                // Not over a question that is being asked: its answer would be lost.
+                if self.dialog.is_none() || matches!(self.dialog, Some(crate::dialog::Dialog::Preferences)) {
+                    self.preferences_page = crate::preferences::Page::Keyboard;
+                    self.dialog = Some(crate::dialog::Dialog::Preferences);
+                }
+            }
             "view.zoom_in" => self.zoom_editor(Some(1)),
             "view.zoom_out" => self.zoom_editor(Some(-1)),
             "view.zoom_reset" => self.zoom_editor(None),
@@ -346,10 +354,15 @@ impl XmlCraftApp {
 
     /// Run the command whose shortcut was pressed this frame, if any. More specific shortcuts (more modifiers) win.
     pub(crate) fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        // While keys are being recorded, a key press is for that and nothing else.
+        if let Some(id) = self.recording {
+            self.record_shortcut(ctx, id);
+            return;
+        }
         let mac = mac_shortcuts(ctx);
-        let mut bound: Vec<(&CommandSpec, egui::KeyboardShortcut)> =
-            COMMANDS.iter().filter_map(|c| Some((c, egui_shortcut(c.shortcut?, mac)?))).collect();
-        bound.sort_by_key(|(c, _)| std::cmp::Reverse(c.shortcut.map_or(0, |s| s.modifier_count(mac))));
+        let mut bound: Vec<(&CommandSpec, Shortcut)> = COMMANDS.iter().filter_map(|c| Some((c, self.shortcuts.of(c)?))).collect();
+        bound.sort_by_key(|(_, s)| std::cmp::Reverse(s.modifier_count(mac)));
+        let bound: Vec<(&CommandSpec, egui::KeyboardShortcut)> = bound.into_iter().filter_map(|(c, s)| Some((c, egui_shortcut(s, mac)?))).collect();
         // While a text field has focus, only the commands that say so keep their shortcut (Quit does; ⌘Z, ⌘A would not).
         let typing = ctx.egui_wants_keyboard_input();
         for (spec, shortcut) in bound {
@@ -437,7 +450,7 @@ fn menu_item(app: &XmlCraftApp, ui: &mut egui::Ui, spec: &CommandSpec, run: &mut
             (Kind::Toggle, Some(mut checked)) => ui.add(crate::widgets::checkbox(&mut checked, label)).clicked(),
             (Kind::Choice, Some(selected)) => ui.add(crate::widgets::radio(selected, label)).clicked(),
             _ => {
-                let shortcut = spec.shortcut.map(|s| shortcut_label(ui.ctx(), s)).unwrap_or_default();
+                let shortcut = command_shortcut_label(ui.ctx(), spec.id);
                 ui.add(egui::Button::new(label).shortcut_text(shortcut)).clicked()
             }
         })
