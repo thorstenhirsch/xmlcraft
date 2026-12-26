@@ -4,7 +4,8 @@
 
 use std::sync::Arc;
 
-use xmlcraft_resolve::{Budget, Origin, Request, Trail, file_path};
+use crate::language::Language;
+use xmlcraft_resolve::{Budget, Lookup, Origin, Request, Trail, file_path};
 use xmlcraft_text::Buffer;
 use xmlcraft_text::encoding::{decode, sniff};
 
@@ -20,6 +21,8 @@ pub struct FetchJob {
     pub base: String,
     /// The documents that are open, by their paths, so that a schema being edited is read as it is.
     pub open: Vec<(String, Buffer)>,
+    /// The document itself, when everything that is read to check it is asked for too ([`FetchOutcome::lookups`]).
+    pub document: Option<(Buffer, Language)>,
 }
 
 /// A grammar that was found.
@@ -38,14 +41,19 @@ pub struct Fetched {
 impl Fetched {
     /// Where it came from, in a few words.
     pub fn origin_name(&self) -> &'static str {
-        match self.origin {
-            Origin::Buffer => "an open document",
-            Origin::Bundle => "the schemas that ship with the app",
-            Origin::File => "a file",
-            Origin::Cache { stale: false } => "the download cache",
-            Origin::Cache { stale: true } => "the download cache (it could not be refreshed)",
-            Origin::Network => "the web",
-        }
+        origin_name(self.origin)
+    }
+}
+
+/// A place a text comes from, in a few words.
+pub fn origin_name(origin: Origin) -> &'static str {
+    match origin {
+        Origin::Buffer => "an open document",
+        Origin::Bundle => "the schemas that ship with the app",
+        Origin::File => "a file",
+        Origin::Cache { stale: false } => "the download cache",
+        Origin::Cache { stale: true } => "the download cache (it could not be refreshed)",
+        Origin::Network => "the web",
     }
 }
 
@@ -56,6 +64,8 @@ pub struct FetchOutcome {
     pub result: Result<Fetched, String>,
     /// Every place the resolver looked in, and what each said.
     pub trail: Trail,
+    /// Everything that was asked for to check the document, the link first (empty unless the job gave the document).
+    pub lookups: Vec<Lookup>,
 }
 
 /// Look `link` up with `resolver`.
@@ -82,14 +92,17 @@ pub fn fetch_traced(resolver: &xmlcraft_resolve::Resolver, link: &SchemaLink, ba
 
 fn run(resolvers: &ResolverFactory, job: FetchJob) -> FetchOutcome {
     let resolver = resolvers(Arc::new(OpenDocuments::new(job.open)));
-    let (result, trail) = match crate::guard(|| fetch_traced(&resolver, &job.link, &job.base)) {
-        Ok(done) => done,
-        Err(panic) => {
-            log::error!("loading a schema failed: {panic}");
-            (Err("loading the schema failed (a bug); nothing was changed".to_owned()), Trail::default())
-        }
-    };
-    FetchOutcome { serial: job.serial, link: job.link, result, trail }
+    let looked = crate::guard(|| {
+        let (result, trail) = fetch_traced(&resolver, &job.link, &job.base);
+        let lookups =
+            job.document.as_ref().map(|(text, language)| crate::validation::lookups_of(&resolver, text, &job.base, *language)).unwrap_or_default();
+        (result, trail, lookups)
+    });
+    let (result, trail, lookups) = looked.unwrap_or_else(|panic| {
+        log::error!("loading a schema failed: {panic}");
+        (Err("loading the schema failed (a bug); nothing was changed".to_owned()), Trail::default(), Vec::new())
+    });
+    FetchOutcome { serial: job.serial, link: job.link, result, trail, lookups }
 }
 
 /// Fetches named grammars on a worker thread.

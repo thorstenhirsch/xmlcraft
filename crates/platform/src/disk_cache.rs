@@ -4,16 +4,18 @@
 //! environment variable `XMLCRAFT_CACHE_DIR`). A file is [`MAGIC`], a line of JSON saying where the copy came from and what the
 //! server said about it, and the body. Whatever is in the folder is untrusted: a file that is too large, cut short, not in this form,
 //! or for another URL than the one asked for is a miss, never an error, and a write that fails is forgotten (the next run downloads
-//! again). When the folder grows past [`DEFAULT_MAX_BYTES`] the copies fetched longest ago are removed.
+//! again). When the folder grows past [`DEFAULT_MAX_BYTES`], or the limit the person chose (kept in the folder's file `limit`), the
+//! copies fetched longest ago are removed. What servers refused is remembered in memory only ([`Refusals`]).
 
 use std::ffi::OsString;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use xmlcraft_resolve::{CacheEntry, MAX_DOWNLOAD_BYTES, ResourceCache};
+use xmlcraft_resolve::{CacheEntry, MAX_DOWNLOAD_BYTES, Refusals, ResourceCache};
 
 /// What a cache file starts with.
 const MAGIC: &[u8] = b"XMLCRAFT-CACHE 1\n";
@@ -75,17 +77,23 @@ pub fn default_cache_dir() -> Option<PathBuf> {
     cache_dir_for(os, &|name| std::env::var_os(name))
 }
 
+/// The file in the cache folder that says how much may be kept, when the person chose it.
+const LIMIT_FILE: &str = "limit";
+
 /// A cache in a folder.
 #[derive(Clone, Debug)]
 pub struct DiskCache {
     dir: PathBuf,
+    /// The limit where none was chosen.
     max_bytes: u64,
+    /// What servers refused lately (shared by the clones of a cache).
+    refusals: Arc<Refusals>,
 }
 
 impl DiskCache {
     /// A cache in `dir` (made when something is first stored), keeping up to [`DEFAULT_MAX_BYTES`].
     pub fn new(dir: impl Into<PathBuf>) -> Self {
-        Self { dir: dir.into(), max_bytes: DEFAULT_MAX_BYTES }
+        Self { dir: dir.into(), max_bytes: DEFAULT_MAX_BYTES, refusals: Arc::default() }
     }
 
     /// A cache that keeps up to `max_bytes` (what is stored last is kept even if it alone is larger).
@@ -97,6 +105,13 @@ impl DiskCache {
 
     pub fn dir(&self) -> &Path {
         &self.dir
+    }
+
+    /// The most bytes kept now: what was chosen (kept in the folder, so that every program that uses it agrees), or the default.
+    fn limit(&self) -> u64 {
+        let mut text = String::new();
+        let read = fs::File::open(self.dir.join(LIMIT_FILE)).and_then(|file| file.take(32).read_to_string(&mut text));
+        read.ok().and_then(|_| text.trim().parse().ok()).unwrap_or(self.max_bytes)
     }
 
     fn path_of(&self, url: &str) -> PathBuf {
@@ -140,12 +155,13 @@ impl DiskCache {
     fn trim(&self, keep: &Path) {
         let mut files = self.files();
         let mut total: u64 = files.iter().map(|(.., len)| *len).sum();
-        if total <= self.max_bytes {
+        let max_bytes = self.limit();
+        if total <= max_bytes {
             return;
         }
         files.sort_by_key(|(_, modified, _)| *modified);
         for (path, _, len) in files {
-            if total <= self.max_bytes {
+            if total <= max_bytes {
                 break;
             }
             if path != keep && fs::remove_file(&path).is_ok() {
@@ -199,7 +215,37 @@ impl ResourceCache for DiskCache {
     }
 
     fn clear(&self) -> usize {
+        self.refusals.clear();
         DiskCache::clear(self)
+    }
+
+    fn refused(&self, url: &str, now: i64) -> Option<u16> {
+        self.refusals.get(url, now)
+    }
+
+    fn refuse(&self, url: &str, status: u16, now: i64) {
+        self.refusals.put(url, status, now);
+    }
+
+    fn forget_refusals(&self) {
+        self.refusals.clear();
+    }
+
+    fn max_bytes(&self) -> Option<u64> {
+        Some(self.limit())
+    }
+
+    fn set_max_bytes(&self, bytes: u64) {
+        let stored = fs::create_dir_all(&self.dir).and_then(|()| {
+            let path = self.dir.join(LIMIT_FILE);
+            craft_atomic::atomic_write(&path, bytes.to_string().as_bytes())
+                .or_else(|e| if craft_atomic::written_but_not_flushed(&e) { Ok(()) } else { Err(e) })
+        });
+        match stored {
+            // What is over the new limit goes at once.
+            Ok(()) => self.trim(&self.dir.join(LIMIT_FILE)),
+            Err(e) => log::warn!("the size of the download cache is not kept: {e}"),
+        }
     }
 
     fn get(&self, url: &str) -> Option<CacheEntry> {
@@ -239,6 +285,34 @@ impl ResourceCache for DiskCache {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_limit_chosen_is_kept_with_the_cache_and_followed_by_whoever_uses_it() {
+        let dir = tempfile::tempdir().expect("dir");
+        let entry = |url: &str| CacheEntry {
+            url: url.to_owned(),
+            final_url: url.to_owned(),
+            body: vec![b'x'; 4_000],
+            etag: None,
+            last_modified: None,
+            fetched_at: 0,
+        };
+        let cache = DiskCache::new(dir.path());
+        assert_eq!(cache.max_bytes(), Some(DEFAULT_MAX_BYTES));
+        cache.put(entry("http://a/1"));
+        cache.put(entry("http://a/2"));
+        cache.set_max_bytes(6_000);
+        assert_eq!(cache.len(), 1, "what is over the limit goes at once");
+        // Another program that uses the folder keeps to the same limit, and clearing keeps it.
+        let other = DiskCache::new(dir.path());
+        assert_eq!(other.max_bytes(), Some(6_000));
+        other.put(entry("http://a/3"));
+        assert_eq!(other.len(), 1);
+        other.clear();
+        assert_eq!(other.max_bytes(), Some(6_000));
+        std::fs::write(dir.path().join(LIMIT_FILE), "nonsense").expect("writes");
+        assert_eq!(other.max_bytes(), Some(DEFAULT_MAX_BYTES));
+    }
+
     use super::*;
 
     fn entry(url: &str, body: &[u8], fetched_at: i64) -> CacheEntry {

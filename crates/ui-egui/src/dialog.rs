@@ -313,7 +313,9 @@ impl XmlCraftApp {
         let described = self.describe(&dialog);
         let (icon, tone) = icon_of(&dialog);
         let mut chosen = None;
-        let (_, escaped) = kit::question(ctx, "xmlcraft-dialog", 440.0, icon, tone, &described.title, &described.text, |ui| {
+        // Trails are lines of addresses: they get more room.
+        let width = if matches!(dialog, Dialog::Resolution { .. }) { 620.0 } else { 440.0 };
+        let (_, escaped) = kit::question(ctx, "xmlcraft-dialog", width, icon, tone, &described.title, &described.text, |ui| {
             if described.input {
                 ui.add_space(kit::GAP_GROUP);
                 let id = egui::Id::unique("xmlcraft-dialog-input");

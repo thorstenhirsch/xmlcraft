@@ -215,3 +215,30 @@ fn schema_resolution_says_which_place_failed() {
     }
     assert_eq!(tab_names(&h), ["n.xml"]);
 }
+
+#[test]
+fn schema_resolution_lists_what_the_schema_includes() {
+    let dir = tempfile::tempdir().expect("dir");
+    file(
+        dir.path(),
+        "types.xsd",
+        r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:simpleType name="t"><xs:restriction base="xs:int"/></xs:simpleType></xs:schema>"#,
+    );
+    file(
+        dir.path(),
+        "n.xsd",
+        r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:include schemaLocation="types.xsd"/><xs:include schemaLocation="gone.xsd"/><xs:element name="n" type="t"/></xs:schema>"#,
+    );
+    let mut h = shell(&Arc::new(Web::default()));
+    open(&mut h, &file(dir.path(), "n.xml", &format!("<n {XSI} xsi:noNamespaceSchemaLocation=\"n.xsd\">1</n>")));
+    assert!(h.state_mut().execute("xml.schema_resolution"));
+    let started = Instant::now();
+    while h.query_by_label_contains("Also asked for while checking: 2 references").is_none() {
+        assert!(started.elapsed() < Duration::from_secs(10), "waiting for the trail");
+        h.run_steps(1);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(h.query_by_label_contains("Found in a file:\n• ").is_some(), "what was found is listed under where it came from");
+    assert!(h.query_by_label_contains("types.xsd").is_some());
+    assert!(h.query_by_label_contains("gone.xsd: not found").is_some());
+}

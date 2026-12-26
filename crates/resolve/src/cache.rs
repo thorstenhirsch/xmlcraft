@@ -38,6 +38,59 @@ pub trait ResourceCache: Send + Sync {
     fn clear(&self) -> usize {
         0
     }
+    /// The status a server refused `url` with, if that was at most [`REFUSAL_SECS`] before `now`.
+    fn refused(&self, _url: &str, _now: i64) -> Option<u16> {
+        None
+    }
+    /// Remember that a server refused `url` with `status`.
+    fn refuse(&self, _url: &str, _status: u16, _now: i64) {}
+    /// Ask again for what was refused.
+    fn forget_refusals(&self) {}
+    /// The most bytes kept (none for a cache without a limit).
+    fn max_bytes(&self) -> Option<u64> {
+        None
+    }
+    /// Keep at most `bytes` from now on (a cache without a limit keeps what it has).
+    fn set_max_bytes(&self, _bytes: u64) {}
+}
+
+/// How long a server's refusal of an address is remembered.
+pub const REFUSAL_SECS: i64 = 10 * 60;
+/// The most refused addresses remembered.
+const MAX_REFUSALS: usize = 1_000;
+
+/// The addresses that servers refused a while ago, so that what is checked again and again does not ask again and again. In memory:
+/// another run of the program asks again.
+#[derive(Debug, Default)]
+pub struct Refusals(Mutex<HashMap<String, (u16, i64)>>);
+
+impl Refusals {
+    fn entries(&self) -> std::sync::MutexGuard<'_, HashMap<String, (u16, i64)>> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn current(when: i64, now: i64) -> bool {
+        now.checked_sub(when).is_some_and(|age| (0..REFUSAL_SECS).contains(&age))
+    }
+
+    pub fn get(&self, url: &str, now: i64) -> Option<u16> {
+        self.entries().get(url).filter(|(_, when)| Self::current(*when, now)).map(|(status, _)| *status)
+    }
+
+    pub fn put(&self, url: &str, status: u16, now: i64) {
+        let mut entries = self.entries();
+        if entries.len() >= MAX_REFUSALS {
+            entries.retain(|_, (_, when)| Self::current(*when, now));
+            if entries.len() >= MAX_REFUSALS {
+                entries.clear();
+            }
+        }
+        entries.insert(url.to_owned(), (status, now));
+    }
+
+    pub fn clear(&self) {
+        self.entries().clear();
+    }
 }
 
 /// What a cache holds.
@@ -51,6 +104,7 @@ pub struct CacheStats {
 #[derive(Default)]
 pub struct MemoryCache {
     entries: Mutex<HashMap<String, CacheEntry>>,
+    refusals: Refusals,
 }
 
 impl MemoryCache {
@@ -83,7 +137,20 @@ impl ResourceCache for MemoryCache {
         CacheStats { entries: entries.len(), bytes: entries.values().map(|e| e.body.len() as u64).fold(0, u64::saturating_add) }
     }
 
+    fn refused(&self, url: &str, now: i64) -> Option<u16> {
+        self.refusals.get(url, now)
+    }
+
+    fn refuse(&self, url: &str, status: u16, now: i64) {
+        self.refusals.put(url, status, now);
+    }
+
+    fn forget_refusals(&self) {
+        self.refusals.clear();
+    }
+
     fn clear(&self) -> usize {
+        self.refusals.clear();
         let mut entries = self.entries.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let before = entries.len();
         entries.clear();

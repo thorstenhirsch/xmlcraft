@@ -113,6 +113,22 @@ fn the_downloads_are_counted_and_can_be_deleted() {
 }
 
 #[test]
+fn the_size_of_the_download_cache_is_chosen_here_and_kept_with_it() {
+    use xmlcraft_platform::disk_cache::DiskCache;
+    use xmlcraft_resolve::ResourceCache;
+
+    let dir = tempfile::tempdir().expect("dir");
+    let network = Network::new(None, Some(Arc::new(DiskCache::new(dir.path()))), Arc::new(FixedClock(1_000)));
+    let mut h = Harness::builder().with_size(egui::vec2(1280.0, 900.0)).build_eframe(move |cc| XmlCraftApp::with_network(cc, network.clone()));
+    h.run_steps(4);
+    open_preferences(&mut h);
+    page_of(&mut h, "Schemas");
+    h.get_by_label("1 GB").click();
+    h.run_steps(3);
+    assert_eq!(DiskCache::new(dir.path()).max_bytes(), Some(1024 * 1024 * 1024));
+}
+
+#[test]
 fn a_catalog_is_added_listed_kept_once_and_removed() {
     let mut h = shell(&Arc::new(Web::default()));
     h.state_mut().add_user_catalog("/x/catalog.xml");

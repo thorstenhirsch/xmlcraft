@@ -212,7 +212,11 @@ impl XmlCraftApp {
             }
             "edit.select_all_occurrences" => self.select_all_occurrences(),
             "xml.check" => self.check_now(),
-            "xml.validate" => self.validate_now(),
+            "xml.validate" => {
+                // Asked for by the person: what a server refused a moment ago is asked again.
+                self.network.forget_refusals();
+                self.validate_now();
+            }
             "xml.stop_validation" => self.stop_validation(),
             "xml.pretty_print" => self.reformat(false),
             "xml.minify" => self.reformat(true),

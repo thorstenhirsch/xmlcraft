@@ -17,7 +17,7 @@ use xmlcraft_catalog::{Catalog, Catalogs, Loader};
 
 use crate::budget::{Budget, MAX_DOWNLOAD_BYTES};
 use crate::cache::{CacheEntry, ResourceCache};
-use crate::env::{Buffers, Clock, Conditions, FetchLimits, FetchOutcome, Fetcher, FileAccess};
+use crate::env::{Buffers, Clock, Conditions, FetchError, FetchLimits, FetchOutcome, Fetcher, FileAccess};
 use crate::location::{file_path, https_of, join, network_share, normalized, scheme_of};
 use crate::trail::{Outcome, Stage, Trail};
 
@@ -154,6 +154,19 @@ pub struct Environment {
     pub clock: Arc<dyn Clock>,
 }
 
+/// One reference that was asked for, and what came of it.
+#[derive(Clone, Debug)]
+pub struct Lookup {
+    /// What was asked for, as written: an address or a namespace, or a public and a system identifier.
+    pub what: String,
+    /// Where it was found and in which place, or why it was not.
+    pub result: Result<(String, Origin), String>,
+    pub trail: Trail,
+}
+
+/// The most references [`Resolver::lookups`] lists.
+pub const MAX_LOOKUPS: usize = 200;
+
 /// The most files [`Resolver::consulted`] lists (one load is bounded to far fewer resources; catalogs may name many more).
 pub const MAX_CONSULTED: usize = 4096;
 
@@ -215,6 +228,7 @@ pub struct Resolver {
     bundled: Catalogs,
     warnings: Vec<String>,
     seen: Seen,
+    log: Mutex<Vec<Lookup>>,
 }
 
 impl Resolver {
@@ -248,7 +262,7 @@ impl Resolver {
             Some(Err(why)) => warnings.push(format!("{root}: the bundled catalog is not used: {why}")),
             None => warnings.push(format!("{root}: there is no bundled catalog")),
         }
-        Self { env, policy, user, bundled, warnings, seen }
+        Self { env, policy, user, bundled, warnings, seen, log: Mutex::default() }
     }
 
     /// What was wrong with the catalogs given to [`Resolver::new`].
@@ -268,8 +282,38 @@ impl Resolver {
         seen.iter().map(|(path, &(fingerprint, open_documents))| Consulted { path: path.clone(), fingerprint, open_documents }).collect()
     }
 
+    /// The references this resolver was asked for since it was made, in the order they were first asked, each once for each answer:
+    /// for the person who asks what was read to check a document.
+    pub fn lookups(&self) -> Vec<Lookup> {
+        self.log.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
     /// Resolve `request`, spending `budget`.
     pub fn resolve(&self, request: &Request<'_>, budget: &mut Budget) -> Result<Resolved, Failure> {
+        let answer = self.look(request, budget);
+        self.remember(request, &answer);
+        answer
+    }
+
+    fn remember(&self, request: &Request<'_>, answer: &Result<Resolved, Failure>) {
+        let mut log = self.log.lock().unwrap_or_else(PoisonError::into_inner);
+        if log.len() >= MAX_LOOKUPS {
+            return;
+        }
+        let what = match request.kind {
+            Kind::Uri => request.system.unwrap_or_default().to_owned(),
+            Kind::Identifier => request.describe(),
+        };
+        let (result, trail) = match answer {
+            Ok(found) => (Ok((found.location.clone(), found.origin)), &found.trail),
+            Err(failure) => (Err(failure.message.clone()), &failure.trail),
+        };
+        if !log.iter().any(|seen| seen.what == what && seen.result == result) {
+            log.push(Lookup { what, result, trail: trail.clone() });
+        }
+    }
+
+    fn look(&self, request: &Request<'_>, budget: &mut Budget) -> Result<Resolved, Failure> {
         let mut trail = Trail::default();
         let written = request.system.filter(|s| !s.is_empty());
         let absolute = written.map(|s| join(request.base, s));
@@ -454,11 +498,23 @@ impl Resolver {
                 };
             }
         };
+        if let Some(status) = self.env.cache.as_ref().and_then(|c| c.refused(url, now)) {
+            trail.push(Stage::Network, url, Outcome::Skipped(format!("the server answered {status} a moment ago: not asked again yet")));
+            return match &cached {
+                Some(entry) => {
+                    trail.push(Stage::Cache, url, Outcome::Found);
+                    Ok(from_cache(entry, true))
+                }
+                None => Err(format!("{url}: the server answered {status}")),
+            };
+        }
         let conditions = cached.as_ref().map(|e| Conditions { etag: e.etag.clone(), last_modified: e.last_modified.clone() }).unwrap_or_default();
         let limits = FetchLimits { max_bytes: MAX_DOWNLOAD_BYTES };
         // https is tried first for an http URL, then the URL as written.
         let candidates: Vec<String> = https_of(url).into_iter().chain(std::iter::once(url.to_owned())).collect();
         let mut last = String::new();
+        // The status a server said no with (not a fault of its own, and not a connection that failed).
+        let mut refused = None;
         for candidate in &candidates {
             match fetcher.fetch(candidate, &conditions, &limits) {
                 Ok(FetchOutcome::NotModified) => match &cached {
@@ -496,10 +552,18 @@ impl Resolver {
                     return Ok(Found { location: entry.final_url, bytes: entry.body, origin: Origin::Network });
                 }
                 Err(error) => {
+                    if let FetchError::Status(status @ 400..=499) = error
+                        && status != 408
+                    {
+                        refused = Some(status);
+                    }
                     last = format!("{candidate}: {error}");
                     trail.push(Stage::Network, candidate.clone(), Outcome::Failed(error.to_string()));
                 }
             }
+        }
+        if let (Some(status), Some(cache)) = (refused, &self.env.cache) {
+            cache.refuse(url, status, now);
         }
         // The server could not be asked: a copy past its time is better than none.
         match &cached {

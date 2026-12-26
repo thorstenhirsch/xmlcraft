@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use xmlcraft_dtd::{ResolvingSubsetLoader, SubsetLoader};
-use xmlcraft_resolve::{Buffers, Consulted, Resolver, normalized};
+use xmlcraft_resolve::{Buffers, Consulted, Lookup, Resolver, normalized};
 use xmlcraft_syntax::{Code, Diagnostic, Severity, SyntaxKind, SyntaxNode, parse};
 use xmlcraft_text::Buffer;
 use xmlcraft_validate::{SchemaOutcome, check_against_schema_with, schema_hints};
@@ -684,6 +684,22 @@ fn run_large(resolvers: &ResolverFactory, mut request: Request, control: Arc<Con
     });
     validation.consulted = resolver.consulted();
     (validation, control)
+}
+
+/// Everything validating `text` asks `resolver` for, in the order it is first asked: the grammar the document names, what a schema
+/// includes and imports, the external parts of a DTD. (The verdict is of no interest here and is dropped.)
+pub fn lookups_of(resolver: &Resolver, text: &Buffer, location: &str, language: Language) -> Vec<Lookup> {
+    let request = Request {
+        version: 0,
+        text: text.clone(),
+        location: location.to_owned(),
+        open: Vec::new(),
+        language,
+        self_check: false,
+        invoice_rules: false,
+    };
+    let _ = run_with(resolver, request);
+    resolver.lookups()
 }
 
 fn run_with(resolver: &Resolver, request: Request) -> Validation {

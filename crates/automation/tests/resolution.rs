@@ -42,3 +42,24 @@ fn a_document_that_names_no_grammar_is_an_error_with_a_reason() {
     let error = call(&mut a, "schema_resolution", json!({ "text": "<x/>" })).expect_err("no link");
     assert!(error.to_string().contains("names no schema or DTD"), "{error}");
 }
+
+#[test]
+fn everything_read_to_check_the_document_is_listed() {
+    let dir = tempfile::tempdir().expect("dir");
+    let write = |name: &str, text: &str| std::fs::write(dir.path().join(name), text).expect("writes");
+    write("parts.dtd", "<!ELEMENT n (#PCDATA)>");
+    write("n.dtd", "<!ENTITY % parts SYSTEM \"parts.dtd\"> %parts; <!ENTITY % gone SYSTEM \"gone.dtd\"> %gone;");
+    write("n.xml", "<!DOCTYPE n SYSTEM \"n.dtd\"><n>1</n>");
+    let mut a = Automation::with_root(dir.path()).expect("root");
+    let result = call(&mut a, "schema_resolution", json!({ "path": "n.xml" })).expect("runs");
+    let lookups = result["lookups"].as_array().expect("lookups");
+    let listed: Vec<(bool, bool)> = ["n.dtd", "parts.dtd", "gone.dtd"]
+        .iter()
+        .map(|name| {
+            let lookup = lookups.iter().find(|l| l["what"].as_str().is_some_and(|w| w.contains(name)));
+            (lookup.is_some(), lookup.is_some_and(|l| l["found"] == true))
+        })
+        .collect();
+    assert_eq!(listed, [(true, true), (true, true), (true, false)], "{result}");
+    assert!(lookups.iter().all(|l| l["steps"].as_array().is_some_and(|s| !s.is_empty())), "{result}");
+}

@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use xmlcraft_resolve::{
     Budget, Buffers, CacheEntry, Clock, Conditions, Environment, FetchError, FetchLimits, FetchOutcome, Fetched, Fetcher, FileAccess,
-    MAX_DOWNLOAD_BYTES, MemoryCache, NoBuffers, NoFiles, Origin, Outcome, Policy, Request, Resolver, ResourceCache, Stage,
+    MAX_DOWNLOAD_BYTES, MemoryCache, NoBuffers, NoFiles, Origin, Outcome, Policy, REFUSAL_SECS, Request, Resolver, ResourceCache, Stage,
 };
 
 #[derive(Default)]
@@ -661,4 +661,57 @@ fn every_file_read_or_looked_for_is_listed_with_what_it_looked_like() {
         ],
         "bundled files and what was downloaded are not files of the person's"
     );
+}
+
+#[test]
+fn a_refused_address_is_not_asked_again_for_a_while() {
+    let w = World::new();
+    w.net.answer("https://example.org/gone.xsd", Err(FetchError::Status(404)));
+    w.net.answer("http://example.org/gone.xsd", Err(FetchError::Status(404)));
+    let request = Request::uri("http://example.org/gone.xsd", "");
+    let ask = || w.resolver().resolve(&request, &mut Budget::new()).expect_err("there is nothing");
+    let first = ask();
+    let asked = w.net.urls().len();
+    let again = ask();
+    assert_eq!(w.net.urls().len(), asked, "not asked again");
+    assert!(again.to_string().contains("404"), "{again} after {first}");
+    assert!(again.trail.of(Stage::Network).any(|s| matches!(&s.outcome, Outcome::Skipped(why) if why.contains("404"))), "{}", again.trail);
+    // Asked again when the person says so, and when it has been long enough.
+    w.cache.forget_refusals();
+    ask();
+    assert_eq!(w.net.urls().len(), 2 * asked);
+    w.advance(REFUSAL_SECS);
+    ask();
+    assert_eq!(w.net.urls().len(), 3 * asked);
+}
+
+#[test]
+fn a_connection_that_failed_and_a_fault_of_the_server_are_asked_again() {
+    for answer in [FetchError::Network("timed out".into()), FetchError::Status(503), FetchError::Status(408)] {
+        let w = World::new();
+        w.net.answer("https://example.org/a.xsd", Err(answer.clone()));
+        w.net.answer("http://example.org/a.xsd", Err(answer.clone()));
+        let request = Request::uri("http://example.org/a.xsd", "");
+        let ask = || drop(w.resolver().resolve(&request, &mut Budget::new()));
+        ask();
+        let asked = w.net.urls().len();
+        ask();
+        assert_eq!(w.net.urls().len(), 2 * asked, "{answer}");
+    }
+}
+
+#[test]
+fn what_was_asked_for_is_listed_once_for_each_answer() {
+    let w = World::new();
+    w.net.serve("https://example.org/a.xsd", "<schema/>");
+    let r = w.resolver();
+    for _ in 0..3 {
+        r.resolve(&Request::uri("http://example.org/a.xsd", ""), &mut Budget::new()).expect("found");
+        r.resolve(&Request::uri("gone.xsd", ""), &mut Budget::new()).expect_err("nothing");
+    }
+    let lookups = r.lookups();
+    // (The second time it comes from the cache: another answer.)
+    let listed: Vec<(&str, bool)> = lookups.iter().map(|l| (l.what.as_str(), l.result.is_ok())).collect();
+    assert_eq!(listed, [("http://example.org/a.xsd", true), ("gone.xsd", false), ("http://example.org/a.xsd", true)]);
+    assert!(lookups.iter().all(|l| !l.trail.steps.is_empty()));
 }

@@ -232,6 +232,16 @@ impl XmlCraftApp {
                 });
             });
         });
+        if let Some(limit) = self.network.cache_limit() {
+            kit::row(ui, tl!("Size limit"), tl!("Past it, the files downloaded longest ago are deleted."), |ui| {
+                const MB: u64 = 1024 * 1024;
+                let mut chosen = limit;
+                let choices = [(64 * MB, tl!("64 MB")), (256 * MB, tl!("256 MB")), (1024 * MB, tl!("1 GB"))];
+                if kit::segmented_fit(ui, &mut chosen, &choices) && chosen != limit {
+                    self.network.set_cache_limit(chosen);
+                }
+            });
+        }
         kit::row(ui, tl!("Local network"), tl!("When off, a document cannot make the app ask a server on your own network for a file."), |ui| {
             let mut on = self.network.private_hosts();
             ui.add(widgets::checkbox(&mut on, tl!("Download schemas from this computer and the local network")));

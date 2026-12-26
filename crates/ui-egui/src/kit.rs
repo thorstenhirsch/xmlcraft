@@ -666,7 +666,11 @@ pub fn question<R>(
                 ui.spacing_mut().item_spacing.y = 4.0;
                 ui.add(egui::Label::new(egui::RichText::new(title).font(theme::semibold(15.0)).color(t.text)).wrap());
                 if !text.is_empty() {
-                    ui.add(egui::Label::new(egui::RichText::new(text).font(theme::regular(12.5)).color(t.text_muted)).wrap());
+                    // A long text (the lookups of a modular DTD) scrolls, so that the answers stay on the screen.
+                    let height = (ui.ctx().content_rect().height() - 220.0).max(120.0);
+                    egui::ScrollArea::vertical().id_salt("question-text").max_height(height).auto_shrink([false, true]).show(ui, |ui| {
+                        ui.add(egui::Label::new(egui::RichText::new(text).font(theme::regular(12.5)).color(t.text_muted)).wrap());
+                    });
                 }
             });
         });

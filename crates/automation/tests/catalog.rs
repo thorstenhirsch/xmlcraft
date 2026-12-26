@@ -222,3 +222,31 @@ fn an_entry_is_added_to_a_catalog_and_listed_and_then_found() {
     }
     assert!(tool(&mut a, "catalog_entries", json!({ "text": "<a/>" })).is_err());
 }
+
+#[test]
+fn the_download_cache_is_described_and_emptied() {
+    use xmlcraft_platform::disk_cache::DiskCache;
+    use xmlcraft_resolve::{CacheEntry, FixedClock, ResourceCache};
+
+    let dir = tempfile::tempdir().expect("dir");
+    let cache = DiskCache::new(dir.path());
+    cache.put(CacheEntry {
+        url: "http://example.org/a.xsd".into(),
+        final_url: "http://example.org/a.xsd".into(),
+        body: b"<schema/>".to_vec(),
+        etag: None,
+        last_modified: None,
+        fetched_at: 0,
+    });
+    let network = xmlcraft_platform::network::Network::new(None, Some(std::sync::Arc::new(cache)), std::sync::Arc::new(FixedClock(0)));
+    let mut a = xmlcraft_automation::Automation::new().with_network(network);
+    let call = |a: &mut xmlcraft_automation::Automation, name: &str| match a.call(name, &serde_json::json!({})).expect("answers").into_iter().next() {
+        Some(xmlcraft_automation::Content::Json(value)) => value,
+        other => panic!("not JSON: {other:?}"),
+    };
+    let status = call(&mut a, "schema_cache_status");
+    assert_eq!((status["available"].as_bool(), status["files"].as_u64()), (Some(true), Some(1)), "{status}");
+    assert!(status["limit_bytes"].as_u64().is_some_and(|limit| limit > 1_000_000), "{status}");
+    assert_eq!(call(&mut a, "schema_cache_clear")["removed"], 1);
+    assert_eq!(call(&mut a, "schema_cache_status")["files"], 0);
+}
