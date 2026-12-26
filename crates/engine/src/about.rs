@@ -87,13 +87,23 @@ pub fn licence_text(set: &SchemaSet) -> Option<String> {
     Some(if html { plain(&text) } else { text.into_owned() })
 }
 
-/// The words of an HTML page: no head, scripts, styles or tags, the common character references read, and no more than one empty
-/// line in a row.
+/// What is between `<main>` and `</main>` of a page that marks its main part (a licence saved from a web site carries the whole of the
+/// site around it), else the page.
+fn main_part(html: &str) -> &str {
+    // Only ASCII letters change, so the places are the same in the lowered copy.
+    let lower = html.to_ascii_lowercase();
+    let Some(start) = lower.find("<main") else { return html };
+    let end = lower.rfind("</main>").filter(|&end| end > start).unwrap_or(html.len());
+    html.get(start..end).unwrap_or(html)
+}
+
+/// The words of an HTML page, or of its main part when it has one: no head, navigation, scripts, styles or tags, the common
+/// character references read, and no more than one empty line in a row.
 fn plain(html: &str) -> String {
     let mut out = String::with_capacity(html.len());
-    let mut rest = html;
+    let mut rest = main_part(html);
     // Elements whose content is not words.
-    const HIDDEN: [&str; 3] = ["head", "script", "style"];
+    const HIDDEN: [&str; 4] = ["head", "nav", "script", "style"];
     const BLOCKS: [&str; 14] = ["br", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "ol", "p", "table", "tr", "ul"];
     while let Some((before, after)) = rest.split_once('<') {
         out.push_str(before);
@@ -206,7 +216,18 @@ mod tests {
             assert!(!set.licence.is_empty() && !set.title.is_empty(), "{}", set.name);
             let text = licence_text(set);
             assert!(text.as_ref().is_some_and(|t| t.len() > 100 && !t.contains("<p>") && !t.contains("</")), "{}: {text:.80?}", set.name);
+            // The fonts that ship draw no East Asian scripts: a character of one would be a box on a system without such a font.
+            assert!(text.is_some_and(|t| t.chars().all(|c| c < '\u{2E80}')), "{}", set.name);
         }
+    }
+
+    #[test]
+    fn a_licence_saved_from_a_web_site_is_read_without_the_site_around_it() {
+        let w3c = schema_sets().iter().find(|set| set.licence_file.ends_with(".html")).expect("the W3C licence is a page");
+        let text = licence_text(w3c).expect("read");
+        assert!(text.starts_with("Software and Document license"), "{text:.200}");
+        assert!(text.contains("Permission to copy, modify, and distribute") && text.contains("COPYRIGHT HOLDERS WILL NOT BE LIABLE"));
+        assert!(!text.contains("Skip to content") && !text.contains("Become a member"), "{text}");
     }
 
     #[test]
@@ -217,5 +238,7 @@ mod tests {
         assert_eq!(plain("a < b"), "a", "an unclosed tag ends the text");
         assert_eq!(plain("<script/>kept"), "kept");
         assert_eq!(plain("<script>never closed"), "");
+        assert_eq!(plain("<header>Site</header><MAIN><nav><a>Home</a></nav><p>Terms</p></MAIN><footer>Foot</footer>"), "Terms");
+        assert_eq!(plain("<main><p>not closed</p>"), "not closed");
     }
 }
