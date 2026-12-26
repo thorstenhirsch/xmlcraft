@@ -16,9 +16,11 @@ permissions:
   contents: read
 
 # A newer push to a PR branch cancels its older run; every push to main runs to the end. Adding any label but `full-ci` gets a
-# group of its own, so it neither runs the gate nor cancels a run.
+# group of its own, so it neither runs the gate nor cancels a run. Runs with and without `full-ci` are grouped apart: a PR that is
+# opened with the label gets an `opened` run whose payload has no label yet and a `labeled` run that has it, in either order, and
+# neither may cancel the other.
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && (github.event.action != 'labeled' || github.event.label.name == 'full-ci') && github.ref || github.run_id }}
+  group: ci-${{ github.event_name == 'pull_request' && (github.event.action != 'labeled' || github.event.label.name == 'full-ci') && github.ref || github.run_id }}-${{ contains(github.event.pull_request.labels.*.name, 'full-ci') && 'full' || 'linux' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
