@@ -1,6 +1,6 @@
 # XmlCraft parity with the leading commercial XML editors
 
-> **Last reviewed:** 2026-12-26 · **Last updated:** 2026-12-26 · **Change:** the checklist was audited entry by entry: 92 features that exist and are tested had been left as partial. · **Target:** the leading commercial XML editors, 2026 (public documentation)
+> **Last reviewed:** 2026-12-26 · **Last updated:** 2026-12-26 · **Change:** figures for 0.7.0: find in a selection and the update check are shipped. · **Target:** the leading commercial XML editors, 2026 (public documentation)
 
 The authoritative assessment of how close XmlCraft is to the leading commercial XML editors. [ROADMAP.md](../ROADMAP.md) summarizes it and [gaps.md](gaps.md) lists every shortfall.
 
@@ -10,8 +10,8 @@ The authoritative assessment of how close XmlCraft is to the leading commercial 
 
 | | Value | Kind |
 |---|---|---|
-| **Feature breadth**, unweighted | **62.4%** shipped, 76.8% with partial counted half (121 shipped + 56 partial of 194 counted; 63 P0, 65 P1, 57 P2, 9 P3) | measured (`cargo xtask parity` arithmetic, 2026-12-26) |
-| Must-have (P0) features | 79.4% shipped, 89.7% weighted (50 shipped + 13 partial of 63) | measured |
+| **Feature breadth**, unweighted | **63.4%** shipped, 77.8% with partial counted half (123 shipped + 56 partial of 194 counted; 63 P0, 65 P1, 57 P2, 9 P3) | measured (`cargo xtask parity` arithmetic, 2026-12-26) |
+| Must-have (P0) features | 81.0% shipped, 90.5% weighted (51 shipped + 12 partial of 63) | measured |
 | W3C xmlconf, not-well-formed | **100%** (1017 of 1017 applicable tests) | measured (`cargo xtask conformance xmlconf`, 2026-10-28) |
 | W3C xmlconf, valid and invalid | **100%** (721 of 721 valid, 227 of 227 invalid): a valid document has no well-formedness or validity error, an invalid one is well-formed and has at least one validity error (which one is not compared; 73 of the 227 are documents with no DOCTYPE, invalid because there is nothing to validate against) | measured (same run) |
 | W3C xsdtests (XSD 1.0) | **99.6%** (38,277 of 38,438 accepted tests: schemas 99.4%, instances 99.7%) | measured (`cargo xtask conformance xsdtests`, 2026-12-22) |
@@ -207,6 +207,7 @@ The baseline is empty. How the 359 not-well-formed tests that needed the DTD clo
 
 ## Revision history
 
+- 2026-12-26: 0.7.0: 123 shipped and 56 partial of 194 counted, 77.8% weighted (find in a selection, Check for Updates).
 - 2026-12-26: the checklist audited: 121 shipped and 56 partial of 194 counted, 76.8% weighted (92 entries promoted, stale notes corrected).
 - 2026-12-26: the XSLT figures without `date/date-018`, whose expected result expired on 2026-12-23: 3,521 of 4,551.
 - 2026-12-23: M19: `editor.show-whitespace`, `editor.bookmarks` and `view.split-editor` shipped; 29 shipped and 148 partial of 194 counted, 53.1% weighted.
