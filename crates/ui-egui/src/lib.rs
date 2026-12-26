@@ -120,6 +120,8 @@ struct Prefs {
     compare_side_by_side: bool,
     /// The activity rail shows the name of each tool window beside its icon (View ▸ Rail Labels).
     rail_labels: bool,
+    /// The activity rail shows the tools for other kinds of documents too (its More button).
+    rail_all: bool,
     /// Characters the app's fonts lack are drawn with a font installed on this computer (Preferences ▸ Appearance).
     system_fonts: bool,
     /// Long lines wrap in the editor (View ▸ Soft Wrap). Off unless the person turns it on: XML, JSON and YAML are read by their lines
@@ -148,6 +150,7 @@ impl Default for Prefs {
             user_catalogs: Vec::new(),
             compare_side_by_side: true,
             rail_labels: true,
+            rail_all: false,
             system_fonts: true,
             soft_wrap: false,
             show_whitespace: false,
@@ -174,6 +177,8 @@ pub struct XmlCraftApp {
     pub theme_preference: ThemePreference,
     /// The activity rail shows the name beside each icon (a saved preference).
     rail_labels: bool,
+    /// The activity rail shows the tools for other kinds of documents too (a saved preference).
+    rail_all: bool,
     /// Draw what the app's fonts lack with a font installed on this computer (a saved preference; see [`system_fonts`]).
     system_fonts: bool,
     /// Long lines wrap in the editor (View ▸ Soft Wrap, a saved preference). Only the drawing changes, never the text.
@@ -486,6 +491,7 @@ impl XmlCraftApp {
             query_assist: tools::query_assist::Assist::new(&prefs.xpath_history, &prefs.xquery_history),
             compare: tools::compare::CompareTool::new(prefs.compare_side_by_side),
             rail_labels: prefs.rail_labels,
+            rail_all: prefs.rail_all,
             system_fonts: prefs.system_fonts,
             soft_wrap: prefs.soft_wrap,
             show_whitespace: prefs.show_whitespace,
@@ -567,6 +573,7 @@ impl XmlCraftApp {
             user_catalogs: self.user_catalogs.clone(),
             compare_side_by_side: self.compare.side_by_side(),
             rail_labels: self.rail_labels,
+            rail_all: self.rail_all,
             system_fonts: self.system_fonts,
             soft_wrap: self.soft_wrap,
             show_whitespace: self.show_whitespace,
@@ -976,6 +983,15 @@ mod tests {
         assert_eq!(app.command_checked("view.rail_labels"), Some(false));
         assert!(!app.prefs().rail_labels, "it is what the app saves, too");
         assert!(chrome::rail_width(true) > chrome::rail_width(false) + 100.0, "the labelled rail has room for the names");
+    }
+
+    #[test]
+    fn whether_the_rail_shows_the_other_tools_is_saved() {
+        assert!(!Prefs::default().rail_all, "they rest until asked for");
+        let on = Prefs { rail_all: true, ..Prefs::default() };
+        let again = Prefs::load(serde_json::to_string(&on).ok().as_deref());
+        assert!(again.rail_all);
+        assert!(XmlCraftApp::with_prefs(again).prefs().rail_all);
     }
 
     #[test]
