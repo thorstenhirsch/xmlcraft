@@ -237,6 +237,7 @@ impl XmlCraftApp {
             "xml.previous_problem" => self.step_problem(-1),
             "xml.validate_typing" => self.validate_typing = !self.validate_typing,
             "app.about" => self.open_about(),
+            "help.check_updates" => self.check_for_updates(),
             "file.convert" => self.open_convert(),
             "file.compare" => self.open_compare(),
             "file.merge" => self.open_merge(),

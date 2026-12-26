@@ -25,8 +25,10 @@ use crate::{XmlCraftApp, editor_view, icons};
 
 /// Width of the side column in the default layout.
 pub const COLUMN_WIDTH: f32 = 264.0;
-/// Height of the bottom frame (Problems, Search) in the default layout: the Search form and a handful of hits.
-pub const BOTTOM_HEIGHT: f32 = 360.0;
+/// Height of the bottom frame in the default layout: the Problems list with its filters. The editor has the rest.
+pub const BOTTOM_HEIGHT: f32 = 220.0;
+/// While the bottom frame holds a tool with a form or a table (Search, Compare, Schema, XBRL), a height nobody has chosen is this.
+pub const TALL_BOTTOM_HEIGHT: f32 = 360.0;
 /// In a window too short for that and an editor this high, the bottom frame gives way (until someone resizes it), down to
 /// [`BOTTOM_SHARE`] of the height.
 const EDITOR_KEEPS: f32 = 420.0;
@@ -135,6 +137,16 @@ impl Place {
 }
 
 impl Panel {
+    /// A tool of the bottom frame that has a form or a table, which the low frame of the Problems list is too small for.
+    fn needs_height(self) -> bool {
+        self != Panel::Problems && self.spec().default_place == DefaultPlace::Bottom
+    }
+
+    /// A tool for one kind of document (a web service, an invoice, a page, XBRL): the rail leaves it out while it has nothing to say.
+    pub(crate) fn specialised(self) -> bool {
+        matches!(self, Self::Http | Self::Soap | Self::EInvoice | Self::Preview | Self::Xbrl)
+    }
+
     /// Every panel, in the order the rail, the default layout and `ui.state` list them.
     pub const ALL: [Panel; 16] = [
         Panel::Editor,
@@ -467,6 +479,9 @@ impl Workbench {
                 log::warn!("the saved panel layout breaks the Workbench's rules, using the default");
                 return Self::default();
             }
+            if let Some(root) = workspace.layout.root.as_mut() {
+                size_bottom(root, 0);
+            }
             return Self { workspace, attention: Vec::new(), underlined: Vec::new() };
         }
         Self::migrated(&Legacy::read(prefs))
@@ -519,6 +534,9 @@ impl Workbench {
     fn change<T>(&mut self, change: impl FnOnce(&mut Workspace<Panel>) -> Result<T, DockError>) -> Result<T, DockError> {
         let mut proposed = self.workspace.clone();
         let out = change(&mut proposed)?;
+        if let Some(root) = proposed.layout.root.as_mut() {
+            size_bottom(root, 0);
+        }
         check(&proposed)?;
         self.workspace = proposed;
         self.attention.retain(|p| !self.workspace.layout.contains(p));
@@ -601,6 +619,37 @@ impl Workbench {
     }
 }
 
+/// The bottom frame is low for the Problems list and tall for a tool that needs room: a height nobody has chosen follows what the
+/// frame holds.
+fn size_bottom(node: &mut Node<Panel>, depth: usize) {
+    if depth > MAX_DEPTH {
+        return;
+    }
+    if let Node::Split { axis, size, first, second, .. } = node {
+        if *axis == SplitAxis::Vertical && holds_editor(first, 0) {
+            let (from, to) = if holds_tall(second, 0) { (BOTTOM_HEIGHT, TALL_BOTTOM_HEIGHT) } else { (TALL_BOTTOM_HEIGHT, BOTTOM_HEIGHT) };
+            if *size == SplitSize::FixedSecond(from) {
+                *size = SplitSize::FixedSecond(to);
+            }
+        }
+        size_bottom(first, depth + 1);
+        size_bottom(second, depth + 1);
+    }
+}
+
+/// Whether a tool that needs height is in `node`.
+fn holds_tall(node: &Node<Panel>, depth: usize) -> bool {
+    if depth > MAX_DEPTH {
+        return false;
+    }
+    match node {
+        Node::Tabs { panels, .. } => panels.iter().any(|p| p.needs_height()),
+        Node::Stack { entries } => entries.iter().any(|e| e.panel.needs_height()),
+        Node::Split { first, second, .. } => holds_tall(first, depth + 1) || holds_tall(second, depth + 1),
+        _ => false,
+    }
+}
+
 /// The bottom frame's default height is for a tall window: in a short one (`height` is what there is) the editor comes first
 /// ([`EDITOR_KEEPS`]). A height someone has chosen is left as it is.
 fn fit_bottom(node: &mut Node<Panel>, height: f32, depth: usize) {
@@ -608,8 +657,12 @@ fn fit_bottom(node: &mut Node<Panel>, height: f32, depth: usize) {
         return;
     }
     if let Node::Split { axis, size, first, second, .. } = node {
-        if *axis == SplitAxis::Vertical && *size == SplitSize::FixedSecond(BOTTOM_HEIGHT) && holds_editor(first, 0) {
-            *size = SplitSize::FixedSecond((height - EDITOR_KEEPS).max(height * BOTTOM_SHARE).clamp(120.0, BOTTOM_HEIGHT));
+        if *axis == SplitAxis::Vertical
+            && let SplitSize::FixedSecond(wanted) = *size
+            && (wanted == BOTTOM_HEIGHT || wanted == TALL_BOTTOM_HEIGHT)
+            && holds_editor(first, 0)
+        {
+            *size = SplitSize::FixedSecond((height - EDITOR_KEEPS).max(height * BOTTOM_SHARE).clamp(120.0, wanted));
         }
         fit_bottom(first, height, depth + 1);
         fit_bottom(second, height, depth + 1);
@@ -1028,6 +1081,43 @@ mod tests {
     }
 
     #[test]
+    fn the_bottom_frame_is_low_for_problems_and_grows_while_a_tool_needs_room() {
+        let height = |bench: &Workbench| {
+            let mut node = bench.workspace().layout.root.clone().expect("a layout");
+            for _ in 0..8 {
+                match node {
+                    Node::Split { axis: SplitAxis::Vertical, size, first, .. } if holds_editor(&first, 0) => return Some(size),
+                    Node::Split { first, second, .. } => node = if holds_editor(&first, 0) { *first } else { *second },
+                    _ => return None,
+                }
+            }
+            None
+        };
+        let mut bench = Workbench::default();
+        assert_eq!(height(&bench), Some(SplitSize::FixedSecond(BOTTOM_HEIGHT)));
+        bench.reveal(Panel::Schema).expect("shows");
+        assert_eq!(height(&bench), Some(SplitSize::FixedSecond(TALL_BOTTOM_HEIGHT)));
+        bench.set_visible(Panel::Schema, false).expect("hides");
+        assert_eq!(height(&bench), Some(SplitSize::FixedSecond(BOTTOM_HEIGHT)));
+        // A saved layout with the height every version so far had, and only Problems below, gets the low frame too.
+        let mut saved = Workbench::default();
+        if let Some(root) = saved.workspace.layout.root.as_mut() {
+            fn raise(node: &mut Node<Panel>) {
+                if let Node::Split { size, first, second, .. } = node {
+                    if *size == SplitSize::FixedSecond(BOTTOM_HEIGHT) {
+                        *size = SplitSize::FixedSecond(TALL_BOTTOM_HEIGHT);
+                    }
+                    raise(first);
+                    raise(second);
+                }
+            }
+            raise(root);
+        }
+        let prefs = serde_json::json!({ "workspace": serde_json::to_value(saved.workspace()).expect("writes") });
+        assert_eq!(height(&Workbench::load(&prefs)), Some(SplitSize::FixedSecond(BOTTOM_HEIGHT)));
+    }
+
+    #[test]
     fn the_tools_placed_on_the_right_are_the_tabs_of_one_group_and_hidden_by_default() {
         let mut bench = Workbench::default();
         let right: Vec<Panel> = Panel::tools().filter(|p| p.spec().default_place == DefaultPlace::Right).collect();
@@ -1342,10 +1432,12 @@ mod tests {
             let Node::Split { size, .. } = node else { panic!("a split") };
             size
         };
-        assert_eq!(fitted(BOTTOM_HEIGHT, 600.0), SplitSize::FixedSecond(240.0));
-        assert_eq!(fitted(BOTTOM_HEIGHT, 1200.0), SplitSize::FixedSecond(BOTTOM_HEIGHT));
+        assert_eq!(fitted(TALL_BOTTOM_HEIGHT, 600.0), SplitSize::FixedSecond(240.0));
+        assert_eq!(fitted(TALL_BOTTOM_HEIGHT, 1200.0), SplitSize::FixedSecond(TALL_BOTTOM_HEIGHT));
+        assert_eq!(fitted(BOTTOM_HEIGHT, 600.0), SplitSize::FixedSecond(BOTTOM_HEIGHT));
+        assert_eq!(fitted(BOTTOM_HEIGHT, 400.0), SplitSize::FixedSecond(160.0));
         // A window of 900 has room for both.
-        assert_eq!(fitted(BOTTOM_HEIGHT, 790.0), SplitSize::FixedSecond(BOTTOM_HEIGHT));
+        assert_eq!(fitted(TALL_BOTTOM_HEIGHT, 790.0), SplitSize::FixedSecond(TALL_BOTTOM_HEIGHT));
         // A height someone chose is theirs.
         assert_eq!(fitted(500.0, 600.0), SplitSize::FixedSecond(500.0));
     }

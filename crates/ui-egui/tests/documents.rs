@@ -51,6 +51,33 @@ fn opening_a_file_shows_its_tab_text_and_status() {
     assert_eq!(h.state().tabs().len(), 1);
 }
 
+/// A file as the window system hands it over.
+#[derive(Debug)]
+struct Dropped(PathBuf);
+
+impl egui::DroppedFile for Dropped {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|e| e.to_string())
+    }
+}
+
+#[test]
+fn files_dropped_on_the_window_open() {
+    let dir = tempfile::tempdir().expect("dir");
+    let (one, two) = (file(dir.path(), "one.xml", b"<one/>"), file(dir.path(), "two.json", b"{}"));
+    let mut h = shell();
+    for path in [one, two] {
+        h.input_mut().dropped_files.push(std::sync::Arc::new(Dropped(path)));
+    }
+    h.run_steps(4);
+    assert_eq!(h.state().tabs().iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["one.xml", "two.json"]);
+    assert_eq!(text(&h), "{}", "the last one is shown");
+}
+
 #[test]
 fn a_file_that_cannot_be_opened_says_why() {
     let dir = tempfile::tempdir().expect("dir");

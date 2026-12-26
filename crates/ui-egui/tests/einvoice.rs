@@ -45,10 +45,10 @@ fn an_invoice_lights_the_rail_icon_and_offers_its_actions_and_other_xml_does_not
     let dir = tempfile::tempdir().expect("dir");
     let mut h = shell();
     open(&mut h, &file(dir.path(), "plain.xml", "<library><book/></library>"));
-    assert!(!h.state_mut().panel_relevant(Panel::EInvoice), "plain XML: the rail icon is dimmed");
+    assert!(!h.state_mut().panel_relevant(Panel::EInvoice) && h.query_by_label("Toggle E-Rechnung").is_none(), "plain XML: not on the rail");
     assert!(h.query_by_label("Validate invoice").is_none(), "no invoice actions for plain XML");
     open(&mut h, &file(dir.path(), "rechnung.xml", UBL));
-    assert!(h.state_mut().panel_relevant(Panel::EInvoice), "an invoice: the rail icon is lit");
+    assert!(h.state_mut().panel_relevant(Panel::EInvoice) && h.query_by_label("Toggle E-Rechnung").is_some(), "an invoice: on the rail");
     assert!(h.query_by_label("Validate invoice").is_some(), "the command bar offers the invoice's actions");
     assert!(!h.state().panel_visible(Panel::EInvoice), "hidden by default");
     h.get_by_label("Invoice").click();

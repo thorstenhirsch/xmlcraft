@@ -62,6 +62,7 @@ pub fn tools() -> &'static [ToolDef] {
         table.extend(crate::validate::tools());
         table.extend(crate::json_schema::tools());
         table.extend(crate::schemastore::tools());
+        table.extend(crate::update::tools());
         table.extend(crate::xslt_complete::tools());
         table.extend(crate::schema_assist::tools());
         table.extend(crate::schema_view::tools());

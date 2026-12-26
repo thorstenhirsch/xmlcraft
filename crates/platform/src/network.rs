@@ -118,6 +118,11 @@ impl Network {
         self.inner.fetcher.is_some()
     }
 
+    /// The client that downloads, for what is asked afresh every time and never kept (none if this network has no client).
+    pub fn client(&self) -> Option<Arc<dyn Fetcher>> {
+        self.inner.fetcher.clone()
+    }
+
     /// A resolver that finds what documents name among the open documents (`buffers`, as they are being edited), the schemas that ship
     /// with the app, files and, when there is a client, the web through the cache.
     pub fn resolver(&self, buffers: Arc<dyn Buffers>) -> Resolver {

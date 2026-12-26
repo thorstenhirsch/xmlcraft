@@ -531,6 +531,7 @@ pub fn activity_rail(app: &mut XmlCraftApp, ui: &mut egui::Ui) {
     let bar = app.active_bar_kind(ui.ctx());
     let proxy_running = app.soap_running();
     let mut clicked: Option<&'static str> = None;
+    let mut toggle_resting = false;
     egui::Panel::left("activity_rail")
         .exact_size(rail_width(labels))
         .resizable(false)
@@ -559,13 +560,22 @@ pub fn activity_rail(app: &mut XmlCraftApp, ui: &mut egui::Ui) {
                         ui.painter().hline((rail.left() + 8.0)..=(rail.right() - 8.0), y, Stroke::new(1.0, t.divider));
                         ui.add_space(6.0 + 1.0);
                     }
+                    // The specialised tools that have nothing to say about this document, left out until asked for.
+                    let mut resting = 0usize;
                     for panel in Panel::tools().filter(|p| p.spec().zone == zone) {
                         // The document's tool windows are not drawn on the home view: not shown, and not to be clicked.
                         let enabled = !(home && zone == Zone::Document);
+                        let relevant = panel.relevant_in(kind, bar, proxy_running);
+                        if panel.specialised() && !relevant && !app.panel_visible(panel) && !app.panel_attention(panel) {
+                            resting += 1;
+                            if !app.rail_all {
+                                continue;
+                            }
+                        }
                         let state = RailState {
                             open: enabled && app.panel_visible(panel),
                             enabled,
-                            relevant: panel.relevant_in(kind, bar, proxy_running),
+                            relevant,
                             errors: if panel == Panel::Problems { errors } else { 0 },
                             warnings: if panel == Panel::Problems { warnings } else { 0 },
                             attention: app.workbench.attention(panel),
@@ -584,6 +594,18 @@ pub fn activity_rail(app: &mut XmlCraftApp, ui: &mut egui::Ui) {
                         if response.inner.clicked() && state.enabled {
                             clicked = panel.spec().command;
                         }
+                    }
+                    if resting > 0 {
+                        let (name, short) =
+                            if app.rail_all { (tl!("Show Fewer Tools"), tl!("Fewer")) } else { (tl!("Show More Tools"), tl!("More")) };
+                        let tip_more = tl!("The tools for other kinds of documents");
+                        let state = RailState { open: false, enabled: true, relevant: true, errors: 0, warnings: 0, attention: false };
+                        let allocated = ui.available_rect_before_wrap().top();
+                        let cell = Rect::from_min_size(egui::pos2(rail.left(), allocated), vec2(rail.width(), RAIL_BUTTON));
+                        let response = ui.scope_builder(egui::UiBuilder::new().max_rect(cell), |ui| {
+                            rail_button(ui, rail, "ellipsis", name, tip_more, labels.then_some(short), state)
+                        });
+                        toggle_resting |= response.inner.clicked();
                     }
                 }
             });
@@ -622,6 +644,9 @@ pub fn activity_rail(app: &mut XmlCraftApp, ui: &mut egui::Ui) {
                 clicked = Some("view.rail_labels");
             }
         });
+    if toggle_resting {
+        app.rail_all = !app.rail_all;
+    }
     if let Some(command) = clicked {
         app.execute(command);
     }
