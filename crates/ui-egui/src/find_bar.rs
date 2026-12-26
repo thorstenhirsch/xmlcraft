@@ -235,6 +235,9 @@ impl XmlCraftApp {
     /// ⌘⇧L: a caret on every match of the typed query, or of the selected text (or word) when nothing is typed.
     pub(crate) fn select_all_occurrences(&mut self) {
         let typed = self.find.open && !self.find.query.is_empty();
+        if !typed && self.select_declared_occurrences() {
+            return;
+        }
         // A query that is typed but does not work selects nothing: the occurrences of something else would be a surprise.
         let Some(doc) = self.session.active_document_mut() else { return };
         let matcher = if typed {
@@ -257,6 +260,29 @@ impl XmlCraftApp {
         {
             self.status = fmt(tl!("More than {n} matches: no carets were added"), &[("n", &MAX_MATCHES.to_string())]);
         }
+    }
+
+    /// In a DTD file the occurrences of a name are the places that name the same thing: not the word in a comment, or an attribute
+    /// value that happens to read the same. False when the caret is on no such name.
+    fn select_declared_occurrences(&mut self) -> bool {
+        let Some(doc) = self.session.active_document_mut() else { return false };
+        if doc.language() != xmlcraft_engine::language::Language::Dtd {
+            return false;
+        }
+        let text = doc.editor().text();
+        let at = doc.editor().primary().start();
+        let Some(found) = xmlcraft_engine::guard(|| xmlcraft_engine::dtd_refs::occurrences(&text, at)).ok().flatten() else { return false };
+        if found.ranges.is_empty() || found.partial {
+            return false;
+        }
+        let selections: Vec<xmlcraft_text::Selection> =
+            found.ranges.iter().map(|r| xmlcraft_text::Selection { anchor: r.start, head: r.end }).collect();
+        doc.editor_mut().set_selections(&selections);
+        self.status = fmt(
+            tl!("Selected the places of the {kind} {name}: {n}"),
+            &[("kind", found.kind), ("name", &found.name), ("n", &selections.len().to_string())],
+        );
+        true
     }
 
     /// How many matches the typed query has in the document being shown (and whether there are more), and which one is selected

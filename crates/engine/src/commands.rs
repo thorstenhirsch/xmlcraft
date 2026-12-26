@@ -292,7 +292,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("xml.pretty_print", "Format", DOCUMENT, None, Needs::Document, "wand-sparkles"),
     c("xml.minify", "Strip White Space", DOCUMENT, None, Needs::Document, "align-left"),
     c("xml.xinclude", "Expand XIncludes", DOCUMENT, None, Needs::Document, "braces"),
-    c("xml.rename_element", "Rename Element…", DOCUMENT, Some(Shortcut::key("F2")), Needs::Document, "text-cursor-input").sep(),
+    c("xml.rename_element", "Rename Element or Entity…", DOCUMENT, Some(Shortcut::key("F2")), Needs::Document, "text-cursor-input").sep(),
     c("xml.wrap_in_tag", "Wrap in Tag", DOCUMENT, Some(Shortcut::cmd_alt("W")), Needs::Document, "code-xml"),
     c("xml.unwrap_element", "Unwrap Element", DOCUMENT, None, Needs::Document, "scissors"),
     c("xml.select_element", "Select Element", DOCUMENT, Some(Shortcut::cmd_alt("E")), Needs::Document, "text-cursor-input"),

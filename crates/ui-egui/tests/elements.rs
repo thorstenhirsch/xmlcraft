@@ -159,3 +159,25 @@ fn rename_element_does_not_replace_a_question_that_is_being_asked() {
     h.run_steps(3);
     assert!(h.query_by_label("The new name of the element").is_none(), "the question that was asked is still the one on the screen");
 }
+
+#[test]
+fn in_a_dtd_file_rename_and_select_all_follow_the_name_and_not_the_word() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut h = shell();
+    let dtd = "<!-- note -->\n<!ELEMENT note (#PCDATA)>\n<!ELEMENT pad (note*)>\n";
+    assert!(h.state_mut().open_path(&file(dir.path(), "pad.dtd", dtd)));
+    h.run_steps(6);
+    let at = dtd.find("ELEMENT note").expect("there") + 8;
+    put_caret(&mut h, at);
+    assert!(h.state_mut().execute("edit.select_all_occurrences"));
+    h.run_steps(2);
+    assert_eq!(h.state().session.active_document().expect("shown").editor().carets().len(), 2, "not the word of the comment");
+    put_caret(&mut h, at);
+    assert!(h.state_mut().execute("xml.rename_element"));
+    h.run_steps(3);
+    h.get_by_label("The new name").type_text("memo");
+    h.run_steps(2);
+    h.get_by_label("Rename").click();
+    h.run_steps(3);
+    assert_eq!(text(&h), "<!-- note -->\n<!ELEMENT memo (#PCDATA)>\n<!ELEMENT pad (memo*)>\n");
+}

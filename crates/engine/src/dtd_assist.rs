@@ -160,7 +160,7 @@ fn around(text: &str, offset: usize) -> Around {
 
 /// What a name refers to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Named {
+pub(crate) enum Named {
     Element,
     ParameterEntity,
     Entity,
@@ -271,8 +271,21 @@ fn word_at(text: &str, offset: usize) -> Option<Range<usize>> {
     (start < end).then_some(start..end)
 }
 
+/// Whether the name at `offset` of `text` (which starts at a declaration, or before the first) is the one being declared there.
+pub(crate) fn declares(text: &str, offset: usize, named: Named) -> bool {
+    let around = around(text, offset);
+    let keyword = around.keyword.as_deref();
+    match (named, around.tokens.as_slice()) {
+        (Named::Element, []) => keyword == Some("ELEMENT"),
+        (Named::Entity, []) => keyword == Some("ENTITY"),
+        (Named::ParameterEntity, [marker]) => keyword == Some("ENTITY") && marker.kind == Kind::Punctuation('%'),
+        (Named::Notation, []) => keyword == Some("NOTATION"),
+        _ => false,
+    }
+}
+
 /// What the name at `offset` refers to.
-fn reference_at(text: &str, offset: usize) -> Option<(Named, Range<usize>)> {
+pub(crate) fn reference_at(text: &str, offset: usize) -> Option<(Named, Range<usize>)> {
     let word = word_at(text, offset)?;
     if !text.get(word.clone())?.starts_with(is_name_start_char) {
         return None;
@@ -361,6 +374,47 @@ pub fn definition(text: &str, location: &str, offset: usize, resolver: &Resolver
     }))
 }
 
+/// The most bytes of a declaration with its parameter entity references replaced.
+const MAX_EXPANDED: usize = 64 * 1024;
+
+/// `declaration` with each reference to an internal parameter entity replaced by what it stands for, with a space on each side
+/// (XML 1.0 §4.4.8). References that are not declared here stay. None when the result would be too long.
+fn expand(declaration: &str, dtd: &Dtd) -> Option<String> {
+    let mut out = String::new();
+    let mut rest = declaration;
+    while let Some(at) = rest.find('%') {
+        let (before, from) = rest.split_at_checked(at)?;
+        out.push_str(before);
+        let after = from.get(1..)?;
+        let length = word_length(after);
+        let name = after.get(..length)?;
+        let value =
+            (length > 0 && after.get(length..).is_some_and(|r| r.starts_with(';'))).then(|| dtd.parameter_entity(name)).flatten().and_then(|e| {
+                match &e.value {
+                    EntityValue::Internal(value) => Some(value),
+                    EntityValue::External(_) => None,
+                }
+            });
+        match value {
+            Some(value) => {
+                out.push(' ');
+                out.push_str(value);
+                out.push(' ');
+                rest = after.get(length + 1..)?;
+            }
+            None => {
+                out.push('%');
+                rest = after;
+            }
+        }
+        if out.len() > MAX_EXPANDED {
+            return None;
+        }
+    }
+    out.push_str(rest);
+    (out.len() <= MAX_EXPANDED).then_some(out)
+}
+
 fn referenced_elements<'a>(particle: &'a Particle, depth: usize, out: &mut BTreeSet<&'a str>) {
     if depth > MAX_GROUP_DEPTH {
         return;
@@ -429,14 +483,17 @@ pub fn complete(text: &str, location: &str, offset: usize, explicit: bool, resol
     if state.comment {
         return None;
     }
+    let parsed = std::cell::OnceCell::new();
     let dtd = || {
-        // The declaration being typed is left out: half-written, it would hide the one after it.
-        let without = state.start.and_then(|from| {
-            let next = text.get(offset..)?.find("<!").map_or(text.len(), |i| offset + i);
-            Some(format!("{}{}", text.get(..from)?, text.get(next..)?))
-        });
-        let mut loader = ResolvingSubsetLoader::new(resolver).local_only();
-        parse_dtd_file(without.as_deref().unwrap_or(text), location, &mut loader).dtd
+        parsed.get_or_init(|| {
+            // The declaration being typed is left out: half-written, it would hide the one after it.
+            let without = state.start.and_then(|from| {
+                let next = text.get(offset..)?.find("<!").map_or(text.len(), |i| offset + i);
+                Some(format!("{}{}", text.get(..from)?, text.get(next..)?))
+            });
+            let mut loader = ResolvingSubsetLoader::new(resolver).local_only();
+            parse_dtd_file(without.as_deref().unwrap_or(text), location, &mut loader).dtd
+        })
     };
     let mut items: Vec<DtdItem> = if opening {
         ["ELEMENT", "ATTLIST", "ENTITY", "NOTATION"].iter().map(|k| plain(k, "declaration")).collect()
@@ -459,12 +516,20 @@ pub fn complete(text: &str, location: &str, offset: usize, explicit: bool, resol
     } else if state.literal {
         return None;
     } else {
-        match expected(state.keyword.as_deref()?, &state.tokens, text) {
-            Expected::DeclaredElement => elements(&dtd(), true),
-            Expected::AttlistElement => elements(&dtd(), false),
+        // What a parameter entity stands for counts as written there: the declaration is read again with the references replaced.
+        let written =
+            state.tokens.iter().any(|t| t.kind == Kind::ParameterReference).then(|| expand(text.get(state.start?..start)?, dtd())).flatten();
+        let again = written.as_deref().map(|w| around(w, w.len()));
+        let (keyword, tokens, source) = match (&again, &written) {
+            (Some(again), Some(written)) => (again.keyword.as_deref(), &again.tokens, written.as_str()),
+            _ => (state.keyword.as_deref(), &state.tokens, text),
+        };
+        match expected(keyword?, tokens, source) {
+            Expected::DeclaredElement => elements(dtd(), true),
+            Expected::AttlistElement => elements(dtd(), false),
             Expected::Particle { mixed } => {
                 let pcdata = mixed.then(|| plain("#PCDATA", "character data"));
-                pcdata.into_iter().chain(elements(&dtd(), false)).collect()
+                pcdata.into_iter().chain(elements(dtd(), false)).collect()
             }
             Expected::Content => {
                 vec![plain("EMPTY", "no content"), plain("ANY", "any content"), plain("(#PCDATA)", "character data")]
@@ -492,7 +557,7 @@ pub fn complete(text: &str, location: &str, offset: usize, explicit: bool, resol
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::HashMap;
     use std::sync::Arc;
 
@@ -516,7 +581,7 @@ mod tests {
         }
     }
 
-    fn resolver(files: &[(&str, &str)]) -> Resolver {
+    pub(crate) fn resolver(files: &[(&str, &str)]) -> Resolver {
         let files = files.iter().map(|(n, t)| (n.to_string(), t.as_bytes().to_vec())).collect();
         let env =
             Environment { buffers: Arc::new(NoBuffers), files: Arc::new(Files(files)), fetcher: None, cache: None, clock: Arc::new(FixedClock(0)) };
@@ -614,5 +679,15 @@ mod tests {
                 let _ = definition(text, "", offset, &resolver);
             }
         }
+    }
+
+    #[test]
+    fn what_a_parameter_entity_stands_for_counts_in_a_declaration() {
+        let text = "<!ENTITY % needs \"id ID #REQUIRED\">\n<!ELEMENT a EMPTY>\n<!ATTLIST a %needs; kind ";
+        let found = complete(text, "", text.len(), true, &resolver(&[])).expect("offers");
+        assert!(found.items.iter().any(|i| i.label == "CDATA"), "{:?}", found.items);
+        // One that is not declared says nothing about what comes next.
+        let text = "<!ATTLIST a %gone; kind ";
+        assert_eq!(complete(text, "", text.len(), true, &resolver(&[])), None);
     }
 }

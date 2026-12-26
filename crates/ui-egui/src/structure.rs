@@ -2,6 +2,7 @@
 //! path. What is found comes from the analysis of the text as it is; when that is not there yet, the commands say to wait.
 
 use xmlcraft_engine::analysis::OutlineItem;
+use xmlcraft_engine::dtd_refs::{Refusal, occurrences, rename};
 use xmlcraft_engine::elements::{self, RenameError};
 use xmlcraft_engine::language::Language;
 use xmlcraft_engine::node_path::node_path;
@@ -20,6 +21,8 @@ const WRAP_NAME: &str = "element";
 pub(crate) struct RenameForm {
     /// Where the name of the element's start tag begins: which element it is (the text cannot change while the dialog is up).
     target: usize,
+    /// In a DTD file: what kind of name it is (an element, a parameter entity, …), renamed everywhere the file writes it.
+    declared: Option<&'static str>,
     old: String,
     new: String,
     error: Option<String>,
@@ -55,11 +58,38 @@ impl XmlCraftApp {
 
     /// Ask for the new name of the element the caret is in (Rename Element…).
     pub(crate) fn open_rename_element(&mut self) {
+        if self.session.active_document().is_some_and(|d| d.language() == Language::Dtd) {
+            self.open_rename_declared();
+            return;
+        }
         let Some((_, item)) = self.element_at_caret() else { return };
         self.dialog = Some(Dialog::RenameElement(Box::new(RenameForm {
             target: item.name_range.start,
+            declared: None,
             old: item.name.clone(),
             new: item.name,
+            error: None,
+            focus: true,
+        })));
+    }
+
+    /// Ask for the new name of the element, entity or notation of a DTD file that the caret is on.
+    fn open_rename_declared(&mut self) {
+        let Some(doc) = self.session.active_document() else { return };
+        let (at, text) = (doc.editor().primary().start(), doc.editor().text());
+        let Some(found) = xmlcraft_engine::guard(|| occurrences(&text, at)).ok().flatten() else {
+            self.status = tl!("The caret is not on the name of an element, an entity or a notation.").to_owned();
+            return;
+        };
+        if found.declarations.is_empty() {
+            self.status = fmt(tl!("This file only uses {name}: rename it where it is declared."), &[("name", &found.name)]);
+            return;
+        }
+        self.dialog = Some(Dialog::RenameElement(Box::new(RenameForm {
+            target: at,
+            declared: Some(found.kind),
+            old: found.name.clone(),
+            new: found.name,
             error: None,
             focus: true,
         })));
@@ -68,17 +98,28 @@ impl XmlCraftApp {
     pub(crate) fn show_rename_element(&mut self, ctx: &egui::Context) {
         let Some(mut dialog) = self.dialog.take() else { return };
         let mut answer = None;
-        let title = tl!("Rename Element").to_owned();
-        let old = match &dialog {
-            Dialog::RenameElement(form) => form.old.clone(),
-            _ => String::new(),
+        let (old, declared) = match &dialog {
+            Dialog::RenameElement(form) => (form.old.clone(), form.declared),
+            _ => (String::new(), None),
         };
-        let text = fmt(tl!("Both its tags are renamed, as one step you can undo."), &[]);
+        let title = match declared {
+            Some("parameter entity") => tl!("Rename Parameter Entity"),
+            Some("entity") => tl!("Rename Entity"),
+            Some("notation") => tl!("Rename Notation"),
+            _ => tl!("Rename Element"),
+        }
+        .to_owned();
+        let text = match declared {
+            None => tl!("Both its tags are renamed, as one step you can undo."),
+            Some(_) => tl!("Every place this file writes it is renamed, as one step you can undo. Other files are not changed."),
+        }
+        .to_owned();
         let (_, escaped) = kit::question(ctx, "xmlcraft-rename-element", 440.0, "text-cursor-input", Tone::Accent, &title, &text, |ui| {
             let Dialog::RenameElement(form) = &mut dialog else { return };
             ui.add_space(kit::GAP_GROUP);
             let field = ui.add(widgets::line(&mut form.new).hint_text(old.as_str()).desired_width(f32::INFINITY));
-            widgets::name_for_assistive_technology(ui, &field, tl!("The new name of the element"));
+            let what = if declared.is_some() { tl!("The new name") } else { tl!("The new name of the element") };
+            widgets::name_for_assistive_technology(ui, &field, what);
             if std::mem::take(&mut form.focus) {
                 field.request_focus();
                 // The old name is selected, so that typing replaces it.
@@ -125,9 +166,35 @@ impl XmlCraftApp {
         }
     }
 
+    /// Rename the name at `at` of the DTD file being edited, everywhere it writes it.
+    fn rename_declared_now(&mut self, at: usize, new: &str) -> Result<String, String> {
+        let doc = self.session.active_document_mut().ok_or_else(|| tl!("The document is gone.").to_owned())?;
+        let text = doc.editor().text();
+        let answer = xmlcraft_engine::guard(|| rename(&text, at, new)).map_err(|_| tl!("The name could not be changed.").to_owned())?;
+        let (found, edits) = answer.map_err(|why| {
+            match why {
+                Refusal::NotOnAName => tl!("The caret is not on the name of an element, an entity or a notation."),
+                Refusal::NotAName => tl!("That is not a name."),
+                Refusal::Unchanged => tl!("That is the name it has."),
+                Refusal::DeclaredElsewhere => tl!("This file only uses the name: rename it where it is declared."),
+                Refusal::Taken => tl!("That name is declared already."),
+                Refusal::TooMany => tl!("The name is written too often to be renamed safely."),
+            }
+            .to_owned()
+        })?;
+        if !doc.editor_mut().apply_edits(&edits) {
+            return Err(tl!("The name could not be changed.").to_owned());
+        }
+        self.focus_editor = true;
+        Ok(fmt(tl!("Renamed {old} to {new}, places: {n}"), &[("old", &found.name), ("new", new), ("n", &found.ranges.len().to_string())]))
+    }
+
     /// Rename the element `form` is about; the message to show, or why not.
     fn rename_now(&mut self, form: &RenameForm) -> Result<String, String> {
         let new = form.new.trim().to_owned();
+        if form.declared.is_some() {
+            return self.rename_declared_now(form.target, &new);
+        }
         let (item, text) = {
             let doc = self.session.active_document().ok_or_else(|| tl!("The document is gone.").to_owned())?;
             let text = doc.editor().text();

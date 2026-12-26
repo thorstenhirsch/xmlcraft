@@ -3,6 +3,7 @@
 
 use std::ops::Range;
 
+use xmlcraft_engine::dtd_refs::describe;
 use xmlcraft_engine::hover::{Hover, from_dtd, from_schema, tag_at};
 use xmlcraft_engine::language::Language;
 use xmlcraft_engine::schema_info::info_at;
@@ -40,7 +41,30 @@ impl XmlCraftApp {
         self.tip_at(ctx, offset, Some((replaced, snippet.to_owned())))
     }
 
+    /// What the DTD file being edited says of the name at `offset`: its declarations and the comment before them.
+    fn dtd_tip(&mut self, offset: usize) -> Option<Hover> {
+        let doc = self.session.active_document()?;
+        if doc.editor().buffer().len() > MAX_BYTES {
+            return None;
+        }
+        let key = (doc.id(), doc.editor().version(), offset, 0, None);
+        if let Some((seen, tip)) = &self.hover_help.cache
+            && *seen == key
+        {
+            return tip.clone();
+        }
+        let location = doc.path().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        let text = doc.editor().text();
+        let resolver = self.network.resolver(std::sync::Arc::new(xmlcraft_engine::validation::OpenDocuments::new(self.open_documents())));
+        let tip = xmlcraft_engine::guard(|| describe(&text, &location, offset, &resolver)).ok().flatten();
+        self.hover_help.cache = Some((key, tip.clone()));
+        tip
+    }
+
     fn tip_at(&mut self, ctx: &egui::Context, offset: usize, put: Option<Put>) -> Option<Hover> {
+        if put.is_none() && self.session.active_document()?.language() == Language::Dtd {
+            return self.dtd_tip(offset);
+        }
         let doc = self.session.active_document()?;
         if doc.language() != Language::Xml || doc.editor().buffer().len() > MAX_BYTES {
             return None;

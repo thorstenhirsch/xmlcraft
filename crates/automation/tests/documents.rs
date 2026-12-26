@@ -1301,3 +1301,21 @@ fn the_path_of_an_attribute_and_of_an_element_in_a_default_namespace_can_be_aske
     let selected = ok(&mut a, "xpath_eval", json!({ "id": id, "expression": found["xpath"] }));
     assert_eq!(selected["count"], 1, "{selected}");
 }
+
+#[test]
+fn a_name_of_a_dtd_file_is_described_followed_and_renamed_as_what_it_is() {
+    let mut a = Automation::new();
+    let dtd = "<!-- One note. -->\n<!ELEMENT note (#PCDATA)>\n<!ELEMENT pad (note*)>\n<!ATTLIST pad kind (note|memo) \"note\">\n";
+    let dir = tempfile::tempdir().expect("dir");
+    std::fs::write(dir.path().join("pad.dtd"), dtd).expect("writes");
+    let id = ok(&mut a, "doc_open", json!({ "path": dir.path().join("pad.dtd") }))["id"].as_u64().expect("id");
+    let tip = ok(&mut a, "xml_hover", json!({ "id": id, "line": 3, "column": 17 }));
+    assert_eq!((&tip["title"], &tip["documentation"]), (&json!("element note"), &json!("One note.")), "{tip}");
+    let found = ok(&mut a, "dtd_references", json!({ "id": id, "line": 2, "column": 11 }));
+    assert_eq!((&found["kind"], &found["count"]), (&json!("element"), &json!(2)), "the values are no element: {found}");
+    let renamed = ok(&mut a, "dtd_rename", json!({ "id": id, "line": 2, "column": 11, "name": "memo-note" }));
+    assert_eq!(renamed["places"], 2, "{renamed}");
+    let text = ok(&mut a, "doc_text", json!({ "id": id }));
+    let text = text["text"].as_str().expect("text");
+    assert!(text.contains("<!ELEMENT memo-note (#PCDATA)>") && text.contains("(memo-note*)") && text.contains("(note|memo) \"note\""), "{text}");
+}
