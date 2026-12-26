@@ -1049,6 +1049,7 @@ impl XmlCraftApp {
         let Some(doc) = self.session.document_mut(index) else { return false };
         let (id, version) = (doc.id(), doc.editor().version());
         let matches = self.find.shown_matches(id, version);
+        let search_scope = self.find.scope_in(id, doc.editor());
         let view = self.views.entry(id).or_insert_with(|| DocView::new(kind));
         if view.styler.set_syntax(match doc.language() {
             l if l.is_json_like() => crate::editor_view::Colouring::Json,
@@ -1061,6 +1062,7 @@ impl XmlCraftApp {
             view.restyle();
         }
         view.styler.set_matches(matches);
+        view.styler.set_search_scope(search_scope);
         view.styler.set_tag_match(Self::matching_tag_names(view, doc.editor()));
         // The places a mapped XSLT transformation marks, while its card is up.
         let shown = self.workbench.is_visible(crate::Panel::Query);

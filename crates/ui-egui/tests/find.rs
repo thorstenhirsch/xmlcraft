@@ -217,3 +217,66 @@ fn control_d_adds_the_next_occurrence_and_typing_changes_all_of_them() {
     h.run_steps(2);
     assert_eq!(selections(&h).len(), 3, "every `1`");
 }
+
+#[test]
+fn a_selection_over_several_lines_keeps_stepping_and_replacing_inside_it() {
+    let mut h = shell_with(BOOKS);
+    // The second and third lines: `<book id="1"/>` and `<Book id="2"/>`.
+    let (from, to) = (BOOKS.find("  <book").expect("there"), BOOKS.find("  <magazine").expect("there"));
+    h.state_mut().session.active_document_mut().expect("a document").editor_mut().set_selection(from, to);
+    h.state_mut().execute("edit.replace");
+    h.run_steps(3);
+    h.get_by_label("Find").type_text("book");
+    h.run_steps(3);
+    let first = BOOKS.find("book id=\"1\"").expect("there");
+    let second = BOOKS.find("Book id=\"2\"").expect("there");
+    assert_eq!(counter(&h).as_deref(), Some("1 of 2"), "opened over several lines, only they are searched");
+    assert_eq!(selections(&h), [(first, first + 4)]);
+    for expected in [second, first, second] {
+        assert!(h.state_mut().execute("edit.find_next"));
+        h.run_steps(2);
+        assert_eq!(selections(&h), [(expected, expected + 4)], "round and round inside the two lines");
+    }
+    h.get_by_label("Replace with").focus();
+    h.run_steps(2);
+    h.get_by_label("Replace with").type_text("volume");
+    h.run_steps(2);
+    h.get_by_label("Replace All").click();
+    h.run_steps(3);
+    let expected = BOOKS.replacen("<book id=\"1\"", "<volume id=\"1\"", 1).replacen("<Book id=\"2\"", "<volume id=\"2\"", 1);
+    assert_eq!(text(&h), expected, "only the two lines changed");
+    h.state_mut().execute("edit.undo");
+    h.run_steps(3);
+    assert_eq!(text(&h), BOOKS);
+    assert_eq!(counter(&h).map(|c| c.ends_with('2') || c == "2 matches"), Some(true), "still kept to the two lines: {:?}", counter(&h));
+    // Off: the whole text.
+    h.get_by_label("Find in selection").click();
+    h.run_steps(3);
+    assert!(counter(&h).is_some_and(|c| c.ends_with('5') || c == "5 matches"), "{:?}", counter(&h));
+}
+
+#[test]
+fn the_switch_for_the_selection_needs_a_selection_and_goes_with_the_bar() {
+    let mut h = shell_with(BOOKS);
+    h.state_mut().execute("edit.find");
+    h.run_steps(3);
+    assert!(h.get_by_label("Find in selection").accesskit_node().is_disabled(), "nothing is selected");
+    // Selected while the bar is open: the switch is there to be turned on.
+    h.state_mut().session.active_document_mut().expect("a document").editor_mut().set_selection(0, 20);
+    h.run_steps(3);
+    h.get_by_label("Find in selection").click();
+    h.run_steps(3);
+    // The keyboard is back in the find box after the click.
+    h.event(egui::Event::Text("book".to_owned()));
+    h.run_steps(3);
+    assert!(counter(&h).is_some_and(|c| c.ends_with('2') || c == "2 matches"), "{:?}", counter(&h));
+    assert_eq!(text(&h), BOOKS, "nothing was typed into the document");
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    // A word on one line is what to look for, everywhere: and a bar opened again is not kept to the old selection.
+    let word = BOOKS.find("book").expect("there");
+    h.state_mut().session.active_document_mut().expect("a document").editor_mut().set_selection(word, word + 4);
+    h.state_mut().execute("edit.find");
+    h.run_steps(4);
+    assert!(counter(&h).is_some_and(|c| c.ends_with('5') || c == "5 matches"), "{:?}", counter(&h));
+}

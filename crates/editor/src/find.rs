@@ -60,6 +60,8 @@ pub struct Matcher {
     regex: Regex,
     /// The pattern is a regular expression, so a replacement may refer to groups (`$1`, `${name}`).
     groups: bool,
+    /// The only part of the text that has matches (see [`Self::kept_within`]).
+    within: Option<Range<usize>>,
 }
 
 impl Matcher {
@@ -82,50 +84,73 @@ impl Matcher {
             .nest_limit(64)
             .build()
             .map_err(|e| QueryError::Invalid(first_line(&e.to_string())))?;
-        Ok(Self { regex, groups: query.regex })
+        Ok(Self { regex, groups: query.regex, within: None })
+    }
+
+    /// The same search, kept inside `range` of the text: what is not wholly in it is not a match, whatever is asked. The text around it
+    /// is still read, so `^`, `$` and `\b` mean what they mean in the whole text.
+    pub fn kept_within(&self, range: Range<usize>) -> Self {
+        Self { within: Some(range), ..self.clone() }
+    }
+
+    /// `range` cut to the part this search is kept in.
+    fn allowed(&self, range: Range<usize>) -> Range<usize> {
+        match &self.within {
+            Some(within) => range.start.max(within.start)..range.end.min(within.end),
+            None => range,
+        }
     }
 
     /// The first match that starts at or after byte `from` (which must be on a character boundary).
     pub fn find(&self, text: &str, from: usize) -> Option<Range<usize>> {
+        let allowed = self.allowed(0..text.len());
+        let from = from.max(ceil_boundary(text, allowed.start));
         if !text.is_char_boundary(from) {
             return None;
         }
-        self.regex.find_at(text, from).map(|m| m.range())
+        self.regex.find_at(text, from).map(|m| m.range()).filter(|m| m.end <= allowed.end)
     }
 
     /// The last match that ends at or before byte `before`. (The whole text is searched, so `$` and look-around see what is really
     /// around the match, not the artificial end of a prefix.)
     pub fn find_last(&self, text: &str, before: usize) -> Option<Range<usize>> {
-        let end = floor_boundary(text, before);
-        // Matches do not overlap, so the last one before `end` is the last of those found from the start. (A regex cannot search backwards.)
-        self.regex.find_iter(text).take_while(|m| m.end() <= end).last().map(|m| m.range())
+        let allowed = self.allowed(0..before);
+        // Matches do not overlap, so the last one before the end is the last of those found from the start. (A regex cannot search backwards.)
+        self.matches_in(text, allowed).last()
+    }
+
+    /// The matches that lie in `range` (cut to what this search is kept in), one after the other as `Regex::find_iter` finds them.
+    fn matches_in<'a>(&'a self, text: &'a str, range: Range<usize>) -> impl Iterator<Item = Range<usize>> + 'a {
+        let range = self.allowed(range);
+        let end = floor_boundary(text, range.end);
+        let mut at = ceil_boundary(text, range.start);
+        let mut last_end: Option<usize> = None;
+        std::iter::from_fn(move || {
+            while at <= end {
+                let m = self.regex.find_at(text, at)?;
+                if m.end() > end {
+                    break;
+                }
+                // An empty match where the match before ended is not a match of its own.
+                let skipped = m.is_empty() && last_end == Some(m.end());
+                last_end = Some(m.end());
+                at = if m.is_empty() { next_boundary(text, m.end()).unwrap_or(usize::MAX) } else { m.end() };
+                if !skipped {
+                    return Some(m.range());
+                }
+            }
+            at = usize::MAX;
+            None
+        })
     }
 
     /// Every match inside `within` (at most `limit`), and whether there were more. A match is inside when it lies entirely between the
     /// ends; the text around is still the whole text. An empty match (a pattern such as `a*`) counts. The search starts at the start of
     /// `within`, so a match before it that would overlap the first one inside is no obstacle.
     pub fn find_all(&self, text: &str, within: Range<usize>, limit: usize) -> (Vec<Range<usize>>, bool) {
-        let end = floor_boundary(text, within.end);
-        let mut at = ceil_boundary(text, within.start);
-        let mut found = Vec::new();
-        let mut last_end: Option<usize> = None;
-        while at <= end {
-            let Some(m) = self.regex.find_at(text, at) else { break };
-            if m.end() > end {
-                break;
-            }
-            // As `Regex::find_iter` does it: an empty match where the match before ended is not a match of its own.
-            let skipped = m.is_empty() && last_end == Some(m.end());
-            if !skipped {
-                if found.len() >= limit {
-                    return (found, true);
-                }
-                found.push(m.range());
-            }
-            last_end = Some(m.end());
-            at = if m.is_empty() { next_boundary(text, m.end()).unwrap_or(usize::MAX) } else { m.end() };
-        }
-        (found, false)
+        let mut matches = self.matches_in(text, within);
+        let found: Vec<_> = matches.by_ref().take(limit).collect();
+        (found, matches.next().is_some())
     }
 
     /// Whether `replacement` can be used with this pattern. In a regular-expression search a reference to a group the pattern does
@@ -474,6 +499,35 @@ mod tests {
 
     fn all(m: &Matcher, text: &str) -> Vec<Range<usize>> {
         m.find_all(text, 0..text.len(), 1000).0
+    }
+
+    #[test]
+    fn a_search_kept_within_a_range_neither_finds_nor_replaces_outside_it() {
+        let text = "ab ab\nab ab\nab";
+        let all = matcher("ab");
+        // From the middle of the first "ab" to the middle of the last but one: only what is wholly inside counts.
+        let kept = all.kept_within(1..10);
+        assert_eq!(kept.find_all(text, 0..text.len(), 10), (vec![3..5, 6..8], false));
+        assert_eq!(kept.find_all(text, 0..text.len(), 1), (vec![3..5], true));
+        assert_eq!((kept.find(text, 0), kept.find(text, 4), kept.find(text, 7)), (Some(3..5), Some(6..8), None));
+        assert_eq!((kept.find_last(text, text.len()), kept.find_last(text, 6), kept.find_last(text, 4)), (Some(6..8), Some(3..5), None));
+        // The line ends are still those of the whole text.
+        let ends = Matcher::new(&Query { pattern: "ab$".into(), regex: true, case_sensitive: true, whole_word: false }).expect("compiles");
+        assert_eq!(ends.kept_within(0..10).find_all(text, 0..text.len(), 10), (vec![3..5], false));
+
+        let mut editor = Editor::new(text);
+        editor.set_selection(0, 0);
+        assert_eq!(editor.select_match(&kept, Direction::NEXT), Some(3..5));
+        assert_eq!(editor.select_match(&kept, Direction::NEXT), Some(6..8));
+        assert_eq!(editor.select_match(&kept, Direction::NEXT), Some(3..5), "it goes round inside the range");
+        assert_eq!(editor.select_match(&kept, Direction::PREVIOUS), Some(6..8));
+        assert_eq!(editor.replace_all(&kept, "X", false), Ok(2));
+        assert_eq!(editor.text(), "ab X\nX ab\nab");
+        // A range past the end of the text, or back to front, has no matches.
+        assert_eq!(all.kept_within(100..200).find_all(text, 0..text.len(), 10), (Vec::new(), false));
+        #[allow(clippy::reversed_empty_ranges)]
+        let backwards = all.kept_within(9..2);
+        assert_eq!((backwards.find(text, 0), backwards.find_last(text, text.len())), (None, None));
     }
 
     #[test]

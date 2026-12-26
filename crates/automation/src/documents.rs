@@ -96,6 +96,24 @@ fn search_properties() -> Value {
     })
 }
 
+fn in_selection_property() -> Value {
+    json!({ "type": "boolean", "description": "Only what is selected in the open document (`id`; doc_select selects). Refused when nothing is." })
+}
+
+/// The selection a search is kept in, when `in_selection` asks for that.
+fn search_scope(a: &mut Automation, args: &Value) -> Result<Option<std::ops::Range<usize>>> {
+    if args.get("in_selection").and_then(Value::as_bool) != Some(true) {
+        return Ok(None);
+    }
+    let index = index_of(a, id_arg(args)?)?;
+    let Some(doc) = a.session.document(index) else { return fail("the document disappeared") };
+    let selection = doc.editor().primary();
+    if selection.is_empty() {
+        return fail("nothing is selected: select with doc_select first, or leave out in_selection");
+    }
+    Ok(Some(selection.start()..selection.end()))
+}
+
 /// The tools of this module.
 pub(crate) fn tools() -> Vec<ToolDef> {
     let id = json!({ "type": "integer", "minimum": 0, "description": "The document's id" });
@@ -521,6 +539,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
                     for (key, value) in search_properties().as_object().into_iter().flatten() {
                         map.insert(key.clone(), value.clone());
                     }
+                    map.insert("in_selection".into(), in_selection_property());
                     map.insert(
                         "limit".into(),
                         json!({ "type": "integer", "minimum": 1, "maximum": 10000, "description": "At most this many matches (default 1000)" }),
@@ -542,6 +561,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
                 if let Some(map) = properties.as_object_mut() {
                     map.insert("id".into(), json!({ "type": "integer", "minimum": 0, "description": "The document's id" }));
                     map.insert("replacement".into(), json!({ "type": "string" }));
+                    map.insert("in_selection".into(), in_selection_property());
                 }
                 object(properties, &["id", "pattern", "replacement"])
             },
@@ -1775,7 +1795,10 @@ fn matcher_of(args: &Value) -> Result<Matcher> {
 }
 
 fn doc_find(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
-    let matcher = matcher_of(args)?;
+    let mut matcher = matcher_of(args)?;
+    if let Some(scope) = search_scope(a, args)? {
+        matcher = matcher.kept_within(scope);
+    }
     let source = source(a, args)?;
     let limit = args.get("limit").and_then(Value::as_u64).map_or(1000, |l| usize::try_from(l).unwrap_or(MAX_MATCHES)).min(MAX_MATCHES);
     let (found, more) = matcher.find_all(&source.text, 0..source.text.len(), limit);
@@ -1799,7 +1822,10 @@ fn doc_find(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
 }
 
 fn doc_replace(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
-    let matcher = matcher_of(args)?;
+    let mut matcher = matcher_of(args)?;
+    if let Some(scope) = search_scope(a, args)? {
+        matcher = matcher.kept_within(scope);
+    }
     let index = index_of(a, id_arg(args)?)?;
     let Some(doc) = a.session.document_mut(index) else { return fail("the document disappeared") };
     let replacement = text_arg(args, "replacement").unwrap_or_default();
