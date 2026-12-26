@@ -370,6 +370,24 @@ fn edit_complete_asks_for_the_popup_in_content_and_after_a_space_in_a_start_tag(
 }
 
 #[test]
+fn true_and_false_are_offered_for_a_boolean_attribute_of_an_xml_schema() {
+    let dir = tempfile::tempdir().expect("dir");
+    std::fs::write(
+        dir.path().join("s.xsd"),
+        "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\"><xs:element name=\"r\"><xs:complexType>\
+         <xs:attribute name=\"on\" type=\"xs:boolean\"/></xs:complexType></xs:element></xs:schema>",
+    )
+    .expect("writes");
+    let mut h = shell();
+    open_at(&mut h, dir.path(), "<r xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:noNamespaceSchemaLocation=\"s.xsd\" on=¦/>");
+    type_text(&mut h, "\"");
+    assert!(h.query_by_label("Complete true").is_some() && h.query_by_label("Complete false").is_some(), "{}", text(&h));
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert!(text(&h).contains("on=\"true\""), "{}", text(&h));
+}
+
+#[test]
 fn in_a_schema_the_value_of_a_type_is_offered_from_the_schema_and_what_it_includes() {
     let dir = tempfile::tempdir().expect("dir");
     std::fs::write(

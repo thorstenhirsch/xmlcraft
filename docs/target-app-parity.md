@@ -1,6 +1,6 @@
 # XmlCraft parity with the leading commercial XML editors
 
-> **Last reviewed:** 2026-12-23 · **Last updated:** 2026-12-23 · **Change:** the figures of 0.6.0 as merged: large-file validation, RELAX NG with its test suites, editing comfort (M19–M21). · **Target:** the leading commercial XML editors, 2026 (public documentation)
+> **Last reviewed:** 2026-12-26 · **Last updated:** 2026-12-26 · **Change:** the checklist was audited entry by entry: 92 features that exist and are tested had been left as partial. · **Target:** the leading commercial XML editors, 2026 (public documentation)
 
 The authoritative assessment of how close XmlCraft is to the leading commercial XML editors. [ROADMAP.md](../ROADMAP.md) summarizes it and [gaps.md](gaps.md) lists every shortfall.
 
@@ -10,8 +10,8 @@ The authoritative assessment of how close XmlCraft is to the leading commercial 
 
 | | Value | Kind |
 |---|---|---|
-| **Feature breadth**, unweighted | **14.9%** shipped, 53.1% with partial counted half (29 shipped + 148 partial of 194 counted; 63 P0, 65 P1, 57 P2, 9 P3) | measured (`cargo xtask parity` arithmetic, 2026-12-23) |
-| Must-have (P0) features | 22.2% shipped, 61.1% weighted (14 shipped + 49 partial of 63) | measured |
+| **Feature breadth**, unweighted | **62.4%** shipped, 76.8% with partial counted half (121 shipped + 56 partial of 194 counted; 63 P0, 65 P1, 57 P2, 9 P3) | measured (`cargo xtask parity` arithmetic, 2026-12-26) |
+| Must-have (P0) features | 79.4% shipped, 89.7% weighted (50 shipped + 13 partial of 63) | measured |
 | W3C xmlconf, not-well-formed | **100%** (1017 of 1017 applicable tests) | measured (`cargo xtask conformance xmlconf`, 2026-10-28) |
 | W3C xmlconf, valid and invalid | **100%** (721 of 721 valid, 227 of 227 invalid): a valid document has no well-formedness or validity error, an invalid one is well-formed and has at least one validity error (which one is not compared; 73 of the 227 are documents with no DOCTYPE, invalid because there is nothing to validate against) | measured (same run) |
 | W3C xsdtests (XSD 1.0) | **99.6%** (38,277 of 38,438 accepted tests: schemas 99.4%, instances 99.7%) | measured (`cargo xtask conformance xsdtests`, 2026-12-22) |
@@ -29,7 +29,7 @@ The authoritative assessment of how close XmlCraft is to the leading commercial 
 
 - **Feature breadth** is arithmetic over `parity/features.toml`: each feature has a tier (P0–P3), a status (`planned`, `partial`, `shipped`, `na`) and, for `shipped`, evidence that names a passing test. `cargo xtask parity` rejects claims whose commands, tools or tests do not exist.
 - **Conformance** is the pass rate of the W3C and OASIS suites, the JSON Schema Test Suite, the YAML Test Suite, the XBRL 2.1 conformance suite and KoSIT's XRechnung tests, pinned by commit or release and fetched by `cargo xtask conformance`. The ratchet lists every known failure in `xtask/baselines/`; the pass-rate tables here are copied from the command's output whenever the baseline changes (the valid and invalid totals cannot be derived from the baseline, which lists failures only).
-- **"Shipped" means exists and tested**, not "as good as the leading commercial XML editor".
+- **"Shipped" means exists and tested**, not "as good as the leading commercial XML editor". An entry is shipped when everything its title names works and a test of its own covers it; what its notes still list are refinements. It also has a headless tool where there is something to call (AGENTS.md §3); colouring, the gutter and zoom are drawing only. The audit of 2026-12-26 applied that to every entry: the jump from 29 to 121 shipped is the checklist catching up with the code, not new work. The share says how broad the editor is, not how polished.
 
 ## W3C XML Schema Test Suite (xsdtests, 2007 release for XML Schema 1.0)
 
@@ -207,6 +207,7 @@ The baseline is empty. How the 359 not-well-formed tests that needed the DTD clo
 
 ## Revision history
 
+- 2026-12-26: the checklist audited: 121 shipped and 56 partial of 194 counted, 76.8% weighted (92 entries promoted, stale notes corrected).
 - 2026-12-26: the XSLT figures without `date/date-018`, whose expected result expired on 2026-12-23: 3,521 of 4,551.
 - 2026-12-23: M19: `editor.show-whitespace`, `editor.bookmarks` and `view.split-editor` shipped; 29 shipped and 148 partial of 194 counted, 53.1% weighted.
 - 2026-12-23: M21: `validate.relaxng` added as partial; 26 shipped and 148 partial of 194 counted, 51.5% weighted.
