@@ -88,6 +88,27 @@ impl NsScope {
     }
 }
 
+/// `part` as a name with no colon: characters that are not name characters become `_`, and one that does not start right gets a `_` in
+/// front.
+pub fn repair_ncname(part: &str) -> String {
+    let mut out = String::with_capacity(part.len());
+    for (i, c) in part.chars().enumerate() {
+        let fine = c != ':' && if i == 0 { is_name_start_char(c) } else { is_name_char(c) };
+        if fine {
+            out.push(c);
+        } else if i == 0 && c != ':' && is_name_char(c) {
+            out.push('_');
+            out.push(c);
+        } else {
+            out.push('_');
+        }
+    }
+    if out.is_empty() {
+        out.push('_');
+    }
+    out
+}
+
 /// Whether `name` is an `NCName`: a `Name` without colons.
 pub fn is_ncname(name: &str) -> bool {
     let mut chars = name.chars();

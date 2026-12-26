@@ -109,6 +109,14 @@ impl Xml {
         self.text
     }
 
+    /// An element that holds only `text`.
+    pub(crate) fn text(&mut self, tag: &str, text: &str) {
+        for _ in 0..self.depth {
+            self.text.push_str("  ");
+        }
+        self.text.push_str(&format!("<{tag}>{}</{tag}>\n", escape(text)));
+    }
+
     fn line(&mut self, tag: &str, attrs: &[(&str, String)], kind: Tag) {
         for _ in 0..self.depth {
             self.text.push_str("  ");

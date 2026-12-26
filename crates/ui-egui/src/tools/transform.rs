@@ -1,6 +1,6 @@
 //! Transform, the tool window of converting between formats: the document being shown, written as XML, JSON, YAML or BSON (its Extended
-//! JSON text), made into a new document in another of them (`xmlcraft_convert`); a DTD or an XML Schema is written in the other of the
-//! two languages (`xmlcraft_engine::schema_convert`). The form is the target format and its options; beside
+//! JSON text), made into a new document in another of them (`xmlcraft_convert`); a DTD, an XML Schema or a JSON Schema is also written
+//! in another grammar language (`xmlcraft_engine::schema_convert`). The form is the target format and its options; beside
 //! it (or under it, in a narrow panel) a read-only preview of the start of the result, which is worked out on a thread a moment after
 //! the last change to the form or the text, so typing and clicking never wait for a conversion. "Open as New Document" opens the whole
 //! result; nothing is changed in the document itself.
@@ -12,7 +12,7 @@ use std::sync::Arc;
 use xmlcraft_convert::{ConvertOptions, DataToXml, Format, XmlToData, convert};
 use xmlcraft_engine::doc_kind::DocKind;
 use xmlcraft_engine::language::{JsonFlavor, Language};
-use xmlcraft_engine::schema_convert::{GrammarKind, convert_grammar, translated_to};
+use xmlcraft_engine::schema_convert::{SchemaLanguage, convert_grammar, is_json_schema, targets as translations};
 use xmlcraft_engine::validation::OpenDocuments;
 
 use crate::http_pane::Outcome;
@@ -27,6 +27,8 @@ const MAX_BYTES: usize = 16 * 1024 * 1024;
 const PREVIEW_LINES: usize = 200;
 /// How long the form and the text are left alone before the preview is worked out again, in seconds.
 const DEBOUNCE: f64 = 0.25;
+/// The largest JSON document that is looked at to see whether it is a JSON Schema.
+const MAX_SCHEMA_BYTES: usize = 1024 * 1024;
 
 /// The start of a result, for the preview.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,8 +47,8 @@ pub(crate) struct Preview {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Target {
     Data(Format),
-    /// The other grammar language: the document is a DTD or an XML Schema.
-    Grammar(GrammarKind),
+    /// Another grammar language: the document is a grammar written in the first, to be written in the second.
+    Grammar(SchemaLanguage, SchemaLanguage),
 }
 
 /// The preview being worked out or shown.
@@ -75,6 +77,8 @@ pub(crate) struct TransformTool {
     indent: usize,
     error: Option<String>,
     preview: PreviewState,
+    /// Whether the JSON document with this id is a JSON Schema, in this version of its text.
+    schema_check: Option<((u64, u64), bool)>,
 }
 
 impl Default for TransformTool {
@@ -88,6 +92,7 @@ impl Default for TransformTool {
             indent: 2,
             error: None,
             preview: PreviewState::default(),
+            schema_check: None,
         }
     }
 }
@@ -127,44 +132,51 @@ fn not_kept(count: usize, first: &str) -> String {
     format!("{counted}: {first}")
 }
 
-/// The grammar language a document of `kind` is written in, if it is a grammar this translates.
-fn grammar_of(kind: Option<DocKind>) -> Option<GrammarKind> {
-    match kind {
-        Some(DocKind::Dtd) => Some(GrammarKind::Dtd),
-        Some(DocKind::Xsd) => Some(GrammarKind::Xsd),
-        _ => None,
+/// What a document can be converted to, in the order offered.
+fn targets(grammar: Option<SchemaLanguage>) -> Vec<Target> {
+    let data = [Format::Xml, Format::Json, Format::Yaml, Format::Bson].map(Target::Data);
+    let Some(from) = grammar else { return data.to_vec() };
+    let translated = translations(from).iter().map(move |&to| Target::Grammar(from, to));
+    match from {
+        SchemaLanguage::Dtd => translated.collect(),
+        // (A schema is XML too, and can be read as data.)
+        SchemaLanguage::Xsd => translated.chain(data.into_iter().skip(1)).collect(),
+        // (A JSON Schema is data too, but not JSON again.)
+        SchemaLanguage::JsonSchema => translated.chain(data.into_iter().filter(|to| *to != Target::Data(Format::Json))).collect(),
     }
 }
 
-/// What a document can be converted to, in the order offered.
-fn targets(grammar: Option<GrammarKind>) -> Vec<Target> {
-    let data = [Format::Xml, Format::Json, Format::Yaml, Format::Bson].map(Target::Data);
-    match grammar {
-        Some(GrammarKind::Dtd) => vec![Target::Grammar(GrammarKind::Xsd)],
-        // (A schema is XML too, and can be read as data.)
-        Some(GrammarKind::Xsd) => std::iter::once(Target::Grammar(GrammarKind::Dtd)).chain(data.into_iter().skip(1)).collect(),
-        None => data.to_vec(),
+fn schema_label(language: SchemaLanguage) -> &'static str {
+    match language {
+        SchemaLanguage::Xsd => tl!("XML Schema"),
+        SchemaLanguage::Dtd => "DTD",
+        SchemaLanguage::JsonSchema => tl!("JSON Schema"),
     }
 }
 
 fn target_extension(to: Target) -> &'static str {
     match to {
         Target::Data(format) => extension(format),
-        Target::Grammar(kind) => kind.name(),
+        Target::Grammar(_, SchemaLanguage::JsonSchema) => "schema.json",
+        Target::Grammar(_, to) => to.name(),
     }
 }
 
 fn target_label(to: Target) -> &'static str {
     match to {
         Target::Data(format) => label(format),
-        Target::Grammar(GrammarKind::Xsd) => tl!("XML Schema"),
-        Target::Grammar(GrammarKind::Dtd) => "DTD",
+        Target::Grammar(_, to) => schema_label(to),
     }
 }
 
 /// The name of the converted document: that of the source with the extension of the target.
 fn converted_name(name: &str, to: Target) -> String {
     let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+    // (`order.schema.json` as an XML Schema is `order.xsd`.)
+    let stem = match to {
+        Target::Grammar(SchemaLanguage::JsonSchema, _) => stem.strip_suffix(".schema").unwrap_or(stem),
+        _ => stem,
+    };
     format!("{stem}.{}", target_extension(to))
 }
 
@@ -175,11 +187,11 @@ fn start_of(text: &str, lines: usize) -> (String, usize) {
 }
 
 impl TransformTool {
-    /// The target now: the one chosen if this document can have it, else the other grammar language, or JSON (YAML for JSON).
-    fn target(&self, from: Format, grammar: Option<GrammarKind>) -> Target {
-        self.to.filter(|to| targets(grammar).contains(to)).unwrap_or_else(|| match grammar {
-            Some(kind) => Target::Grammar(translated_to(kind)),
-            None => Target::Data(if from == Format::Json { Format::Yaml } else { Format::Json }),
+    /// The target now: the one chosen if this document can have it, else another grammar language, or JSON (YAML for JSON).
+    fn target(&self, from: Format, grammar: Option<SchemaLanguage>) -> Target {
+        self.to.filter(|to| targets(grammar).contains(to)).unwrap_or_else(|| {
+            let usual = Target::Data(if from == Format::Json { Format::Yaml } else { Format::Json });
+            grammar.and_then(|_| targets(grammar).first().copied()).unwrap_or(usual)
         })
     }
 
@@ -213,9 +225,30 @@ impl XmlCraftApp {
         self.show_tool(Panel::Transform);
     }
 
+    /// The grammar language the document in front is written in, if it is one this translates. Whether a JSON document is a schema is
+    /// looked up once for each version of its text.
+    fn grammar_to_translate(&mut self) -> Option<SchemaLanguage> {
+        match self.active_doc_kind()? {
+            DocKind::Dtd => Some(SchemaLanguage::Dtd),
+            DocKind::Xsd => Some(SchemaLanguage::Xsd),
+            DocKind::Json => {
+                let doc = self.session.active_document()?;
+                if doc.editor().buffer().len() > MAX_SCHEMA_BYTES {
+                    return None;
+                }
+                let at = (doc.id(), doc.editor().version());
+                if self.transform.schema_check.is_none_or(|(seen, _)| seen != at) {
+                    self.transform.schema_check = Some((at, is_json_schema(&doc.editor().text())));
+                }
+                self.transform.schema_check.filter(|(_, is)| *is).map(|_| SchemaLanguage::JsonSchema)
+            }
+            _ => None,
+        }
+    }
+
     /// Convert with the form and open the result.
     fn run_convert(&mut self) {
-        let grammar = grammar_of(self.active_doc_kind());
+        let grammar = self.grammar_to_translate();
         let Some(doc) = self.session.active_document() else { return };
         let (from, json_lines) = format_of(doc.language());
         let to = self.transform.target(from, grammar);
@@ -230,7 +263,7 @@ impl XmlCraftApp {
                 .map(|done| (done.text, done.warnings.iter().map(ToString::to_string).collect::<Vec<_>>()))
                 .map_err(|e| fmt(tl!("The document cannot be converted: {why}"), &[("why", &e.to_string())])),
             // The translation is the one the preview shows.
-            Target::Grammar(_) => match &self.transform.preview.shown {
+            Target::Grammar(..) => match &self.transform.preview.shown {
                 Some((key, Ok(Preview { whole: Some(whole), warnings, .. }))) if *key == self.transform.preview.key => {
                     Ok((whole.clone(), warnings.clone()))
                 }
@@ -253,7 +286,7 @@ impl XmlCraftApp {
 
     /// Work out the preview on a thread: the whole conversion, of which the start is kept.
     fn start_preview(&mut self, key: u64) {
-        let grammar = grammar_of(self.active_doc_kind());
+        let grammar = self.grammar_to_translate();
         let Some(doc) = self.session.active_document() else { return };
         let (from, json_lines) = format_of(doc.language());
         let to = self.transform.target(from, grammar);
@@ -274,10 +307,9 @@ impl XmlCraftApp {
                 Target::Data(to) => convert(&text, from, to, &options)
                     .map(|done| (done.text, done.warnings.iter().map(ToString::to_string).collect::<Vec<_>>()))
                     .map_err(|e| e.to_string()),
-                Target::Grammar(kind) => {
+                Target::Grammar(from, to) => {
                     let resolver = network.resolver(Arc::new(OpenDocuments::new(open)));
-                    let from = translated_to(kind);
-                    convert_grammar(&text, &location, from, &resolver).map(|done| (done.text, done.notes))
+                    convert_grammar(&text, &location, from, to, &resolver).map(|done| (done.text, done.notes))
                 }
             });
             let result = made
@@ -285,7 +317,7 @@ impl XmlCraftApp {
                 .and_then(|made| made.map_err(|why| fmt(tl!("The document cannot be converted: {why}"), &[("why", &why)])))
                 .map(|(whole, warnings)| {
                     let (start, lines) = start_of(&whole, PREVIEW_LINES);
-                    Preview { text: start, lines, warnings, whole: matches!(to, Target::Grammar(_)).then_some(whole) }
+                    Preview { text: start, lines, warnings, whole: matches!(to, Target::Grammar(..)).then_some(whole) }
                 });
             Outcome::Preview { serial, result }
         });
@@ -306,7 +338,7 @@ impl XmlCraftApp {
 /// The body of the Transform panel.
 pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
     let bound = tools::bound(app);
-    let grammar = grammar_of(app.active_doc_kind());
+    let grammar = app.grammar_to_translate();
     let language = app.session.active_document().map(|d| (d.language(), d.editor().version()));
     let Some((bound, (language, version))) = bound.zip(language) else {
         kit::tool_body(ui, false, |ui| {
@@ -321,15 +353,15 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
     let (from, json_lines) = format_of(language);
     let to = app.transform.target(from, grammar);
     let same = to == Target::Data(from) && !json_lines;
+    let key = app.transform.key(&bound, version, from, json_lines, to);
     // A translated grammar is opened once the preview has made it.
     let ready = match to {
         Target::Data(_) => true,
-        Target::Grammar(_) => matches!(&app.transform.preview.shown, Some((key, Ok(_))) if *key == app.transform.preview.key),
+        Target::Grammar(..) => matches!(&app.transform.preview.shown, Some((shown, Ok(_))) if *shown == key),
     };
     let why_not = if same { tl!("Choose another format than the one the document is in.") } else { tl!("There is no result to open yet.") };
     let run = kit::tool_footer(ui, tl!("Open as New Document"), Some("arrow-left-right"), !same && ready, why_not);
     // The preview: a new key starts the wait for a quiet moment; when it is over, the thread starts.
-    let key = app.transform.key(&bound, version, from, json_lines, to);
     let now = ui.input(|i| i.time);
     if app.transform.preview.key != key {
         app.transform.preview.key = key;
@@ -365,27 +397,35 @@ fn caption(ui: &mut egui::Ui, text: &str) {
     ui.label(egui::RichText::new(text).font(crate::theme::medium(11.5)).color(t.text_muted));
 }
 
-fn form(ui: &mut egui::Ui, tool: &mut TransformTool, (from, grammar): (Format, Option<GrammarKind>), to: Target, json_lines: bool, same: bool) {
+fn form(ui: &mut egui::Ui, tool: &mut TransformTool, (from, grammar): (Format, Option<SchemaLanguage>), to: Target, json_lines: bool, same: bool) {
     caption(ui, tl!("Convert to"));
     let options: Vec<(Target, &str)> = targets(grammar).into_iter().map(|t| (t, target_label(t))).collect();
     let mut chosen = to;
-    if kit::segmented(ui, &mut chosen, &options) {
+    if kit::segmented_fit(ui, &mut chosen, &options) {
         tool.to = Some(chosen);
     }
     ui.add_space(4.0);
-    let source = grammar.map_or_else(|| label(from), |kind| target_label(Target::Grammar(kind)));
+    let source = grammar.map_or_else(|| label(from), schema_label);
     let from_line = if json_lines { fmt(tl!("From {from} (lines)."), &[("from", source)]) } else { fmt(tl!("From {from}."), &[("from", source)]) };
     kit::help(ui, &from_line);
     let to = match to {
         Target::Data(to) => to,
-        Target::Grammar(kind) => {
+        Target::Grammar(from, to) => {
             kit::help(
                 ui,
-                match kind {
-                    GrammarKind::Xsd => {
+                match (from, to) {
+                    (SchemaLanguage::Dtd, _) => {
                         tl!("The declarations of the DTD as an XML Schema. What a schema cannot say is listed at the top of the result.")
                     }
-                    GrammarKind::Dtd => {
+                    (SchemaLanguage::JsonSchema, _) => {
+                        tl!("A schema for the XML that Convert writes from data that fits this JSON Schema. What it cannot say is listed at the top.")
+                    }
+                    (_, SchemaLanguage::JsonSchema) => {
+                        tl!(
+                            "A schema of the JSON that Convert writes from these documents, with the types of this schema. A text that only looks like a number has to stay text."
+                        )
+                    }
+                    _ => {
                         tl!(
                             "The elements and attributes of the schema as a DTD. What a DTD cannot say (data types, exact counts) is listed at the top."
                         )
@@ -496,21 +536,28 @@ mod tests {
         assert_eq!(converted_name("a.b.json", Target::Data(Format::Yaml)), "a.b.yaml");
         assert_eq!(converted_name("data", Target::Data(Format::Bson)), "data.bson");
         assert_eq!(converted_name("Untitled-1", Target::Data(Format::Xml)), "Untitled-1.xml");
-        assert_eq!(converted_name("book.dtd", Target::Grammar(GrammarKind::Xsd)), "book.xsd");
-        assert_eq!(converted_name("book.xsd", Target::Grammar(GrammarKind::Dtd)), "book.dtd");
+        use SchemaLanguage::{Dtd, JsonSchema, Xsd};
+        assert_eq!(converted_name("book.dtd", Target::Grammar(Dtd, Xsd)), "book.xsd");
+        assert_eq!(converted_name("book.xsd", Target::Grammar(Xsd, Dtd)), "book.dtd");
+        assert_eq!(converted_name("book.xsd", Target::Grammar(Xsd, JsonSchema)), "book.schema.json");
+        assert_eq!(converted_name("book.schema.json", Target::Grammar(JsonSchema, Xsd)), "book.xsd");
     }
 
     #[test]
     fn a_grammar_is_offered_the_other_language_first_and_a_choice_that_does_not_fit_is_not_kept() {
+        use SchemaLanguage::{Dtd, JsonSchema, Xsd};
         let mut tool = TransformTool::default();
-        assert_eq!(tool.target(Format::Xml, Some(GrammarKind::Dtd)), Target::Grammar(GrammarKind::Xsd));
-        assert_eq!(tool.target(Format::Xml, Some(GrammarKind::Xsd)), Target::Grammar(GrammarKind::Dtd));
-        assert_eq!(targets(Some(GrammarKind::Dtd)), [Target::Grammar(GrammarKind::Xsd)], "a DTD is not XML");
-        assert!(!targets(Some(GrammarKind::Xsd)).contains(&Target::Data(Format::Xml)), "it is XML already");
+        assert_eq!(tool.target(Format::Xml, Some(Dtd)), Target::Grammar(Dtd, Xsd));
+        assert_eq!(tool.target(Format::Xml, Some(Xsd)), Target::Grammar(Xsd, Dtd));
+        assert_eq!(tool.target(Format::Json, Some(JsonSchema)), Target::Grammar(JsonSchema, Xsd));
+        assert_eq!(targets(Some(Dtd)), [Target::Grammar(Dtd, Xsd)], "a DTD is not XML");
+        assert!(!targets(Some(Xsd)).contains(&Target::Data(Format::Xml)), "it is XML already");
+        assert!(targets(Some(Xsd)).contains(&Target::Grammar(Xsd, JsonSchema)));
+        assert!(targets(Some(JsonSchema)).contains(&Target::Data(Format::Yaml)) && !targets(Some(JsonSchema)).contains(&Target::Data(Format::Json)));
         tool.to = Some(Target::Data(Format::Yaml));
-        assert_eq!(tool.target(Format::Xml, Some(GrammarKind::Xsd)), Target::Data(Format::Yaml));
-        assert_eq!(tool.target(Format::Xml, Some(GrammarKind::Dtd)), Target::Grammar(GrammarKind::Xsd), "a DTD has no YAML");
-        tool.to = Some(Target::Grammar(GrammarKind::Dtd));
+        assert_eq!(tool.target(Format::Xml, Some(Xsd)), Target::Data(Format::Yaml));
+        assert_eq!(tool.target(Format::Xml, Some(Dtd)), Target::Grammar(Dtd, Xsd), "a DTD has no YAML");
+        tool.to = Some(Target::Grammar(Xsd, Dtd));
         assert_eq!(tool.target(Format::Json, None), Target::Data(Format::Yaml), "a data file has no DTD");
     }
 

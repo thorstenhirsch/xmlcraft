@@ -2,12 +2,12 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
-use xmlcraft_syntax::{XML_NAMESPACE, is_name_char};
+use xmlcraft_syntax::is_name_char;
 use xmlcraft_xsd::model::QName;
 use xmlcraft_xsd::schema::{ContentType, ElementId, Particle, Schema, Term, TypeKind};
 use xmlcraft_xsd::{SimpleType, XSD_NAMESPACE};
 
-use super::{Notes, Translated, comment};
+use super::{Notes, Translated, comment, prefixes, substitutes, substitution_members, written_attribute, written_name};
 
 /// The most times a particle is written out to say how often it may occur.
 const MAX_COPIES: u32 = 8;
@@ -180,44 +180,15 @@ struct AnyContent;
 
 impl Writer<'_> {
     fn name(&self, name: &QName) -> String {
-        match name.namespace.as_deref() {
-            Some(XML_NAMESPACE) => format!("xml:{}", name.local),
-            Some(namespace) => match self.prefixes.get(namespace).filter(|p| !p.is_empty()) {
-                Some(prefix) => format!("{prefix}:{}", name.local),
-                None => name.local.clone(),
-            },
-            None => name.local.clone(),
-        }
+        written_name(&self.prefixes, name)
     }
 
-    /// An attribute is in the default namespace of no element: one with a namespace has a prefix.
     fn attribute_name(&mut self, name: &QName) -> String {
-        if let Some(namespace) = name.namespace.as_deref().filter(|n| *n != XML_NAMESPACE)
-            && self.prefixes.get(namespace).is_none_or(String::is_empty)
-        {
-            self.notes.add(format!("The attribute {} of the namespace {namespace} is written with the prefix a.", name.local));
-            return format!("a:{}", name.local);
-        }
-        self.name(name)
+        written_attribute(&self.prefixes, &mut self.notes, name)
     }
 
-    /// The elements that may be written where `id` is declared: itself unless it is abstract, and its substitution group.
     fn substitutes(&self, id: ElementId) -> Vec<ElementId> {
-        let mut out = Vec::new();
-        let mut open = vec![id];
-        let mut seen = HashSet::new();
-        while let Some(next) = open.pop() {
-            if !seen.insert(next) {
-                continue;
-            }
-            if self.schema.element(next).is_some_and(|e| !e.abstract_) {
-                out.push(next);
-            }
-            if let Some(members) = self.members.get(&next) {
-                open.extend(members.iter().rev());
-            }
-        }
-        out
+        substitutes(self.schema, &self.members, id)
     }
 
     /// The content particle for `particle`; `Ok(None)` when nothing can be there. The elements it names are added to `found`.
@@ -467,37 +438,10 @@ fn quoted(value: &str) -> String {
 /// The DTD that says what of `schema` a DTD can say.
 pub fn xsd_to_dtd(schema: &Schema) -> Translated {
     let ids: Vec<ElementId> = (0..schema.elements.len()).map(ElementId).collect();
-    let mut members: HashMap<ElementId, Vec<ElementId>> = HashMap::new();
-    for id in &ids {
-        if let Some(head) = schema.element(*id).and_then(|e| e.substitution_group) {
-            members.entry(head).or_default().push(*id);
-        }
-    }
+    let members = substitution_members(schema);
     // The global elements, the roots a document may have, and what they reach.
     let roots: Vec<ElementId> = ids.iter().copied().filter(|id| schema.is_global(*id) && schema.element(*id).is_some_and(|e| !e.abstract_)).collect();
-    let mut namespaces = BTreeSet::new();
-    let mut unqualified = false;
-    for element in &schema.elements {
-        match &element.name.namespace {
-            Some(namespace) => {
-                namespaces.insert(namespace.clone());
-            }
-            None => unqualified = true,
-        }
-    }
-    // One namespace and nothing outside it: the default namespace. Otherwise each has a prefix.
-    let prefixes: BTreeMap<String, String> = namespaces
-        .iter()
-        .enumerate()
-        .map(|(i, namespace)| {
-            let prefix = match i {
-                0 if namespaces.len() == 1 && !unqualified => String::new(),
-                0 => "t".to_owned(),
-                _ => format!("t{}", i + 1),
-            };
-            (namespace.clone(), prefix)
-        })
-        .collect();
+    let prefixes = prefixes(schema);
 
     let mut writer = Writer { schema, prefixes, members, notes: Notes::default() };
     let mut declarations: Vec<Declaration> = Vec::new();

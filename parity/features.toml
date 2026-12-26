@@ -1355,11 +1355,11 @@ title = "Convert between XSD and JSON Schema"
 area = "F"
 tier = "P2"
 milestone = "M6"
-status = "planned"
-commands = []
-tools = []
-evidence = []
-notes = ""
+status = "shipped"
+commands = ["file.convert"]
+tools = ["schema_convert"]
+evidence = ["crates/automation/tests/convert.rs::a_json_schema_written_from_a_schema_takes_what_convert_writes_of_its_documents", "crates/automation/tests/convert.rs::a_schema_written_from_a_json_schema_takes_what_convert_writes_of_its_data", "crates/automation/tests/convert.rs::nillable_extended_and_recursive_types_keep_their_instances_valid", "crates/infer/tests/translate.rs::any_nested_json_schema_reads_back", "crates/ui-egui/tests/convert.rs::a_json_schema_is_converted_to_an_xml_schema_and_plain_data_is_not_offered_it", "crates/ui-egui/tests/convert.rs::an_xml_schema_can_be_converted_to_a_json_schema"]
+notes = "Convert… (the Transform panel) and the tool `schema_convert` write an XML Schema as a JSON Schema 2020-12 and a JSON Schema as an XML Schema. Each describes the other side's instances as Convert writes them (attributes @name, text #text, repeated elements arrays, null an empty element). What cannot be said is listed. Not carried over: identity constraints, assertions, type alternatives and xsi:type (a type that others extend accepts further members), list types (one string); from JSON Schema: choices of schemas other than with null, conditions (not, if, dependencies, patternProperties), tuples, references to other files. A text of a string type that looks like a number is written as a number by Convert's type guessing and then does not fit the JSON Schema. Relax NG is not converted."
 
 
 # ==================================================================================================

@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 
 use xmlcraft_json_syntax::{Data, Member, Value};
-use xmlcraft_syntax::{SyntaxKind, SyntaxNode, decode_references, is_name_char, is_name_start_char, parse};
+use xmlcraft_syntax::{SyntaxKind, SyntaxNode, decode_references, parse, repair_ncname};
 
 use crate::{ConvertError, MAX_INDENT, error, unquote};
 
@@ -246,27 +246,6 @@ fn escape(s: &str, attribute: bool, dropped: &mut bool) -> String {
     out
 }
 
-/// A name part with no colon: characters that are not name characters become `_`, and one that does not start right gets a `_` in
-/// front.
-fn ncname(part: &str) -> String {
-    let mut out = String::with_capacity(part.len());
-    for (i, c) in part.chars().enumerate() {
-        let fine = c != ':' && if i == 0 { is_name_start_char(c) } else { is_name_char(c) };
-        if fine {
-            out.push(c);
-        } else if i == 0 && c != ':' && is_name_char(c) {
-            out.push('_');
-            out.push(c);
-        } else {
-            out.push('_');
-        }
-    }
-    if out.is_empty() {
-        out.push('_');
-    }
-    out
-}
-
 fn scalar_text(value: &Value) -> String {
     match &value.data {
         Data::Null => String::new(),
@@ -294,13 +273,13 @@ impl Write<'_> {
             Some((prefix, local))
                 if !prefix.is_empty()
                     && !local.is_empty()
-                    && ncname(prefix) == prefix
+                    && repair_ncname(prefix) == prefix
                     // (`xmlns:p` declares a prefix: only an attribute does.)
                     && (prefix == "xml" || (prefix == "xmlns" && attribute) || self.prefixes.iter().any(|p| p == prefix)) =>
             {
-                format!("{prefix}:{}", ncname(local))
+                format!("{prefix}:{}", repair_ncname(local))
             }
-            _ => ncname(name),
+            _ => repair_ncname(name),
         };
         if out != name {
             let note = format!("'{name}' is not a name in XML, written as '{out}'");

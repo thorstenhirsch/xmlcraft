@@ -35,5 +35,5 @@ pub use diagnostic::{Code, Diagnostic, Severity};
 pub use highlight::{FarJump, HighlightClass, Highlighter, Span, highlight_line};
 pub use kinds::{SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, XmlLanguage};
 pub use lexer::{Checkpoint, Lexer, Mode, Quote, Return, Token, TokenKind};
-pub use ns::{NsScope, XML_NAMESPACE, XMLNS_NAMESPACE, is_ncname, split_qname};
+pub use ns::{NsScope, XML_NAMESPACE, XMLNS_NAMESPACE, is_ncname, repair_ncname, split_qname};
 pub use parser::{Events, Limits, Parse, PieceReader, PieceTooLong, char_ref_value, decode_references, parse, parse_with, read_events};
