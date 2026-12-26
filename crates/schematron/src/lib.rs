@@ -1022,29 +1022,59 @@ struct RuleScope<'p> {
     /// `(/descendant-or-self::node()/(context))`, or why the context cannot be read.
     context: Result<String, String>,
     context_piece: Piece,
-    /// `, $a := (…), $b := (…)` for the rule's variables.
-    lets: String,
-    pieces: Vec<Piece>,
+    /// The rule's variables in the order it declares them: the name (without `$`) and the value.
+    lets: Vec<(&'p str, Piece)>,
+    /// Their names, which the rule binds itself.
     local: BTreeSet<&'p str>,
-    /// A variable of the rule that cannot be read.
-    let_error: Option<String>,
+}
+
+/// The variables of a rule that one expression needs, ready to be put around it.
+struct Bound<'a> {
+    /// `, $a := (…), $b := (…)`.
+    lets: String,
+    pieces: Vec<&'a Piece>,
+}
+
+impl<'p> RuleScope<'p> {
+    /// The rule's variables that an expression referring to `used` needs, directly or through one another, in their order.
+    fn needed(&self, used: &BTreeSet<String>) -> Vec<(&'p str, &Piece)> {
+        let mut wanted: BTreeSet<&str> = used.iter().map(String::as_str).collect();
+        let mut chosen = Vec::new();
+        // From the last: a value refers only to what is declared before it (and a name declared again hides the earlier one).
+        for (name, piece) in self.lets.iter().rev() {
+            if wanted.remove(name) {
+                wanted.extend(piece.vars.iter().map(String::as_str));
+                chosen.push((*name, piece));
+            }
+        }
+        chosen.reverse();
+        chosen
+    }
+
+    /// The bindings for an expression referring to `used`. Only what it needs is bound, so that a variable that cannot be read takes
+    /// with it what uses it and nothing else.
+    fn bind(&self, used: &BTreeSet<String>) -> Result<Bound<'_>, String> {
+        let needed = self.needed(used);
+        let mut lets = String::new();
+        for (name, piece) in &needed {
+            match &piece.text {
+                Ok(value) => lets.push_str(&format!(", ${name} := ({value})")),
+                Err(why) => return Err(format!("the variable {name}: {why}")),
+            }
+        }
+        Ok(Bound { lets, pieces: needed.into_iter().map(|(_, piece)| piece).collect() })
+    }
 }
 
 impl Program<'_> {
     fn scope<'r>(&self, rule: &'r Rule) -> RuleScope<'r> {
         let context_piece = self.piece(&rule.context, false);
         let mut local: BTreeSet<&str> = BTreeSet::new();
-        let mut lets = String::new();
-        let mut pieces: Vec<Piece> = Vec::new();
-        let mut let_error: Option<String> = None;
+        let mut lets = Vec::new();
         for l in &rule.lets {
-            let piece = self.piece(&l.value, true);
-            match &piece.text {
-                Ok(value) => lets.push_str(&format!(", ${} := ({value})", l.name.trim_start_matches('$'))),
-                Err(why) => let_error = Some(format!("the variable {}: {why}", l.name)),
-            }
-            pieces.push(piece);
-            local.insert(l.name.trim_start_matches('$'));
+            let name = l.name.trim_start_matches('$');
+            lets.push((name, self.piece(&l.value, true)));
+            local.insert(name);
         }
         // A rule's context is a match pattern, as in XSLT: it matches the nodes that some node of the document (or the root) reaches with
         // it. An absolute pattern reaches the same nodes from anywhere, so it is evaluated once (the wrapper would make it quadratic).
@@ -1053,22 +1083,49 @@ impl Program<'_> {
             Ok(t) => Ok(format!("(/descendant-or-self::node()/({t}))")),
             Err(why) => Err(format!("the context cannot be read: {why}")),
         };
-        RuleScope { context, context_piece, lets, pieces, local, let_error }
+        RuleScope { context, context_piece, lets, local }
     }
 
     /// The expression that evaluates `check` on the nodes of its rule's context (`selector` picks some of them, `[position() = 3]`):
     /// one boolean per node.
     fn check_expression(&self, index: usize, scope: &RuleScope<'_>, check: &Check, selector: &str) -> Result<String, String> {
         let context = scope.context.as_ref().map_err(Clone::clone)?;
-        if let Some(why) = &scope.let_error {
-            return Err(why.clone());
-        }
         let test = self.piece(&check.test, true);
         let test_text = test.text.as_ref().map_err(Clone::clone)?;
+        let bound = scope.bind(&test.vars)?;
         let mut all: Vec<&Piece> = vec![&scope.context_piece, &test];
-        all.extend(scope.pieces.iter());
+        all.extend(bound.pieces.iter().copied());
         let prefix = self.prefix(&all, Some(index), &scope.local)?;
-        Ok(format!("{prefix}{context}{selector}!(let ${CURRENT_VAR} := .{} return boolean({test_text}))", scope.lets))
+        Ok(format!("{prefix}{context}{selector}!(let ${CURRENT_VAR} := .{} return boolean({test_text}))", bound.lets))
+    }
+
+    /// Why variables of the rule that no test and no message uses cannot be read. Nothing binds them, so nothing else would say.
+    fn unused_variables(&self, index: usize, scope: &RuleScope<'_>, rule: &Rule, options: &Options) -> Vec<String> {
+        let mut used = BTreeSet::new();
+        for check in &rule.checks {
+            used.extend(variables(&check.test));
+            for part in &check.message {
+                if let Part::Name(Some(expression)) | Part::ValueOf(expression) = part {
+                    used.extend(variables(expression));
+                }
+            }
+        }
+        let used: BTreeSet<&str> = scope.needed(&used).into_iter().map(|(name, _)| name).collect();
+        let Ok(context) = &scope.context else { return Vec::new() };
+        let mut out = Vec::new();
+        for (name, _) in scope.lets.iter().filter(|(name, _)| !used.contains(name)) {
+            let outcome = scope.bind(&BTreeSet::from([(*name).to_owned()])).and_then(|bound| {
+                let mut all: Vec<&Piece> = vec![&scope.context_piece];
+                all.extend(bound.pieces.iter().copied());
+                let prefix = self.prefix(&all, Some(index), &scope.local)?;
+                let expression = format!("{prefix}{context}!(let ${CURRENT_VAR} := .{} return ${name})", bound.lets);
+                xmlcraft_query::compile(&expression, options).map(|_| ()).map_err(|e| format!("the variable {name}: {e}"))
+            });
+            if let Err(why) = outcome {
+                out.push(format!("in the rule for `{}`, which uses it nowhere: {why}", rule.context.trim()));
+            }
+        }
+        out
     }
 }
 
@@ -1279,6 +1336,8 @@ impl Run<'_, '_> {
             }
         }
         self.report.fired_rules += 1;
+        let options = options_for(program.schema);
+        self.report.problems.extend(program.unused_variables(index, &scope, rule, &options));
         for check in &rule.checks {
             self.report.checks += 1;
             if self.should_stop() {
@@ -1424,16 +1483,21 @@ impl Run<'_, '_> {
     fn string_of(&mut self, index: usize, scope: &RuleScope<'_>, at: usize, inner: &str) -> String {
         let piece = self.program.piece(inner, true);
         let Ok(context) = &scope.context else { return String::new() };
-        let mut all: Vec<&Piece> = vec![&piece, &scope.context_piece];
-        all.extend(scope.pieces.iter());
-        let (text, prefix) = match (piece.text.clone(), self.program.prefix(&all, Some(index), &scope.local)) {
-            (Ok(text), Ok(prefix)) => (text, prefix),
-            (Err(why), _) | (_, Err(why)) => {
+        let program = self.program;
+        let built = piece.text.clone().and_then(|text| {
+            let bound = scope.bind(&piece.vars)?;
+            let mut all: Vec<&Piece> = vec![&piece, &scope.context_piece];
+            all.extend(bound.pieces.iter().copied());
+            let prefix = program.prefix(&all, Some(index), &scope.local)?;
+            Ok(format!("{prefix}{context}[position() = {at}]!(let ${CURRENT_VAR} := .{} return {text})", bound.lets))
+        });
+        let expression = match built {
+            Ok(expression) => expression,
+            Err(why) => {
                 self.report.problems.push(format!("a message expression `{inner}` cannot be evaluated: {why}"));
                 return String::new();
             }
         };
-        let expression = format!("{prefix}{context}[position() = {at}]!(let ${CURRENT_VAR} := .{} return {text})", scope.lets);
         match self.evaluate_once(&expression) {
             Ok(done) => done.items.first().map(|i| unquote(&i.text)).unwrap_or_default(),
             Err(e) => {
