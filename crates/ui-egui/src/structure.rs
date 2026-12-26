@@ -3,6 +3,8 @@
 
 use xmlcraft_engine::analysis::OutlineItem;
 use xmlcraft_engine::elements::{self, RenameError};
+use xmlcraft_engine::language::Language;
+use xmlcraft_engine::node_path::node_path;
 
 use crate::XmlCraftApp;
 use crate::dialog::Dialog;
@@ -197,7 +199,7 @@ impl XmlCraftApp {
         self.jump_to(target);
     }
 
-    /// Copy the path of the element the caret is in.
+    /// Copy the path of what the caret is in: an element, an attribute, a comment, a piece of mixed text.
     pub(crate) fn copy_xpath(&mut self) {
         // A data document has JSON Pointers where XML has XPaths.
         if let Some(doc) = self.session.active_document().filter(|d| d.language().is_data()) {
@@ -216,8 +218,19 @@ impl XmlCraftApp {
             };
             return;
         }
-        let Some((index, _)) = self.element_at_caret() else { return };
-        let path = self.active_analysis().and_then(|a| elements::xpath(&a.outline, index));
+        let Some(doc) = self.session.active_document() else { return };
+        let path = if doc.language() == Language::Xml {
+            let (at, text) = (doc.editor().primary().start(), doc.editor().text());
+            let path = xmlcraft_engine::guard(|| node_path(&text, at)).ok().flatten();
+            if path.is_none() {
+                self.status = tl!("Nothing with a path is at the caret.").to_owned();
+            }
+            path
+        } else {
+            // (A page is read by its own rules: its path comes from the outline.)
+            let Some((index, _)) = self.element_at_caret() else { return };
+            self.active_analysis().and_then(|a| elements::xpath(&a.outline, index))
+        };
         let (Some(path), Some(ctx)) = (path, self.ctx.clone()) else { return };
         ctx.copy_text(path.clone());
         self.status = fmt(tl!("Copied {path}"), &[("path", &path)]);

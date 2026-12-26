@@ -1497,11 +1497,11 @@ title = "Copy the XPath of a node"
 area = "H"
 tier = "P2"
 milestone = "M4"
-status = "partial"
+status = "shipped"
 commands = ["xml.copy_xpath"]
 tools = ["doc_element"]
-evidence = ["crates/ui-egui/tests/elements.rs::copy_xpath_says_which_path_was_copied", "crates/automation/tests/documents.rs::doc_element_renames_wraps_unwraps_selects_and_gives_the_path"]
-notes = "Document ▸ Copy XPath puts the path of the element the caret is in on the clipboard, such as /library/book[2]/title (a step has a position only when the element has brothers of the same name); the tool `doc_element` with action `xpath` returns it. The Outline's context menu copies the path of the element of a row. Missing: paths of attributes, text and comments, namespaces (the path uses the names as written)."
+evidence = ["crates/engine/src/node_path.rs::elements_attributes_comments_and_the_text_of_mixed_content_have_paths", "crates/engine/src/node_path.rs::a_name_an_expression_has_no_prefix_for_is_written_with_a_star", "crates/automation/tests/documents.rs::the_path_of_an_attribute_and_of_an_element_in_a_default_namespace_can_be_asked_for", "crates/ui-egui/tests/elements.rs::copy_xpath_says_which_path_was_copied", "crates/automation/tests/documents.rs::doc_element_renames_wraps_unwraps_selects_and_gives_the_path"]
+notes = "Document ▸ Copy XPath puts the path of what the caret is in on the clipboard: an element (/library/book[2]/title; a step has a position only when it would else select more than one), an attribute (…/@id), a comment or processing instruction, or a piece of the text of mixed content (…/text()[2]). A name in a namespace takes a prefix the root element declares, and *:name where there is none (a default namespace), so that XmlCraft's own XPath window finds it as it is. The tool `doc_element` with action `xpath` returns the same. The Outline's context menu copies the path of the element of a row. In an HTML page the paths are of elements only."
 
 [[feature]]
 id = "query.xpath-completion"

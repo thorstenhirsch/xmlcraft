@@ -1290,3 +1290,14 @@ fn entry_helpers_offer_the_types_that_stand_for_an_abstract_one() {
     let first = &found["attributes"][0];
     assert_eq!((&first["name"], &first["required"], &first["values"]), (&json!("xsi:type"), &json!(true), &json!(["Cat"])), "{found}");
 }
+
+#[test]
+fn the_path_of_an_attribute_and_of_an_element_in_a_default_namespace_can_be_asked_for() {
+    let mut a = Automation::new();
+    let id = ok(&mut a, "doc_new", json!({ "text": "<r xmlns=\"urn:r\"><a/><a k=\"1\"/></r>" }))["id"].as_u64().expect("id");
+    let found = ok(&mut a, "doc_element", json!({ "id": id, "action": "xpath", "line": 1, "column": 27 }));
+    assert_eq!(found["xpath"], "/*:r/*:a[2]/@k", "{found}");
+    // What the tool answers is what the XPath tool finds.
+    let selected = ok(&mut a, "xpath_eval", json!({ "id": id, "expression": found["xpath"] }));
+    assert_eq!(selected["count"], 1, "{selected}");
+}
