@@ -47,6 +47,7 @@ mod preview_host;
 mod problems;
 mod quick_fix;
 mod recovery;
+mod schema_rename;
 mod shortcuts;
 mod snippets;
 mod split;

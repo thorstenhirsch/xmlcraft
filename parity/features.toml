@@ -524,7 +524,7 @@ status = "shipped"
 commands = ["view.outline"]
 tools = ["xml_outline"]
 evidence = ["crates/ui-egui/tests/analysis.rs::the_outline_lists_elements_filters_and_jumps", "crates/ui-egui/tests/analysis.rs::an_outline_row_collapses_by_its_chevron_and_the_rows_after_it_still_work", "crates/ui-egui/tests/analysis.rs::a_problem_inside_a_collapsed_element_marks_its_row", "crates/ui-egui/tests/analysis.rs::the_outline_s_context_menu_selects_the_element", "crates/ui-egui/tests/analysis.rs::the_outline_is_worked_with_the_arrow_keys", "crates/ui-egui/src/outline.rs::a_problem_marks_its_own_row_or_the_collapsed_row_that_hides_it", "crates/engine/src/analysis.rs::a_well_formed_document_has_no_problems_and_an_outline", "crates/engine/src/analysis.rs::items_say_what_they_hold_how_many_children_they_have_and_preview_their_text", "crates/automation/tests/documents.rs::the_outline_lists_elements_with_positions"]
-notes = "The element tree of the document being shown (for JSON, YAML and BSON its members), kept up to date while typing, in compact 20 pt rows: a chevron to collapse a branch (Alt+click for the whole subtree; Collapse All and Expand All in the toolbar), a glyph for what an item is (element with elements, text-only, empty; object, array, scalar), its name, a hint from its id, name or key attribute, and a look at its text or value (or, collapsed, how many items it holds). A dot at a row's edge marks an error or warning inside it; a collapsed row carries the dots of what it hides. The outline follows the caret (opening what hides it, scrolling only when the row is out of view and the pointer is elsewhere), keeps what is collapsed per document (by the item's path, so typing does not lose it; a large document opens to depth 2), filters on name, hint and text (showing the items around a match), and has a context menu (Select Element, Copy XPath, Rename Element…, Wrap in Tag, Unwrap Element, Collapse/Expand Children) and arrow-key navigation. Capped at 50,000 items. `xml_outline` reports each item's kind, child count and preview. Missing: drag and drop to reorder, language-specific outlines (XSLT templates, XSD components, OpenAPI paths), Copy JSON Pointer (no engine function gives the pointer of an offset), attributes as items, the Info pane below it."
+notes = "The element tree of the document being shown (for JSON, YAML and BSON its members), kept up to date while typing, in compact 20 pt rows: a chevron to collapse a branch (Alt+click for the whole subtree; Collapse All and Expand All in the toolbar), a glyph for what an item is (element with elements, text-only, empty; object, array, scalar), its name, a hint from its id, name or key attribute, and a look at its text or value (or, collapsed, how many items it holds). A dot at a row's edge marks an error or warning inside it; a collapsed row carries the dots of what it hides. The outline follows the caret (opening what hides it, scrolling only when the row is out of view and the pointer is elsewhere), keeps what is collapsed per document (by the item's path, so typing does not lose it; a large document opens to depth 2), filters on name, hint and text (showing the items around a match), and has a context menu (Select Element, Copy XPath, Rename…, Wrap in Tag, Unwrap Element, Collapse/Expand Children) and arrow-key navigation. Capped at 50,000 items. `xml_outline` reports each item's kind, child count and preview. Missing: drag and drop to reorder, language-specific outlines (XSLT templates, XSD components, OpenAPI paths), Copy JSON Pointer (no engine function gives the pointer of an offset), attributes as items, the Info pane below it."
 
 [[feature]]
 id = "view.entry-helpers"
@@ -986,11 +986,16 @@ title = "Rename and refactor schema components"
 area = "D"
 tier = "P2"
 milestone = "M10"
-status = "planned"
-commands = []
-tools = []
-evidence = []
-notes = ""
+status = "partial"
+commands = ["xml.rename_element"]
+tools = ["xsd_rename"]
+evidence = [
+    "crates/engine/src/xsd_rename.rs::a_type_is_renamed_where_it_is_declared_and_used_and_nowhere_else",
+    "crates/engine/src/xsd_rename.rs::the_files_of_a_schema_are_changed_together_and_another_namespace_is_left_alone",
+    "crates/automation/tests/schema_assist.rs::a_type_is_renamed_in_every_file_of_the_schema_and_nothing_is_saved",
+    "crates/ui-egui/tests/elements.rs::in_a_schema_rename_changes_every_file_that_writes_the_name_and_saves_none",
+]
+notes = "Rename (F2) on a type, element, attribute, group, attribute group or key of a schema: the declaration and every reference to it, through the files the schema includes, imports and redefines and the open schemas that include it, with chameleon includes; files that are not open are opened, each change is one undo step and nothing is saved. Refused for built-in names, names declared nowhere that was read, taken names and files that cannot be written. Missing: the XPath expressions of keys and assertions are not rewritten (the question says so), documents that use the schema are not changed, schemas that include this one are found only if they are open, and there is no other refactoring (naming an anonymous type, making a declaration global or local, inlining)."
 
 [[feature]]
 id = "xsd.documentation-output"

@@ -1,6 +1,6 @@
 # XmlCraft parity with the leading commercial XML editors
 
-> **Last reviewed:** 2026-12-26 · **Last updated:** 2026-12-26 · **Change:** figures with XSD and JSON Schema conversion. · **Target:** the leading commercial XML editors, 2026 (public documentation)
+> **Last reviewed:** 2026-12-26 · **Last updated:** 2026-12-26 · **Change:** figures with rename in XML Schemas. · **Target:** the leading commercial XML editors, 2026 (public documentation)
 
 The authoritative assessment of how close XmlCraft is to the leading commercial XML editors. [ROADMAP.md](../ROADMAP.md) summarizes it and [gaps.md](gaps.md) lists every shortfall.
 
@@ -10,7 +10,7 @@ The authoritative assessment of how close XmlCraft is to the leading commercial 
 
 | | Value | Kind |
 |---|---|---|
-| **Feature breadth**, unweighted | **74.2%** shipped, 84.3% with partial counted half (144 shipped + 39 partial of 194 counted; 63 P0, 65 P1, 57 P2, 9 P3) | measured (`cargo xtask parity` arithmetic, 2026-12-26) |
+| **Feature breadth**, unweighted | **74.2%** shipped, 84.5% with partial counted half (144 shipped + 40 partial of 194 counted; 63 P0, 65 P1, 57 P2, 9 P3) | measured (`cargo xtask parity` arithmetic, 2026-12-26) |
 | Must-have (P0) features | 95.2% shipped, 97.6% weighted (60 shipped + 3 partial of 63) | measured |
 | W3C xmlconf, not-well-formed | **100%** (1017 of 1017 applicable tests) | measured (`cargo xtask conformance xmlconf`, 2026-10-28) |
 | W3C xmlconf, valid and invalid | **100%** (721 of 721 valid, 227 of 227 invalid): a valid document has no well-formedness or validity error, an invalid one is well-formed and has at least one validity error (which one is not compared; 73 of the 227 are documents with no DOCTYPE, invalid because there is nothing to validate against) | measured (same run) |
@@ -207,6 +207,7 @@ The baseline is empty. How the 359 not-well-formed tests that needed the DTD clo
 
 ## Revision history
 
+- 2026-12-26: rename in XML Schemas: 144 shipped and 40 partial of 194 counted, 84.5% weighted.
 - 2026-12-26: XSD and JSON Schema conversion: 144 shipped and 39 partial of 194 counted, 84.3% weighted.
 - 2026-12-26: snippets: 143 shipped and 39 partial of 194 counted, 83.8% weighted.
 - 2026-12-26: DTD and XML Schema conversion: 142 shipped and 39 partial of 194 counted, 83.2% weighted.

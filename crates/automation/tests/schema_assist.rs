@@ -46,3 +46,58 @@ fn a_schema_offers_its_types_and_a_dtd_file_its_names_and_declarations() {
     assert!(a.call("dtd_complete", &json!({ "path": "main.xsd", "offset": 0 })).is_err(), "not a DTD file");
     assert!(a.call("dtd_definition", &json!({ "path": "../outside.dtd", "offset": 0 })).is_err(), "outside the root");
 }
+
+const NS: &str = "xmlns:xs=\"http://www.w3.org/2001/XMLSchema\"";
+
+#[test]
+fn a_type_is_renamed_in_every_file_of_the_schema_and_nothing_is_saved() {
+    let dir = tempfile::tempdir().expect("dir");
+    let root = dir.path();
+    let main =
+        format!("<xs:schema {NS}>\r\n  <xs:include schemaLocation=\"types.xsd\"/>\r\n  <xs:element name=\"a\" type=\"Code\"/>\r\n</xs:schema>\r\n");
+    let types = format!("<xs:schema {NS}>\n  <xs:simpleType name='Code'><xs:restriction base=\"xs:string\"/></xs:simpleType>\n</xs:schema>");
+    std::fs::write(root.join("main.xsd"), &main).expect("writes");
+    std::fs::write(root.join("types.xsd"), &types).expect("writes");
+    let mut a = Automation::with_root(root).expect("root");
+    // Planned from the file that declares it, with the one that includes it open.
+    let including = call(&mut a, "doc_open", &json!({ "path": "main.xsd" }))["id"].as_u64().expect("id");
+    let declaring = call(&mut a, "doc_open", &json!({ "path": "types.xsd" }))["id"].as_u64().expect("id");
+    let at = types.find("name='Code'").expect("there") + 6;
+    let done = call(&mut a, "xsd_rename", &json!({ "id": declaring, "offset": at, "name": "Sku" }));
+    assert_eq!((done["kind"].as_str(), done["old"].as_str(), done["places"].as_u64()), (Some("type"), Some("Code"), Some(2)), "{done}");
+    assert_eq!(done["documents"].as_array().map(Vec::len), Some(2), "{done}");
+    let text = |a: &mut Automation, id: u64| call(a, "doc_text", &json!({ "id": id }))["text"].as_str().expect("text").to_owned();
+    assert_eq!(text(&mut a, declaring), types.replace("'Code'", "'Sku'"));
+    assert_eq!(text(&mut a, including), main.replace("\"Code\"", "\"Sku\""));
+    // Nothing on disk changed, and each document takes it back on its own.
+    assert_eq!(std::fs::read_to_string(root.join("main.xsd")).expect("reads"), main);
+    call(&mut a, "doc_undo", &json!({ "id": including }));
+    assert_eq!(text(&mut a, including), main);
+
+    // Refused, with nothing changed: a built-in name, a taken one, not a name.
+    let before = text(&mut a, declaring);
+    let at = before.find("base=\"xs:string\"").expect("there") + 10;
+    for (offset, name, why) in [(at, "text", "built into"), (before.find("name='Sku'").expect("there") + 7, "a b", "not a name")] {
+        let error = a.call("xsd_rename", &json!({ "id": declaring, "offset": offset, "name": name })).expect_err(why);
+        assert!(error.to_string().contains(why), "{error}");
+    }
+    assert_eq!(text(&mut a, declaring), before);
+}
+
+#[test]
+fn a_file_outside_the_root_is_not_changed_and_then_nothing_is() {
+    let dir = tempfile::tempdir().expect("dir");
+    let root = dir.path().join("inside");
+    std::fs::create_dir(&root).expect("creates");
+    let main = format!("<xs:schema {NS}><xs:include schemaLocation=\"../types.xsd\"/><xs:element name=\"a\" type=\"Code\"/></xs:schema>");
+    let types = format!("<xs:schema {NS}><xs:simpleType name=\"Code\"><xs:restriction base=\"xs:string\"/></xs:simpleType></xs:schema>");
+    std::fs::write(root.join("main.xsd"), &main).expect("writes");
+    std::fs::write(dir.path().join("types.xsd"), &types).expect("writes");
+    let mut a = Automation::with_root(&root).expect("root");
+    let id = call(&mut a, "doc_open", &json!({ "path": "main.xsd" }))["id"].as_u64().expect("id");
+    let at = main.find("type=\"Code\"").expect("there") + 7;
+    let error = a.call("xsd_rename", &json!({ "id": id, "offset": at, "name": "Sku" })).expect_err("outside the root");
+    // (What is outside the root is not read, so for this session the type is declared nowhere.)
+    assert!(error.to_string().contains("declares the name") || error.to_string().contains("cannot be changed"), "{error}");
+    assert_eq!(call(&mut a, "doc_text", &json!({ "id": id }))["text"].as_str(), Some(main.as_str()));
+}
