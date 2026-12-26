@@ -1,13 +1,15 @@
 //! The project tools: a folder (inside the root) worked with as a whole, with the same implementation as the Project panel
 //! (`xmlcraft_platform::project`): its files listed, every file the engine checks validated, and the declarations of its schemas found by
-//! name. Nothing is changed.
+//! name. Files and folders are made, renamed, moved and deleted as the panel does it (`xmlcraft_platform::project_ops`); the other tools
+//! change nothing.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use serde_json::{Value, json};
 use xmlcraft_engine::declarations::{DeclQuery, KindFilter};
 use xmlcraft_platform::project::{CheckOptions, EntryKind, SchemaOptions, check_folder, index_schemas, is_checked, list_tree};
+use xmlcraft_platform::project_ops::{self, New, Trash, Under};
 use xmlcraft_platform::search::OpenText;
 
 use crate::documents::{json_result, severity_name, text_arg};
@@ -22,6 +24,64 @@ const MAX_LISTED_PROBLEMS: usize = 2_000;
 
 pub(crate) fn tools() -> Vec<ToolDef> {
     vec![
+        ToolDef {
+            name: "project_new",
+            title: "Make a new file or folder",
+            description: "Make an empty file or a folder called `name` in `folder` (inside the root). Nothing that is there is \
+                          replaced. Returns its path.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "folder": { "type": "string", "description": "The folder to make it in" },
+                    "name": { "type": "string", "description": "The name: one part of a path" },
+                    "kind": { "type": "string", "enum": ["file", "folder"], "description": "What to make (default file)" },
+                },
+                "required": ["folder", "name"],
+                "additionalProperties": false,
+            }),
+            read_only: false,
+            destructive: false,
+            handler: project_new,
+        },
+        ToolDef {
+            name: "project_move",
+            title: "Rename or move a file or folder",
+            description: "Give the file or folder at `path` another `name`, move it `to` another folder, or both (inside the root). \
+                          Nothing that is there is replaced, and links are not followed. Open documents keep their text, unsaved \
+                          changes and undo history under the new path. Returns the new path and the ids of those documents.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "The file or folder" },
+                    "name": { "type": "string", "description": "Its new name" },
+                    "to": { "type": "string", "description": "The folder to move it into" },
+                },
+                "required": ["path"],
+                "additionalProperties": false,
+            }),
+            read_only: false,
+            destructive: true,
+            handler: project_move,
+        },
+        ToolDef {
+            name: "project_delete",
+            title: "Delete a file or folder",
+            description: "Move the file or folder at `path` (inside the root) to the Trash (macOS and freedesktop desktops). With \
+                          `permanent`, delete it for good instead; this is needed where no Trash can take it. Open documents stay \
+                          open; their ids are returned.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "The file or folder" },
+                    "permanent": { "type": "boolean", "description": "Delete for good, not into the Trash (default false)" },
+                },
+                "required": ["path"],
+                "additionalProperties": false,
+            }),
+            read_only: false,
+            destructive: true,
+            handler: project_delete,
+        },
         ToolDef {
             name: "project_files",
             title: "List the files of a folder",
@@ -123,6 +183,95 @@ fn open_documents(a: &Automation) -> Vec<OpenText> {
             Some(OpenText::new(path.to_path_buf(), doc.editor().text(), doc.editor().settings().eol, doc.editor().state_id()))
         })
         .collect()
+}
+
+/// The `path` argument of a tool that changes it: judged by the confinement as a path that is written.
+fn changed_path(a: &Automation, args: &Value) -> Result<PathBuf> {
+    let path = text_arg(args, "path").ok_or_else(|| ToolError::InvalidArgs("`path` is required".to_owned()))?;
+    let resolved = a.confinement.resolve_write(path)?;
+    // (Without a root a relative path is kept as it is, and `a.xml` has no folder to speak of.)
+    Ok(if resolved.is_relative() { Path::new(".").join(resolved) } else { resolved })
+}
+
+/// The folder nothing is moved out of: the root, or without one the top of the file system.
+fn outermost(a: &Automation, path: &Path) -> Result<PathBuf> {
+    if let Some(root) = a.confinement.root() {
+        return Ok(root.to_path_buf());
+    }
+    let real = std::fs::canonicalize(path).map_err(|e| ToolError::Failed(format!("{}: {e}", path.display())))?;
+    Ok(real.ancestors().last().map(Path::to_path_buf).unwrap_or(real))
+}
+
+/// The documents of the session that are `path` or lie under it.
+fn documents_under(a: &Automation, path: &Path) -> Vec<Under> {
+    project_ops::files_under(path, a.session.documents().iter().filter_map(|d| d.path().map(|p| (d.id(), p))))
+}
+
+fn failed(path: &Path, why: &project_ops::OpError) -> ToolError {
+    ToolError::Failed(format!("{}: {why}", path.display()))
+}
+
+fn project_new(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
+    let folder = folder_arg(a, args)?;
+    let name = text_arg(args, "name").ok_or_else(|| ToolError::InvalidArgs("`name` is required".to_owned()))?;
+    let what = match text_arg(args, "kind") {
+        None | Some("file") => New::File,
+        Some("folder") => New::Folder,
+        Some(_) => return Err(ToolError::InvalidArgs("`kind` is file or folder".to_owned())),
+    };
+    let root = outermost(a, &folder)?;
+    let made = project_ops::create(&root, &folder, name, what).map_err(|e| failed(&folder.join(name), &e))?;
+    json_result(json!({ "path": made.display().to_string() }))
+}
+
+fn project_move(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
+    let path = changed_path(a, args)?;
+    let name = text_arg(args, "name");
+    let to = match text_arg(args, "to") {
+        Some(folder) => Some(real_folder(a, folder)?),
+        None => None,
+    };
+    if name.is_none() && to.is_none() {
+        return Err(ToolError::InvalidArgs("give a new `name`, a folder to move it `to`, or both".to_owned()));
+    }
+    let open = documents_under(a, &path);
+    // A file that is written by its name keeps its extension while it is open.
+    if let Some(name) = name
+        && path.extension() != Path::new(name).extension()
+        && let Some(doc) = a.session.documents().iter().find(|d| d.path().is_some() && d.is_binary_backed() && open.iter().any(|u| u.id == d.id()))
+    {
+        return Err(ToolError::Failed(format!("{} is open as a binary file: close it before giving it another extension", doc.name())));
+    }
+    let root = outermost(a, &path)?;
+    let moved = match (&to, name) {
+        (Some(folder), name) => project_ops::move_into(&root, &path, folder, name),
+        (None, Some(name)) => project_ops::rename(&root, &path, name),
+        (None, None) => Ok(path.clone()),
+    }
+    .map_err(|e| failed(&path, &e))?;
+    let mut documents = Vec::new();
+    for under in &open {
+        if let Some(doc) = a.session.position_of(under.id).and_then(|i| a.session.document_mut(i)) {
+            doc.relocate(under.now_at(&moved));
+            documents.push(under.id);
+        }
+    }
+    json_result(json!({ "path": moved.display().to_string(), "documents": documents }))
+}
+
+fn project_delete(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
+    let path = changed_path(a, args)?;
+    let permanent = flag(args, "permanent", false)?;
+    let trash = if permanent {
+        None
+    } else {
+        let trash = Trash::system().filter(|t| t.reaches(&path));
+        Some(trash.ok_or_else(|| ToolError::Failed(format!("{}: {}; pass `permanent: true`", path.display(), project_ops::OpError::NoTrash)))?)
+    };
+    let documents: Vec<u64> = documents_under(a, &path).iter().map(|u| u.id).collect();
+    let root = outermost(a, &path)?;
+    project_ops::delete(&root, &path, trash.as_ref()).map_err(|e| failed(&path, &e))?;
+    json_result(json!({ "path": path.display().to_string(), "permanent": permanent, "documents": documents }))
 }
 
 fn project_files(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {

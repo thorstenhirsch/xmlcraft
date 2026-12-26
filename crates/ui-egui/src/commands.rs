@@ -371,7 +371,12 @@ impl XmlCraftApp {
         let bound: Vec<(&CommandSpec, egui::KeyboardShortcut)> = bound.into_iter().filter_map(|(c, s)| Some((c, egui_shortcut(s, mac)?))).collect();
         // While a text field has focus, only the commands that say so keep their shortcut (Quit does; ⌘Z, ⌘A would not).
         let typing = ctx.egui_wants_keyboard_input();
+        // A row of the project's tree with the keyboard has its own F2 and Delete: the file's, not the element's.
+        let tree = self.project.has_keyboard(ctx);
         for (spec, shortcut) in bound {
+            if tree && matches!(shortcut.logical_key, egui::Key::F2 | egui::Key::Delete | egui::Key::Backspace) {
+                continue;
+            }
             if (typing && !spec.in_text) || !ctx.input_mut(|i| i.consume_shortcut(&shortcut)) {
                 continue;
             }

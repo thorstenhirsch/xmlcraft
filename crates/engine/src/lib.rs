@@ -175,6 +175,11 @@ impl Session {
         self.documents.get_mut(index)
     }
 
+    /// The document with this id.
+    pub fn document_by_id(&self, id: u64) -> Option<&Document> {
+        self.documents.iter().find(|d| d.id() == id)
+    }
+
     /// The index of the document with this id.
     pub fn position_of(&self, id: u64) -> Option<usize> {
         self.documents.iter().position(|d| d.id() == id)

@@ -879,6 +879,19 @@ impl Document {
         self.mark_saved_bytes(path, stamp, None);
     }
 
+    /// The file has another name or place (it was renamed or moved): the text, what of it is not saved and the undo history stay.
+    pub fn relocate(&mut self, path: PathBuf) {
+        self.name = path.file_name().map_or_else(|| self.name.clone(), |n| n.to_string_lossy().into_owned());
+        self.path = Some(path);
+        self.editor.set_syntax(syntax_of(self.language()));
+    }
+
+    /// Whether the file is not the text as it lies on disk, so that what is written follows from its name (BSON, Avro, a PDF invoice):
+    /// such a file keeps its extension while it is open.
+    pub fn is_binary_backed(&self) -> bool {
+        self.bson.is_some() || self.avro.is_some() || self.pdf.is_some()
+    }
+
     /// [`Self::mark_saved`], told the bytes that were written: a PDF document is then made of them (its next save is an update of this
     /// file, and XML that is back to what they hold is no change). A PDF document saved under another name is the XML text from then on.
     pub fn mark_saved_bytes(&mut self, path: PathBuf, stamp: Option<FileStamp>, written: Option<&[u8]>) {

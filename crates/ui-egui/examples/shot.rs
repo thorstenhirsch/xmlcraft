@@ -4,11 +4,12 @@
 //! cargo run -p xmlcraft-ui-egui --example shot -- out.png [--size 1440x900] [--scale 2] [--theme light|dark|system]
 //!     [--tabs a.xml,b.xml] [--active 0] [--width 1200] [--open FILE.xml [--find TEXT] [--goto LINE:COL] [--command ID]...]
 //!     [--panes outline,entry_helpers,problems,search] [--right entry_helpers] [--search TEXT [--search-in DIR]]
-//!     [--activate problems] [--project DIR] [--also FILE]... [--type LABEL=TEXT]... [--click LABEL]... [--hover LINE:COL] [--rest LABEL] [--wait TEXT [--wait-secs N]] [--wait-before TEXT]...
+//!     [--activate problems] [--project DIR] [--also FILE]... [--type LABEL=TEXT]... [--click LABEL]... [--right-click LABEL]... [--hover LINE:COL] [--rest LABEL] [--wait TEXT [--wait-secs N]] [--wait-before TEXT]...
 //! ```
 //! `--bookmarks 3,8` bookmarks those lines (from 1) of the `--open` file before the commands run.
 //! `--activate PANEL` makes that panel the shown tab of its group; `--click LABEL` (repeatable) clicks the widget with that accessible
-//! name once everything else is done (`--click "Collapse book b1"` collapses a row of the Outline). `--until LABEL::TEXT` (repeatable, after
+//! name once everything else is done (`--click "Collapse book b1"` collapses a row of the Outline), and `--right-click LABEL` opens its
+//! menu (the two run in the order given). `--until LABEL::TEXT` (repeatable, after
 //! the waits) clicks the first widget whose name contains LABEL until a label contains TEXT (stepping a debugger to a place).
 //! `--caret TEXT` puts the caret, once all of that is done, after the first character of TEXT in the document then shown (a result
 //! that a click made), or else in the first open document that has TEXT, which is then shown.
@@ -66,7 +67,8 @@ fn main() -> Result<(), String> {
     let mut search: Option<String> = None;
     let mut search_in: Option<String> = None;
     let mut activate: Vec<Panel> = Vec::new();
-    let mut clicks: Vec<String> = Vec::new();
+    // What is clicked, in order: the accessible name, and whether with the right button.
+    let mut clicks: Vec<(String, bool)> = Vec::new();
     let mut hover: Option<(usize, usize)> = None;
     let mut rest: Option<String> = None;
     let mut also: Vec<std::path::PathBuf> = Vec::new();
@@ -111,7 +113,8 @@ fn main() -> Result<(), String> {
                 let (label, text) = v.split_once("::").ok_or("--until LABEL::TEXT")?;
                 untils.push((label.to_owned(), text.to_owned()));
             }
-            Some("click") => clicks.push(args.next().ok_or("--click needs an accessible name")?),
+            Some("click") => clicks.push((args.next().ok_or("--click needs an accessible name")?, false)),
+            Some("right-click") => clicks.push((args.next().ok_or("--right-click needs an accessible name")?, true)),
             Some("rest") => rest = Some(args.next().ok_or("--rest needs an accessible name")?),
             Some("hover") => {
                 let v = args.next().unwrap_or_default();
@@ -309,10 +312,14 @@ fn main() -> Result<(), String> {
         harness.get_by_label(label).type_text(text);
         harness.run_steps(2);
     }
-    for label in &clicks {
+    for (label, secondary) in &clicks {
         use egui_kittest::kittest::Queryable;
         harness.run_steps(2);
-        harness.get_by_label(label).click();
+        if *secondary {
+            harness.get_by_label(label).click_secondary();
+        } else {
+            harness.get_by_label(label).click();
+        }
         harness.run_steps(3);
     }
     for text in &waits {
