@@ -49,7 +49,7 @@ Splitter "Resize panels"
 Button "Well-formed"
 Button "No schema"
 Button "Select element invoice"
-TextInput "XML editor"
+MultilineTextInput "XML editor"
 Button "Close Problems" [toggled=false]
 Tab "Problems" [selected]
 Button "Move tab group"

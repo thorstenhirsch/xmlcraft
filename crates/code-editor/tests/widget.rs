@@ -3,7 +3,7 @@
 
 use egui::{Event, Id, ImeEvent, Key, Modifiers, PointerButton};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use xmlcraft_code_editor::{CodeEditor, EditorColors, FoldRegion, LineStyler, MAX_WINDOW, StyleSpan, ViewState};
 use xmlcraft_editor::Editor;
 
@@ -1047,4 +1047,63 @@ fn bookmarked_lines_have_a_ribbon_and_a_fold_over_one_a_hollow_ribbon() {
     h.state_mut().editor.add_bookmark(0).expect("room");
     h.run_steps(2);
     assert_eq!(ribbons(&h), (1, 0));
+}
+
+/// What a screen reader has of the editor: its text, and what is selected in it (nothing if it is not told where the caret is).
+fn read_aloud(h: &Harness<'_, App>) -> (String, Option<String>) {
+    let node = h.get_by_label("XML editor");
+    let node = node.accesskit_node();
+    assert!(node.supports_text_ranges());
+    (node.document_range().text(), node.text_selection().map(|selection| selection.text()))
+}
+
+#[test]
+fn a_screen_reader_gets_the_text_and_what_is_selected_in_it() {
+    let text = "<a>\r\n  <b c=\"é\">x</b>\r\n</a>\r\n";
+    let mut h = harness(text);
+    assert_eq!(read_aloud(&h), (text.replace("\r\n", "\n"), Some(String::new())));
+    let (from, to) = (text.find("<b").expect("b"), text.find("x<").expect("x"));
+    h.state_mut().editor.set_selection(from, to);
+    h.run_steps(2);
+    assert_eq!(read_aloud(&h).1.as_deref(), Some("<b c=\"é\">"));
+    let boxes = h.get_by_label("XML editor").accesskit_node().text_selection().expect("selected").bounding_boxes();
+    assert!(boxes.len() == 1 && boxes.iter().all(|b| b.x1 > b.x0 && b.y1 > b.y0), "{boxes:?}");
+    // Backwards, across a line break.
+    h.state_mut().editor.set_selection(to, 0);
+    h.run_steps(2);
+    assert_eq!(read_aloud(&h).1.as_deref(), Some("<a>\n  <b c=\"é\">"));
+}
+
+#[test]
+fn only_the_rows_on_screen_are_told_and_the_caret_only_when_it_is_among_them() {
+    let text: String = (0..500).map(|i| format!("<line n=\"{i}\"/>\n")).collect();
+    let mut h = harness(&text);
+    let (shown, selected) = read_aloud(&h);
+    assert!(shown.starts_with("<line n=\"0\"/>\n") && !shown.contains("n=\"100\""), "{shown}");
+    assert_eq!(selected.as_deref(), Some(""));
+    h.state_mut().view.scroll_to_line(250);
+    h.run_steps(4);
+    let (shown, selected) = read_aloud(&h);
+    assert!(shown.contains("<line n=\"250\"/>\n") && !shown.contains("n=\"0\""), "{shown}");
+    assert_eq!(selected, None, "the caret is at the start of the document, which is not on screen");
+    let at = text.find("n=\"250\"").expect("there");
+    h.state_mut().editor.set_selection(at, at + "n=\"250\"".len());
+    h.run_steps(2);
+    assert_eq!(read_aloud(&h).1.as_deref(), Some("n=\"250\""));
+}
+
+#[test]
+fn long_and_wrapped_lines_are_told_whole() {
+    let line: String = (0..90).map(|i| format!("word{i} ")).collect();
+    assert!(line.len() > 512, "more than two runs");
+    for wrap in [false, true] {
+        let mut h = harness(&line);
+        h.state_mut().wrap = wrap;
+        h.run_steps(4);
+        assert_eq!(read_aloud(&h).0, line, "wrap {wrap}");
+        // Over the boundary between two runs (and, wrapped, between rows).
+        h.state_mut().editor.set_selection(250, 262);
+        h.run_steps(2);
+        assert_eq!(read_aloud(&h).1.as_deref(), line.get(250..262), "wrap {wrap}");
+    }
 }

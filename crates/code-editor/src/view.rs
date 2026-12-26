@@ -16,6 +16,7 @@ use xmlcraft_editor::wrap::{byte_at_column_in_row, column_in_row};
 use xmlcraft_editor::{Editor, Motion};
 use xmlcraft_text::{Buffer, Selection};
 
+use crate::a11y;
 use crate::colors::EditorColors;
 use crate::guides::{self, RowPlace};
 use crate::keys::{Command, command_for};
@@ -97,6 +98,20 @@ struct RowView {
 impl RowView {
     fn x_of(&self, byte_in_line: usize) -> f32 {
         self.base_x + self.layout.x_of_byte(byte_in_line)
+    }
+
+    /// The row as assistive technology is told it: of a very long line, what is laid out.
+    fn told(&self, buffer: &Buffer, top: f32, height: f32) -> a11y::Row {
+        let line_start = buffer.line_start(self.line).unwrap_or(0);
+        let from = self.bytes.start.max(self.layout.start_byte());
+        let to = self.bytes.end.min(self.layout.end_byte()).max(from);
+        let start = line_start.saturating_add(from);
+        let text = buffer.slice(start..line_start.saturating_add(to)).unwrap_or_default();
+        let ends = text.char_indices().map(|(at, _)| at).chain([text.len()]);
+        let xs = ends.map(|at| self.x_of(from.saturating_add(at))).collect();
+        let line = buffer.line_range(self.line).map_or(0, |r| r.len());
+        let broken = buffer.line_range_with_break(self.line).map_or(0, |r| r.len()) > line;
+        a11y::Row { row: self.row, start, text, break_after: broken && self.last && to >= line, xs, top, bottom: top + height }
     }
 }
 
@@ -493,6 +508,8 @@ impl<'a> CodeEditor<'a> {
         }
         let reveal = editor.take_reveal();
         let mut response_slot: Option<Response> = None;
+        // The rows on screen as text, when assistive technology is listening.
+        let mut told: Option<Vec<a11y::Row>> = None;
         let mut hover: Option<usize> = None;
         // The scroll area's edge fade would smear over the text; the host's setting comes back afterwards.
         let fade = ui.spacing().scroll.fade;
@@ -814,12 +831,20 @@ impl<'a> CodeEditor<'a> {
             if has_focus && blink {
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
             }
+            if ui.ctx().accesskit_node_builder(id, |_| ()).is_some() {
+                let top = |row: &RowView| rect.min.y + row.row as f32 * row_h;
+                told = Some(row_views.iter().map(|row| row.told(editor.buffer(), top(row), row_h)).collect());
+            }
             response_slot = Some(response);
         });
         let _ = outer;
         ui.spacing_mut().scroll.fade = fade;
         let response = response_slot.unwrap_or_else(|| ui.interact(ui.min_rect(), id, Sense::hover()));
-        response.widget_info(|| WidgetInfo::labeled(Role::TextInput, true, "XML editor"));
+        response.widget_info(|| WidgetInfo::labeled(Role::MultilineTextInput, true, "XML editor"));
+        if let Some(rows) = told {
+            let primary = editor.primary().sel;
+            a11y::tell(ui.ctx(), id, &rows, primary.anchor, primary.head);
+        }
         CodeEditorOutput {
             response,
             changed: editor.version() != version_before,
