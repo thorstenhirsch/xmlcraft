@@ -613,3 +613,25 @@ fn a_large_file_is_validated_as_it_is_read() {
     let mut a = Automation::with_root(&inside).expect("root");
     assert!(call(&mut a, json!({ "path": good })).is_err());
 }
+
+#[test]
+fn substitution_groups_and_abstract_heads_hold_through_the_tool() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let schema = write(
+        dir.path(),
+        "zoo.xsd",
+        r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="animal" type="xs:string" abstract="true"/>
+  <xs:element name="cat" substitutionGroup="animal"/>
+  <xs:element name="dog" substitutionGroup="animal"/>
+  <xs:element name="zoo"><xs:complexType><xs:sequence><xs:element ref="animal" maxOccurs="unbounded"/></xs:sequence></xs:complexType></xs:element>
+</xs:schema>"#,
+    );
+    let mut a = Automation::new();
+    let members = call(&mut a, json!({ "text": "<zoo><cat>a</cat><dog>b</dog></zoo>", "schema": schema })).expect("runs");
+    assert_eq!((members["valid"].clone(), members["errors"].clone()), (json!(true), json!(0)), "{members}");
+    let head = call(&mut a, json!({ "text": "<zoo><animal>a</animal></zoo>", "schema": schema })).expect("runs");
+    assert_eq!(head["valid"], json!(false), "an abstract head cannot stand for itself: {head}");
+    let stranger = call(&mut a, json!({ "text": "<zoo><cow/></zoo>", "schema": schema })).expect("runs");
+    assert_eq!(stranger["valid"], json!(false), "{stranger}");
+}

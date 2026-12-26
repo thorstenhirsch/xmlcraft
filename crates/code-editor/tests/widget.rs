@@ -555,6 +555,34 @@ fn painted_galleys(h: &Harness<'_, App>) -> Vec<std::sync::Arc<egui::Galley>> {
 }
 
 #[test]
+fn the_gutter_numbers_the_lines_and_marks_the_carets_line() {
+    let mut h = harness("<a>\n<b/>\n</a>");
+    let numbered = |h: &Harness<'_, App>| {
+        let mut found: Vec<String> =
+            painted_galleys(h).iter().map(|g| g.text().to_owned()).filter(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit())).collect();
+        found.sort();
+        found
+    };
+    assert_eq!(numbered(&h), ["1", "2", "3"]);
+    // The number of the line with the caret has a colour of its own.
+    let colours = |h: &Harness<'_, App>| -> Vec<(String, egui::Color32)> {
+        let mut found: Vec<(String, egui::Color32)> = painted_galleys(h)
+            .iter()
+            .filter(|g| g.text().bytes().all(|b| b.is_ascii_digit()) && !g.text().is_empty())
+            .filter_map(|g| g.job.sections.first().map(|s| (g.text().to_owned(), s.format.color)))
+            .collect();
+        found.sort_by(|a, b| a.0.cmp(&b.0));
+        found
+    };
+    let at_first = colours(&h);
+    let current = EditorColors::light().gutter_text_current;
+    assert_eq!(at_first.iter().filter(|(_, c)| *c == current).map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["1"], "{at_first:?}");
+    h.key_press(Key::ArrowDown);
+    h.run_steps(3);
+    assert_eq!(colours(&h).iter().filter(|(_, c)| *c == current).map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["2"]);
+}
+
+#[test]
 fn a_line_is_painted_with_a_galley_egui_still_stands_behind() {
     // A galley points into egui's glyph atlas, and egui starts the atlas over when the pixel density or the fonts change or the atlas
     // fills up: a galley kept from before then paints nothing. In the app a window that came up at one scale and moved to another
