@@ -56,18 +56,22 @@ fn ends_name(b: u8) -> bool {
     b.is_ascii_whitespace() || matches!(b, b'=' | b'>' | b'/' | b'<' | b'"' | b'\'')
 }
 
+/// Whether the end of `before` is inside a comment or a CDATA section, which hold what looks like markup and is none.
+pub(crate) fn inside_comment_or_cdata(before: &[u8]) -> bool {
+    let inside = |opens: &[u8], closes: &[u8]| {
+        let last = |needle: &[u8]| before.windows(needle.len()).rposition(|w| w == needle);
+        last(opens).is_some_and(|start| last(closes).is_none_or(|end| end < start))
+    };
+    inside(b"<!--", b"-->") || inside(b"<![CDATA[", b"]]>")
+}
+
 /// The start or end tag of `text` that the byte at `offset` is in: none in text, comments, instructions and declarations.
 pub fn tag_at(text: &str, offset: usize) -> Option<TagPlace<'_>> {
     let bytes = text.as_bytes();
     let here = bytes.get(..offset.checked_add(1)?)?;
     let floor = offset.saturating_sub(MAX_TAG);
     let window = here.get(floor..)?;
-    // A comment or a CDATA section holds what looks like tags and is none.
-    let inside = |opens: &[u8], closes: &[u8]| {
-        let last = |needle: &[u8]| window.windows(needle.len()).rposition(|w| w == needle);
-        last(opens).is_some_and(|start| last(closes).is_none_or(|end| end < start))
-    };
-    if inside(b"<!--", b"-->") || inside(b"<![CDATA[", b"]]>") {
+    if inside_comment_or_cdata(window) {
         return None;
     }
     let open = window.iter().rposition(|&b| b == b'<')?.checked_add(floor)?;

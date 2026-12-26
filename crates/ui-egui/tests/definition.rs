@@ -174,3 +174,26 @@ fn f12_on_a_ref_that_points_nowhere_says_so_and_copy_json_pointer_copies_the_poi
     h.run_steps(2);
     assert_eq!(h.state().status, "Copied /a/0/b");
 }
+
+#[test]
+fn f12_on_an_entity_opens_the_file_it_stands_for_as_xml() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("book.xml");
+    let text = "<!DOCTYPE book [<!ENTITY one SYSTEM \"one.ent\"><!ELEMENT book (chapter)><!ELEMENT chapter (#PCDATA)>]>\n<book>&one;</book>";
+    std::fs::write(&path, text).expect("writes");
+    std::fs::write(dir.path().join("one.ent"), "<chapter>First.</chapter>\n").expect("writes");
+    let mut h = Harness::builder().with_size(egui::vec2(1280.0, 900.0)).build_eframe(|cc| XmlCraftApp::new(cc));
+    h.run_steps(4);
+    assert!(h.state_mut().open_path(&path));
+    let offset = text.find("&one;").expect("there") + 2;
+    h.state_mut().session.active_document_mut().expect("shown").editor_mut().place_caret(offset, false);
+    assert!(h.state_mut().execute("xml.go_to_definition"));
+    let started = std::time::Instant::now();
+    while h.state().session.active_document().is_some_and(|d| d.name() != "one.ent") {
+        assert!(started.elapsed() < std::time::Duration::from_secs(10), "{}", h.state().status);
+        h.run_steps(1);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let shown = h.state().session.active_document().expect("shown");
+    assert_eq!(shown.language(), xmlcraft_engine::language::Language::Xml);
+}

@@ -4,6 +4,7 @@
 use std::ops::Range;
 
 use xmlcraft_engine::dtd_refs::describe;
+use xmlcraft_engine::entity_ref::entity_at;
 use xmlcraft_engine::hover::{Hover, from_dtd, from_schema, tag_at};
 use xmlcraft_engine::language::Language;
 use xmlcraft_engine::schema_info::info_at;
@@ -61,7 +62,45 @@ impl XmlCraftApp {
         tip
     }
 
+    /// What the document type declaration says of the entity referred to at `offset`, if there is such a reference.
+    fn entity_tip(&mut self, offset: usize) -> Option<Hover> {
+        let doc = self.session.active_document()?;
+        let buffer = doc.editor().buffer();
+        if doc.language() != Language::Xml || buffer.len() > MAX_BYTES {
+            return None;
+        }
+        // Looked at before the text is copied: a reference starts with `&` on the line.
+        let line_start = buffer.line_start(buffer.line_of(offset))?;
+        let before = buffer.slice(line_start..offset).ok()?;
+        if !before.contains('&') && buffer.char_at(offset) != Some('&') {
+            return None;
+        }
+        // (The key's grammar tells these tips from those of names.)
+        let key = (doc.id(), doc.editor().version(), offset, usize::MAX, None);
+        if let Some((seen, tip)) = &self.hover_help.cache
+            && *seen == key
+        {
+            return tip.clone();
+        }
+        let location = doc.path().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        let text = doc.editor().text();
+        let resolver = self.network.resolver(std::sync::Arc::new(xmlcraft_engine::validation::OpenDocuments::new(self.open_documents())));
+        let tip = xmlcraft_engine::guard(|| entity_at(&text, &location, offset, &resolver, true).map(|found| found.hover)).ok().flatten();
+        self.hover_help.cache = Some((key, tip.clone()));
+        tip
+    }
+
     fn tip_at(&mut self, ctx: &egui::Context, offset: usize, put: Option<Put>) -> Option<Hover> {
+        if put.is_none()
+            && let Some(mut tip) = self.entity_tip(offset)
+        {
+            // How to get to it, with the keys the person has.
+            let keys = crate::commands::command_shortcut_label(ctx, "xml.go_to_definition");
+            if !keys.is_empty() {
+                tip.facts.push(crate::i18n::fmt(tl!("{keys}: Go to Definition"), &[("keys", &keys)]));
+            }
+            return Some(tip);
+        }
         if put.is_none() && self.session.active_document()?.language() == Language::Dtd {
             return self.dtd_tip(offset);
         }

@@ -164,7 +164,7 @@ pub fn rename(text: &str, offset: usize, new: &str) -> Result<(Occurrences, Vec<
 }
 
 /// White space collapsed, and cut to `most` characters.
-fn one_line(text: &str, most: usize) -> String {
+pub(crate) fn one_line(text: &str, most: usize) -> String {
     let joined = text.split_whitespace().collect::<Vec<_>>().join(" ");
     match joined.char_indices().nth(most) {
         Some((end, _)) => format!("{}…", joined.get(..end).unwrap_or(&joined)),
@@ -173,7 +173,7 @@ fn one_line(text: &str, most: usize) -> String {
 }
 
 /// The comment written right before the declaration at `start`: what DTDs document their declarations with.
-fn comment_before(text: &str, start: usize) -> Option<String> {
+pub(crate) fn comment_before(text: &str, start: usize) -> Option<String> {
     let before = text.get(..start)?.trim_end();
     let inner = before.strip_suffix("-->")?;
     let comment = inner.get(inner.rfind("<!--")? + 4..)?;
