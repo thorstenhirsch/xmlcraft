@@ -284,6 +284,19 @@ fn files_outside_the_root_are_out_of_reach_and_the_root_is_what_refuses_them() {
 }
 
 #[test]
+fn finding_and_replacing_can_be_kept_to_what_is_selected() {
+    let mut a = Automation::new();
+    let id = ok(&mut a, "doc_new", json!({ "text": "a a\na a\na" }))["id"].as_u64().expect("id");
+    let nothing = a.call("doc_replace", &json!({ "id": id, "pattern": "a", "replacement": "b", "in_selection": true })).expect_err("refused");
+    assert!(nothing.to_string().contains("nothing is selected"), "{nothing}");
+    ok(&mut a, "doc_select", json!({ "id": id, "line": 2, "column": 1, "end_line": 2, "end_column": 4 }));
+    assert_eq!(ok(&mut a, "doc_find", json!({ "id": id, "pattern": "a", "in_selection": true }))["count"], 2);
+    assert_eq!(ok(&mut a, "doc_find", json!({ "id": id, "pattern": "a" }))["count"], 5);
+    assert_eq!(ok(&mut a, "doc_replace", json!({ "id": id, "pattern": "a", "replacement": "b", "in_selection": true }))["replaced"], 2);
+    assert_eq!(ok(&mut a, "doc_text", json!({ "id": id }))["text"], "a a\nb b\na");
+}
+
+#[test]
 fn finding_and_replacing_text_and_patterns() {
     let mut a = Automation::new();
     let id = ok(&mut a, "doc_new", json!({ "text": "<book id=\"b1\"/>\n<Book id=\"b2\"/>\n<notebook/>" }))["id"].as_u64().expect("id");

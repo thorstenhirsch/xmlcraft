@@ -34,6 +34,8 @@ pub struct SyntaxTokens {
     pub info: Color32,
     /// The background of a search match.
     pub search_match: Color32,
+    /// The background of the selection Find is kept in.
+    pub search_scope: Color32,
     /// The background of the names of the two tags of an element, when the caret is in or next to one of them.
     pub tag_match: Color32,
     /// The background of the places an XSLT back-mapping marks: what was written, and what wrote it.
@@ -60,6 +62,7 @@ impl SyntaxTokens {
                 warning: rgb(0x9A, 0x62, 0x00),
                 info: rgb(0x1B, 0x63, 0xE0),
                 search_match: Color32::from_rgba_unmultiplied(0xFF, 0xC8, 0x00, 0x50),
+                search_scope: Color32::from_rgba_unmultiplied(0x1B, 0x63, 0xE0, 0x18),
                 tag_match: Color32::from_rgba_unmultiplied(0x1B, 0x63, 0xE0, 0x18),
                 origin: Color32::from_rgba_unmultiplied(0x0E, 0x9F, 0x86, 0x34),
             },
@@ -79,6 +82,7 @@ impl SyntaxTokens {
                 warning: rgb(0xE5, 0xB0, 0x4A),
                 info: rgb(0x7A, 0xB0, 0xFF),
                 search_match: rgb(0x38, 0x2E, 0x08), // dark enough that the lightest text keeps 4.5:1 (a translucent amber would not)
+                search_scope: rgb(0x26, 0x2E, 0x48),
                 tag_match: rgb(0x1C, 0x2C, 0x48),
                 origin: rgb(0x11, 0x49, 0x40),
             },
@@ -176,6 +180,8 @@ pub struct XmlStyler {
     reach: Vec<usize>,
     /// What the find bar looks for, highlighted where it is in view.
     matches: Option<Matches>,
+    /// The selection Find is kept in (bytes of the whole text), tinted under the matches.
+    search_scope: Option<Range<usize>>,
     /// The names of the two tags of the element the caret is at (byte ranges of the whole text), highlighted.
     tag_match: Option<[Range<usize>; 2]>,
     /// The places an XSLT back-mapping marks (byte ranges of the whole text, in order, not overlapping).
@@ -231,6 +237,7 @@ impl XmlStyler {
             problems: Vec::new(),
             reach: Vec::new(),
             matches: None,
+            search_scope: None,
             tag_match: None,
             origins: Vec::new(),
             folds: Vec::new(),
@@ -296,6 +303,11 @@ impl XmlStyler {
     /// Highlight these matches; `None` for no highlights.
     pub fn set_matches(&mut self, matches: Option<Matches>) {
         self.matches = matches;
+    }
+
+    /// Tint the part of the text Find is kept in; `None` when it looks through all of it.
+    pub fn set_search_scope(&mut self, scope: Option<Range<usize>>) {
+        self.search_scope = scope;
     }
 
     /// Highlight these two tag names (ranges of the whole text); `None` for none.
@@ -532,6 +544,10 @@ impl LineStyler for XmlStyler {
             },
             Some(Matches::Lines(_)) | None => Vec::new(),
         };
+        // Under the matches: the selection Find is kept in.
+        if let Some(range) = self.search_scope.as_ref().and_then(|scope| on_line(scope, &line_range)) {
+            out.insert(0, Highlight { range, color: self.tokens.search_scope });
+        }
         // The tag names come last, so they are painted over a match that has them inside.
         let color = self.tokens.tag_match;
         out.extend(self.tag_match.iter().flatten().filter_map(|name| on_line(name, &line_range).map(|range| Highlight { range, color })));
@@ -837,11 +853,18 @@ mod tests {
     #[test]
     fn text_is_still_readable_on_a_search_match_and_on_matching_tag_names() {
         use HighlightClass::*;
-        for (kind, which) in [ThemeKind::Light, ThemeKind::Dark].into_iter().flat_map(|k| [(k, "search match"), (k, "tag match")]) {
+        for (kind, which) in
+            [ThemeKind::Light, ThemeKind::Dark].into_iter().flat_map(|k| [(k, "search match"), (k, "tag match"), (k, "search scope")])
+        {
             let tokens = Tokens::for_kind(kind);
             let colors = editor_colors(&tokens);
             let syntax = SyntaxTokens::for_kind(kind);
-            let shown = composite(if which == "search match" { syntax.search_match } else { syntax.tag_match }, colors.background);
+            let tint = match which {
+                "search match" => syntax.search_match,
+                "tag match" => syntax.tag_match,
+                _ => syntax.search_scope,
+            };
+            let shown = composite(tint, colors.background);
             let mut readable = vec![colors.text];
             readable.extend(
                 [
