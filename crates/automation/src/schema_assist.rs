@@ -1,9 +1,10 @@
 //! `xsd_complete`, `dtd_complete` and `dtd_definition`: what may be written at a place of a schema or a DTD file, and where what a DTD
-//! file names is declared. `dtd_rename` and `xsd_rename` change a name where it is written.
+//! file names is declared. `dtd_rename` and `xsd_rename` change a name where it is written; `xsd_edit` changes a part of a schema.
 
 use serde_json::{Value, json};
 use xmlcraft_engine::analysis::MAX_ANALYSED_BYTES;
 use xmlcraft_engine::language::Language;
+use xmlcraft_engine::xsd_edit::{self, Change, Compositor};
 use xmlcraft_engine::xsd_rename::{self, Refusal};
 use xmlcraft_text::{Buffer, Edit};
 
@@ -89,6 +90,24 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             read_only: false,
             destructive: false,
             handler: xsd_rename,
+        },
+        ToolDef {
+            name: "xsd_edit",
+            title: "Change a part of an XML Schema",
+            description: "Change what is at a position (`line` and `column`, from 1, or a byte `offset`) in the start tag of an element of an open schema document (`id`), as the schema diagram does. `change` is `occurs` (with `min` and \
+                          `max`, a number or \"unbounded\"), `required` (of an attribute, with `required`), `add_element` or `add_attribute` (with `name`; of type string; on the schema element a global one), `add_type` (a complex type of the schema, with `name`), \
+                          `add_compositor` (with `kind`), `set_type` (of an element or attribute, with `name` and the type's `namespace`), `remove`, `move` (with `down`), or `compositor` (with `kind`: sequence, choice or all). Each is a minimal edit and one undo step, \
+                          not saved. Without `change`, answers what can be done there.",
+            input_schema: json!({ "type": "object", "properties": {
+                "id": { "type": "integer" }, "line": { "type": "integer", "minimum": 1 }, "column": { "type": "integer", "minimum": 1 }, "offset": { "type": "integer", "minimum": 0 },
+                "change": { "type": "string", "enum": ["occurs", "required", "add_element", "add_attribute", "add_type", "add_compositor", "set_type", "remove", "move", "compositor"] },
+                "namespace": { "type": "string" },
+                "min": { "type": "integer", "minimum": 0 }, "max": { "type": ["integer", "string"] }, "required": { "type": "boolean" },
+                "name": { "type": "string", "minLength": 1 }, "down": { "type": "boolean" }, "kind": { "type": "string", "enum": ["sequence", "choice", "all"] }
+            }, "required": ["id"], "additionalProperties": false }),
+            read_only: false,
+            destructive: false,
+            handler: xsd_edit_tool,
         },
         ToolDef {
             name: "dtd_rename",
@@ -274,6 +293,70 @@ fn open_schema(a: &mut Automation, location: &str) -> Result<usize> {
     let path = a.confinement.resolve_read(&path).map_err(|_| cannot())?;
     let loaded = xmlcraft_platform::files::read_file(&path).map_err(|_| cannot())?;
     a.session.open(Some(path), &loaded.bytes, Some(loaded.stamp)).map_err(|e| crate::ToolError::Failed(e.to_string()))
+}
+
+/// What `change` and its arguments ask for.
+fn change_of(what: &str, args: &Value) -> Result<Change> {
+    let missing = |what: &str| crate::ToolError::InvalidArgs(what.to_owned());
+    let number = |v: &Value| v.as_u64().and_then(|n| u32::try_from(n).ok());
+    let flag = |key: &str| args.get(key).and_then(Value::as_bool);
+    let name = || crate::documents::text_arg(args, "name").map(str::to_owned).ok_or_else(|| missing("this change needs a name"));
+    Ok(match what {
+        "occurs" => {
+            let min = args.get("min").and_then(number).ok_or_else(|| missing("occurs needs min"))?;
+            let max = match args.get("max") {
+                Some(Value::String(word)) if word == "unbounded" => None,
+                Some(value) => Some(number(value).ok_or_else(|| missing("max is a number or \"unbounded\""))?),
+                None => return Err(missing("occurs needs max")),
+            };
+            Change::Occurs { min, max }
+        }
+        "required" => Change::Required(flag("required").ok_or_else(|| missing("required needs required"))?),
+        "add_element" => Change::AddElement { name: name()? },
+        "add_attribute" => Change::AddAttribute { name: name()? },
+        "add_type" => Change::AddType { name: name()? },
+        "set_type" => {
+            let namespace = crate::documents::text_arg(args, "namespace").filter(|n| !n.is_empty()).map(str::to_owned);
+            Change::SetType { namespace, name: name()? }
+        }
+        "remove" => Change::Remove,
+        "move" => Change::Move { down: flag("down").ok_or_else(|| missing("move needs down"))? },
+        "compositor" | "add_compositor" => {
+            let kind = crate::documents::text_arg(args, "kind").and_then(Compositor::from_name);
+            let kind = kind.ok_or_else(|| missing("this change needs kind: sequence, choice or all"))?;
+            if what == "compositor" { Change::Compositor(kind) } else { Change::AddCompositor(kind) }
+        }
+        _ => return Err(missing("change is not one the tool knows")),
+    })
+}
+
+fn xsd_edit_tool(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
+    let index = crate::documents::index_of(a, crate::documents::id_arg(args)?)?;
+    let Some(doc) = a.session.document(index) else { return fail("the document disappeared") };
+    if !doc.language().is_xml() {
+        return fail("xsd_edit changes an XML Schema");
+    }
+    let text = doc.editor().text();
+    let offset = position_arg(&text, &Buffer::from_text(&text), args)?;
+    let broken = |_| crate::ToolError::Failed("the schema could not be read; this is a bug".into());
+    let refused = |why: xsd_edit::Refusal| crate::ToolError::Failed(why.to_string());
+    let Some(what) = crate::documents::text_arg(args, "change") else {
+        let offers = xmlcraft_engine::guard(|| xsd_edit::offers(&text, offset)).map_err(broken)?.map_err(refused)?;
+        return json_result(json!({
+            "occurs": offers.occurs.map(|(min, max)| json!({ "min": min, "max": max.map_or_else(|| json!("unbounded"), |m| json!(m)) })),
+            "required": offers.required, "add_element": offers.add_element, "add_attribute": offers.add_attribute,
+            "remove": offers.remove, "up": offers.up, "down": offers.down, "compositor": offers.compositor.map(Compositor::name),
+            "add_compositor": offers.add_compositor, "set_type": offers.type_of.is_some(), "type": offers.type_of.flatten(),
+        }));
+    };
+    let change = change_of(what, args)?;
+    let made = xmlcraft_engine::guard(|| xsd_edit::change(&text, offset, &change)).map_err(broken)?.map_err(refused)?;
+    let Some(doc) = a.session.document_mut(index) else { return fail("the document disappeared") };
+    if !doc.editor_mut().apply_edits(&made.edits) {
+        return fail("the schema could not be changed");
+    }
+    let at = position_json(doc.editor().buffer(), made.select.start);
+    json_result(json!({ "document": crate::documents::describe(doc), "at": at }))
 }
 
 fn dtd_definition(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {

@@ -101,3 +101,49 @@ fn a_file_outside_the_root_is_not_changed_and_then_nothing_is() {
     assert!(error.to_string().contains("declares the name") || error.to_string().contains("cannot be changed"), "{error}");
     assert_eq!(call(&mut a, "doc_text", &json!({ "id": id }))["text"].as_str(), Some(main.as_str()));
 }
+
+#[test]
+fn a_part_of_a_schema_is_changed_where_it_is_and_one_undo_takes_it_back() {
+    let dir = tempfile::tempdir().expect("dir");
+    let root = dir.path();
+    let xsd = format!(
+        "<xs:schema {NS}>\r\n  <xs:element name=\"a\">\r\n    <xs:complexType>\r\n      <xs:sequence>\r\n        <xs:element name=\"b\" type=\"xs:string\"/>\r\n      </xs:sequence>\r\n    </xs:complexType>\r\n  </xs:element>\r\n</xs:schema>\r\n"
+    );
+    std::fs::write(root.join("a.xsd"), &xsd).expect("writes");
+    let mut a = Automation::with_root(root).expect("root");
+    let id = call(&mut a, "doc_open", &json!({ "path": "a.xsd" }))["id"].as_u64().expect("id");
+    let at = |marker: &str| xsd.find(marker).expect("there") + 1;
+    let offers = call(&mut a, "xsd_edit", &json!({ "id": id, "offset": at("<xs:element name=\"b\"") }));
+    assert_eq!(
+        (offers["occurs"]["min"].as_u64(), offers["remove"].as_bool(), offers["add_element"].as_bool()),
+        (Some(1), Some(true), Some(false)),
+        "{offers}"
+    );
+    let done =
+        call(&mut a, "xsd_edit", &json!({ "id": id, "offset": at("<xs:element name=\"b\""), "change": "occurs", "min": 0, "max": "unbounded" }));
+    assert_eq!(done["at"][0].as_u64(), Some(5), "{done}");
+    let text = |a: &mut Automation| call(a, "doc_text", &json!({ "id": id }))["text"].as_str().expect("text").to_owned();
+    assert_eq!(text(&mut a), xsd.replace("type=\"xs:string\"", "type=\"xs:string\" minOccurs=\"0\" maxOccurs=\"unbounded\""));
+    call(&mut a, "doc_undo", &json!({ "id": id }));
+    assert_eq!(text(&mut a), xsd);
+    let done = call(&mut a, "xsd_edit", &json!({ "id": id, "offset": at("<xs:sequence"), "change": "add_element", "name": "c" }));
+    assert_eq!(done["at"][0].as_u64(), Some(6), "{done}");
+    assert_eq!(
+        text(&mut a),
+        xsd.replace("\r\n      </xs:sequence>", "\r\n        <xs:element name=\"c\" type=\"xs:string\"/>\r\n      </xs:sequence>")
+    );
+    assert_eq!(std::fs::read_to_string(root.join("a.xsd")).expect("reads"), xsd, "nothing is saved");
+
+    // Refused, with nothing changed.
+    let before = text(&mut a);
+    for (args, why) in [
+        (json!({ "id": id, "offset": at("<xs:schema"), "change": "remove" }), "cannot be done"),
+        (json!({ "id": id, "offset": at("<xs:sequence"), "change": "add_element", "name": "not a name" }), "not a name"),
+        (json!({ "id": id, "offset": at("<xs:sequence"), "change": "occurs", "min": 2, "max": 1 }), "more than the most"),
+        (json!({ "id": id, "offset": at("<xs:sequence"), "change": "occurs", "min": 0 }), "needs max"),
+    ] {
+        let error = a.call("xsd_edit", &args).expect_err(why);
+        assert!(error.to_string().contains(why), "{error}");
+    }
+    assert_eq!(text(&mut a), before);
+}
