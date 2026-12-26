@@ -30,6 +30,37 @@ fn types_enums_and_constants() {
     assert_eq!(check(r#"{"const":false}"#, "0"), [("const", String::new())], "false is not 0");
 }
 
+/// Where each `format` warning is.
+fn warned(schema: &str, instance: &str) -> Vec<String> {
+    let found = SchemaSet::new(read(schema), "", Draft::D2020_12, &NoLoader).validate(&read(instance));
+    assert!(found.warnings.iter().all(|w| w.keyword == "format"), "{:?}", found.warnings);
+    found.warnings.into_iter().map(|w| w.instance).collect()
+}
+
+#[test]
+fn a_text_that_is_not_of_its_format_is_warned_about_and_stays_valid() {
+    let s = r#"{"properties":{"day":{"type":"string","format":"date"},"n":{"format":"date"},"x":{"format":"no-such-format"}}}"#;
+    let instance = r#"{"day":"2024-13-01","n":7,"x":"?"}"#;
+    assert_eq!(warned(s, instance), ["/day"], "only texts, and only formats that are known");
+    let found = SchemaSet::new(read(s), "", Draft::D2020_12, &NoLoader).validate(&read(instance));
+    assert!(found.is_valid(), "{found:?}");
+    assert_eq!(found.warnings[0].message, "The text is not of the format 'date', like \"2000-01-01\".");
+    assert_eq!(found.warnings[0].schema, "/properties/day/format");
+}
+
+#[test]
+fn only_the_alternative_that_matches_warns() {
+    let either = r#"{"anyOf":[{"format":"ipv4"},{"format":"ipv6"}]}"#;
+    assert_eq!(warned(either, r#""::1""#), Vec::<String>::new(), "one of them fits");
+    assert_eq!(warned(either, r#""nonsense""#), [""], "none fits: said once");
+    let one = r#"{"oneOf":[{"type":"integer","format":"date"},{"type":"string","format":"email"}]}"#;
+    assert_eq!(warned(one, r#""a@b""#), Vec::<String>::new());
+    assert_eq!(warned(one, r#""a""#), [""]);
+    assert_eq!(warned(r#"{"not":{"type":"integer","format":"date"},"if":{"format":"date"},"then":true}"#, r#""x""#), Vec::<String>::new());
+    assert_eq!(warned(r#"{"contains":{"format":"date"}}"#, r#"["x"]"#), Vec::<String>::new());
+    assert_eq!(warned(r#"{"allOf":[{"items":{"format":"date"}}]}"#, r#"["x","2000-01-01"]"#), ["/0"]);
+}
+
 #[test]
 fn numbers_are_compared_exactly() {
     let s = r#"{"minimum":0.1,"maximum":10,"multipleOf":0.0001}"#;
