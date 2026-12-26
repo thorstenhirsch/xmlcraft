@@ -230,3 +230,124 @@ fn what_cannot_be_drawn_says_why() {
     wait_for(&mut h, 30, "the reason", |h| h.query_all_by_label_contains("names no XML Schema").next().is_some());
     assert!(h.query_by_label("Assign Schema…").is_some());
 }
+
+/// Choose `entry` in the drop-down called `name`.
+fn pick(h: &mut Harness<'static, XmlCraftApp>, name: &str, entry: &str) {
+    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, name).click();
+    h.run_steps(3);
+    click(h, entry);
+}
+
+/// The field with this name (its caption is called the same).
+fn field<'h>(h: &'h Harness<'static, XmlCraftApp>, name: &'h str) -> egui_kittest::Node<'h> {
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, name)
+}
+
+/// The text of the document being shown.
+fn shown_text(h: &Harness<'static, XmlCraftApp>) -> String {
+    h.state().session.active_document().expect("shown").editor().text()
+}
+
+#[test]
+fn the_controls_of_a_node_change_the_schema_as_little_as_they_need_and_undo_takes_it_back() {
+    let dir = tempfile::tempdir().expect("dir");
+    let (schema, _) = files(dir.path());
+    let mut h = shell();
+    open(&mut h, &schema);
+    show_diagram(&mut h);
+    let item = "element item, type xs:string, 1 to unbounded";
+    wait_for(&mut h, 30, "the element", |h| node(h, item));
+    click(&mut h, item);
+    pick(&mut h, "Occurs", "Any number");
+    let changed = SCHEMA.replace("maxOccurs=\"unbounded\"", "maxOccurs=\"unbounded\" minOccurs=\"0\"");
+    assert_eq!(shown_text(&h), changed, "{}", h.state().status);
+    assert_eq!(selected(&h), "xs:element", "what changed is selected in the text");
+    assert!(h.state_mut().execute("edit.undo"));
+    assert_eq!(shown_text(&h), SCHEMA);
+    assert_eq!(std::fs::read_to_string(&schema).expect("reads"), SCHEMA, "nothing is saved");
+}
+
+#[test]
+fn an_element_is_added_by_name_moved_and_removed_from_the_diagram() {
+    let dir = tempfile::tempdir().expect("dir");
+    let (schema, _) = files(dir.path());
+    let mut h = shell();
+    open(&mut h, &schema);
+    show_diagram(&mut h);
+    // (The diagram's own name for the node: Entry Helpers lists a "sequence" too.)
+    wait_for(&mut h, 30, "the sequence", |h| node(h, "sequence, expanded"));
+    click(&mut h, "sequence, expanded");
+    click(&mut h, "Add element");
+    field(&h, "Name of the new element").type_text("two words");
+    h.run_steps(2);
+    click(&mut h, "Add");
+    assert!(h.state().status.contains("not a name"), "{}", h.state().status);
+    assert_eq!(shown_text(&h), SCHEMA, "and the field stays");
+    field(&h, "Name of the new element").focus();
+    h.run_steps(1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    field(&h, "Name of the new element").type_text("note");
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    let added = SCHEMA.replace("maxOccurs=\"unbounded\"/>\n", "maxOccurs=\"unbounded\"/>\n        <xs:element name=\"note\" type=\"xs:string\"/>\n");
+    assert_eq!(shown_text(&h), added, "{}", h.state().status);
+    let note = "element note, type xs:string";
+    wait_for(&mut h, 30, "the new node, selected", |h| node(h, note) && is_chosen(h, note));
+    click(&mut h, "Move up");
+    let item = "<xs:element name=\"item\" type=\"xs:string\" maxOccurs=\"unbounded\"/>";
+    let new = "<xs:element name=\"note\" type=\"xs:string\"/>";
+    let moved = added.replace(item, "@").replace(new, item).replace('@', new);
+    assert_eq!(shown_text(&h), moved, "{}", h.state().status);
+    wait_for(&mut h, 30, "the diagram of the moved element", |h| {
+        let top = |label| h.query_by_label(label).map(|n| n.rect().top());
+        let above = top(note).zip(top("element item, type xs:string, 1 to unbounded")).is_some_and(|(note, item)| note < item);
+        above && is_chosen(h, note)
+    });
+    click(&mut h, "Remove");
+    assert_eq!(shown_text(&h), SCHEMA, "{}", h.state().status);
+}
+
+#[test]
+fn a_type_is_chosen_and_the_schema_gets_a_new_type_from_the_diagram() {
+    let dir = tempfile::tempdir().expect("dir");
+    let (schema, _) = files(dir.path());
+    let mut h = shell();
+    open(&mut h, &schema);
+    show_diagram(&mut h);
+    let item = "element item, type xs:string, 1 to unbounded";
+    wait_for(&mut h, 30, "the element", |h| node(h, item));
+    click(&mut h, item);
+    pick(&mut h, "Type", "xs:int");
+    let typed = SCHEMA.replace("name=\"item\" type=\"xs:string\"", "name=\"item\" type=\"xs:int\"");
+    assert_eq!(shown_text(&h), typed, "{}", h.state().status);
+
+    wait_for(&mut h, 30, "the diagram of the new type", |h| node(h, "element item, type xs:int, 1 to unbounded"));
+    click(&mut h, "Add to schema");
+    click(&mut h, "New type…");
+    field(&h, "Name of the new type").type_text("Money");
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    let added = typed.replace("</xs:schema>", "  <xs:complexType name=\"Money\">\n    <xs:sequence/>\n  </xs:complexType>\n</xs:schema>");
+    assert_eq!(shown_text(&h), added, "{}", h.state().status);
+    // The diagram turns to what is new: the type, with its empty sequence.
+    wait_for(&mut h, 30, "the new type in the diagram", |h| h.query_all_by_label_contains("Money").next().is_some());
+}
+
+#[test]
+fn delete_on_a_node_of_the_tree_removes_it() {
+    let dir = tempfile::tempdir().expect("dir");
+    let (schema, _) = files(dir.path());
+    let mut h = shell();
+    open(&mut h, &schema);
+    show_diagram(&mut h);
+    let item = "element item, type xs:string, 1 to unbounded";
+    wait_for(&mut h, 30, "the element", |h| node(h, item));
+    click(&mut h, item);
+    assert!(is_chosen(&h, item));
+    h.key_press(egui::Key::Delete);
+    h.run_steps(3);
+    let item_line = "        <xs:element name=\"item\" type=\"xs:string\" maxOccurs=\"unbounded\"/>\n";
+    assert_eq!(shown_text(&h), SCHEMA.replace(item_line, ""), "{}", h.state().status);
+}

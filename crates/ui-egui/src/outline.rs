@@ -657,7 +657,7 @@ fn menu(ui: &mut egui::Ui, item: &OutlineItem, language: Language) -> Option<Men
     }
     if language == Language::Xml {
         ui.separator();
-        entry(ui, tl!("Rename Element…"), MenuAction::Command("xml.rename_element"));
+        entry(ui, tl!("Rename…"), MenuAction::Command("xml.rename_element"));
         entry(ui, tl!("Wrap in Tag"), MenuAction::CommandOnSelection("xml.wrap_in_tag"));
         entry(ui, tl!("Unwrap Element"), MenuAction::Command("xml.unwrap_element"));
     }

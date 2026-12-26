@@ -1,10 +1,13 @@
 //! Schema, the tool window of the content-model diagram. For an XML Schema it draws the components declared in it; for an XML document
 //! the schema that describes it, with the element at the caret selected. A click selects a node and shows where it is declared (opening
 //! the schema document), and the diagram stays while the files of one schema are moved between. Nodes open and close, the picture pans
-//! and zooms, the arrow keys walk the tree, and the diagram and the documentation of the whole schema can be written to files.
+//! and zooms, the arrow keys walk the tree, and the diagram and the documentation of the whole schema can be written to files. The
+//! schema is changed from the diagram too (`edit`).
 //!
 //! The schema is read on a thread a moment after what it is made of changed (`xmlcraft_engine::schema_view`), with the resolver the app
 //! validates with; the diagram is rebuilt from it (lazily and within limits) when what is shown of it changes.
+
+mod edit;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -42,9 +45,9 @@ const MIN_ZOOM: f32 = 0.35;
 const MAX_ZOOM: f32 = 2.0;
 /// The room around the diagram in the canvas.
 const MARGIN: f32 = 16.0;
-/// The height of the line of details under the canvas, and with a second line for what is said of the node.
-const DETAILS: f32 = 34.0;
-const DETAILS_SAID: f32 = 56.0;
+/// The width of a panel from which the inspector stands beside the diagram, and how wide it is then.
+const WIDE: f32 = 640.0;
+const INSPECTOR: f32 = 236.0;
 /// The most components the picker lists at once.
 const PICKER_ROWS: usize = 300;
 /// The most global elements drawn together, and how many a schema may declare for that to be how it opens.
@@ -84,6 +87,16 @@ pub(crate) struct SchemaTool {
     state: ViewState,
     drawn: Option<Drawn>,
     selected: Option<String>,
+    /// What can be done with a node: of which reading of the schema, and which node.
+    offers: Option<(u64, String, edit::NodeOffers)>,
+    /// The name being typed for a new element or attribute.
+    adding: Option<edit::Adding>,
+    /// What is to be selected when the schema has been read again: its document and offset.
+    select_after: Option<(String, usize)>,
+    /// The schema was changed from here: it is read again without waiting, so that the next click acts on what is there.
+    read_now: bool,
+    /// How high the inspector was, where it is below the canvas.
+    strip_height: f32,
     /// Where the top left of the diagram is, from the top left of the canvas.
     pan: Vec2,
     zoom: f32,
@@ -122,6 +135,11 @@ impl SchemaTool {
             state: ViewState::default(),
             drawn: None,
             selected: None,
+            offers: None,
+            adding: None,
+            select_after: None,
+            read_now: false,
+            strip_height: 0.0,
             pan: vec2(MARGIN, MARGIN),
             zoom: 1.0,
             place: true,
@@ -305,6 +323,11 @@ struct Asked {
     assign: bool,
     /// Show the diagram of the document shown rather than of the one it is kept on.
     follow_active: bool,
+    /// A change to a node or to the schema, something to type the name of (of a node, or of the schema), a node to rename.
+    edit: Option<(String, xmlcraft_engine::xsd_edit::Change)>,
+    global: Option<xmlcraft_engine::xsd_edit::Change>,
+    add: Option<(Option<String>, edit::Added)>,
+    rename: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -369,8 +392,10 @@ impl XmlCraftApp {
             tool.due = None;
             return;
         }
-        // A document asked about for the first time is read at once; an edit waits for a quiet moment.
-        let first = tool.shown.as_ref().is_none_or(|s| s.doc != source) && tool.requested.is_none();
+        // A document asked about for the first time is read at once, and so is a change made from the diagram; typing waits for a quiet
+        // moment.
+        let asked_now = std::mem::take(&mut tool.read_now);
+        let first = asked_now || (tool.shown.as_ref().is_none_or(|s| s.doc != source) && tool.requested.is_none());
         match tool.due {
             Some((due, wanted)) if wanted == key && !first => {
                 if now < due {
@@ -413,6 +438,14 @@ impl XmlCraftApp {
             tool.seen_caret = None;
         }
         let Some(model) = tool.model().cloned() else { return };
+        // What a change from the diagram made is selected, followed or not.
+        if let Some((location, offset)) = self.schema_tool.select_after.take()
+            && let Some(index) = model.locations.iter().position(|l| *l == location || same_location(l, Path::new(&location)))
+        {
+            self.select_written_at(&model, index, offset);
+            self.schema_tool.reveal = true;
+        }
+        let tool = &mut self.schema_tool;
         if tool.root_id().is_none() {
             // The component of the document's root element, or the schema's own first one.
             let root_name = self.session.position_of(source).and_then(|i| self.session.document(i)).filter(|_| !model.own).and_then(|d| {
@@ -533,40 +566,14 @@ impl XmlCraftApp {
         }
     }
 
-    /// Show where the node `key` is declared, opening its schema document.
-    fn jump_to_declaration(&mut self, key: &str, focus: bool) {
-        let Some(model) = self.schema_tool.model().cloned() else { return };
-        let Some(drawn) = &self.schema_tool.drawn else { return };
-        let Some(node) = drawn.diagram.find(key).and_then(|i| drawn.diagram.node(i)) else { return };
-        let Some(place) = node.declaration.clone().or_else(|| node.used_at.clone()) else { return };
-        let Some(location) = model.locations.get(place.document).cloned() else { return };
-        let source = self.schema_tool.shown.as_ref().map(|s| s.doc);
-        let open = self.session.documents().iter().find(|d| d.path().is_some_and(|p| same_location(&location, p))).map(xmlcraft_engine::Document::id);
-        let target = match open {
-            Some(id) => Some(id),
-            // The schema is the document asked about itself.
-            None if location.is_empty() || (model.own && place.document == 0) => source,
-            None if location.starts_with("bundled:") || location.contains("://") => None,
-            None => {
-                if self.open_path(Path::new(&location)) {
-                    self.session.active_document().map(xmlcraft_engine::Document::id)
-                } else {
-                    None
-                }
-            }
-        };
-        let Some(index) = target.and_then(|id| self.session.position_of(id)) else {
-            self.status = fmt(tl!("The declaration is in {file}, which cannot be opened"), &[("file", &location)]);
-            return;
-        };
-        // The text may have changed since the schema was read: the place is only selected where it still holds what it held.
-        let read = model.texts.get(place.document).and_then(|t| t.get(place.start..place.end)).map(str::to_owned);
-        let Some(doc) = self.session.document_mut(index) else { return };
-        let holds = doc.editor().buffer().slice(place.start..place.end).ok().map(|t| t.to_string());
-        if read.is_none() || holds != read {
-            self.status = tl!("The declaration has moved: the diagram is updated in a moment").to_owned();
-            return;
-        }
+    /// Show where the node `key` is declared, opening its schema document. Whether it is shown now.
+    fn jump_to_declaration(&mut self, key: &str, focus: bool) -> bool {
+        let Some(model) = self.schema_tool.model().cloned() else { return false };
+        let Some(drawn) = &self.schema_tool.drawn else { return false };
+        let Some(node) = drawn.diagram.find(key).and_then(|i| drawn.diagram.node(i)) else { return false };
+        let Some(place) = node.declaration.clone().or_else(|| node.used_at.clone()) else { return false };
+        let Some(index) = self.schema_document_of(&model, &place) else { return false };
+        let Some(doc) = self.session.document_mut(index) else { return false };
         doc.editor_mut().break_undo_group();
         doc.editor_mut().set_selection(place.start, place.end);
         let (id, version, head) = (doc.id(), doc.editor().version(), doc.editor().primary().head());
@@ -576,6 +583,7 @@ impl XmlCraftApp {
         if focus {
             self.focus_editor = true;
         }
+        true
     }
 
     /// Ask where the diagram (as SVG) or the documentation of the schema is to be written.
@@ -934,8 +942,11 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
             return;
         }
         toolbar(ui, tool, &name, pinned.is_some(), loading, &mut asked);
+        if tool.adding.as_ref().is_some_and(edit::Adding::of_the_schema) {
+            edit::name_field(ui, tool, &mut asked);
+        }
         ui.add_space(4.0);
-        canvas(ui, tool, &mut asked);
+        diagram(ui, tool, &mut asked);
     });
     if asked.follow_active {
         app.schema_tool.source = None;
@@ -944,6 +955,27 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
     }
     if let Some((key, focus)) = asked.jump {
         app.jump_to_declaration(&key, focus);
+    }
+    if let Some((key, what)) = asked.add {
+        if key.is_some() {
+            app.schema_tool.selected.clone_from(&key);
+        }
+        app.schema_tool.adding = Some(edit::Adding::new(key, what));
+        ui.ctx().request_repaint();
+    }
+    if let Some(change) = asked.global {
+        app.change_schema(&change);
+        ui.ctx().request_repaint();
+    }
+    if let Some((key, change)) = asked.edit {
+        app.change_schema_node(&key, &change);
+        ui.ctx().request_repaint();
+    }
+    // Rename is the editor's command, on the declaration.
+    if let Some(key) = asked.rename
+        && app.jump_to_declaration(&key, false)
+    {
+        app.execute("xml.rename_element");
     }
     if let Some(export) = asked.export {
         app.export_schema(ui.ctx(), export);
@@ -997,6 +1029,18 @@ fn toolbar(ui: &mut egui::Ui, tool: &mut SchemaTool, document: &str, pinned: boo
             tool.seen_caret = None;
         }
         ui.add_space(8.0);
+        // A schema that is the document itself gets new components here.
+        if tool.model().is_some_and(|m| m.own) {
+            let button = widgets::ghost_button_sized(ui, "plus", tl!("Add to schema"), 26.0);
+            egui::Popup::menu(&button).show(|ui| {
+                for (label, what) in [(tl!("New element…"), edit::Added::GlobalElement), (tl!("New type…"), edit::Added::Type)] {
+                    if ui.button(label).clicked() {
+                        asked.add = Some((None, what));
+                        ui.close();
+                    }
+                }
+            });
+        }
         if widgets::ghost_button_sized(ui, "file-code", tl!("Export SVG…"), 26.0).clicked() {
             asked.export = Some(Export::Svg);
         }
@@ -1168,11 +1212,10 @@ fn place(tool: &mut SchemaTool, canvas: Vec2) {
     }
 }
 
-fn canvas(ui: &mut egui::Ui, tool: &mut SchemaTool, asked: &mut Asked) {
+fn canvas(ui: &mut egui::Ui, tool: &mut SchemaTool, asked: &mut Asked, below: f32) {
     let t = Tokens::get(ui.ctx());
     laid_out(ui, tool);
-    let details = tool.selected_node().map_or(0.0, |node| if said_of(node).is_empty() { DETAILS } else { DETAILS_SAID });
-    let size = vec2(ui.available_width(), (ui.available_height() - details).max(60.0));
+    let size = vec2(ui.available_width(), (ui.available_height() - below).max(60.0));
     let (rect, background) = ui.allocate_exact_size(size, Sense::click_and_drag());
     let background_id = background.id;
     background.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Group, true, tl!("Schema diagram")));
@@ -1212,6 +1255,8 @@ fn canvas(ui: &mut egui::Ui, tool: &mut SchemaTool, asked: &mut Asked) {
     let mut focused: Option<egui::Id> = None;
     let mut reached: Option<String> = None;
     let mut dragged = Vec2::ZERO;
+    // The node whose menu is asked for or open.
+    let mut menu_on: Option<(String, Response)> = None;
     for (index, node) in drawn.diagram.nodes.iter().enumerate() {
         let Some(Some(b)) = drawn.layout.boxes.get(index) else { continue };
         let screen = Rect::from_min_size(at((b.x, b.y)), vec2(b.w, b.h) * zoom);
@@ -1252,6 +1297,9 @@ fn canvas(ui: &mut egui::Ui, tool: &mut SchemaTool, asked: &mut Asked) {
             if resp.double_clicked() {
                 clicked_node = Some((node.key.clone(), true));
             }
+            if resp.secondary_clicked() || resp.context_menu_opened() {
+                menu_on = Some((node.key.clone(), resp.clone()));
+            }
             if node.documentation.is_some() || !node.details.is_empty() {
                 resp.on_hover_ui_at_pointer(|ui| tooltip(ui, node));
             }
@@ -1283,6 +1331,11 @@ fn canvas(ui: &mut egui::Ui, tool: &mut SchemaTool, asked: &mut Asked) {
         tool.selected = reached;
     }
     keys(ui, tool, asked, background_id, focused);
+    if let Some((key, response)) = menu_on {
+        tool.selected = Some(key.clone());
+        let found = tool.offers_of_selected().unwrap_or_default();
+        response.context_menu(|ui| edit::menu(ui, &found, &key, asked));
+    }
     if let Some(key) = toggled {
         tool.selected = Some(key.clone());
         tool.toggle(&key);
@@ -1297,8 +1350,31 @@ fn canvas(ui: &mut egui::Ui, tool: &mut SchemaTool, asked: &mut Asked) {
         }
         ui.ctx().request_repaint();
     }
-    if tool.selected_node().is_some() {
-        details_strip(ui, tool, asked);
+}
+
+/// The diagram with the inspector of what is selected: beside it where the panel is wide, below it where it is narrow.
+fn diagram(ui: &mut egui::Ui, tool: &mut SchemaTool, asked: &mut Asked) {
+    let height = ui.available_height();
+    if ui.available_width() >= WIDE {
+        let width = ui.available_width() - INSPECTOR - ui.spacing().item_spacing.x;
+        let column = egui::Layout::top_down(egui::Align::Min);
+        ui.horizontal_top(|ui| {
+            ui.allocate_ui_with_layout(vec2(width, height), column, |ui| canvas(ui, tool, asked, 0.0));
+            ui.allocate_ui_with_layout(vec2(INSPECTOR, height), column, |ui| {
+                ui.set_width(INSPECTOR);
+                egui::ScrollArea::vertical().id_salt("xmlcraft-schema-inspector").show(ui, |ui| inspector(ui, tool, asked));
+            });
+        });
+    } else {
+        // Below: the diagram leaves what the inspector took the last time, and no more than half.
+        let below = tool.strip_height.min(height / 2.0);
+        canvas(ui, tool, asked, below);
+        let shown = egui::ScrollArea::vertical().id_salt("xmlcraft-schema-inspector").show(ui, |ui| inspector(ui, tool, asked));
+        let used = shown.content_size.y + ui.spacing().item_spacing.y;
+        if (used - tool.strip_height).abs() > 0.5 {
+            tool.strip_height = used;
+            ui.ctx().request_repaint();
+        }
     }
 }
 
@@ -1328,6 +1404,10 @@ fn keys(ui: &mut egui::Ui, tool: &mut SchemaTool, asked: &mut Asked, canvas: egu
     ui.memory_mut(|m| {
         m.set_focus_lock_filter(focused, egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, ..Default::default() });
     });
+    // (Before the arrows of the tree, which would take Alt with them.)
+    if let Some(key) = tool.selected.clone() {
+        edit::keys(ui, &key, asked);
+    }
     let pressed = |ui: &mut egui::Ui, key: egui::Key| ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key));
     let centre = tool.canvas.size() / 2.0;
     if pressed(ui, egui::Key::Plus) || pressed(ui, egui::Key::Equals) {
@@ -1429,51 +1509,52 @@ fn said_of(node: &Node) -> String {
     said.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// What is said of the selected node under the canvas.
-fn details_strip(ui: &mut egui::Ui, tool: &mut SchemaTool, asked: &mut Asked) {
+/// What is said of the selected node, and what can be done with it and with the schema.
+fn inspector(ui: &mut egui::Ui, tool: &mut SchemaTool, asked: &mut Asked) {
     let t = Tokens::get(ui.ctx());
-    let Some(node) = tool.selected_node().cloned() else { return };
+    let Some(node) = tool.selected_node().cloned() else {
+        ui.add(egui::Label::new(egui::RichText::new(tl!("Select a part of the diagram to see and change it.")).color(t.text_muted)).wrap());
+        return;
+    };
     let model = tool.model().cloned();
     let root_component = tool.root_id().filter(|_| !tool.together);
     // A node whose component or type is another one can be shown by itself.
     let other = node.component.filter(|c| Some(*c) != root_component).or(node.type_component);
     let other = other.filter(|c| Some(*c) != root_component);
+    let mut facts = vec![node.kind.name().to_owned()];
+    if let Some(sub) = node.subtitle() {
+        facts.push(sub);
+    }
+    if let Some(occurs) = node.occurrence() {
+        facts.push(occurs);
+    }
+    if let Some(note) = &node.note {
+        facts.push(note.clone());
+    }
+    if let (Some(model), Some(place)) = (&model, &node.declaration)
+        && let Some(location) = model.locations.get(place.document).filter(|l| !l.is_empty())
+    {
+        facts.push(location.rsplit(['/', '\\']).next().unwrap_or(location).to_owned());
+    }
+    ui.add(egui::Label::new(egui::RichText::new(node.title()).font(theme::semibold(13.0)).color(t.text)).truncate());
+    ui.add(egui::Label::new(egui::RichText::new(facts.join(" · ")).font(theme::regular(12.0)).color(t.text_muted)).wrap());
+    edit::controls(ui, tool, &node, asked);
     ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        ui.label(egui::RichText::new(node.title()).font(theme::semibold(13.0)).color(t.text));
-        let mut facts = vec![node.kind.name().to_owned()];
-        if let Some(sub) = node.subtitle() {
-            facts.push(sub);
-        }
-        if let Some(occurs) = node.occurrence() {
-            facts.push(occurs);
-        }
-        if let Some(note) = &node.note {
-            facts.push(note.clone());
-        }
-        if let (Some(model), Some(place)) = (&model, &node.declaration)
-            && let Some(location) = model.locations.get(place.document).filter(|l| !l.is_empty())
+    ui.horizontal_wrapped(|ui| {
+        if (node.declaration.is_some() || node.used_at.is_some())
+            && widgets::ghost_button_sized(ui, "external-link", tl!("Go to declaration"), 24.0).clicked()
         {
-            facts.push(location.rsplit(['/', '\\']).next().unwrap_or(location).to_owned());
+            asked.jump = Some((node.key.clone(), true));
         }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if (node.declaration.is_some() || node.used_at.is_some())
-                && widgets::ghost_button_sized(ui, "external-link", tl!("Go to declaration"), 24.0).clicked()
-            {
-                asked.jump = Some((node.key.clone(), true));
-            }
-            if let Some(other) = other
-                && widgets::ghost_button_sized(ui, "list-tree", tl!("Show by itself"), 24.0).clicked()
-            {
-                tool.set_root_id(other, true);
-            }
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui.add(egui::Label::new(egui::RichText::new(facts.join(" · ")).font(theme::regular(12.0)).color(t.text_muted)).truncate());
-            });
-        });
+        if let Some(other) = other
+            && widgets::ghost_button_sized(ui, "list-tree", tl!("Show by itself"), 24.0).clicked()
+        {
+            tool.set_root_id(other, true);
+        }
     });
     let said = said_of(&node);
     if !said.is_empty() {
-        ui.add(egui::Label::new(egui::RichText::new(&said).font(theme::regular(12.0)).color(t.text)).truncate()).on_hover_text(&said);
+        let label = egui::Label::new(egui::RichText::new(&said).font(theme::regular(12.0)).color(t.text)).truncate();
+        ui.add(label).on_hover_text(&said);
     }
 }

@@ -181,3 +181,56 @@ fn in_a_dtd_file_rename_and_select_all_follow_the_name_and_not_the_word() {
     h.run_steps(3);
     assert_eq!(text(&h), "<!-- note -->\n<!ELEMENT memo (#PCDATA)>\n<!ELEMENT pad (memo*)>\n");
 }
+
+const XS: &str = "xmlns:xs=\"http://www.w3.org/2001/XMLSchema\"";
+
+#[test]
+fn in_a_schema_rename_changes_every_file_that_writes_the_name_and_saves_none() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut h = shell();
+    let main = format!("<xs:schema {XS}>\n  <xs:include schemaLocation=\"types.xsd\"/>\n  <xs:element name=\"a\" type=\"Code\"/>\n</xs:schema>\n");
+    let types = format!("<xs:schema {XS}>\n  <xs:simpleType name=\"Code\"><xs:restriction base=\"xs:string\"/></xs:simpleType>\n</xs:schema>\n");
+    let other = file(dir.path(), "types.xsd", &types);
+    assert!(h.state_mut().open_path(&file(dir.path(), "main.xsd", &main)));
+    h.run_steps(6);
+    put_caret(&mut h, main.find("type=\"Code\"").expect("there") + 8);
+    assert!(h.state_mut().execute("xml.rename_element"));
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("2 places in 2 files").is_some(), "the question says what changes");
+    assert!(h.query_by_label_contains("Files: main.xsd, types.xsd").is_some());
+    h.get_by_label("The new name").type_text("Sku");
+    h.run_steps(2);
+    h.get_by_label("Rename").click();
+    h.run_steps(4);
+    assert_eq!(text(&h), main.replace("\"Code\"", "\"Sku\""), "the document it was asked on stays in front");
+    let changed = h.state().session.documents().iter().find(|d| d.name() == "types.xsd").expect("opened");
+    assert_eq!(changed.editor().text(), types.replace("\"Code\"", "\"Sku\""));
+    assert!(changed.is_dirty());
+    assert_eq!(std::fs::read_to_string(&other).expect("reads"), types, "nothing is written");
+}
+
+#[test]
+fn in_a_schema_a_taken_name_is_refused_and_a_built_in_one_cannot_be_renamed() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut h = shell();
+    let xsd = format!(
+        "<xs:schema {XS}>\n  <xs:complexType name=\"A\"/>\n  <xs:complexType name=\"B\"/>\n  <xs:element name=\"e\" type=\"xs:string\"/>\n</xs:schema>\n"
+    );
+    assert!(h.state_mut().open_path(&file(dir.path(), "two.xsd", &xsd)));
+    h.run_steps(6);
+    put_caret(&mut h, xsd.find("xs:string").expect("there") + 4);
+    assert!(h.state_mut().execute("xml.rename_element"));
+    h.run_steps(3);
+    assert!(h.query_by_label("The new name").is_none(), "there is nothing to ask");
+    // On the tag of a declaration, what it declares.
+    put_caret(&mut h, xsd.find("<xs:complexType name=\"A\"").expect("there") + 5);
+    assert!(h.state_mut().execute("xml.rename_element"));
+    h.run_steps(3);
+    assert!(h.query_by_label("Rename Type").is_some());
+    h.get_by_label("The new name").type_text("B");
+    h.run_steps(2);
+    h.get_by_label("Rename").click();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("already").is_some(), "and the question stays up");
+    assert_eq!(text(&h), xsd);
+}

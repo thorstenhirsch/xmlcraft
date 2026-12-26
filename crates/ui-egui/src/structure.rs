@@ -1,17 +1,19 @@
 //! Working with the structure of the document: the element the caret is in can be renamed, wrapped, unwrapped, selected and copied as a
-//! path. What is found comes from the analysis of the text as it is; when that is not there yet, the commands say to wait.
+//! path. What is found comes from the analysis of the text as it is; when that is not there yet, the commands say to wait. Rename also
+//! serves the names of a DTD file and the components of an XML Schema (`schema_rename`).
 
 use xmlcraft_engine::analysis::OutlineItem;
 use xmlcraft_engine::dtd_refs::{Refusal, occurrences, rename};
 use xmlcraft_engine::elements::{self, RenameError};
 use xmlcraft_engine::language::Language;
 use xmlcraft_engine::node_path::node_path;
+use xmlcraft_engine::xsd_rename::Plan;
 
 use crate::XmlCraftApp;
 use crate::dialog::Dialog;
 use crate::i18n::{fmt, tl};
 use crate::kit::{self, PillKind, Tone};
-use crate::widgets;
+use crate::{schema_rename, widgets};
 
 /// What a new element is called when it is made by wrapping: a name to type over.
 const WRAP_NAME: &str = "element";
@@ -28,6 +30,16 @@ pub(crate) struct RenameForm {
     error: Option<String>,
     /// The keyboard goes to the field once, when the dialog opens.
     focus: bool,
+    /// On an XML Schema: what a rename of the component at `target` changes.
+    component: Option<Box<Plan>>,
+}
+
+impl RenameForm {
+    /// The question about the component `found` whose name is at `at`.
+    pub(crate) fn component(at: usize, found: Plan) -> Self {
+        let name = found.component.name.clone();
+        Self { target: at, declared: None, old: name.clone(), new: name, error: None, focus: true, component: Some(Box::new(found)) }
+    }
 }
 
 impl XmlCraftApp {
@@ -62,6 +74,9 @@ impl XmlCraftApp {
             self.open_rename_declared();
             return;
         }
+        if self.open_rename_component() {
+            return;
+        }
         let Some((_, item)) = self.element_at_caret() else { return };
         self.dialog = Some(Dialog::RenameElement(Box::new(RenameForm {
             target: item.name_range.start,
@@ -70,6 +85,7 @@ impl XmlCraftApp {
             new: item.name,
             error: None,
             focus: true,
+            component: None,
         })));
     }
 
@@ -92,6 +108,7 @@ impl XmlCraftApp {
             new: found.name,
             error: None,
             focus: true,
+            component: None,
         })));
     }
 
@@ -101,6 +118,14 @@ impl XmlCraftApp {
         let (old, declared) = match &dialog {
             Dialog::RenameElement(form) => (form.old.clone(), form.declared),
             _ => (String::new(), None),
+        };
+        // What a component of a schema is asked about: the title and the text, the files and what is left to do by hand.
+        let component = match &dialog {
+            Dialog::RenameElement(form) => form.component.as_ref().map(|found| {
+                let (title, text) = schema_rename::question(found);
+                (title, text, schema_rename::files_line(found), found.notes.clone())
+            }),
+            _ => None,
         };
         let title = match declared {
             Some("parameter entity") => tl!("Rename Parameter Entity"),
@@ -114,11 +139,12 @@ impl XmlCraftApp {
             Some(_) => tl!("Every place this file writes it is renamed, as one step you can undo. Other files are not changed."),
         }
         .to_owned();
+        let (title, text) = component.as_ref().map_or((title, text), |(title, text, ..)| ((*title).to_owned(), text.clone()));
         let (_, escaped) = kit::question(ctx, "xmlcraft-rename-element", 440.0, "text-cursor-input", Tone::Accent, &title, &text, |ui| {
             let Dialog::RenameElement(form) = &mut dialog else { return };
             ui.add_space(kit::GAP_GROUP);
             let field = ui.add(widgets::line(&mut form.new).hint_text(old.as_str()).desired_width(f32::INFINITY));
-            let what = if declared.is_some() { tl!("The new name") } else { tl!("The new name of the element") };
+            let what = if declared.is_some() || component.is_some() { tl!("The new name") } else { tl!("The new name of the element") };
             widgets::name_for_assistive_technology(ui, &field, what);
             if std::mem::take(&mut form.focus) {
                 field.request_focus();
@@ -136,6 +162,16 @@ impl XmlCraftApp {
             }
             if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 answer = Some(true);
+            }
+            if let Some((_, _, files, notes)) = &component {
+                if let Some(files) = files {
+                    ui.add_space(kit::GAP);
+                    kit::help(ui, files);
+                }
+                for note in notes {
+                    ui.add_space(kit::GAP);
+                    kit::banner(ui, Tone::Warn, note);
+                }
             }
             if let Some(message) = &form.error {
                 ui.add_space(kit::GAP);
@@ -194,6 +230,9 @@ impl XmlCraftApp {
         let new = form.new.trim().to_owned();
         if form.declared.is_some() {
             return self.rename_declared_now(form.target, &new);
+        }
+        if let Some(found) = &form.component {
+            return self.rename_component_now(found, &new);
         }
         let (item, text) = {
             let doc = self.session.active_document().ok_or_else(|| tl!("The document is gone.").to_owned())?;
