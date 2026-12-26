@@ -89,25 +89,7 @@ impl Limits {
     /// A string that fits: an example of the format, or a short text of an allowed length that the pattern accepts; none when nothing
     /// simple does.
     pub fn string(&self) -> Option<String> {
-        let example = self.format.as_deref().and_then(|format| {
-            Some(match format {
-                "date-time" => "2000-01-01T00:00:00Z",
-                "date" => "2000-01-01",
-                "time" => "00:00:00Z",
-                "duration" => "P1D",
-                "email" | "idn-email" => "user@example.com",
-                "hostname" | "idn-hostname" => "example.com",
-                "ipv4" => "192.0.2.1",
-                "ipv6" => "2001:db8::1",
-                "uri" | "uri-reference" | "iri" | "iri-reference" => "https://example.com/",
-                "uri-template" => "https://example.com/{id}",
-                "uuid" => "00000000-0000-0000-0000-000000000000",
-                "json-pointer" => "/a",
-                "relative-json-pointer" => "0",
-                "regex" => ".*",
-                _ => return None,
-            })
-        });
+        let example = self.format.as_deref().and_then(crate::format::example);
         let (least, most) = (self.min_length.unwrap_or(0), self.max_length.unwrap_or(usize::MAX));
         if least > most || least > MAX_MADE {
             return None;

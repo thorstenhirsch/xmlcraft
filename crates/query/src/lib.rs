@@ -23,6 +23,7 @@ mod program;
 mod schema_xpath;
 mod source_map;
 mod stack;
+mod syntax_message;
 mod trace;
 mod transform_fn;
 mod xslt;
@@ -365,7 +366,14 @@ pub fn compile(expression: &str, options: &Options) -> Result<(), QueryError> {
 /// The engine's compiled `expression`, compiled on a stack sized for it (`stack`, #220).
 fn compile_query(expression: &str, options: &Options) -> Result<xee_xpath::query::SequenceQuery, QueryError> {
     register_transform();
-    stack::for_expression(expression, || Queries::new(static_context(options)).sequence(expression)).map_err(|e| error_of(Phase::Compile, &e))
+    stack::for_expression(expression, || Queries::new(static_context(options)).sequence(expression)).map_err(|e| {
+        let mut error = error_of(Phase::Compile, &e);
+        // The parser says only that it is no expression (the limits it has say what they are themselves).
+        if e.error == xee_xpath::error::ErrorValue::XPST0003 {
+            error.message = syntax_message::describe(expression, error.span.clone());
+        }
+        error
+    })
 }
 
 /// Evaluate `expression` with the document `xml` as the context item.

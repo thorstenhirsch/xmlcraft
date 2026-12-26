@@ -37,6 +37,8 @@ pub struct Violation {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Outcome {
     pub violations: Vec<Violation>,
+    /// Texts that are not of the `format` their schema names. They do not make the instance invalid.
+    pub warnings: Vec<Violation>,
     /// More than [`MAX_VIOLATIONS`] were found, or the work was cut off: the list is not everything.
     pub truncated: bool,
 }
@@ -117,10 +119,18 @@ impl SchemaSet {
     /// Check `instance` against the first document of the set.
     pub fn validate(&self, instance: &Value) -> Outcome {
         let Some(doc) = self.docs.first() else { return Outcome::default() };
-        let mut run = Run { set: self, violations: Vec::new(), regexes: HashMap::new(), steps: 0, truncated: false, scope: vec![doc.base.clone()] };
+        let mut run = Run {
+            set: self,
+            violations: Vec::new(),
+            warnings: Vec::new(),
+            regexes: HashMap::new(),
+            steps: 0,
+            truncated: false,
+            scope: vec![doc.base.clone()],
+        };
         let base = doc.base.clone();
         run.eval(0, &doc.value, "", instance, "", &base, 0);
-        Outcome { violations: run.violations, truncated: run.truncated }
+        Outcome { violations: run.violations, warnings: run.warnings, truncated: run.truncated }
     }
 }
 
@@ -158,6 +168,7 @@ impl Ann {
 struct Run<'a> {
     set: &'a SchemaSet,
     violations: Vec<Violation>,
+    warnings: Vec<Violation>,
     regexes: HashMap<String, Option<Regex>>,
     steps: u64,
     truncated: bool,
@@ -510,14 +521,22 @@ impl Run<'_> {
         }
         if let Some(Data::Array(any)) = find(members, "anyOf").map(|v| &v.data) {
             let mark = self.violations.len();
+            let warned = self.warnings.len();
             let mut passed = false;
+            // The warnings of the alternative that fits best: none, when any that matches has none.
+            let mut fewest: Option<Vec<Violation>> = None;
             for (i, sub) in any.iter().enumerate() {
                 let r = self.eval(doc, sub, &format!("{sp}/anyOf/{i}"), inst, ip, base, depth + 1);
+                let own = self.warnings.split_off(warned.min(self.warnings.len()));
                 if r.valid {
                     passed = true;
                     ann.merge(r);
+                    if fewest.as_ref().is_none_or(|f| own.len() < f.len()) {
+                        fewest = Some(own);
+                    }
                 }
             }
+            self.warnings.extend(fewest.unwrap_or_default());
             self.violations.truncate(mark);
             if !passed && !any.is_empty() {
                 self.fail(ip, sp, "anyOf", format!("The value matches none of the {} alternatives.", any.len()));
@@ -526,14 +545,21 @@ impl Run<'_> {
         }
         if let Some(Data::Array(one)) = find(members, "oneOf").map(|v| &v.data) {
             let mark = self.violations.len();
+            let warned = self.warnings.len();
             let mut matched = 0usize;
             let mut merged = Ann::valid();
+            let mut kept = Vec::new();
             for (i, sub) in one.iter().enumerate() {
                 let r = self.eval(doc, sub, &format!("{sp}/oneOf/{i}"), inst, ip, base, depth + 1);
+                let own = self.warnings.split_off(warned.min(self.warnings.len()));
                 if r.valid {
                     matched += 1;
                     merged.merge(r);
+                    kept = own;
                 }
+            }
+            if matched == 1 {
+                self.warnings.extend(kept);
             }
             self.violations.truncate(mark);
             match matched {
@@ -552,9 +578,10 @@ impl Run<'_> {
         if let Some(sub) = find(members, "not")
             && (draft.boolean_schemas() || matches!(sub.data, Data::Object(_)))
         {
-            let mark = self.violations.len();
+            let (mark, warned) = (self.violations.len(), self.warnings.len());
             let r = self.eval(doc, sub, &format!("{sp}/not"), inst, ip, base, depth + 1);
             self.violations.truncate(mark);
+            self.warnings.truncate(warned);
             if r.valid {
                 self.fail(ip, sp, "not", "The value matches a schema that it must not match.".to_owned());
                 ann.valid = false;
@@ -563,9 +590,10 @@ impl Run<'_> {
         if draft >= Draft::D07
             && let Some(condition) = find(members, "if")
         {
-            let mark = self.violations.len();
+            let (mark, warned) = (self.violations.len(), self.warnings.len());
             let r = self.eval(doc, condition, &format!("{sp}/if"), inst, ip, base, depth + 1);
             self.violations.truncate(mark);
+            self.warnings.truncate(warned);
             let branch = if r.valid { "then" } else { "else" };
             if r.valid {
                 ann.merge(r);
@@ -660,6 +688,14 @@ impl Run<'_> {
             self.fail(ip, sp, "pattern", format!("The text does not match the pattern '{pattern}'."));
             ann.valid = false;
         }
+        if let Some(name) = find(members, "format").and_then(text_of)
+            && crate::format::fits(name, s) == Some(false)
+            && self.warnings.len() < MAX_VIOLATIONS
+        {
+            let like = crate::format::example(name).map_or_else(String::new, |e| format!(", like \"{e}\""));
+            let message = format!("The text is not of the format '{name}'{like}.");
+            self.warnings.push(Violation { instance: ip.to_owned(), schema: format!("{sp}/format"), keyword: "format", message });
+        }
     }
 
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
@@ -740,13 +776,14 @@ impl Run<'_> {
             && let Some(sub) = find(members, "contains")
         {
             let mut matches = BTreeSet::new();
-            let mark = self.violations.len();
+            let (mark, warned) = (self.violations.len(), self.warnings.len());
             for (i, item) in items.iter().enumerate() {
                 if self.eval(doc, sub, &format!("{sp}/contains"), item, &format!("{ip}/{i}"), base, depth + 1).valid {
                     matches.insert(i);
                 }
             }
             self.violations.truncate(mark);
+            self.warnings.truncate(warned);
             let min = if draft >= Draft::D2019_09 { count("minContains").unwrap_or(1.0) } else { 1.0 };
             let max = if draft >= Draft::D2019_09 { count("maxContains") } else { None };
             let found = matches.len() as f64;

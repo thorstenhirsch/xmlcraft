@@ -334,6 +334,10 @@ pub fn validate_data(text: &str, language: Language, version: u64, location: &st
             let args = vec![format!("{} ({})", v.message, v.keyword)];
             problems.push(own(Code::JsonSchemaViolation, at, args));
         }
+        for v in outcome.warnings {
+            let at = value.span_of_pointer(&v.instance).unwrap_or_else(|| value.span.clone());
+            problems.push(own(Code::JsonSchemaFormat, at, vec![format!("{} ({})", v.message, v.keyword)]));
+        }
     }
     let mut done = finish(version, problems);
     done.truncated |= truncated;
@@ -390,6 +394,17 @@ mod tests {
         // The meta-schema is what was asked: a type that there is not is found.
         let wrong = text.replace("\"integer\"", "\"intger\"");
         assert_eq!(check(&wrong, Language::Json(JsonFlavor::Json)).verdict, Verdict::Invalid);
+    }
+
+    #[test]
+    fn a_text_that_is_not_of_its_format_is_a_warning_at_its_place() {
+        let schema = r#"{"type":"object","properties":{"when":{"type":"string","format":"date"}}}"#;
+        let text = r#"{"$schema": "f.json", "when": "tomorrow"}"#;
+        let resolver = resolver(&[("/d/f.json", schema)]);
+        let v = validate_data(text, Language::Json(JsonFlavor::Json), 1, "/d/doc.json", &resolver);
+        assert_eq!((v.verdict, v.problems.len()), (Verdict::Valid, 1), "{:?}", v.problems);
+        assert_eq!(v.problems[0].diagnostic.code, Code::JsonSchemaFormat);
+        assert_eq!(v.problems[0].diagnostic.severity(), xmlcraft_syntax::Severity::Warning);
     }
 
     #[test]

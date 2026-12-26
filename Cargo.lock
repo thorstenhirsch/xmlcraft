@@ -7825,6 +7825,7 @@ dependencies = [
 name = "xmlcraft-json"
 version = "0.6.0"
 dependencies = [
+ "chrono",
  "proptest",
  "regex",
  "serde_json",

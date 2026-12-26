@@ -87,7 +87,7 @@ fn json_validate(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
             })
             .collect()
     };
-    let (syntax_errors, warnings) = (listed_of(Severity::Error), listed_of(Severity::Warning));
+    let (syntax_errors, mut warnings) = (listed_of(Severity::Error), listed_of(Severity::Warning));
 
     let named =
         instances.first().and_then(|root| root.get("$schema")).and_then(|v| if let Data::String(s) = &v.data { Some(s.clone()) } else { None });
@@ -126,6 +126,14 @@ fn json_validate(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
             listed.push(json!({
                 "instance_pointer": v.instance, "schema_pointer": v.schema, "keyword": v.keyword, "message": v.message,
                 "line": line, "column": column, "end_line": end_line, "end_column": end_column, "start": start, "end": end,
+            }));
+        }
+        for v in outcome.warnings.into_iter().take(MAX_LISTED.saturating_sub(warnings.len())) {
+            let span = root.span_of_pointer(&v.instance).unwrap_or(root.span.clone());
+            let (line, column) = position_json(&instance_buffer, span.start.min(instance_buffer.len()));
+            warnings.push(json!({
+                "severity": "warning", "code": "json-schema.format", "message": v.message,
+                "instance_pointer": v.instance, "schema_pointer": v.schema, "line": line, "column": column,
             }));
         }
     }

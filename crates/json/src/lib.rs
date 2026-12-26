@@ -12,6 +12,7 @@
 
 mod assist;
 mod draft;
+mod format;
 mod number;
 mod schema;
 mod uri;

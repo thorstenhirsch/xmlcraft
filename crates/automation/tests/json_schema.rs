@@ -199,3 +199,18 @@ fn the_last_of_a_repeated_name_is_checked_and_the_repetition_is_said() {
     let r = ok(&mut a, json!({ "text": "{\"other\":1,\"kind\":\"zz\",\"other\":\"x\",\"kind\":\"a\"}", "schema_text": schema }));
     assert_eq!((r["valid"].as_bool(), r["violation_count"].as_u64()), (Some(true), Some(0)), "the overridden values are not checked: {r}");
 }
+
+#[test]
+fn a_text_that_is_not_of_its_format_is_listed_with_the_warnings() {
+    let mut a = Automation::new();
+    let schema = r#"{"properties":{"mail":{"type":"string","format":"email"}}}"#;
+    let r = ok(&mut a, json!({ "text": "{\n  \"mail\": \"nobody\"\n}", "schema_text": schema }));
+    assert_eq!((r["valid"].as_bool(), r["violation_count"].as_u64()), (Some(true), Some(0)));
+    let warning = &r["warnings"][0];
+    assert_eq!(
+        (warning["code"].as_str(), warning["instance_pointer"].as_str(), warning["line"].as_u64()),
+        (Some("json-schema.format"), Some("/mail"), Some(2)),
+        "{}",
+        r["warnings"]
+    );
+}

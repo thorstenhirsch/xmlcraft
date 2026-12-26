@@ -72,6 +72,36 @@ fn lets_namespaces_and_phases() {
 }
 
 #[test]
+fn a_variable_that_cannot_be_read_takes_with_it_only_what_uses_it() {
+    let s = schema(
+        r#"<pattern><rule context="item">
+             <let name="broken" value="1 +"/>
+             <let name="through" value="$broken + 1"/>
+             <let name="n" value="number(@n)"/>
+             <let name="twice" value="$n * 2"/>
+             <let name="spare" value="count("/>
+             <assert test="$twice &lt; 6">item <value-of select="$n"/> twice is <value-of select="$twice"/></assert>
+             <assert test="$broken">uses it</assert>
+             <assert test="$through">uses it through another</assert>
+             <report test="not(@qty)">no quantity<value-of select="$broken"/></report>
+           </rule></pattern>"#,
+    );
+    let r = s.validate(ORDER, None).expect("validates");
+    let messages: Vec<&str> = r.findings.iter().map(|f| f.message.as_str()).collect();
+    assert_eq!(messages, ["item 3 twice is 6", "no quantity"], "{:?}", r.problems);
+    let states: Vec<&CheckState> = r.outcomes.iter().map(|o| &o.state).collect();
+    assert_eq!(states[0], &CheckState::Failed(1), "{states:?}");
+    assert!(matches!(states[1], CheckState::NotEvaluated(why) if why.contains("XPST")), "{states:?}");
+    assert!(matches!(states[2], CheckState::NotEvaluated(why) if why.contains("XPST")), "{states:?}");
+    assert_eq!(states[3], &CheckState::Failed(1), "{states:?}");
+    // The variable nothing uses is said to be broken too.
+    assert!(r.problems.iter().any(|p| p.contains("uses it nowhere") && p.contains("spare")), "{:?}", r.problems);
+    // What compiles is judged the same way, without a document.
+    let compiled = s.compile_checks(None).expect("compiles");
+    assert_eq!(compiled.iter().map(|c| c.outcome.is_ok()).collect::<Vec<_>>(), [true, false, false, true]);
+}
+
+#[test]
 fn flags_and_roles_make_findings_errors_warnings_or_information() {
     let s = schema(
         r#"<pattern><rule context="order">

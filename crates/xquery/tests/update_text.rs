@@ -28,8 +28,22 @@ fn deletes_take_their_line_when_they_stand_alone() {
     // an attribute takes the space before it; a text node its bytes
     assert_eq!(edited("delete node /r/a/@x", DOC), "<r>\n  <a>one</a>\n  <b/>\n  <!--c-->\n  <?p d?>\n</r>\n");
     assert_eq!(edited("delete node /r/a/text()", DOC), "<r>\n  <a x=\"1\"></a>\n  <b/>\n  <!--c-->\n  <?p d?>\n</r>\n");
-    // a line another change also edits stays
-    assert_eq!(edited("delete node /r/a, insert node <n/> after /r/a", DOC), "<r>\n  \n  <n/>\n  <b/>\n  <!--c-->\n  <?p d?>\n</r>\n");
+}
+
+/// New markup beside a deleted node takes its line: no empty line stays behind.
+#[test]
+fn what_is_inserted_beside_a_deleted_node_takes_its_line() {
+    let replaced = "<r>\n  <n/>\n  <b/>\n  <!--c-->\n  <?p d?>\n</r>\n";
+    assert_eq!(edited("delete node /r/a, insert node <n/> after /r/a", DOC), replaced);
+    assert_eq!(edited("delete node /r/a, insert node <n/> before /r/a", DOC), replaced);
+    assert_eq!(
+        edited("delete node /r/a, insert node <m/> before /r/a, insert node <n/> after /r/a", DOC),
+        "<r>\n  <m/>\n  <n/>\n  <b/>\n  <!--c-->\n  <?p d?>\n</r>\n"
+    );
+    // the last child, and what is put into its parent
+    assert_eq!(edited("delete node /r/a, insert node <n/> into /r", "<r>\r\n\t<a/>\r\n</r>"), "<r>\r\n\t<n/>\r\n</r>");
+    // text takes no line of its own
+    assert_eq!(edited("delete node /r/a, insert node 'x' after /r/a", DOC), "<r>\n  x\n  <b/>\n  <!--c-->\n  <?p d?>\n</r>\n");
 }
 
 #[test]

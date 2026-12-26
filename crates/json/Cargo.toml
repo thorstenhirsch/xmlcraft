@@ -13,6 +13,7 @@ workspace = true
 [dependencies]
 xmlcraft-json-syntax = { workspace = true }
 regex = { workspace = true }
+chrono = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
