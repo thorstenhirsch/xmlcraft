@@ -36,6 +36,10 @@ const MAX_STEPS: u64 = 100_000_000;
 /// The largest file of the suite read.
 const MAX_FILE: u64 = 16 * 1024 * 1024;
 
+/// Cases whose expected result has stopped being true, which says nothing about an engine: `date/date-018`, written in 2012, takes
+/// `2026-12-23T13:13:00` to be in the future.
+const EXPIRED: &[&str] = &["date/date-018"];
+
 /// The features the engine has (a test needing another is skipped).
 const FEATURES: &[&str] = &["higher_order_functions", "serialization", "XPath_3.1", "backwards_compatibility", "HTML5"];
 
@@ -318,6 +322,10 @@ pub fn run(fetch: bool, write: bool, verbose: bool) -> Result<()> {
                 skipped += 1;
                 *reasons.entry(why).or_default() += 1;
             };
+            if EXPIRED.contains(&id.as_str()) {
+                skip("an expected result that is no longer true".to_owned());
+                continue;
+            }
             if let Some(why) = set_skip.clone().or_else(|| skip_reason(&set_xot, case)) {
                 skip(why);
                 continue;
