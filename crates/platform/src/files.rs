@@ -65,7 +65,7 @@ pub fn sweep_staging_files(dir: &std::path::Path) -> usize {
     craft_atomic::sweep_temp_files(dir, STAGING_AGE).unwrap_or(0)
 }
 
-pub use imp::{changed_on_disk, read_file, stamp_of, write_file, write_file_unless_changed};
+pub use imp::{changed_on_disk, read_file, stamp_of, write_file, write_file_if_unchanged_since, write_file_unless_changed};
 
 #[cfg(not(target_arch = "wasm32"))]
 mod imp {
@@ -160,6 +160,53 @@ mod imp {
     /// file's permissions and extended attributes are kept. Returns the stamp of the new file, and whether its folder could not be flushed.
     pub fn write_file(path: &Path, bytes: &[u8]) -> io::Result<Written> {
         written(path, bytes, craft_atomic::atomic_write(path, bytes))
+    }
+
+    /// Write a file atomically, as [`write_file`] does (a symbolic link is written through), unless it stopped being the file `expected`
+    /// describes while the new bytes were written: it is looked at again by [`changed_on_disk`] after they are flushed and right before
+    /// they are renamed into place. For the save of a document whose file was just found unchanged: writing takes a while (long for a
+    /// large document or a slow disk), and what another program writes meanwhile must not be replaced unasked. As with
+    /// [`write_file_unless_changed`], the last look and the rename are two steps. The checked write asks more of a folder than a plain
+    /// one (resolving it, holding it open), which not every file system offers: when it fails for any reason but a change, and the file
+    /// is still as expected, it is written as [`write_file`] does, so that a save that worked there still works.
+    pub fn write_file_if_unchanged_since(path: &Path, bytes: &[u8], expected: &FileStamp) -> Result<Written, super::UnlessChanged> {
+        write_since(path, bytes, expected, || Ok(()))
+    }
+
+    /// [`write_file_if_unchanged_since`], with `between` run before the new bytes are flushed and renamed into place (for the tests:
+    /// another program writing the file while it is being saved, or a file system on which the checked write fails).
+    pub(super) fn write_since(
+        path: &Path,
+        bytes: &[u8],
+        expected: &FileStamp,
+        between: impl FnOnce() -> io::Result<()>,
+    ) -> Result<Written, super::UnlessChanged> {
+        use super::UnlessChanged;
+        let changed = std::cell::Cell::new(false);
+        let outcome = craft_atomic::atomic_write_checked(
+            path,
+            |file| {
+                between()?;
+                io::Write::write_all(file, bytes)
+            },
+            |target| match changed_on_disk(target, expected) {
+                DiskChange::Unchanged | DiskChange::Touched(_) => Ok(()),
+                DiskChange::Modified | DiskChange::Missing => {
+                    changed.set(true);
+                    Err(io::Error::other("the file changed on disk while it was being saved"))
+                }
+            },
+        );
+        match outcome {
+            Err(_) if changed.get() => Err(UnlessChanged::Changed),
+            Err(e)
+                if !craft_atomic::written_but_not_flushed(&e)
+                    && matches!(changed_on_disk(path, expected), DiskChange::Unchanged | DiskChange::Touched(_)) =>
+            {
+                write_file(path, bytes).map_err(UnlessChanged::Io)
+            }
+            outcome => written(path, bytes, outcome).map_err(UnlessChanged::Io),
+        }
     }
 
     /// How the file at `path` compares with `stamp`. The file is read only when nothing but the inode's change time differs.
@@ -274,6 +321,10 @@ mod imp {
 
     pub fn changed_on_disk(_path: &Path, _stamp: &FileStamp) -> DiskChange {
         DiskChange::Missing
+    }
+
+    pub fn write_file_if_unchanged_since(_path: &Path, _bytes: &[u8], _expected: &FileStamp) -> Result<Written, super::UnlessChanged> {
+        Err(super::UnlessChanged::Io(io::Error::from(io::ErrorKind::Unsupported)))
     }
 
     pub fn write_file_unless_changed(_path: &Path, _bytes: &[u8], _read: &Loaded) -> Result<Written, super::UnlessChanged> {
@@ -472,6 +523,53 @@ mod tests {
         // And a file that only grew past what was read.
         let shorter = Loaded { bytes: b"ab".to_vec(), stamp: crate::files::stamp_of(&path).expect("stamp") };
         assert!(matches!(write_file_unless_changed(&path, b"new", &shorter), Err(UnlessChanged::Changed)));
+    }
+
+    #[test]
+    fn a_save_does_not_replace_what_another_program_wrote_while_it_was_saving() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("a.xml");
+        let stamp = write_file(&path, b"old").expect("writes").stamp;
+        // Nothing happens meanwhile: written.
+        let stamp = write_file_if_unchanged_since(&path, b"new", &stamp).expect("unchanged, so written").stamp;
+        assert_eq!(fs::read(&path).expect("reads"), b"new");
+        // Another program writes the file while the new bytes are being written: it keeps what that program wrote, and no staging file stays.
+        let raced = imp::write_since(&path, b"mine", &stamp, || {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            fs::write(&path, b"theirs, longer")
+        });
+        assert!(matches!(raced, Err(UnlessChanged::Changed)), "{raced:?}");
+        assert_eq!(fs::read(&path).expect("reads"), b"theirs, longer");
+        let names: Vec<_> = fs::read_dir(dir.path()).expect("lists").map(|e| e.expect("entry").file_name()).collect();
+        assert_eq!(names, vec![std::ffi::OsString::from("a.xml")]);
+        // A file system the checked write fails on: the file, still as expected, is saved the plain way.
+        let stamp = read_file(&path).expect("reads").stamp;
+        let saved = imp::write_since(&path, b"plain", &stamp, || Err(std::io::Error::from(std::io::ErrorKind::Unsupported)));
+        assert_eq!((saved.expect("written").stamp.len, fs::read(&path).expect("reads")), (5, b"plain".to_vec()));
+        // A file removed meanwhile is a change too, and is not brought back.
+        let stamp = read_file(&path).expect("reads").stamp;
+        let raced = imp::write_since(&path, b"mine", &stamp, || fs::remove_file(&path));
+        assert!(matches!(raced, Err(UnlessChanged::Changed)), "{raced:?}");
+        assert!(!path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_save_goes_through_a_link_and_is_not_stopped_by_a_change_of_attributes() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("temp dir");
+        let real = dir.path().join("real.xml");
+        let link = dir.path().join("link.xml");
+        write_file(&real, b"old").expect("writes");
+        std::os::unix::fs::symlink(&real, &link).expect("links");
+        let stamp = read_file(&link).expect("reads").stamp;
+        imp::write_since(&link, b"new", &stamp, || {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            fs::set_permissions(&real, fs::Permissions::from_mode(0o640))
+        })
+        .expect("the bytes are the same, so written");
+        assert_eq!(fs::read(&real).expect("reads"), b"new");
+        assert!(fs::symlink_metadata(&link).expect("stats").is_symlink(), "the link stays");
     }
 
     #[cfg(unix)]

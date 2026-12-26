@@ -1674,12 +1674,14 @@ fn doc_save(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
             "the file had bytes that were not valid in its encoding, and saving over it would replace them for good: save under another path",
         );
     }
+    // What the file looked like when it was found unchanged: it must still be that file when the new bytes take its place.
+    let mut expected = None;
     if same_file
         && !flag(args, "force")
         && let Some(stamp) = doc.stamp()
     {
         match files::changed_on_disk(&target, stamp) {
-            DiskChange::Unchanged | DiskChange::Touched(_) => {}
+            DiskChange::Unchanged | DiskChange::Touched(_) => expected = Some(*stamp),
             DiskChange::Modified => {
                 return fail(format!(
                     "{} changed on disk since it was read: reopen it, save under another path, or pass force: true to replace it",
@@ -1721,7 +1723,11 @@ fn doc_save(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
             return fail(why);
         }
     };
-    let written = match files::write_file(&target, &bytes) {
+    let outcome = match &expected {
+        Some(stamp) => files::write_file_if_unchanged_since(&target, &bytes, stamp),
+        None => files::write_file(&target, &bytes).map_err(files::UnlessChanged::Io),
+    };
+    let written = match outcome {
         Ok(written) => written,
         Err(e) => {
             doc.undo_save_as(prep);
