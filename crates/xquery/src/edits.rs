@@ -1037,6 +1037,8 @@ pub(crate) fn plan(text: &str, xot: &Xot, root: Node, list: &[Primitive], layout
     let mut pieces = planner.pieces;
     // a deleted node takes its line along when nothing else edits that line
     let spots: Vec<(Range<usize>, Vec<usize>)> = pieces.iter().map(|p| (p.range.clone(), p.owners.clone())).collect();
+    // (The deletions that keep their line: their bytes and the line break with indentation a new neighbour brings.)
+    let mut kept: Vec<(Range<usize>, String)> = Vec::new();
     for p in &mut pieces {
         if let Some(line) = p.line.take() {
             let touched = spots.iter().any(|(r, owners)| {
@@ -1045,7 +1047,18 @@ pub(crate) fn plan(text: &str, xot: &Xot, root: Node, list: &[Primitive], layout
             });
             if !touched {
                 p.range = line;
+            } else if let Some(indent) = text.get(line.start..p.range.start) {
+                kept.push((p.range.clone(), format!("{}{indent}", planner.eol)));
             }
+        }
+    }
+    // Where new markup goes right before or after a deleted node, it takes that node's line: it gives up the line break of its own,
+    // or an empty line would stay behind.
+    for (gone, layout) in kept {
+        if let Some(before) = pieces.iter_mut().find(|q| q.range == (gone.start..gone.start) && q.text.ends_with(&layout)) {
+            before.text.truncate(before.text.len().saturating_sub(layout.len()));
+        } else if let Some(after) = pieces.iter_mut().find(|q| q.range == (gone.end..gone.end) && q.text.starts_with(&layout)) {
+            after.text.drain(..layout.len());
         }
     }
     pieces.sort_by_key(|p| (p.range.start, !p.range.is_empty(), p.rank, p.tie));
