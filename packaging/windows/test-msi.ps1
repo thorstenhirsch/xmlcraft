@@ -66,16 +66,26 @@ foreach ($entry in @(@('StartMenuShortcut', 'ProgramMenuFolder', 'XmlcraftStartM
   Assert-Equal $component[1] $entry[3] "$($entry[2]) condition"
 }
 
-# XmlCraft is offered for XML-family files but never made the default: each extension gets an OpenWithProgids value and no value
+# XmlCraft is offered for the files it opens but never made the default: each extension gets an OpenWithProgids value and no value
 # of its own.
 $registry = Read-Rows 'SELECT `Key`, `Name`, `Value` FROM `Registry`' 3
-foreach ($ext in @('.xml', '.xsd', '.dtd', '.ent', '.mod', '.xsl', '.xslt', '.wsdl')) {
-  $open = @($registry | Where-Object { $_[0] -eq "Software\Classes\$ext\OpenWithProgids" -and $_[1] -eq 'XmlCraft.Document' })
-  if ($open.Count -ne 1) { throw "$ext is not offered under Open with" }
-  $takeover = @($registry | Where-Object { $_[0] -eq "Software\Classes\$ext" -and -not $_[1] })
-  if ($takeover.Count -ne 0) { throw "$ext default value is set: XmlCraft must not become the default" }
-  $cap = @($registry | Where-Object { $_[0] -eq 'Software\XmlCraft\Capabilities\FileAssociations' -and $_[1] -eq $ext })
-  if ($cap.Count -ne 1) { throw "$ext is missing from the Capabilities" }
+$kinds = [ordered]@{
+  'XmlCraft.Document' = @('.xml', '.xsd', '.dtd', '.ent', '.mod', '.xsl', '.xslt', '.wsdl', '.rng', '.sch', '.xhtml')
+  'XmlCraft.Json' = @('.json', '.jsonc', '.json5', '.jsonl', '.ndjson')
+  'XmlCraft.Yaml' = @('.yaml', '.yml')
+  'XmlCraft.Bson' = @('.bson')
+  'XmlCraft.Html' = @('.html', '.htm')
+  'XmlCraft.Text' = @('.rnc', '.xq', '.xquery')
+}
+foreach ($kind in $kinds.GetEnumerator()) {
+  foreach ($ext in $kind.Value) {
+    $open = @($registry | Where-Object { $_[0] -eq "Software\Classes\$ext\OpenWithProgids" -and $_[1] -eq $kind.Key })
+    if ($open.Count -ne 1) { throw "$ext is not offered under Open with" }
+    $takeover = @($registry | Where-Object { $_[0] -eq "Software\Classes\$ext" -and -not $_[1] })
+    if ($takeover.Count -ne 0) { throw "$ext default value is set: XmlCraft must not become the default" }
+    $cap = @($registry | Where-Object { $_[0] -eq 'Software\XmlCraft\Capabilities\FileAssociations' -and $_[1] -eq $ext })
+    if ($cap.Count -ne 1) { throw "$ext is missing from the Capabilities" }
+  }
 }
 $apps = @($registry | Where-Object { $_[0] -eq 'Software\RegisteredApplications' -and $_[1] -eq 'XmlCraft' })
 if ($apps.Count -ne 1) { throw 'XmlCraft is not registered under RegisteredApplications' }

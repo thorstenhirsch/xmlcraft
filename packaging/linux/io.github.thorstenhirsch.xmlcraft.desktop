@@ -2,7 +2,7 @@
 Type=Application
 Name=XmlCraft
 GenericName=XML Editor
-Comment=Edit, validate and generate XML, XSD and DTD files
+Comment=Edit and validate XML, JSON and YAML; generate schemas and samples
 Exec=xmlcraft %U
 TryExec=xmlcraft
 Icon=io.github.thorstenhirsch.xmlcraft
@@ -10,5 +10,5 @@ Terminal=false
 StartupNotify=true
 StartupWMClass=io.github.thorstenhirsch.xmlcraft
 Categories=Development;TextEditor;
-Keywords=xml;xsd;dtd;schema;validate;editor;xpath;
-MimeType=application/xml;text/xml;application/xml-dtd;application/xml-external-parsed-entity;application/xslt+xml;application/x-xmlcraft-xsd;
+Keywords=xml;xsd;dtd;json;yaml;schema;validate;editor;xpath;xquery;
+MimeType=application/xml;text/xml;application/xml-dtd;application/xml-external-parsed-entity;application/xslt+xml;application/x-xmlcraft-xsd;application/json;application/yaml;application/x-yaml;text/yaml;text/x-yaml;application/bson;application/x-ndjson;text/html;application/xhtml+xml;application/relax-ng-compact-syntax;application/xquery;application/x-xmlcraft-rng;application/x-xmlcraft-sch;application/x-xmlcraft-jsonc;

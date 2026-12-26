@@ -1817,11 +1817,11 @@ title = "Single instance and open-file requests"
 area = "K"
 tier = "P1"
 milestone = "M1"
-status = "partial"
+status = "shipped"
 commands = []
 tools = []
-evidence = ["crates/ui-egui/tests/os_requests.rs::files_the_system_hands_over_open_in_tabs_and_the_window_comes_forward", "crates/ui-egui/tests/os_requests.rs::a_file_the_system_opens_is_not_taken_to_have_changed"]
-notes = "macOS: files opened from Finder, Open With, the Dock icon or `open -a` arrive as tabs in the running window, which comes to the front (the open-documents Apple event). Missing: on Windows and Linux (and with `open -n` or a second run from a terminal) another launch starts another process, and nothing hands its files to the first."
+evidence = ["apps/xmlcraft/tests/single_instance.rs::a_second_launch_hands_its_file_to_the_open_window_and_ends", "crates/platform/src/instance.rs::a_later_launch_hands_its_files_to_the_open_window_and_ends", "crates/platform/src/instance.rs::a_window_that_does_not_answer_does_not_hold_a_launch_up", "crates/platform/src/instance.rs::a_second_window_takes_over_when_the_first_is_closed", "crates/ui-egui/tests/os_requests.rs::files_the_system_hands_over_open_in_tabs_and_the_window_comes_forward", "crates/ui-egui/tests/os_requests.rs::a_file_the_system_opens_is_not_taken_to_have_changed"]
+notes = "A file opened while XmlCraft is running arrives as a tab in that window, which comes to the front. macOS: the open-documents Apple event (Finder, Open With, the Dock icon, `open -a`). Every system: a launch with files hands them to the running window and ends; the first window holds a file lock and looks into a folder of the app data, so nothing listens. `--new-instance` opens a window of its own, as does a launch without files; a window driven with `--control` takes none. Limits: not yet tried by hand on Windows and Linux, where the system decides whether the window may take the focus (it may only be marked in the task bar)."
 
 [[feature]]
 id = "app.file-associations"
@@ -1832,8 +1832,8 @@ milestone = "M0"
 status = "partial"
 commands = []
 tools = []
-evidence = []
-notes = "The macOS and Windows packages register XML, XSD, XSL, XSLT, WSDL, DTD, ENT and MOD files; the Linux desktop file names the XML, XSD, DTD, external entity and XSLT MIME types. Missing: JSON, YAML, BSON and HTML files, and a check by hand on each desktop."
+evidence = ["apps/xmlcraft/tests/file_types.rs::macos_offers_every_kind_of_file", "apps/xmlcraft/tests/file_types.rs::windows_offers_every_kind_of_file_and_the_installer_test_asks_for_it", "apps/xmlcraft/tests/file_types.rs::linux_offers_every_kind_of_file"]
+notes = "The macOS, Windows and Linux packages offer XmlCraft for XML, XSD, XSL, XSLT, WSDL, XHTML, DTD, ENT and MOD files, RELAX NG, Schematron, XQuery, JSON (also JSONC, JSON5 and JSON Lines), YAML, BSON and HTML files, under Open With and never as the default on install. One test holds the three lists to each other, and the Windows installer test reads the registry of the built package. Missing: a check by hand on each desktop, and the other names XmlCraft reads as JSON (GeoJSON, notebooks, source maps, HAR)."
 
 [[feature]]
 id = "app.cli"

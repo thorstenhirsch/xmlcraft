@@ -21,6 +21,7 @@
 //! - [`project_ops`]: files and folders of a project made, renamed, moved and deleted (into the Trash where there is one), inside the
 //!   folder and never over what is there.
 //! - `large_file` (native only): a file too large to be opened, read in pieces for a streaming check.
+//! - `instance` (native only): one window takes the files that later launches are given.
 
 pub mod client;
 #[cfg(not(target_arch = "wasm32"))]
@@ -30,6 +31,8 @@ pub mod files;
 pub mod folder_compare;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod http;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod instance;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod large_file;
 pub mod network;
