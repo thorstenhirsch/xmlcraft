@@ -81,6 +81,12 @@ pub(crate) enum Dialog {
     /// The list of the bookmarks of the open documents (`bookmarks.rs`).
     Bookmarks(crate::bookmarks::BookmarkList),
     ReplaceInFiles(Box<crate::tools::search::ReplaceConfirm>),
+    /// The name of a new file or folder of the project, or a new name (drawn by `tools/project/ops.rs`).
+    ProjectName(Box<crate::tools::project::NameForm>),
+    /// A file or folder of the project is about to be deleted.
+    ProjectDelete(Box<crate::tools::project::DeleteForm>),
+    /// A file or folder of the project was dragged onto another folder.
+    ProjectMove(Box<crate::tools::project::MoveForm>),
     Message {
         title: String,
         text: String,
@@ -98,6 +104,8 @@ fn icon_of(dialog: &Dialog) -> (&'static str, Tone) {
         Dialog::Unsaved { .. } => ("save", Tone::Warn),
         Dialog::OverwriteChanged { .. } | Dialog::Unmappable { .. } | Dialog::Lossy { .. } => ("triangle-alert", Tone::Warn),
         Dialog::ConfirmRevert { .. } => ("undo-2", Tone::Warn),
+        Dialog::ProjectDelete(_) => ("trash-2", Tone::Warn),
+        Dialog::ProjectMove(_) => ("folder-open", Tone::Accent),
         Dialog::GoToLine => ("text-cursor-input", Tone::Accent),
         Dialog::Recover { .. } => ("file-check", Tone::Accent),
         Dialog::Reload { .. } => ("info", Tone::Accent),
@@ -124,6 +132,9 @@ impl Dialog {
             | Dialog::Information { .. }
             | Dialog::GoToLine
             | Dialog::OfferAssign { .. }
+            | Dialog::ProjectName(_)
+            | Dialog::ProjectDelete(_)
+            | Dialog::ProjectMove(_)
             | Dialog::AssignSchema(_)
             | Dialog::MapSchema(_)
             | Dialog::Resolution { .. }
@@ -158,6 +169,8 @@ enum Choice {
     Revert,
     Go,
     Assign,
+    Delete,
+    Move,
     Ok,
 }
 
@@ -253,6 +266,20 @@ impl XmlCraftApp {
                 buttons: vec![(tl!("OK"), Choice::Ok), (tl!("Map to a File…"), Choice::Map)],
                 input: false,
             },
+            Dialog::ProjectDelete(form) => {
+                let (title, text) = crate::tools::project::delete_question(form);
+                let buttons = if form.to_trash {
+                    vec![(tl!("Move to Trash"), Choice::Delete), (tl!("Cancel"), Choice::Cancel)]
+                } else {
+                    // What cannot be undone is not what Enter does.
+                    vec![(tl!("Cancel"), Choice::Cancel), (tl!("Delete"), Choice::Delete)]
+                };
+                Describe { title, text, buttons, input: false }
+            }
+            Dialog::ProjectMove(form) => {
+                let (title, text) = crate::tools::project::move_question(self, form);
+                Describe { title, text, buttons: vec![(tl!("Move"), Choice::Move), (tl!("Cancel"), Choice::Cancel)], input: false }
+            }
             // These are forms, drawn by `assign.rs`, `catalog_ui.rs`, `about.rs` and `generate.rs`; this is only here to be total.
             Dialog::AssignSchema(_)
             | Dialog::MapSchema(_)
@@ -265,6 +292,7 @@ impl XmlCraftApp {
             | Dialog::GenerateSample(_)
             | Dialog::RenameElement(_)
             | Dialog::ReplaceInFiles(_)
+            | Dialog::ProjectName(_)
             | Dialog::Bookmarks(_) => {
                 Describe { title: String::new(), text: String::new(), buttons: vec![(tl!("Cancel"), Choice::Cancel)], input: false }
             }
@@ -309,6 +337,10 @@ impl XmlCraftApp {
             self.show_rename_element(ctx);
             return;
         }
+        if matches!(self.dialog, Some(Dialog::ProjectName(_))) {
+            self.show_project_name(ctx);
+            return;
+        }
         if matches!(self.dialog, Some(Dialog::Bookmarks(_))) {
             self.show_bookmarks(ctx);
             return;
@@ -345,7 +377,7 @@ impl XmlCraftApp {
                 .map(|(index, (label, choice))| {
                     let kind = match choice {
                         _ if index == 0 => PillKind::Primary,
-                        Choice::Discard | Choice::Overwrite | Choice::Revert | Choice::Reload => PillKind::Danger,
+                        Choice::Discard | Choice::Overwrite | Choice::Revert | Choice::Reload | Choice::Delete => PillKind::Danger,
                         _ => PillKind::Secondary,
                     };
                     (*label, kind)
@@ -387,6 +419,14 @@ impl XmlCraftApp {
             (Dialog::Recover { .. }, Choice::Recover) => self.recover_found(),
             (Dialog::OfferAssign { offer, .. }, Choice::Assign) => self.accept_assignment(offer),
             (Dialog::Recover { .. }, Choice::Discard) => self.discard_found(),
+            (Dialog::ProjectDelete(form), Choice::Delete) => {
+                self.delete_in_project(&form);
+                self.continue_quit(ctx);
+            }
+            (Dialog::ProjectMove(form), Choice::Move) => {
+                self.move_in_project(&form);
+                self.continue_quit(ctx);
+            }
             (Dialog::GoToLine, Choice::Go) => {
                 let input = std::mem::take(&mut self.goto_input);
                 if !self.go_to_line(&input) {

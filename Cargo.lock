@@ -7885,6 +7885,7 @@ dependencies = [
 name = "xmlcraft-platform"
 version = "0.7.0"
 dependencies = [
+ "chrono",
  "craft-atomic",
  "log",
  "proptest",

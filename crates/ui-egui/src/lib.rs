@@ -303,6 +303,8 @@ pub struct XmlCraftApp {
     schema_tool: tools::schema::SchemaTool,
     /// The Project tool window: the open folder, its tree, the problems of its check and its schema index.
     project: tools::project::ProjectTool,
+    /// Where the Project panel moves deleted files: the person's Trash, where there is one.
+    trash: Option<xmlcraft_platform::project_ops::Trash>,
     /// The Info tool window: what the schema says about what the caret is on.
     info_tool: tools::info::InfoTool,
     /// Counts the requests the Generate dialogs make, so that an answer says which it is for.
@@ -577,6 +579,7 @@ impl XmlCraftApp {
             xbrl: tools::xbrl::XbrlTool::default(),
             schema_tool: tools::schema::SchemaTool::new(resolvers()),
             project: tools::project::ProjectTool::with_root(prefs.project_folder.as_ref().map(std::path::PathBuf::from)),
+            trash: xmlcraft_platform::project_ops::Trash::system(),
             info_tool: tools::info::InfoTool::default(),
             generate_serial: 0,
             schema_fetcher: xmlcraft_engine::schema_fetch::SchemaFetcher::new(resolvers()),

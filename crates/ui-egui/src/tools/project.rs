@@ -1,13 +1,16 @@
 //! Project, the tool window of a folder worked with as a whole (`xmlcraft_platform::project`): the file tree, the problems of Validate
-//! Project, and Find in Schemas. A click opens the file (or shows its tab) at the place; nothing here writes a file.
+//! Project, and Find in Schemas. A click opens the file (or shows its tab) at the place. Files and folders are made, renamed, moved and
+//! deleted here (`ops`).
 //!
 //! The tree lists one folder at a time, when it is opened; the filter, the check and the schema index walk the folder on a thread. What a
-//! walk found is kept until the folder is read again (Refresh, the window getting the focus back, a save).
+//! walk found is kept until the folder is read again (Refresh, the window getting the focus back, a save, a folder that is shown
+//! changing outside the app).
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::SystemTime;
 
 use egui::{Align, Color32, CornerRadius, Layout, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use xmlcraft_engine::declarations::{DeclKind, DeclQuery, KindFilter};
@@ -18,6 +21,11 @@ use xmlcraft_platform::project::{
     is_skipped_by_checks, list_folder, list_tree, relative,
 };
 use xmlcraft_syntax::Severity;
+
+mod ops;
+
+pub(crate) use ops::{DeleteForm, MoveForm, NameForm, delete_question, move_question};
+use ops::{Dragged, NameFor};
 
 use crate::http_pane::Outcome;
 use crate::i18n::{fmt, plural, tl};
@@ -42,6 +50,8 @@ const FILTERED: usize = 500;
 const HITS: usize = 500;
 /// The deepest folder the tree walks for the filter.
 const FILTER_DEPTH: usize = 32;
+/// How often, in seconds, the folders that are shown are looked at for changes made outside the app.
+const LOOK: f64 = 2.0;
 
 /// The views of the panel.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -119,6 +129,11 @@ pub(crate) struct ProjectTool {
     root: Option<PathBuf>,
     pub(crate) view: View,
     listings: HashMap<PathBuf, Result<Listing, String>>,
+    /// When each listed folder last changed, as it was when it was read.
+    stamps: HashMap<PathBuf, Option<SystemTime>>,
+    looked: f64,
+    /// The file or folder Move To is choosing a folder for.
+    moving: Option<PathBuf>,
     open: HashSet<PathBuf>,
     /// The tree's rows, built when something changed.
     rows: Option<Vec<TreeRow>>,
@@ -165,6 +180,11 @@ impl ProjectTool {
         self.root.as_deref()
     }
 
+    /// Whether a row of the tree has the keyboard.
+    pub(crate) fn has_keyboard(&self, ctx: &egui::Context) -> bool {
+        self.cursor.as_deref().is_some_and(|path| ctx.memory(|m| m.focused()) == Some(row_id(path)))
+    }
+
     /// Open another folder (or none): everything about the old one goes, and its check stops.
     fn set_root(&mut self, root: Option<PathBuf>) {
         // (What the old check still sends is not wanted: its number goes with the state.)
@@ -188,10 +208,31 @@ impl ProjectTool {
     /// Read the folder again when it is next shown: files may have come and gone.
     pub(crate) fn refresh(&mut self) {
         self.listings.clear();
+        self.stamps.clear();
         self.rows = None;
         self.all = None;
         self.walking = None;
         self.index_stale = true;
+    }
+
+    /// Read the folder again when one of those listed changed outside the app. Looks at most every [`LOOK`] seconds.
+    fn watch(&mut self, now: f64) -> bool {
+        if now - self.looked < LOOK {
+            return false;
+        }
+        self.looked = now;
+        let changed = self.stamps.iter().any(|(folder, stamp)| modified(folder) != *stamp);
+        if changed {
+            self.refresh();
+        }
+        changed
+    }
+
+    /// Where a new file or folder goes: the folder the cursor is on or in, else the project's.
+    fn new_place(&self) -> Option<PathBuf> {
+        let root = self.root.as_ref()?;
+        let at = self.cursor.as_ref().filter(|p| p.starts_with(root)).and_then(|p| if p.is_dir() { Some(p.as_path()) } else { p.parent() });
+        Some(at.unwrap_or(root).to_path_buf())
     }
 
     fn collapse_all(&mut self) {
@@ -226,6 +267,8 @@ impl ProjectTool {
             return;
         }
         if !self.listings.contains_key(folder) {
+            // (The time first: what changes while the folder is read is seen at the next look.)
+            self.stamps.insert(folder.to_path_buf(), modified(folder));
             let listing = list_folder(root, folder, usize::MAX).map_err(|e| e.to_string());
             self.listings.insert(folder.to_path_buf(), listing);
         }
@@ -324,6 +367,11 @@ impl ProjectTool {
     }
 }
 
+/// When the folder's entries last changed.
+fn modified(folder: &Path) -> Option<SystemTime> {
+    std::fs::metadata(folder).and_then(|m| m.modified()).ok()
+}
+
 fn badges(root: &Path, report: &Report) -> HashMap<PathBuf, (usize, usize)> {
     let mut badges: HashMap<PathBuf, (usize, usize)> = HashMap::new();
     for file in &report.files {
@@ -364,6 +412,8 @@ enum Act {
     Toggle(PathBuf),
     Cursor(PathBuf),
     Open(PathBuf),
+    /// Open the file and keep the keyboard in the tree: what a single click does.
+    Show(PathBuf),
     /// Open the file and put the caret at this line and column, selecting `name` when it is there.
     Jump {
         path: PathBuf,
@@ -383,6 +433,18 @@ enum Act {
     ValidateFile(PathBuf),
     FindIn(PathBuf),
     Fold(PathBuf),
+    /// Ask for the name of a new file or folder in this folder.
+    NewFile(PathBuf),
+    NewFolder(PathBuf),
+    Rename(PathBuf),
+    Delete(PathBuf),
+    /// Choose the folder to move this into.
+    MoveTo(PathBuf),
+    /// It was dragged onto a folder: ask.
+    Dropped {
+        from: PathBuf,
+        into: PathBuf,
+    },
 }
 
 impl XmlCraftApp {
@@ -598,6 +660,12 @@ impl XmlCraftApp {
                 self.project.cursor = Some(path.clone());
                 self.open_path(&path);
             }
+            Act::Show(path) => {
+                self.project.cursor = Some(path.clone());
+                if self.open_path(&path) {
+                    self.focus_editor = false;
+                }
+            }
             Act::Jump { path, line, column, name } => {
                 if self.open_path(&path) {
                     self.go_to_line(&format!("{line}:{column}"));
@@ -633,6 +701,25 @@ impl XmlCraftApp {
                 }
                 self.project.listed = None;
             }
+            Act::NewFile(folder) => self.ask_name(NameFor::NewFile(folder)),
+            Act::NewFolder(folder) => self.ask_name(NameFor::NewFolder(folder)),
+            Act::Rename(path) => self.ask_name(NameFor::Rename(path)),
+            Act::Delete(path) => self.ask_delete(path),
+            Act::MoveTo(path) => {
+                if let Some(root) = self.project.root.clone() {
+                    self.project.moving = Some(path);
+                    self.pick_move_target(ui.ctx(), &root);
+                }
+            }
+            Act::Dropped { from, into } => self.ask_move(from, into),
+        }
+    }
+
+    /// The folder chosen in the picker of Move To.
+    pub(crate) fn picked_move_target(&mut self, folder: &Path) {
+        if let Some(from) = self.project.moving.take() {
+            let into = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
+            self.move_in_project(&MoveForm { from, into });
         }
     }
 
@@ -680,8 +767,13 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
         return;
     };
     app.project_work();
+    // Changes made outside the app are seen while the panel is shown.
+    if app.project.watch(ui.input(|i| i.time)) {
+        ui.ctx().request_repaint();
+    }
+    ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(LOOK));
     let mut acts = Vec::new();
-    header(ui, &root, &mut acts);
+    header(ui, &root, app.project.new_place(), &mut acts);
     tabs(ui, app);
     if app.project.view != View::Schemas || app.project.checking.is_some() {
         footer(ui, app, &mut acts);
@@ -722,7 +814,7 @@ fn no_folder(ui: &mut egui::Ui) -> Option<Act> {
 }
 
 /// The folder's name, and what can be done with it.
-fn header(ui: &mut egui::Ui, root: &Path, acts: &mut Vec<Act>) {
+fn header(ui: &mut egui::Ui, root: &Path, new_place: Option<PathBuf>, acts: &mut Vec<Act>) {
     let t = Tokens::get(ui.ctx());
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
     let inner = rect.shrink2(vec2(MARGIN, 2.0));
@@ -745,6 +837,16 @@ fn header(ui: &mut egui::Ui, root: &Path, acts: &mut Vec<Act>) {
             }
             if ui.button(tl!("Close Folder")).clicked() {
                 acts.push(Act::CloseFolder);
+            }
+        });
+        let new = icons::button(ui, "plus", 22.0, false, tl!("New File or Folder"));
+        egui::Popup::menu(&new).show(|ui| {
+            let folder = new_place.clone().unwrap_or_else(|| root.to_path_buf());
+            if ui.button(tl!("New File…")).clicked() {
+                acts.push(Act::NewFile(folder.clone()));
+            }
+            if ui.button(tl!("New Folder…")).clicked() {
+                acts.push(Act::NewFolder(folder));
             }
         });
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -911,9 +1013,23 @@ fn open_files(app: &XmlCraftApp) -> (HashMap<PathBuf, bool>, Option<PathBuf>) {
     (open, active)
 }
 
+fn row_id(path: &Path) -> egui::Id {
+    egui::Id::unique("project-row").with(path)
+}
+
+/// What a drop on a row moves into: the folder itself, or the folder a file is in.
+fn folder_of(row: &TreeRow) -> Option<PathBuf> {
+    if matches!(row.kind, RowKind::Folder { .. }) { Some(row.path.clone()) } else { row.path.parent().map(Path::to_path_buf) }
+}
+
 fn tree(ui: &mut egui::Ui, app: &mut XmlCraftApp, root: &Path, rows: &[TreeRow], filtering: bool, acts: &mut Vec<Act>) {
     let t = Tokens::get(ui.ctx());
     let (open, active) = open_files(app);
+    let trash = app.trash.is_some();
+    // egui gives nothing under a dialog the keyboard, and takes it back at a click: a request made then would be lost.
+    let waiting = ui.input(|i| i.pointer.any_click()) || ui.memory(|m| m.top_modal_layer().is_some());
+    // Below everything, for the empty part: a menu, and dropping into the project folder itself.
+    let background = ui.interact(ui.available_rect_before_wrap(), ui.scope_id().with("project-background"), Sense::click());
     let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt("project-tree");
     ui.spacing_mut().item_spacing.y = 0.0;
     let target = app.project.cursor.as_ref().filter(|_| app.project.focus_cursor);
@@ -939,8 +1055,17 @@ fn tree(ui: &mut egui::Ui, app: &mut XmlCraftApp, root: &Path, rows: &[TreeRow],
                 response.on_hover_text(&row.name);
                 continue;
             }
-            let id = egui::Id::unique("project-row").with(&row.path);
-            let response = ui.interact(rect, id, Sense::click());
+            let id = row_id(&row.path);
+            let response = ui.interact(rect, id, Sense::click_and_drag());
+            response.dnd_set_drag_payload(Dragged(row.path.clone()));
+            if response.dnd_hover_payload::<Dragged>().is_some() {
+                ui.painter().rect_stroke(rect.shrink2(vec2(4.0, 1.0)), 5.0, Stroke::new(1.0, t.accent), StrokeKind::Inside);
+            }
+            if let Some(dragged) = response.dnd_release_payload::<Dragged>()
+                && let Some(into) = folder_of(row)
+            {
+                acts.push(Act::Dropped { from: dragged.0.clone(), into });
+            }
             let is_folder = matches!(row.kind, RowKind::Folder { .. });
             let selected = !is_folder && active.as_ref() == Some(&row.path);
             let (errors, warnings) = app.project.badge(&row.path);
@@ -996,32 +1121,80 @@ fn tree(ui: &mut egui::Ui, app: &mut XmlCraftApp, root: &Path, rows: &[TreeRow],
             if let Some(detail) = &row.detail {
                 elided(ui, end + 8.0, right, cy, detail, theme::regular(11.0), t.text_faint);
             }
-            if app.project.focus_cursor && app.project.cursor.as_ref() == Some(&row.path) {
+            if app.project.focus_cursor && !waiting && app.project.cursor.as_ref() == Some(&row.path) {
                 response.request_focus();
                 app.project.focus_cursor = false;
             }
+            // egui counts Enter on a focused row as a click too. Enter is `tree_keys`'s (which takes the key, so ask first): as a
+            // click as well it closed a folder again as soon as it had opened it, and kept the keyboard from the editor.
+            let enter = response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if response.has_focus() {
                 if !app.project.focus_cursor {
                     app.project.cursor = Some(row.path.clone());
                 }
                 tree_keys(ui, &response, rows, at, filtering, root, acts);
             }
-            if theme::hand(response.clone()).clicked() {
+            if theme::hand(response.clone()).clicked() && !enter {
                 response.request_focus();
-                acts.push(if is_folder { Act::Toggle(row.path.clone()) } else { Act::Open(row.path.clone()) });
+                acts.push(if is_folder { Act::Toggle(row.path.clone()) } else { Act::Show(row.path.clone()) });
+            }
+            // A second click goes to write in it.
+            if response.double_clicked() && !is_folder {
+                acts.push(Act::Open(row.path.clone()));
             }
             response.context_menu(|ui| {
-                row_menu(ui, root, row, acts);
+                row_menu(ui, root, row, trash, acts);
             });
         }
     });
+    // (The rows have taken what was dropped on them.)
+    if let Some(dragged) = background.dnd_release_payload::<Dragged>() {
+        acts.push(Act::Dropped { from: dragged.0.clone(), into: root.to_path_buf() });
+    }
+    background.context_menu(|ui| {
+        if ui.button(tl!("New File…")).clicked() {
+            acts.push(Act::NewFile(root.to_path_buf()));
+        }
+        if ui.button(tl!("New Folder…")).clicked() {
+            acts.push(Act::NewFolder(root.to_path_buf()));
+        }
+        if ui.button(tl!("Refresh")).clicked() {
+            acts.push(Act::Refresh);
+        }
+    });
+    // What is being dragged follows the pointer.
+    if let Some(dragged) = egui::DragAndDrop::payload::<Dragged>(ui.ctx())
+        && let Some(pointer) = ui.ctx().pointer_interact_pos()
+    {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        let name = dragged.0.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        egui::Area::new(egui::Id::unique("project-dragged")).order(egui::Order::Tooltip).fixed_pos(pointer + vec2(12.0, 8.0)).show(ui.ctx(), |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| ui.label(name));
+        });
+    }
     // A cursor that is not in the rows (the filter hides it) is not waited for.
-    app.project.focus_cursor = false;
+    if waiting && app.project.focus_cursor {
+        ui.ctx().request_repaint();
+    } else {
+        app.project.focus_cursor = false;
+    }
 }
 
 fn tree_keys(ui: &egui::Ui, response: &egui::Response, rows: &[TreeRow], at: usize, filtering: bool, root: &Path, acts: &mut Vec<Act>) {
     let (up, down, left, right, enter) = arrows(ui, response);
     let Some(row) = rows.get(at) else { return };
+    let (rename, delete) = ui.input(|i| {
+        let delete = i.key_pressed(egui::Key::Delete) || (i.modifiers.command && i.key_pressed(egui::Key::Backspace));
+        (i.key_pressed(egui::Key::F2), delete)
+    });
+    if rename {
+        acts.push(Act::Rename(row.path.clone()));
+        return;
+    }
+    if delete {
+        acts.push(Act::Delete(row.path.clone()));
+        return;
+    }
     let usable = |r: &&TreeRow| r.kind != RowKind::Note;
     if up {
         if let Some(to) = rows.get(..at).and_then(|above| above.iter().rev().find(usable)) {
@@ -1058,8 +1231,9 @@ fn tree_keys(ui: &egui::Ui, response: &egui::Response, rows: &[TreeRow], at: usi
     }
 }
 
-fn row_menu(ui: &mut egui::Ui, root: &Path, row: &TreeRow, acts: &mut Vec<Act>) {
+fn row_menu(ui: &mut egui::Ui, root: &Path, row: &TreeRow, trash: bool, acts: &mut Vec<Act>) {
     let mut chosen = None;
+    let mut keys = None;
     let mut entry = |ui: &mut egui::Ui, label: &str, act: Act| {
         if ui.button(label).clicked() {
             chosen = Some(act);
@@ -1075,9 +1249,24 @@ fn row_menu(ui: &mut egui::Ui, root: &Path, row: &TreeRow, acts: &mut Vec<Act>) 
         }
     }
     ui.separator();
+    if let Some(folder) = folder_of(row) {
+        entry(ui, tl!("New File…"), Act::NewFile(folder.clone()));
+        entry(ui, tl!("New Folder…"), Act::NewFolder(folder));
+    }
+    ui.separator();
+    let mut keyed = |ui: &mut egui::Ui, label: &str, key: &str, act: Act| {
+        if ui.add(egui::Button::new(label).shortcut_text(key)).clicked() {
+            keys = Some(act);
+        }
+    };
+    keyed(ui, tl!("Rename…"), "F2", Act::Rename(row.path.clone()));
+    let delete = if trash { tl!("Move to Trash…") } else { tl!("Delete…") };
+    keyed(ui, delete, if cfg!(target_os = "macos") { "⌘⌫" } else { "Del" }, Act::Delete(row.path.clone()));
+    entry(ui, tl!("Move To…"), Act::MoveTo(row.path.clone()));
+    ui.separator();
     entry(ui, tl!("Copy Path"), Act::Copy(row.path.to_string_lossy().into_owned()));
     entry(ui, tl!("Copy Relative Path"), Act::Copy(relative(root, &row.path)));
-    if let Some(act) = chosen {
+    if let Some(act) = chosen.or(keys) {
         acts.push(act);
         ui.close();
     }

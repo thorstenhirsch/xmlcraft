@@ -143,6 +143,11 @@ impl XmlCraftApp {
     }
 
     /// A document was closed: what was kept of it is not needed.
+    pub(crate) fn recovery_retake(&mut self, id: u64) {
+        // (What was written names the file as it was called: it is written again at the next look.)
+        self.recovery.taken.remove(&id);
+    }
+
     pub(crate) fn recovery_forget(&mut self, id: u64) {
         if self.recovery.taken.remove(&id).is_some()
             && let Some(dir) = self.recovery.dir.clone()

@@ -45,6 +45,8 @@ pub(crate) enum PickFor {
     CompareFile,
     /// The folder of the Project panel.
     ProjectFolder,
+    /// The folder a file of the project is moved into (`ProjectTool::moving`).
+    ProjectMoveTarget,
     /// One of the two folders of the Compare tool window.
     CompareFolder {
         first: bool,
@@ -197,6 +199,12 @@ impl XmlCraftApp {
         self.ask(ctx, PickFor::ProjectFolder, Ask::Folder(dialog))
     }
 
+    /// Show the panel that chooses the folder to move a file of the project into.
+    pub(crate) fn pick_move_target(&mut self, ctx: &egui::Context, inside: &std::path::Path) -> bool {
+        let dialog = rfd::AsyncFileDialog::new().set_title(crate::i18n::tl!("Move to Folder")).set_directory(inside);
+        self.ask(ctx, PickFor::ProjectMoveTarget, Ask::Folder(dialog))
+    }
+
     /// Show the panel that chooses one of the two folders to compare.
     pub(crate) fn pick_compare_folder(&mut self, ctx: &egui::Context, first: bool) -> bool {
         let dialog = rfd::AsyncFileDialog::new().set_title(if first {
@@ -324,6 +332,11 @@ impl XmlCraftApp {
         false
     }
 
+    pub(crate) fn pick_move_target(&mut self, _ctx: &egui::Context, _inside: &std::path::Path) -> bool {
+        self.status = crate::i18n::tl!("Opening files is not available in the browser yet").to_owned();
+        false
+    }
+
     pub(crate) fn pick_compare_folder(&mut self, _ctx: &egui::Context, _first: bool) -> bool {
         self.status = crate::i18n::tl!("Opening files is not available in the browser yet").to_owned();
         false
@@ -429,6 +442,11 @@ impl XmlCraftApp {
                         self.open_project_folder(path);
                     }
                 }
+                (PickFor::ProjectMoveTarget, false) => {
+                    if let Some(path) = paths.first() {
+                        self.picked_move_target(path);
+                    }
+                }
                 (PickFor::CompareFolder { first }, false) => {
                     if let Some(path) = paths.first() {
                         self.picked_compare_folder(first, path);
@@ -476,6 +494,7 @@ impl XmlCraftApp {
                     | PickFor::SchemaExport { .. }
                     | PickFor::CompareFile
                     | PickFor::ProjectFolder
+                    | PickFor::ProjectMoveTarget
                     | PickFor::CompareFolder { .. },
                     true,
                 ) => {}

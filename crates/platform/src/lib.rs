@@ -18,6 +18,8 @@
 //!   there, and its replacements come back as edits for its buffer instead of being written.
 //! - [`project`]: a folder worked with as a whole: its files listed one folder at a time, every file the engine checks validated, and
 //!   the declarations of its schemas found by name.
+//! - [`project_ops`]: files and folders of a project made, renamed, moved and deleted (into the Trash where there is one), inside the
+//!   folder and never over what is there.
 //! - `large_file` (native only): a file too large to be opened, read in pieces for a streaming check.
 
 pub mod client;
@@ -32,6 +34,7 @@ pub mod http;
 pub mod large_file;
 pub mod network;
 pub mod project;
+pub mod project_ops;
 pub mod proxy;
 pub mod recovery;
 pub mod replace;

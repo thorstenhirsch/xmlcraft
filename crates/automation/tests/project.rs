@@ -197,3 +197,57 @@ fn arguments_out_of_range_are_refused() {
         assert!(call(&mut a, tool, args.clone()).is_err(), "{tool} {args}");
     }
 }
+
+#[test]
+fn files_are_made_renamed_moved_and_deleted_inside_the_root_and_open_documents_follow() {
+    let dir = project();
+    let root = fs::canonicalize(dir.path()).expect("real");
+    let at = |name: &str| root.join(name).display().to_string();
+    let mut a = Automation::with_root(dir.path()).expect("root");
+
+    let made = call(&mut a, "project_new", json!({ "folder": "orders", "name": "new.xml" })).expect("file");
+    assert_eq!(made["path"], at("orders/new.xml"));
+    call(&mut a, "project_new", json!({ "folder": ".", "name": "out", "kind": "folder" })).expect("folder");
+    assert!(root.join("out").is_dir());
+    assert!(call(&mut a, "project_new", json!({ "folder": "orders", "name": "plain.xml" })).is_err(), "there already");
+    assert!(call(&mut a, "project_new", json!({ "folder": "orders", "name": "../up.xml" })).is_err());
+    assert_eq!(fs::read_to_string(root.join("orders/plain.xml")).expect("kept"), "<a/>");
+
+    // An open document with changes that are not saved keeps them under its new name.
+    let opened = call(&mut a, "doc_open", json!({ "path": at("orders/plain.xml") })).expect("open");
+    let id = opened["id"].as_u64().expect("id");
+    call(&mut a, "doc_replace", json!({ "id": id, "pattern": "<a/>", "replacement": "<!--x--><a/>" })).expect("edit");
+    let moved = call(&mut a, "project_move", json!({ "path": at("orders/plain.xml"), "name": "simple.xml", "to": "out" })).expect("move");
+    assert_eq!((&moved["path"], &moved["documents"]), (&json!(at("out/simple.xml")), &json!([id])));
+    call(&mut a, "doc_save", json!({ "id": id })).expect("save");
+    assert_eq!(fs::read_to_string(root.join("out/simple.xml")).expect("saved"), "<!--x--><a/>");
+    assert!(!root.join("orders/plain.xml").exists(), "and saving did not bring the old name back");
+
+    // A folder takes its open documents along.
+    let renamed = call(&mut a, "project_move", json!({ "path": "out", "name": "done" })).expect("rename folder");
+    assert_eq!((&renamed["path"], &renamed["documents"]), (&json!(at("done")), &json!([id])));
+    assert!(call(&mut a, "project_move", json!({ "path": "done", "to": "done" })).is_err(), "into itself");
+    assert!(call(&mut a, "project_move", json!({ "path": "done/simple.xml" })).is_err(), "neither name nor folder");
+    assert!(call(&mut a, "project_move", json!({ "path": "good.xml", "name": "readme.md" })).is_err(), "never over a file");
+
+    let deleted = call(&mut a, "project_delete", json!({ "path": "done", "permanent": true })).expect("delete");
+    assert_eq!(deleted["documents"], json!([id]));
+    assert!(!root.join("done").exists());
+
+    // Nothing outside the root, by any spelling.
+    let outside = tempfile::tempdir().expect("outside");
+    write(outside.path(), "keep.xml", "<keep/>");
+    let keep = outside.path().join("keep.xml").display().to_string();
+    for (tool, args) in [
+        ("project_delete", json!({ "path": keep, "permanent": true })),
+        ("project_delete", json!({ "path": "..", "permanent": true })),
+        ("project_delete", json!({ "path": ".", "permanent": true })),
+        ("project_move", json!({ "path": keep, "name": "gone.xml" })),
+        ("project_move", json!({ "path": "good.xml", "to": outside.path().display().to_string() })),
+        ("project_new", json!({ "folder": outside.path().display().to_string(), "name": "x.xml" })),
+    ] {
+        assert!(call(&mut a, tool, args.clone()).is_err(), "{tool} {args}");
+    }
+    assert_eq!(fs::read_to_string(outside.path().join("keep.xml")).expect("kept"), "<keep/>");
+    assert!(root.join("good.xml").exists());
+}
