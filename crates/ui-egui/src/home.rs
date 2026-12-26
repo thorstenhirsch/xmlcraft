@@ -157,7 +157,7 @@ fn tips(ui: &mut egui::Ui) {
 }
 
 /// The folder a file is in, as its last two components (the whole path is in the tooltip): what tells two files of one name apart.
-fn short_folder(path: &Path) -> String {
+pub(crate) fn short_folder(path: &Path) -> String {
     let Some(parent) = path.parent() else { return String::new() };
     let names: Vec<String> = parent
         .components()

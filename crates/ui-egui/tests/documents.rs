@@ -556,3 +556,44 @@ fn the_home_view_lists_the_files_opened_lately_and_a_click_opens_one() {
     assert!(h.state().recent_files().is_empty());
     assert!(h.query_by_label("Files you open appear here").is_some(), "the empty list says so");
 }
+
+#[test]
+fn a_recent_file_is_reopened_from_the_file_menu_and_from_the_palette() {
+    let dir = tempfile::tempdir().expect("dir");
+    let (a, b) = (file(dir.path(), "alpha.xml", b"<alpha/>"), file(dir.path(), "beta.xml", b"<beta/>"));
+    let mut h = shell();
+    let names = |h: &Harness<'static, XmlCraftApp>| h.state().tabs().iter().map(|t| t.name.clone()).collect::<Vec<_>>();
+    open(&mut h, &a);
+    open(&mut h, &b);
+    h.state_mut().execute("file.close");
+    h.state_mut().execute("file.close");
+    h.state_mut().execute("file.new");
+    h.run_steps(4);
+    let menu = |h: &mut Harness<'static, XmlCraftApp>| {
+        h.get_by_label("Menu").click();
+        h.run_steps(4);
+        h.get_by_label("File").click();
+        h.run_steps(4);
+        h.get_by_label_contains("Open Recent").click();
+        h.run_steps(4);
+    };
+    menu(&mut h);
+    h.get_by_label_contains("alpha.xml, ").click();
+    h.run_steps(4);
+    assert_eq!(names(&h).last().map(String::as_str), Some("alpha.xml"), "{:?}", names(&h));
+    // The palette finds it by its name, and Enter opens it.
+    h.state_mut().execute("view.palette");
+    h.run_steps(4);
+    h.input_mut().events.push(egui::Event::Text("beta".to_owned()));
+    h.run_steps(4);
+    assert!(h.query_by_label_contains("beta.xml, ").is_some(), "the file is listed");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert_eq!(names(&h).last().map(String::as_str), Some("beta.xml"), "{:?}", names(&h));
+    // With the list empty there is nothing to clear, and the menu offers no files.
+    h.state_mut().execute("file.clear_recent");
+    h.run_steps(3);
+    assert!(!h.state_mut().execute("file.clear_recent"), "nothing is left to clear");
+    menu(&mut h);
+    assert!(h.query_by_label_contains("alpha.xml, ").is_none());
+}

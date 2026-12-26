@@ -61,6 +61,7 @@ impl XmlCraftApp {
             }
             // Nothing to close without a folder. (Validate Project and Find in Schemas then show the panel that offers to open one.)
             "file.close_folder" => enabled && self.project_folder().is_some(),
+            "file.clear_recent" => enabled && !self.recent_files().is_empty(),
             // Only while the validation of a large document runs.
             "xml.stop_validation" => enabled && self.validation_progress().is_some(),
             "view.close_split" | "view.focus_pane_1" | "view.focus_pane_2" => enabled && self.split.is_some(),
@@ -369,6 +370,7 @@ impl XmlCraftApp {
 /// The items of one menu, straight from the registry: actions, check boxes for toggles, radio buttons for choices, and the submenus.
 pub(crate) fn registry_menu(app: &mut XmlCraftApp, ui: &mut egui::Ui, menu: &str) {
     let mut run: Option<&'static str> = None;
+    let mut reopen: Option<std::path::PathBuf> = None;
     let mut items = commands::in_menu(menu).peekable();
     while let Some(spec) = items.next() {
         if spec.separator_before {
@@ -382,6 +384,10 @@ pub(crate) fn registry_menu(app: &mut XmlCraftApp, ui: &mut egui::Ui, menu: &str
         let mut group = vec![spec];
         group.extend(std::iter::from_fn(|| items.next_if(|next| next.submenu == Some(submenu))));
         ui.menu_button(crate::i18n::t(submenu), |ui| {
+            // The files themselves come before the command of this submenu.
+            if submenu == commands::OPEN_RECENT && recent_entries(app, ui, &mut reopen) {
+                ui.separator();
+            }
             for (index, spec) in group.into_iter().enumerate() {
                 if index > 0 && spec.separator_before {
                     ui.separator();
@@ -394,6 +400,32 @@ pub(crate) fn registry_menu(app: &mut XmlCraftApp, ui: &mut egui::Ui, menu: &str
         ui.close();
         app.execute(id);
     }
+    if let Some(path) = reopen {
+        ui.close();
+        app.open_path(&path);
+    }
+}
+
+/// The most characters of a file's name a menu shows.
+const MENU_NAME: usize = 48;
+
+/// The files opened lately, newest first: each by its name, with the folder it is in. The one clicked is left in `reopen`. Returns
+/// whether there were any.
+fn recent_entries(app: &XmlCraftApp, ui: &mut egui::Ui, reopen: &mut Option<std::path::PathBuf>) -> bool {
+    let recent = app.recent_files();
+    for path in recent {
+        let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
+        let cut = name.chars().count() > MENU_NAME;
+        let shown = if cut { format!("{}…", name.chars().take(MENU_NAME - 1).collect::<String>()) } else { name.clone() };
+        let response = ui.add(egui::Button::new(shown).shortcut_text(crate::home::short_folder(path)));
+        // (The whole path, so that two files of one name can be told apart.)
+        let label = format!("{name}, {}", path.display());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+        if response.on_hover_text(path.display().to_string()).clicked() {
+            *reopen = Some(path.clone());
+        }
+    }
+    !recent.is_empty()
 }
 
 /// One command in a menu; its id is left in `run` when it is clicked.
