@@ -679,3 +679,20 @@ fn resting_on_a_choice_says_what_it_is_before_it_is_taken() {
     }
     assert_eq!(text(&h), before, "looking changes nothing");
 }
+
+#[test]
+fn in_a_schema_the_names_a_type_may_take_are_listed_and_put_with_their_declaration() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut h = shell();
+    let xsd = "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\" targetNamespace=\"urn:shelf\">\
+               <xs:complexType name=\"Book\"/><xs:element name=\"book\" type=\"\"/></xs:schema>";
+    let path = file(dir.path(), "shelf.xsd", xsd);
+    assert!(h.state_mut().open_path(&path));
+    wait(&mut h, "the grammar", |app| app.has_grammar());
+    let caret = xsd.find("type=\"").expect("there") + 6;
+    h.state_mut().session.active_document_mut().expect("shown").editor_mut().set_selection(caret, caret);
+    h.run_steps(6);
+    double_click(&mut h, "tns:Book");
+    assert!(text(&h).starts_with("<xs:schema xmlns:tns=\"urn:shelf\" xmlns:xs="), "{}", text(&h));
+    assert!(text(&h).contains("type=\"tns:Book\""), "{}", text(&h));
+}

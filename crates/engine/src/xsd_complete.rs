@@ -118,6 +118,28 @@ pub struct Offer {
     pub detail: &'static str,
     /// What its `documentation` says.
     pub info: String,
+    /// The namespace declaration the name needs, when no prefix in scope says its namespace.
+    pub declare: Option<Declare>,
+}
+
+/// A namespace declaration to add with a value: the attribute, and where it goes (after the name of the root element).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Declare {
+    pub at: usize,
+    pub text: String,
+}
+
+/// Whether an attribute of this name names a component on some element of a schema. Cheap: asked before the text is read.
+pub fn is_reference(attribute: &str) -> bool {
+    matches!(attribute, "type" | "base" | "ref" | "itemType" | "memberTypes" | "substitutionGroup" | "refer" | "defaultAttributes")
+}
+
+/// A prefix that is not taken: `tns` for the schema's own namespace, else `ns1`, `ns2`, ….
+fn free_prefix(own: bool, taken: impl Fn(&str) -> bool) -> Option<String> {
+    if own && !taken("tns") {
+        return Some("tns".to_owned());
+    }
+    (1..=10_000u32).map(|i| format!("ns{i}")).find(|p| !taken(p))
 }
 
 /// Reads the document at `location`, as a document at `base` names it: where it was found and its text.
@@ -300,31 +322,49 @@ pub fn references(text: &str, offset: usize, attribute_name: &str, base: &str, l
         queue.extend(further.into_iter().map(|(location, import)| (location, import, found.clone(), namespace.clone())));
     }
 
-    // How a name of `namespace` is written here; none when no prefix in scope says it.
-    let written = |namespace: &str, name: &str| -> Option<String> {
+    let root_name_end = start_tag(&root)
+        .and_then(|tag| tag.children_with_tokens().filter_map(|c| c.into_token()).find(|t| t.kind() == SyntaxKind::Name))
+        .map(|name| usize::from(name.text_range().end()));
+    // The prefixes made up for namespaces that no prefix in scope says: one each.
+    let mut new_prefixes: BTreeMap<String, String> = BTreeMap::new();
+    // How a name of `namespace` is written here, and the declaration it then needs; none when it cannot be written (a name of no
+    // namespace where a default namespace is declared).
+    let mut written = |namespace: &str, name: &str| -> Option<(String, Option<Declare>)> {
         let default = scope.get("").map(String::as_str).unwrap_or_default();
         if default == namespace {
-            return Some(name.to_owned());
+            return Some((name.to_owned(), None));
         }
-        let prefix = scope.iter().find(|(prefix, ns)| !prefix.is_empty() && ns.as_str() == namespace)?.0;
-        Some(format!("{prefix}:{name}"))
+        if let Some((prefix, _)) = scope.iter().find(|(prefix, ns)| !prefix.is_empty() && ns.as_str() == namespace) {
+            return Some((format!("{prefix}:{name}"), None));
+        }
+        let at = root_name_end.filter(|_| !namespace.is_empty())?;
+        let prefix = match new_prefixes.get(namespace) {
+            Some(prefix) => prefix.clone(),
+            None => {
+                let made = free_prefix(namespace == target, |p| scope.contains_key(p) || new_prefixes.values().any(|v| v == p))?;
+                new_prefixes.insert(namespace.to_owned(), made.clone());
+                made
+            }
+        };
+        let uri = namespace.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;");
+        Some((format!("{prefix}:{name}"), Some(Declare { at, text: format!(" xmlns:{prefix}=\"{uri}\"") })))
     };
     let mut offers: Vec<Offer> = declared
         .iter()
         .filter(|d| components.contains(&d.component))
-        .filter_map(|d| Some(Offer { value: written(&d.namespace, &d.name)?, detail: d.component.described(), info: d.info.clone() }))
+        .filter_map(|d| {
+            let (value, declare) = written(&d.namespace, &d.name)?;
+            Some(Offer { value, detail: d.component.described(), info: d.info.clone(), declare })
+        })
         .collect();
     offers.sort_by(|a, b| a.value.cmp(&b.value));
     offers.dedup_by(|a, b| a.value == b.value);
     if components.contains(&Component::SimpleType) {
         let any = components.contains(&Component::ComplexType).then_some("anyType");
-        offers.extend(
-            SIMPLE_TYPES
-                .iter()
-                .copied()
-                .chain(any)
-                .filter_map(|name| Some(Offer { value: written(XSD_NAMESPACE, name)?, detail: "built-in type", info: String::new() })),
-        );
+        offers.extend(SIMPLE_TYPES.iter().copied().chain(any).filter_map(|name| {
+            let (value, declare) = written(XSD_NAMESPACE, name)?;
+            Some(Offer { value, detail: "built-in type", info: String::new(), declare })
+        }));
     }
     offers.truncate(MAX_OFFERS);
     Some(offers)
@@ -378,6 +418,10 @@ mod tests {
         assert!(!simple.contains(&"o:Order".to_owned()) && !simple.contains(&"xs:anyType".to_owned()), "{simple:?}");
         assert!(offers("xs:element", "name").is_none());
         assert!(offers("xs:sequence", "type").is_none());
+        for attribute in ["type", "base", "ref", "itemType", "memberTypes", "substitutionGroup", "refer", "defaultAttributes"] {
+            assert!(is_reference(attribute), "{attribute}");
+        }
+        assert!(!is_reference("name"));
     }
 
     #[test]
@@ -385,9 +429,13 @@ mod tests {
         // No namespace, the schema namespace as the default: the names are written plain, the built-in types too.
         let text = "<schema xmlns=\"http://www.w3.org/2001/XMLSchema\"><element name=\"a\" type=\"¦\"/></schema>";
         assert!(at(text, "type", &[]).expect("offers").contains(&"string".to_owned()));
-        // No prefix says the namespace of the schema's own types: they cannot be named here, so they are not offered.
-        let text = "<schema xmlns=\"http://www.w3.org/2001/XMLSchema\" targetNamespace=\"urn:o\"><complexType name=\"T\"/><element name=\"a\" type=\"¦\"/></schema>";
-        assert!(!at(text, "type", &[]).expect("offers").contains(&"T".to_owned()));
+        // No prefix says the namespace of the schema's own types: they are offered with one, and its declaration.
+        let text = "<schema xmlns=\"http://www.w3.org/2001/XMLSchema\" targetNamespace=\"urn:o\"><complexType name=\"T\"/><element name=\"a\" type=\"\"/></schema>";
+        let offset = text.find("type=\"").expect("there") + 6;
+        let offers = references(text, offset, "type", "main.xsd", &mut |_, _| None).expect("offers");
+        let own = offers.iter().find(|o| o.value == "tns:T").expect("offered");
+        let declare = own.declare.clone().expect("a declaration");
+        assert_eq!(declare, Declare { at: "<schema".len(), text: " xmlns:tns=\"urn:o\"".to_owned() });
         // The documentation of a type, on one line.
         let text = format!(
             "{HEAD}<xs:simpleType name=\"Code\"><xs:annotation><xs:documentation>\n  A &amp; B\n  code.\n</xs:documentation></xs:annotation></xs:simpleType><xs:element type=\"\"/></xs:schema>"

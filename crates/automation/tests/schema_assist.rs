@@ -28,6 +28,14 @@ fn a_schema_offers_its_types_and_a_dtd_file_its_names_and_declarations() {
     let none = call(&mut a, "xsd_complete", &json!({ "path": "main.xsd", "offset": 0 }));
     assert_eq!(none["count"], 0);
 
+    // A name whose namespace no prefix says comes with the declaration it needs.
+    let other = "<schema xmlns=\"http://www.w3.org/2001/XMLSchema\" targetNamespace=\"urn:o\"><complexType name=\"T\"/><element name=\"a\" type=\"\"/></schema>";
+    std::fs::write(root.join("other.xsd"), other).expect("writes");
+    let found = call(&mut a, "xsd_complete", &json!({ "path": "other.xsd", "offset": other.find("type=\"").expect("there") + 6 }));
+    let own = found["items"].as_array().expect("items").iter().find(|i| i["value"] == "tns:T").expect("offered");
+    let declare = (own["declare"]["offset"].as_u64(), own["declare"]["text"].as_str());
+    assert_eq!(declare, (Some(7), Some(" xmlns:tns=\"urn:o\"")), "{found}");
+
     let inside = dtd.find("(part").expect("there") + 3;
     let found = call(&mut a, "dtd_complete", &json!({ "path": "doc.dtd", "offset": inside }));
     assert_eq!(found["items"][0]["insert"], "part", "{found}");

@@ -161,3 +161,17 @@ fn without_a_schema_it_says_so_and_offers_to_assign_one() {
     until(&mut h, "the reason", |h| h.query_all_by_label_contains("names no XML Schema").next().is_some());
     assert!(shows(&h, "Assign Schema…"));
 }
+
+#[test]
+fn in_a_schema_file_it_gives_the_documentation_of_the_declaration_at_the_caret() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut h = shell();
+    let xsd = "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\">\
+               <xs:complexType name=\"Book\"><xs:annotation><xs:documentation>A bound volume.</xs:documentation></xs:annotation></xs:complexType>\
+               </xs:schema>";
+    open(&mut h, &file(dir.path(), "shelf.xsd", xsd));
+    h.state_mut().execute("view.tool.info");
+    caret_after(&mut h, "name=\"Bo");
+    says(&mut h, "complex type");
+    says(&mut h, "A bound volume.");
+}

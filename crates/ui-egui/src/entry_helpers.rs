@@ -186,11 +186,41 @@ impl XmlCraftApp {
                 };
                 (*at..*at, snippet, name)
             }
+            Insert::Name { text, what, info, also, .. } => {
+                let documentation = (!info.is_empty()).then(|| info.clone());
+                let mut facts = vec![what.clone()];
+                // What else choosing it writes is said before it is chosen.
+                if let Some((_, declaration)) = also {
+                    facts.push(crate::i18n::fmt(tl!("also adds {what} to the root element"), &[("what", declaration.trim())]));
+                }
+                return Some(Hover { title: text.clone(), facts, values: Vec::new(), more_values: false, documentation });
+            }
             // (An entity and a value are what their row says they are.)
             Insert::Entity(_) | Insert::Value(_) => return None,
         };
         let name_at = snippet.text.find(name.as_str())?;
         self.would_be_hover(ctx, replaced, &snippet.text, name_at)
+    }
+
+    /// Write a component's name in place of the one at the caret, with the namespace declaration it needs, as one step.
+    fn insert_name(&mut self, replace: std::ops::Range<usize>, name: &str, also: Option<&(usize, String)>) {
+        let Some(doc) = self.session.active_document_mut() else { return };
+        let editor = doc.editor_mut();
+        if replace.start > replace.end || replace.end > editor.buffer().len() {
+            return;
+        }
+        let mut edits = Vec::new();
+        let mut added = 0;
+        if let Some((at, text)) = also.filter(|(at, _)| *at <= replace.start) {
+            edits.push(Edit::insert(*at, text.clone()));
+            added = text.len();
+        }
+        let caret = replace.start + added + name.len();
+        edits.push(Edit::replace(replace, name));
+        if editor.apply_edits(&edits) {
+            editor.set_selection(caret, caret);
+            self.focus_editor = true;
+        }
     }
 
     /// Put an element at the caret, with what its declaration requires when the option is on. `scope` are the namespace declarations at
@@ -330,9 +360,22 @@ pub(crate) fn shown_value(value: &str) -> Option<String> {
 #[derive(Clone)]
 enum Insert {
     Element(ElementChoice),
-    Attribute { name: String, at: usize, first_value: Option<String>, declare: Option<Declaration> },
+    Attribute {
+        name: String,
+        at: usize,
+        first_value: Option<String>,
+        declare: Option<Declaration>,
+    },
     Entity(String),
     Value(String),
+    /// What a value of a schema names: written in place of the name there, with the declaration it needs.
+    Name {
+        replace: std::ops::Range<usize>,
+        text: String,
+        also: Option<(usize, String)>,
+        what: String,
+        info: String,
+    },
 }
 
 /// What the panel says of a JSON or YAML document, which it lists nothing for: where its schema comes in, or how one is named. (Each way
@@ -595,6 +638,29 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
     };
     let filter = app.entry_filter.trim().to_lowercase();
     let mut groups = groups_of(&choices);
+    // In a schema, what the value at the caret may name comes first.
+    if let Some(values) = app.reference_values() {
+        let entries = values
+            .items
+            .iter()
+            .map(|item| Entry {
+                name: item.text.clone(),
+                detail: Some(item.detail.clone()),
+                mandatory: false,
+                used: false,
+                blocked: false,
+                insert: Some(Insert::Name {
+                    replace: values.replace.clone(),
+                    text: item.text.clone(),
+                    also: item.also.clone(),
+                    what: item.detail.clone(),
+                    info: item.info.clone(),
+                }),
+            })
+            .collect();
+        let title = crate::i18n::fmt(tl!("Values for {name}"), &[("name", &values.attribute)]);
+        groups.insert(0, Group { title, name: values.attribute.clone(), empty: values.items.is_empty(), entries });
+    }
     filter_groups(&mut groups, &filter);
     let order = choosable(&groups);
     app.entry_selected = app.entry_selected.min(order.len().saturating_sub(1));
@@ -686,6 +752,7 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
     }
     match insert {
         Some(Insert::Element(choice)) => app.insert_element(&choice, &choices.scope),
+        Some(Insert::Name { replace, text, also, .. }) => app.insert_name(replace, &text, also.as_ref()),
         Some(Insert::Attribute { name, at, first_value, declare }) => app.insert_attribute(&name, at, first_value.as_deref(), declare.as_ref()),
         Some(Insert::Entity(name)) => app.insert_entity(&name),
         Some(Insert::Value(value)) => app.insert_value(&value),

@@ -36,7 +36,8 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             description: "The names that may be written as the value of the attribute at a position of an XML Schema document (`type`, `base`, `itemType`, `memberTypes`, `ref`, `substitutionGroup`, \
                           `refer`, `defaultAttributes`): the components the schema declares, those of what it includes and imports (read from this computer only, never downloaded) and, for types, the built-in ones, \
                           written with the prefixes in scope. Put the position inside the quotes (`line` and `column` from 1, or a byte `offset`). `attribute` is the attribute there. Each item has the `value`, what it is (`detail`) and \
-                          its `documentation`. `count` 0 means the attribute there names no component, or the text is not a schema.",
+                          its `documentation`. A name whose namespace no prefix in scope says comes with `declare`, the \
+                          namespace declaration to insert at `declare.offset` of the root element's tag (else null). `count` 0 means the attribute there names no component, or the text is not a schema.",
             input_schema: json!({ "type": "object", "properties": properties(), "additionalProperties": false }),
             read_only: true,
             destructive: false,
@@ -125,7 +126,13 @@ fn xsd_complete(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
         .and_then(|(name, start)| xmlcraft_engine::xsd_complete::references(text, *start, name, &location, &mut load))
         .unwrap_or_default();
     let (line, column) = position_json(&Buffer::from_text(text), offset);
-    let items: Vec<Value> = offers.iter().map(|o| json!({ "value": o.value, "detail": o.detail, "documentation": o.info })).collect();
+    let items: Vec<Value> = offers
+        .iter()
+        .map(|o| {
+            let declare = o.declare.as_ref().map(|d| json!({ "offset": d.at, "text": d.text }));
+            json!({ "value": o.value, "detail": o.detail, "documentation": o.info, "declare": declare })
+        })
+        .collect();
     json_result(json!({
         "line": line, "column": column, "offset": offset,
         "attribute": value.map(|(name, _)| name), "count": items.len(), "items": items, "lossy": source.lossy,
