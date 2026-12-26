@@ -53,6 +53,7 @@ pub mod system_fonts;
 pub mod theme;
 pub use control::{ControlClient, Reply as ControlReply};
 mod tools;
+mod updates;
 mod widgets;
 mod workbench;
 mod xquery_assist;

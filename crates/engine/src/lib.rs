@@ -53,6 +53,7 @@ pub mod soap;
 pub mod stream_validation;
 mod tag_context;
 pub mod templates;
+pub mod update;
 pub mod validation;
 pub mod validity_fix;
 mod worker;

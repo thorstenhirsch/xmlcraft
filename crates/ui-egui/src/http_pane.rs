@@ -132,6 +132,11 @@ pub(crate) enum Outcome {
         serial: u64,
         result: Box<Result<crate::tools::einvoice::Made, String>>,
     },
+    /// What Check for Updates found.
+    Update {
+        serial: u64,
+        result: Result<xmlcraft_engine::update::Update, String>,
+    },
     /// SchemaStore's schemas for a file (the Assign Schema window).
     Catalog {
         serial: u64,
@@ -396,6 +401,10 @@ impl XmlCraftApp {
         while let Ok(outcome) = self.http.rx.try_recv() {
             if let Outcome::Catalog { serial, result } = outcome {
                 self.schemastore_answered(serial, result);
+                continue;
+            }
+            if let Outcome::Update { serial, result } = outcome {
+                self.update_answered(serial, result);
                 continue;
             }
             if let Outcome::Preview { serial, result } = outcome {
