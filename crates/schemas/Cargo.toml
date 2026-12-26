@@ -16,3 +16,5 @@ miniz_oxide = { workspace = true }
 
 [build-dependencies]
 miniz_oxide = { workspace = true }
+# Reads schemas/manifest.toml, for who publishes each bundled file and under which licence.
+toml = "1"

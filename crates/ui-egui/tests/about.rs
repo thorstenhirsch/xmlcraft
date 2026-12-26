@@ -80,3 +80,21 @@ fn real_names_are_shown_only_when_someone_gave_one_and_the_viewer_asks() {
     assert!(h.query_by_label("No contributors are listed in this build.").is_some());
     assert!(h.query_by_label("AI MODELS").is_none(), "no models, no heading");
 }
+
+#[test]
+fn the_bundled_schemas_are_listed_set_by_set_with_their_licences_and_files() {
+    let mut h = shell();
+    open(&mut h);
+    assert!(h.query_by_label("Source code").is_some() && h.query_by_label("MIT licence").is_some());
+    h.get_by_label("Bundled schemas").click();
+    h.run_steps(3);
+    let w3c = xmlcraft_engine::about::schema_sets().iter().find(|set| set.name == "w3c").expect("the W3C set");
+    let heading = format!("W3C: W3C-20150513, {} files", w3c.files.len());
+    h.get_by_label(&heading).click();
+    h.run_steps(12);
+    assert!(h.query_by_label("w3c/xmlschema/XMLSchema.xsd").is_some(), "its files by name");
+    h.get_by_label("Licence text").click();
+    h.run_steps(12);
+    assert!(h.query_by_label_contains("By obtaining and/or copying this work").is_some(), "the licence itself, as words");
+    assert!(h.query_by_label_contains("<h").is_none(), "without its markup");
+}
