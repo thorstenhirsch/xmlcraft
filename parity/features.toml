@@ -60,10 +60,10 @@ area = "A"
 tier = "P0"
 milestone = "M1"
 status = "shipped"
-commands = []
+commands = ["edit.cut", "edit.copy", "edit.paste"]
 tools = ["doc_edit"]
-evidence = ["crates/code-editor/tests/widget.rs::copy_cut_and_paste_events", "crates/editor/src/editor.rs::paste_converts_line_endings_and_distributes_lines"]
-notes = "Cut, copy and paste by keyboard (whole lines when nothing is selected; line endings become the document's; one line per caret). Paste is not in the Edit menu (egui can only receive a paste, not read the clipboard)."
+evidence = ["crates/ui-egui/tests/documents.rs::cut_copy_and_paste_from_the_menu_ask_the_window_system_and_give_the_document_the_keyboard", "crates/code-editor/tests/widget.rs::copy_cut_and_paste_events", "crates/editor/src/editor.rs::paste_converts_line_endings_and_distributes_lines"]
+notes = "Cut, copy and paste by keyboard (whole lines when nothing is selected; line endings become the document's; one line per caret). The Edit menu and the command palette have them too: they ask the window system, which answers as for the keys."
 
 [[feature]]
 id = "editor.multi-cursor"

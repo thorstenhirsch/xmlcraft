@@ -66,6 +66,40 @@ impl egui::DroppedFile for Dropped {
 }
 
 #[test]
+fn cut_copy_and_paste_from_the_menu_ask_the_window_system_and_give_the_document_the_keyboard() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut h = shell();
+    open(&mut h, &file(dir.path(), "a.xml", b"<a/>"));
+    for (command, wanted) in [
+        ("edit.cut", egui::ViewportCommand::RequestCut),
+        ("edit.copy", egui::ViewportCommand::RequestCopy),
+        ("edit.paste", egui::ViewportCommand::RequestPaste),
+    ] {
+        h.ctx.memory_mut(|m| {
+            if let Some(focused) = m.focused() {
+                m.surrender_focus(focused);
+            }
+        });
+        assert!(h.state_mut().execute(command), "{command}");
+        h.step();
+        let asked: Vec<_> = h.output().viewport_output.values().flat_map(|v| v.commands.clone()).collect();
+        assert!(asked.contains(&wanted), "{command}: {asked:?}");
+        h.run_steps(3);
+        assert!(h.state().editor_focused(), "{command}: the document has the keyboard when the clipboard answers");
+    }
+    // The answer comes in the very next frame, the one in which the document gets the keyboard back.
+    h.ctx.memory_mut(|m| {
+        if let Some(focused) = m.focused() {
+            m.surrender_focus(focused);
+        }
+    });
+    assert!(h.state_mut().execute("edit.paste"));
+    h.input_mut().events.push(egui::Event::Paste("<!-- p -->".to_owned()));
+    h.run_steps(3);
+    assert_eq!(text(&h), "<!-- p --><a/>");
+}
+
+#[test]
 fn files_dropped_on_the_window_open() {
     let dir = tempfile::tempdir().expect("dir");
     let (one, two) = (file(dir.path(), "one.xml", b"<one/>"), file(dir.path(), "two.json", b"{}"));
