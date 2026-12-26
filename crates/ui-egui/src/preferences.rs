@@ -222,7 +222,7 @@ impl XmlCraftApp {
                 });
             });
         });
-        kit::row(ui, tl!("Local network"), tl!("Off, a document cannot make the app ask a server on your own network for a file."), |ui| {
+        kit::row(ui, tl!("Local network"), tl!("When off, a document cannot make the app ask a server on your own network for a file."), |ui| {
             let mut on = self.network.private_hosts();
             ui.add(widgets::checkbox(&mut on, tl!("Download schemas from this computer and the local network")));
             if on != self.network.private_hosts() {
