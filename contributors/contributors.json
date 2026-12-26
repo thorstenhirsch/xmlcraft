@@ -1,25 +1,25 @@
 {
   "branch": "main",
-  "commits": 510,
+  "commits": 513,
   "contributors": [
     {
-      "binary_added": 49,
-      "binary_deleted": 49,
-      "commits": 497,
+      "binary_added": 45,
+      "binary_deleted": 45,
+      "commits": 500,
       "display_name": null,
       "first_commit": "2026-10-27T00:46:00+01:00",
       "github_name": null,
-      "last_commit": "2026-12-23T06:44:56+01:00",
-      "lines_added": 577834,
-      "lines_deleted": 29231,
+      "last_commit": "2026-12-26T04:20:04+01:00",
+      "lines_added": 582531,
+      "lines_deleted": 29648,
       "login": "thorstenhirsch",
       "people_entry": false,
-      "prs": 158,
+      "prs": 171,
       "real_name": null
     }
   ],
-  "head": "52f8d499c86354682a2bee60efadd25467780a34",
-  "head_date": "2026-12-23T06:44:56+01:00",
+  "head": "190bf8836d38143dd1077a61b9e04b60e930503e",
+  "head_date": "2026-12-26T04:23:51+01:00",
   "models": [
     {
       "commits": 285,
@@ -30,7 +30,7 @@
       "name": "Claude Opus 5.5"
     },
     {
-      "commits": 54,
+      "commits": 57,
       "name": "Claude Sonnet 5.6"
     },
     {

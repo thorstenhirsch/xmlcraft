@@ -1,6 +1,6 @@
 # XmlCraft roadmap: milestones and what's next
 
-> **Last reviewed:** 2026-12-23 · **Last updated:** 2026-12-23 · **Change:** M13 row: the pages of the invoice PDF (M13.20–M13.22). · **Target:** the feature set of the leading commercial XML editors (public documentation)
+> **Last reviewed:** 2026-12-26 · **Last updated:** 2026-12-26 · **Change:** M7 row: the XSLT figure; 0.7.0 is prepared. · **Target:** the feature set of the leading commercial XML editors (public documentation)
 
 Each milestone is a series of one-PR tasks with ids like `M1.4`. A milestone is done when its **exit criteria** are met and measured, not when its tasks are merged. [ROADMAP.md](../ROADMAP.md) is the one-page summary.
 
@@ -54,6 +54,7 @@ Each milestone is a series of one-PR tasks with ids like `M1.4`. A milestone is 
 
 ## Revision history
 
+- 2026-12-26: M7 row: the XSLT figure, 77.4%. 0.7.0 is prepared (M1: find in a selection, Cut, Copy and Paste in the menus, screen readers; M10: the update check).
 - 2026-12-23: M13 row: the pages of the invoice PDF (M13.20–M13.22).
 - 2026-12-23: M19 added: editing comfort.
 - 2026-12-23: M21 added: RELAX NG validation.

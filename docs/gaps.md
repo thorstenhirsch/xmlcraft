@@ -1,6 +1,6 @@
 # Where XmlCraft falls short of the leading commercial XML editors
 
-> **Last reviewed:** 2026-12-26 · **Last updated:** 2026-12-26 · **Change:** gap 24 closed: the rough edges found by using the tools are fixed, each with a test.
+> **Last reviewed:** 2026-12-26 · **Last updated:** 2026-12-26 · **Change:** the XSLT figure in gap 6 brought up to the measured 77.4%.
 
 The ranked gaps. Prefer fixing these over adding new features. Every gap states what is missing, why it matters and how it will be measured. The first entries were "the MVP" when the application did not exist; at 0.1.0 they are what is left of it.
 
@@ -64,6 +64,7 @@ Details are added here as each gap is worked, including known approximations (fo
 
 ## Revision history
 
+- 2026-12-26: gap 6: the XSLT figure brought up to 3,521 of 4,551.
 - 2026-12-26: gap 24 closed.
 - 2026-12-23: gap 23: the pages of the invoice PDF are shown (M13.20–M13.22).
 - 2026-12-23: gap 26 added: what editing comfort still lacks (M19).
