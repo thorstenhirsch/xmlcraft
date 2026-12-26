@@ -512,6 +512,8 @@ mod tests {
         assert!(!root.join("a.xml").exists() && !root.join("sub").exists());
     }
 
+    // (Only Unix has this Trash: `Trash::system` gives none elsewhere, and the record is written for its kind of paths.)
+    #[cfg(unix)]
     #[test]
     fn the_freedesktop_trash_records_where_a_file_was() {
         let (_dir, base, root) = project();

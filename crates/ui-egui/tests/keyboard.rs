@@ -200,6 +200,16 @@ fn ringed(h: &Shell) -> bool {
     focused.is_some_and(|control| h.output().shapes.iter().any(|s| around(&s.shape, control)))
 }
 
+/// Let what a panel reads on a worker arrive (the schema of the Schema panel): until then it has no control to give the keyboard to.
+fn settle(h: &mut Shell) {
+    let started = std::time::Instant::now();
+    while h.query_all_by_label("Reading the schema…").next().is_some() && started.elapsed().as_secs() < 10 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        h.run_steps(1);
+    }
+    h.run_steps(3);
+}
+
 #[test]
 fn the_control_that_has_the_keyboard_is_ringed() {
     let dir = tempfile::tempdir().expect("dir");
@@ -210,6 +220,7 @@ fn the_control_that_has_the_keyboard_is_ringed() {
             h.state_mut().set_panel_visible(other, other == panel);
         }
         h.run_steps(6);
+        settle(&mut h);
         go_to(&mut h, panel);
         assert!(ringed(&h), "the first control of {panel:?}");
         key(&mut h, Modifiers::NONE, Key::Escape);

@@ -248,7 +248,8 @@ fn encode(paths: &[PathBuf]) -> Vec<u8> {
 #[cfg(windows)]
 fn decode(data: &[u8]) -> Vec<PathBuf> {
     use std::os::windows::ffi::OsStringExt as _;
-    let units: Vec<u16> = data.chunks_exact(2).filter_map(|c| <[u8; 2]>::try_from(c).ok()).map(u16::from_le_bytes).collect();
+    // (A byte left over is half a unit of a request cut short, and is dropped.)
+    let units: Vec<u16> = data.as_chunks::<2>().0.iter().copied().map(u16::from_le_bytes).collect();
     units.split(|u| *u == 0).filter(|name| !name.is_empty()).map(|name| PathBuf::from(std::ffi::OsString::from_wide(name))).collect()
 }
 
