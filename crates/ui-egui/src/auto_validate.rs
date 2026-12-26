@@ -5,7 +5,10 @@
 use std::time::Duration;
 
 /// How long the text has to be left alone before it is validated: a keystroke does not start a validation, a pause does.
-pub(crate) const DELAY: Duration = Duration::from_millis(700);
+/// (The preference's default, in milliseconds.)
+pub(crate) const DELAY_MS: u64 = 700;
+#[cfg(test)]
+const DELAY: Duration = Duration::from_millis(DELAY_MS);
 
 /// Documents larger than this are validated on request only (F8): a pause in typing should not start the whole validation of a big text.
 pub(crate) const MAX_BYTES: usize = 1024 * 1024;

@@ -406,7 +406,7 @@ fn comments_and_selections_work_on_the_structure() {
     // Bad arguments.
     assert!(err(&mut a, "doc_select", json!({ "id": id, "line": 1, "column": 1, "end_line": 2 })).contains("go together"));
     assert!(err(&mut a, "doc_select", json!({ "id": id, "line": 99, "column": 1 })).contains("no line 99"));
-    assert!(err(&mut a, "doc_select", json!({ "id": id, "line": 1 })).contains("doc_select"), "the schema wants a column");
+    assert!(err(&mut a, "doc_select", json!({ "id": id, "line": 1 })).contains("go together"), "a line wants a column");
 }
 
 #[test]
@@ -733,6 +733,37 @@ fn line_endings_and_indentation_are_set_without_touching_anything_else() {
     ok(&mut a, "doc_key", json!({ "id": id, "key": "Enter", "line": 1, "column": 4 }));
     assert!(text(&mut a).starts_with("<a>\n\t\n"), "a tab: {:?}", text(&mut a));
     assert!(err(&mut a, "doc_set_indent", json!({ "id": id, "style": "tabs", "size": 99 })).contains("size"));
+}
+
+#[test]
+fn the_preferences_are_read_changed_and_followed_by_new_documents() {
+    let mut a = Automation::new();
+    let before = ok(&mut a, "app_settings", json!({}));
+    assert_eq!((before["indent_size"].as_u64(), before["new_line_ending"].as_str()), (Some(2), Some("lf")));
+    assert_eq!((before["auto_pair"].as_bool(), before["indent_style"].as_str()), (Some(true), Some("spaces")));
+    let after = ok(&mut a, "app_settings", json!({ "indent_style": "tabs", "new_line_ending": "crlf", "tab_width": 8, "auto_close": false }));
+    assert_eq!((after["indent_style"].as_str(), after["tab_width"].as_u64(), after["indent_size"].as_u64()), (Some("tabs"), Some(8), Some(2)));
+    let made = ok(&mut a, "doc_new", json!({ "template": "xml" }));
+    assert_eq!(made["line_ending"], "CRLF", "{made}");
+    // A file that was opened keeps what it says, and typing follows the preferences.
+    let id = ok(&mut a, "doc_new", json!({ "text": "<a>\n  <b></b>\n</a>\n" }))["id"].as_u64().expect("id");
+    ok(&mut a, "doc_type", json!({ "id": id, "text": "<c>", "line": 2, "column": 6 }));
+    let text = ok(&mut a, "doc_text", json!({ "id": id }))["text"].as_str().expect("text").to_owned();
+    assert_eq!(text, "<a>\n  <b><c></b>\n</a>\n", "no end tag is written");
+    assert!(err(&mut a, "app_settings", json!({ "tab_width": 0 })).contains("tab_width"));
+}
+
+#[test]
+fn the_next_or_every_occurrence_is_selected_and_typed_over() {
+    let mut a = Automation::new();
+    let id = ok(&mut a, "doc_new", json!({ "text": "<a x=\"1\">x y x</a>" }))["id"].as_u64().expect("id");
+    let carets = |v: Value| v["carets"].as_array().expect("carets").len();
+    assert_eq!(carets(ok(&mut a, "doc_select", json!({ "id": id, "line": 1, "column": 10, "occurrences": "next" }))), 1, "the word");
+    assert_eq!(carets(ok(&mut a, "doc_select", json!({ "id": id, "occurrences": "next" }))), 2);
+    assert_eq!(carets(ok(&mut a, "doc_select", json!({ "id": id, "occurrences": "all" }))), 3, "the attribute's name too");
+    ok(&mut a, "doc_type", json!({ "id": id, "text": "z" }));
+    assert_eq!(ok(&mut a, "doc_text", json!({ "id": id }))["text"], "<a z=\"1\">z y z</a>");
+    assert!(err(&mut a, "doc_select", json!({ "id": id })).contains("line"), "a place or occurrences");
 }
 
 #[test]

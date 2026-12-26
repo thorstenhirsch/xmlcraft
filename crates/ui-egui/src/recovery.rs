@@ -177,8 +177,14 @@ impl XmlCraftApp {
                 }
             }
             if !opened {
-                self.open_generated(&snapshot.name, &snapshot.text);
-                recovered += 1;
+                let index = self.session.new_document();
+                if let Some(doc) = self.session.document_mut(index) {
+                    doc.name_untitled(&snapshot.name);
+                    // (With the line endings it had, not the ones new documents get.)
+                    doc.load_written(&snapshot.text);
+                    self.focus_editor = true;
+                    recovered += 1;
+                }
             }
         }
         if let Some(dir) = self.recovery.dir.clone() {

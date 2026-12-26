@@ -64,12 +64,14 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
+use xmlcraft_engine::EditorPreferences;
 use xmlcraft_engine::Session;
 use xmlcraft_engine::analysis::Analyzer;
 use xmlcraft_engine::schema::Schemas;
 use xmlcraft_engine::validation::{ResolverFactory, Validator};
 use xmlcraft_engine::xsd_definition::DefinitionFinder;
 pub use xmlcraft_platform::network::Network;
+use xmlcraft_text::eol::Eol;
 
 use crate::dialog::Dialog;
 use crate::documents::DocView;
@@ -137,7 +139,23 @@ struct Prefs {
     xquery_history: Vec<String>,
     /// The folder open in the Project panel (kept when it cannot be read just now: the panel says so).
     project_folder: Option<String>,
+    /// How wide a tab is shown, and how new documents are indented and ended (Preferences ▸ Editing).
+    tab_width: usize,
+    indent_size: usize,
+    use_tabs: bool,
+    /// `lf`, `crlf` or `cr`.
+    new_line_ending: String,
+    /// Typing writes pairs of quotes and brackets, and end tags.
+    auto_pair: bool,
+    auto_close: bool,
+    /// How long after the last keystroke a document is validated while it is typed in.
+    validation_delay_ms: u64,
+    /// Schemas may be downloaded from this computer and the local network too.
+    local_network: bool,
 }
+
+/// The shortest and the longest pause after which a document is validated.
+const VALIDATION_DELAYS: std::ops::RangeInclusive<u64> = 200..=10_000;
 
 impl Default for Prefs {
     fn default() -> Self {
@@ -159,6 +177,14 @@ impl Default for Prefs {
             xpath_history: Vec::new(),
             xquery_history: Vec::new(),
             project_folder: None,
+            tab_width: 4,
+            indent_size: 2,
+            use_tabs: false,
+            new_line_ending: "lf".to_owned(),
+            auto_pair: true,
+            auto_close: true,
+            validation_delay_ms: auto_validate::DELAY_MS,
+            local_network: false,
         }
     }
 }
@@ -170,7 +196,28 @@ impl Prefs {
         let mut prefs: Self = Self::deserialize(&value).unwrap_or_default();
         prefs.workspace = Workbench::load(&value).workspace().clone();
         prefs.editor_zoom = zoom::sanitized(prefs.editor_zoom);
+        let editor = prefs.editor_preferences();
+        (prefs.tab_width, prefs.indent_size) = (editor.tab_width, editor.indent_size);
+        prefs.new_line_ending = editor.new_line_ending.label().to_ascii_lowercase();
+        prefs.validation_delay_ms = prefs.validation_delay_ms.clamp(*VALIDATION_DELAYS.start(), *VALIDATION_DELAYS.end());
         prefs
+    }
+
+    /// The part of the preferences the editor follows.
+    fn editor_preferences(&self) -> EditorPreferences {
+        EditorPreferences {
+            tab_width: self.tab_width,
+            indent_size: self.indent_size,
+            use_tabs: self.use_tabs,
+            new_line_ending: match self.new_line_ending.as_str() {
+                "crlf" => Eol::CrLf,
+                "cr" => Eol::Cr,
+                _ => Eol::Lf,
+            },
+            auto_pair: self.auto_pair,
+            auto_close: self.auto_close,
+        }
+        .sanitized()
     }
 }
 
@@ -300,6 +347,8 @@ pub struct XmlCraftApp {
     network: Network,
     /// How long a text is left alone before that.
     validate_delay: std::time::Duration,
+    /// The page of the Preferences window that is shown.
+    preferences_page: preferences::Page,
     /// The text typed into the Outline's filter box.
     outline_filter: String,
     /// Which problems the Problems panel lists, and the one last gone to (where it starts in the text).
@@ -461,6 +510,8 @@ impl XmlCraftApp {
         };
         let mut session = Session::new();
         session.set_recent(xmlcraft_engine::Recent::from_paths(prefs.recent.iter().map(std::path::PathBuf::from)));
+        session.set_editor_preferences(prefs.editor_preferences());
+        network.set_private_hosts(prefs.local_network);
         Self {
             theme_preference: prefs.theme,
             mode: Mode::default(),
@@ -541,7 +592,8 @@ impl XmlCraftApp {
             editor_zoom: zoom::sanitized(prefs.editor_zoom),
             user_catalogs: prefs.user_catalogs.clone(),
             network,
-            validate_delay: auto_validate::DELAY,
+            validate_delay: std::time::Duration::from_millis(prefs.validation_delay_ms),
+            preferences_page: preferences::Page::default(),
             waiting: None,
             views: HashMap::new(),
             dialog: None,
@@ -582,6 +634,14 @@ impl XmlCraftApp {
             xpath_history: self.query_assist.xpath.history.entries().to_vec(),
             xquery_history: self.query_assist.xquery.history.entries().to_vec(),
             project_folder: self.project.root().and_then(|p| p.to_str().map(str::to_owned)),
+            tab_width: self.session.editor_preferences().tab_width,
+            indent_size: self.session.editor_preferences().indent_size,
+            use_tabs: self.session.editor_preferences().use_tabs,
+            new_line_ending: self.session.editor_preferences().new_line_ending.label().to_ascii_lowercase(),
+            auto_pair: self.session.editor_preferences().auto_pair,
+            auto_close: self.session.editor_preferences().auto_close,
+            validation_delay_ms: u64::try_from(self.validate_delay.as_millis()).unwrap_or(*VALIDATION_DELAYS.end()),
+            local_network: self.network.private_hosts(),
         }
     }
 

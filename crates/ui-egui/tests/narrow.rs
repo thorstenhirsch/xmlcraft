@@ -67,7 +67,7 @@ fn a_dialog_never_reaches_past_a_low_window_and_its_footer_follows_its_content()
         let done = h.get_by_label("Done").rect();
         assert!(title.top() >= 0.0 && done.bottom() <= height, "{width}x{height}: title {title:?}, Done {done:?}");
         if height > 800.0 {
-            let last = h.get_by_label("Add Catalog…").rect();
+            let last = h.get_by_label("Soft wrap long lines").rect();
             assert!(done.top() - last.bottom() < 120.0, "Done follows the last setting: {last:?}, {done:?}");
         }
     }

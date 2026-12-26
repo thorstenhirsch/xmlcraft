@@ -17,8 +17,8 @@
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs};
-use std::sync::Mutex;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use xmlcraft_resolve::{Conditions, FetchError, FetchLimits, FetchOutcome, Fetched, Fetcher, join, scheme_of};
@@ -153,6 +153,8 @@ type Lookup = Box<dyn Fn(&str, u16) -> Result<Vec<IpAddr>, String> + Send + Sync
 pub struct HttpFetcher {
     agent: ureq::Agent,
     allow_private_hosts: bool,
+    /// Lets them be downloaded from while it is on ([`HttpFetcher::private_hosts_switch`]).
+    private_switch: Option<Arc<AtomicBool>>,
     /// A proxy is in use: it looks the host up, so the names are not.
     proxied: bool,
     lookup: Lookup,
@@ -185,13 +187,21 @@ impl HttpFetcher {
             .http_status_as_error(false)
             .build()
             .into();
-        Self { agent, allow_private_hosts: false, proxied, lookup: Box::new(lookup), failed: Mutex::new(HashMap::new()) }
+        Self { agent, allow_private_hosts: false, private_switch: None, proxied, lookup: Box::new(lookup), failed: Mutex::new(HashMap::new()) }
     }
 
     /// Whether addresses on this computer and on the local network may be downloaded from (off unless the person turns it on).
     #[must_use]
     pub fn allow_private_hosts(mut self, allow: bool) -> Self {
         self.allow_private_hosts = allow;
+        self
+    }
+
+    /// A switch that lets this computer and the local network be downloaded from while it is on: the person's preference, which
+    /// changes while the client is in use.
+    #[must_use]
+    pub fn private_hosts_switch(mut self, switch: Arc<AtomicBool>) -> Self {
+        self.private_switch = Some(switch);
         self
     }
 
@@ -205,7 +215,7 @@ impl HttpFetcher {
                 return refused(format!("{url}: {} could not be reached a moment ago; it is not asked again yet", target.host));
             }
         }
-        if self.allow_private_hosts {
+        if self.allow_private_hosts || self.private_switch.as_ref().is_some_and(|on| on.load(Ordering::Relaxed)) {
             return Ok(());
         }
         if is_local_name(target.host) {
@@ -478,6 +488,20 @@ mod tests {
         proxied.proxied = true;
         assert_eq!(may(&proxied, "http://intranet.example/s.xsd"), Ok(()));
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn the_switch_opens_and_closes_the_local_network_while_the_client_is_in_use() {
+        let (fetcher, _) = client_with_lookup(|_| Ok(vec!["10.1.2.3".parse().expect("ip")]));
+        let switch = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let fetcher = fetcher.private_hosts_switch(switch.clone());
+        for url in ["http://intranet.example/s.xsd", "http://127.0.0.1/s.xsd"] {
+            assert!(may(&fetcher, url).is_err(), "{url}");
+            switch.store(true, std::sync::atomic::Ordering::SeqCst);
+            assert_eq!(may(&fetcher, url), Ok(()), "{url}");
+            switch.store(false, std::sync::atomic::Ordering::SeqCst);
+            assert!(may(&fetcher, url).is_err(), "off again: {url}");
+        }
     }
 
     #[test]
