@@ -3,9 +3,11 @@
 
 use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::Arc;
 
 use rowan::NodeOrToken;
 use rowan::api::SyntaxElementChildren;
+use xmlcraft_dtd::EntityText;
 use xmlcraft_grammar::{EntityKind, Grammar};
 use xmlcraft_syntax::{Code, Diagnostic, SyntaxKind, SyntaxNode, XmlLanguage, char_ref_value, parse};
 
@@ -56,8 +58,11 @@ pub(crate) struct Walker<'g> {
     grammar: &'g Grammar,
     validator: Validator<'g>,
     stack: Vec<Level>,
-    /// Where the entity being read was referred to (the place all problems in it are reported at).
-    sites: Vec<Range<usize>>,
+    /// The entities being read, the outermost first: where each was referred to (all problems in them are reported at the first of
+    /// these places) and its name.
+    sites: Vec<(Range<usize>, String)>,
+    /// The content of the external entities that were read, by name.
+    external: HashMap<String, Arc<str>>,
     /// The parsed replacement texts, by entity name.
     parsed: HashMap<String, SyntaxNode>,
     limits: Limits,
@@ -75,6 +80,7 @@ impl<'g> Walker<'g> {
             validator: Validator::new(grammar, standalone),
             stack: Vec::new(),
             sites: Vec::new(),
+            external: HashMap::new(),
             parsed: HashMap::new(),
             limits: limits.clone(),
             events_left: limits.entity_events,
@@ -89,8 +95,19 @@ impl<'g> Walker<'g> {
         &mut self.validator
     }
 
+    /// The content of an external entity, for where it is referred to.
+    pub(crate) fn add_external(&mut self, (name, text): EntityText) {
+        self.external.insert(name, text);
+    }
+
     fn at(&self, range: Range<usize>) -> Range<usize> {
-        self.sites.last().cloned().unwrap_or(range)
+        self.sites.last().map_or(range, |(site, _)| site.clone())
+    }
+
+    /// The problems from here on are those of the innermost entity being read.
+    fn tell_within(&mut self) {
+        let name = self.sites.last().map(|(_, name)| name.clone());
+        self.validator.set_within(name);
     }
 
     fn limit(&mut self, range: Range<usize>, what: &str) {
@@ -153,9 +170,18 @@ impl<'g> Walker<'g> {
             self.validator.undeclared_entity(name, range);
             return;
         }
-        let Some(EntityKind::Internal(text)) = kind else {
-            self.validator.unknown_content(range);
-            return;
+        let read;
+        let text: &str = match kind {
+            Some(EntityKind::Internal(text)) => text,
+            Some(EntityKind::External { .. }) if let Some(text) = self.external.get(name) => {
+                read = text.clone();
+                &read
+            }
+            // An external entity that could not be read: what it holds is not known.
+            _ => {
+                self.validator.unknown_content(range);
+                return;
+            }
         };
         self.validator.other_content(range.clone());
         let entity_depth = self.stack.iter().filter(|l| matches!(l, Level::Entity { .. })).count();
@@ -177,7 +203,8 @@ impl<'g> Walker<'g> {
                 node
             }
         };
-        self.sites.push(range);
+        self.sites.push((range, name.to_owned()));
+        self.tell_within();
         self.stack.push(Level::Entity { children: wrapper.children_with_tokens() });
     }
 
@@ -266,6 +293,7 @@ impl<'g> Walker<'g> {
                 Some(Level::Element { close, .. }) => self.validator.end_element(close),
                 Some(Level::Entity { .. }) => {
                     self.sites.pop();
+                    self.tell_within();
                 }
                 Some(Level::Outer { .. }) | None => {}
             }
@@ -274,7 +302,7 @@ impl<'g> Walker<'g> {
         // The document itself is read once; only what entities bring in is counted.
         let in_entity = !self.sites.is_empty();
         if in_entity && self.events_left == 0 {
-            let range = self.sites.last().cloned().unwrap_or(0..0);
+            let range = self.at(0..0);
             let events = self.limits.entity_events;
             self.limit(range, &format!("the replacement texts of entities were read more than {events} times over"));
             // The entity being read is given up, with the elements it opened, and no entity is read after it: the content of the
@@ -286,6 +314,7 @@ impl<'g> Walker<'g> {
                 }
             }
             self.sites.clear();
+            self.tell_within();
             self.expanding = false;
             return;
         }
@@ -342,7 +371,7 @@ pub fn validate_document(root: &SyntaxNode, grammar: &Grammar, standalone: bool)
 
 /// [`validate_document`] with other limits.
 pub fn validate_document_with(root: &SyntaxNode, grammar: &Grammar, standalone: bool, limits: &Limits) -> Vec<Diagnostic> {
-    validate_document_linked(root, grammar, standalone, limits).0
+    validate_document_linked(root, grammar, standalone, limits, Vec::new()).0
 }
 
 /// [`validate_document_with`] with, for each problem, where the declaration it is about is (none when that is not known).
@@ -351,8 +380,10 @@ pub(crate) fn validate_document_linked(
     grammar: &Grammar,
     standalone: bool,
     limits: &Limits,
+    external: Vec<EntityText>,
 ) -> (Vec<Diagnostic>, Vec<Option<Declaration>>) {
     let mut walker = Walker::new(grammar, standalone, limits);
+    external.into_iter().for_each(|entity| walker.add_external(entity));
     walker.run(root);
     let found = walker.finish();
     let mut all: Vec<(Diagnostic, Option<Declaration>)> = found.notes;

@@ -130,6 +130,8 @@ pub struct Document {
     avro: Option<xmlcraft_avro::Container>,
     /// A PDF file: the document shows the XML embedded in it, and saving it writes the PDF back with that XML replaced.
     pdf: Option<PdfSource>,
+    /// The text of a `.ent` file starts with an element: it is the content of a document, not declarations.
+    holds_elements: bool,
 }
 
 /// What a PDF document came from: the whole file, and the embedded XML as it was.
@@ -155,6 +157,21 @@ pub struct PdfEmbedded<'a> {
     pub xml_bytes: usize,
     /// The bytes of the whole PDF.
     pub pdf_bytes: usize,
+}
+
+/// Whether a file name is that of an entity file, whose text may be declarations or the content of a document.
+fn is_entity_name(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("ent"))
+}
+
+/// Whether `text` starts with an element, after its text declaration, comments, instructions and white space.
+fn starts_with_element(text: &str) -> bool {
+    let mut rest = text.trim_start_matches('\u{feff}').trim_start();
+    while let Some((after, close)) = rest.strip_prefix("<?").map(|r| (r, "?>")).or_else(|| rest.strip_prefix("<!--").map(|r| (r, "-->"))) {
+        let Some(end) = after.find(close) else { return false };
+        rest = after.get(end.saturating_add(close.len())..).unwrap_or_default().trim_start();
+    }
+    rest.strip_prefix('<').and_then(|name| name.chars().next()).is_some_and(xmlcraft_syntax::is_name_start_char)
 }
 
 /// Whether a file name says PDF.
@@ -198,6 +215,7 @@ impl Document {
             bson: None,
             avro: None,
             pdf: None,
+            holds_elements: false,
         }
     }
 
@@ -218,9 +236,11 @@ impl Document {
         }
         let encoding = sniff(bytes);
         let decoded = decode(bytes, &encoding);
-        let mut editor = editor_for(&decoded.text, Language::of_name(&name));
+        let holds_elements = is_entity_name(&name) && starts_with_element(&decoded.text);
+        let language = if holds_elements { Language::Xml } else { Language::of_name(&name) };
+        let mut editor = editor_for(&decoded.text, language);
         let saved_encoding = (encoding.encoding, encoding.bom);
-        editor.set_syntax(syntax_of(Language::of_name(&name)));
+        editor.set_syntax(syntax_of(language));
         Ok(Self {
             id,
             name,
@@ -235,6 +255,7 @@ impl Document {
             bson: None,
             avro: None,
             pdf: None,
+            holds_elements,
         })
     }
 
@@ -260,6 +281,7 @@ impl Document {
             bson: None,
             avro: Some(container),
             pdf: None,
+            holds_elements: false,
         })
     }
 
@@ -294,6 +316,7 @@ impl Document {
             bson: Some(originals),
             avro: None,
             pdf: None,
+            holds_elements: false,
         })
     }
 
@@ -342,6 +365,7 @@ impl Document {
             bson: None,
             avro: None,
             pdf: Some(source),
+            holds_elements: false,
         })
     }
 
@@ -380,8 +404,11 @@ impl Document {
         &self.name
     }
 
-    /// What the document is written in, by its name.
+    /// What the document is written in, by its name (a `.ent` file that was found to hold elements is XML).
     pub fn language(&self) -> Language {
+        if self.holds_elements && is_entity_name(&self.name) {
+            return Language::Xml;
+        }
         Language::of_name(&self.name)
     }
 
@@ -1021,6 +1048,18 @@ fn opens_block_scalar(line: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_entity_file_that_holds_elements_is_xml_and_one_of_declarations_is_a_dtd() {
+        let language =
+            |name: &str, text: &str| Document::from_bytes(1, Some(std::path::PathBuf::from(name)), text.as_bytes(), None).expect("opens").language();
+        assert_eq!(language("a.ent", "<?xml encoding='UTF-8'?>\n<!-- one -->\n<chapter/>"), Language::Xml);
+        assert_eq!(language("a.ENT", "<p>text</p>"), Language::Xml);
+        for declarations in ["<!-- Latin 1 -->\n<!ENTITY nbsp \"&#160;\">", "", "text", "<!-- unclosed <x>", "%more;"] {
+            assert_eq!(language("a.ent", declarations), Language::Dtd, "{declarations}");
+        }
+        assert_eq!(language("a.dtd", "<chapter/>"), Language::Dtd);
+    }
+
     use super::*;
     use proptest::prelude::*;
 

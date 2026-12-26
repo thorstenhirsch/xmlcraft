@@ -433,6 +433,10 @@ fn definition_for(language: Language, text: &str, location: &str, offset: usize,
         language if language.is_data() => crate::json_definition::definition(language, text, location, offset, resolver),
         language if language.is_xquery() => crate::xquery_assist::definition(text, location, offset, resolver),
         Language::Dtd => crate::dtd_assist::definition(text, location, offset, resolver),
+        // On `&name;` it is the entity that is meant, whatever the document is.
+        Language::Xml if crate::entity_ref::reference_at(text, offset).is_some() => {
+            Ok(crate::entity_ref::entity_at(text, location, offset, resolver, false).map(|found| found.definition))
+        }
         _ if crate::xslt_complete::xslt_prefix(text).is_some() => crate::xslt_definition::definition(text, location, offset, resolver),
         _ => definition(text, location, offset, resolver),
     }

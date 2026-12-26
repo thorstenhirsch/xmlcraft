@@ -318,7 +318,7 @@ pub(crate) fn reference_at(text: &str, offset: usize) -> Option<(Named, Range<us
 }
 
 /// Where the name `name` is in the declaration at `range` of `text`: the first time it is written there as a whole word.
-fn name_in(text: &str, range: Range<usize>, name: &str) -> Range<usize> {
+pub(crate) fn name_in(text: &str, range: Range<usize>, name: &str) -> Range<usize> {
     let declaration = text.get(range.clone()).unwrap_or_default();
     let mut from = 0;
     while let Some(found) = declaration.get(from..).and_then(|d| d.find(name)) {

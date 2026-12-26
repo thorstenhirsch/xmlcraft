@@ -102,6 +102,8 @@ impl Content for Feed<'_> {
 
     fn reference(&mut self, name: &str, in_attribute: bool, range: Range<usize>) {
         self.references.reference(name, in_attribute, range);
+        // What an external entity holds was read just now: the walker is told it before it comes to the reference.
+        self.references.take_texts().into_iter().for_each(|entity| self.walker.add_external(entity));
     }
 
     fn not_well_formed(&mut self) {

@@ -19,6 +19,7 @@ pub mod dtd_refs;
 pub mod editor_preferences;
 pub mod einvoice;
 pub mod elements;
+pub mod entity_ref;
 pub mod file_watch;
 pub mod folding;
 pub mod generate;

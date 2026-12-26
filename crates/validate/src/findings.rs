@@ -45,17 +45,20 @@ pub(crate) struct Tally {
     pub(crate) tables: usize,
     used: usize,
     full: bool,
+    /// The entity whose text is being read, which the problems found in it name.
+    pub(crate) within: Option<String>,
 }
 
 impl Default for Tally {
     fn default() -> Self {
-        Self { found: Findings::default(), listed: usize::MAX, tables: usize::MAX, used: 0, full: false }
+        Self { found: Findings::default(), listed: usize::MAX, tables: usize::MAX, used: 0, full: false, within: None }
     }
 }
 
 impl Tally {
     fn counted(&mut self, code: Code, range: Range<usize>, args: &[&str]) -> Diagnostic {
-        let diagnostic = Diagnostic::new(code, range, args.iter().map(|a| (*a).to_owned()).collect());
+        let mut diagnostic = Diagnostic::new(code, range, args.iter().map(|a| (*a).to_owned()).collect());
+        diagnostic.within = self.within.clone();
         self.found.problems = self.found.problems.saturating_add(1);
         if diagnostic.severity() == Severity::Error {
             self.found.errors = self.found.errors.saturating_add(1);

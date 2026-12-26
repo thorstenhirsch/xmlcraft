@@ -18,7 +18,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
     vec![ToolDef {
         name: "xml_hover",
         title: "What is under the pointer",
-        description: "What the DTD (or, with no DOCTYPE, the XML Schema a document names) declares for the element or attribute whose name or \
+        description: "On an entity reference (`&name;`): what the DTD declares for it, and `definition`, where Go to Definition leads (the file of an external entity, else the declaration). Otherwise: What the DTD (or, with no DOCTYPE, the XML Schema a document names) declares for the element or attribute whose name or \
                       value is at `line` and `column` (from 1) or a byte `offset` of an XML document (`id`, `path` or `text`): `title` (the name \
                       and its type), `facts` (occurrences, content, default or fixed value, attributes), `values`, the schema's `documentation`, \
                       and `text`, the whole tip as lines. For a DTD file (`.dtd`, `.mod`, `.ent`): the declarations of the name at the place and the \
@@ -52,6 +52,18 @@ fn xml_hover(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
     let buffer = Buffer::from_text(&document.text);
     let offset = position_arg(&document.text, &buffer, args)?;
     let nothing = |why: &str| json_result(json!({ "found": false, "reason": why }));
+    // On `&name;` it is the entity that is told, with where Go to Definition leads.
+    if xmlcraft_engine::entity_ref::reference_at(&document.text, offset).is_some() {
+        let location = document.path.as_deref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        let Some(found) = xmlcraft_engine::entity_ref::entity_at(&document.text, &location, offset, &schema_resolver(a), true) else {
+            return nothing("the entity is not declared in what was read of the DTD");
+        };
+        let (tip, at) = (found.hover, found.definition);
+        return json_result(json!({
+            "found": true, "title": tip.title, "facts": tip.facts, "documentation": tip.documentation, "text": tip.text(),
+            "definition": { "location": at.location, "line": at.line + 1, "column": at.column + 1 },
+        }));
+    }
     let Some(place) = tag_at(&document.text, offset) else { return nothing("the place is not in a tag") };
     let root = parse(&document.text).syntax();
     let tip: Option<Hover> = if let Some(parts) = doctype_parts(&root) {
