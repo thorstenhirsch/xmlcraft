@@ -621,6 +621,25 @@ fn a_json_file_that_names_a_schema_is_told_where_it_comes_in() {
 }
 
 #[test]
+fn a_document_that_has_its_root_is_not_offered_another() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut h = shell();
+    // (The Outline has a row named for the root element too: without it, a row `r` is one that Entry Helpers offers.)
+    h.state_mut().set_panel_visible(Panel::Outline, false);
+    const HAS: &str = "The document has its root element.";
+    // Before it, at it (where a file opens, without a declaration) and after it.
+    for marked in [format!("¦<?xml version=\"1.0\"?>{DTD}<r/>"), format!("{DTD}¦<r/>"), format!("{DTD}<r/>¦")] {
+        open_at(&mut h, dir.path(), &marked);
+        assert!(h.query_by_label(HAS).is_some(), "{marked}");
+        assert!(h.query_by_label("r").is_none() && h.query_by_label("Nothing here").is_none(), "{marked}");
+    }
+    // An empty document is offered it.
+    open_at(&mut h, dir.path(), &format!("{DTD}\n¦"));
+    assert!(h.query_by_label(HAS).is_none());
+    assert!(h.query_by_label("r").is_some());
+}
+
+#[test]
 fn a_section_of_elements_is_headed_only_where_elements_can_go() {
     let dir = tempfile::tempdir().expect("dir");
     let mut h = shell();

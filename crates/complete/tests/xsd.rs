@@ -72,7 +72,8 @@ fn the_root_element_is_one_of_the_global_elements() {
     assert_eq!(names(&before), [pair("order", false), pair("memo", false)], "an abstract element cannot be a root");
     // A root of a namespace needs the declaration of it (the default one is free).
     assert_eq!(before.elements.iter().map(|e| e.declare.clone()).collect::<Vec<_>>(), vec![Some((None, NS.to_owned())); 2]);
-    assert_eq!(names(&at(&s, "|<order xmlns=\"urn:o\"/>")).len(), 2, "before the root of a document that has one");
+    assert_eq!(names(&at(&s, "|<order xmlns=\"urn:o\"/>")).len(), 2, "at the root's `<`, where completion asks what it may be called");
+    assert!(at(&s, "|<?xml version=\"1.0\"?>\n<order xmlns=\"urn:o\"/>").elements.is_empty(), "further ahead of a root that is there");
 }
 
 #[test]
