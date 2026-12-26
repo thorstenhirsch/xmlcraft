@@ -13,14 +13,19 @@ use std::cell::Cell;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
-use xmlcraft_ui_egui::{Network, XmlCraftApp};
+use xmlcraft_platform::instance::{self, Launch, Watch};
+use xmlcraft_ui_egui::{Network, OsRequest, XmlCraftApp};
 
 /// Wayland app id and macOS bundle identifier suffix; matches packaging/linux/io.github.thorstenhirsch.xmlcraft.desktop.
 const APP_ID: &str = "io.github.thorstenhirsch.xmlcraft";
 /// The name eframe stores the window state and preferences under.
 const APP_NAME: &str = "XmlCraft";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// How long a launch waits for the open window to take its files before it opens a window of its own.
+const HAND_OVER_WAIT: Duration = Duration::from_secs(8);
 
 /// On macOS the icon sits on Apple's grid (the Dock draws it as is); elsewhere the full-bleed tile.
 #[cfg(target_os = "macos")]
@@ -37,14 +42,15 @@ Options:
   -h, --help       Print this help and exit
   --control FILE   Start the opt-in control channel: listens on loopback only and writes its port and a random token to FILE
                    (owner-only), so `xmlcraft-cli ui --control FILE ...` can see and drive this window. Off unless given.
+  --new-instance   Open the files in a new window even if XmlCraft is already open.
 
 Environment:
   XMLCRAFT_RENDERER=wgpu|gl   Choose the renderer (default: wgpu, then OpenGL if wgpu cannot start)
   RUST_LOG=...                Log filter, e.g. `debug` or `warn,xmlcraft_syntax=trace`
   XMLCRAFT_LOG_FILE=FILE      Write the log to FILE instead of the app's log folder (`xmlcraft.log`, started again past 5 MiB)
 
-Files named on the command line are opened, each in its own tab. Put `--` before a file whose name starts with a hyphen.
-(On macOS, files opened from Finder or with `open -a XmlCraft FILE` arrive in the running window.)";
+Files named on the command line are opened, each in its own tab, in the XmlCraft window that is already open if there is one.
+Put `--` before a file whose name starts with a hyphen.";
 
 /// What the command line asks for.
 #[derive(Debug, PartialEq, Eq)]
@@ -52,7 +58,7 @@ enum Cli {
     Version,
     Help,
     Fail(String),
-    Run { files: Vec<PathBuf>, control: Option<PathBuf> },
+    Run { files: Vec<PathBuf>, control: Option<PathBuf>, new_instance: bool },
 }
 
 /// Read the command line (without the program name). Everything after `--` is a file, so a name that starts with a hyphen can be opened.
@@ -60,6 +66,7 @@ enum Cli {
 fn parse_args(args: impl IntoIterator<Item = OsString>) -> Cli {
     let mut files = Vec::new();
     let mut control = None;
+    let mut new_instance = false;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.to_str() {
@@ -69,6 +76,7 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Cli {
                 Some(file) => control = Some(PathBuf::from(file)),
                 None => return Cli::Fail("--control needs a file name".to_owned()),
             },
+            Some("--new-instance") => new_instance = true,
             Some("--") => {
                 files.extend(args.by_ref().map(PathBuf::from));
                 break;
@@ -77,7 +85,7 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Cli {
             _ => files.push(PathBuf::from(arg)),
         }
     }
-    Cli::Run { files, control }
+    Cli::Run { files, control, new_instance }
 }
 
 fn main() -> eframe::Result {
@@ -100,19 +108,40 @@ fn main() -> eframe::Result {
         }
     }));
     // `args_os`: `args` panics on an argument that is not UTF-8, which a file name on Linux can be.
-    let (files, control) = match parse_args(std::env::args_os().skip(1)) {
+    let (files, control, new_instance) = match parse_args(std::env::args_os().skip(1)) {
         Cli::Version => return print_and_exit(&format!("xmlcraft {VERSION}")),
         Cli::Help => return print_and_exit(USAGE),
         Cli::Fail(message) => return print_and_fail(&message),
-        Cli::Run { files, control } => (files, control),
+        Cli::Run { files, control, new_instance } => (files, control, new_instance),
     };
+    // A window a script drives, and one asked for with --new-instance, neither gives its files away nor takes any.
+    let woken: Arc<OnceLock<egui::Context>> = Arc::default();
+    let mut later = None;
+    if control.is_none() && !new_instance {
+        match find_window(&files) {
+            Some(Launch::HandedOver) => {
+                log::info!("the XmlCraft window that is open took the files");
+                return Ok(());
+            }
+            Some(Launch::Open(instance)) => {
+                let woken = Arc::clone(&woken);
+                later = Some(instance.watch(move || {
+                    // Before the window exists nothing needs waking: its first frames ask.
+                    if let Some(ctx) = woken.get() {
+                        ctx.request_repaint();
+                    }
+                }));
+            }
+            None => {}
+        }
+    }
     let choice = renderer_choice(std::env::var("XMLCRAFT_RENDERER").ok().as_deref());
     // Set once the app is created, which is after the renderer has started.
     let started = Rc::new(Cell::new(false));
     let first = if choice == RendererChoice::Gl { eframe::Renderer::Glow } else { eframe::Renderer::Wgpu };
     // Listening from before the first event loop starts until `main` ends, so both renderer attempts below share it, and what arrived
     // during a failed one waits for the next.
-    let os = listen_to_the_os();
+    let os = listen_to_the_os(later, woken);
     let result =
         eframe::run_native(APP_NAME, native_options(first), app_creator(Rc::clone(&started), control.clone(), files.clone(), Rc::clone(&os)));
     let result = match result {
@@ -132,6 +161,13 @@ fn main() -> eframe::Result {
         let _ = std::fs::remove_file(file);
     }
     result
+}
+
+/// Hand `files` to the window that is open, or take the place of the one that takes them. `None` when that cannot be told (no
+/// folder for it, or a file system without locks): this window then stands alone.
+fn find_window(files: &[PathBuf]) -> Option<Launch> {
+    let dir = eframe::storage_dir(APP_NAME)?.join("instance");
+    instance::launch(&dir, files, HAND_OVER_WAIT).inspect_err(|e| log::warn!("files opened later get a window of their own: {e}")).ok()
 }
 
 fn print_and_fail(message: &str) -> eframe::Result {
@@ -194,17 +230,27 @@ fn native_options(renderer: eframe::Renderer) -> eframe::NativeOptions {
 /// Connects a new app to what the operating system asks of it from outside the window.
 type ConnectOs = Rc<dyn Fn(&mut XmlCraftApp, &egui::Context)>;
 
-/// Start listening. On macOS these are the Apple events for opening files and quitting; elsewhere files arrive on the command line.
-fn listen_to_the_os() -> ConnectOs {
+/// Start listening: for the files of later launches and, on macOS, for the Apple events that open files and quit.
+fn listen_to_the_os(later: Option<Watch>, woken: Arc<OnceLock<egui::Context>>) -> ConnectOs {
+    let later = Rc::new(later);
     #[cfg(target_os = "macos")]
-    {
-        let events = apple_events::AppleEvents::install();
-        Rc::new(move |app, ctx| events.connect(app, ctx))
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        Rc::new(|_, _| {})
-    }
+    let events = apple_events::AppleEvents::install();
+    Rc::new(move |app, ctx| {
+        // Set once: only the renderer that started makes an app.
+        let _ = woken.set(ctx.clone());
+        let later = Rc::clone(&later);
+        #[cfg(target_os = "macos")]
+        let mut system = events.source(ctx);
+        app.set_os_requests(move || {
+            #[cfg(target_os = "macos")]
+            let mut requests = system();
+            #[cfg(not(target_os = "macos"))]
+            let mut requests = Vec::new();
+            let arrived = later.iter().flat_map(Watch::arrived).filter_map(|request| request.take());
+            requests.extend(arrived.map(OsRequest::Open));
+            requests
+        });
+    })
 }
 
 fn app_creator<'a>(started: Rc<Cell<bool>>, control: Option<PathBuf>, files: Vec<PathBuf>, os: ConnectOs) -> eframe::AppCreator<'a> {
@@ -254,6 +300,7 @@ mod tests {
         let run = |files: &[&str], control: Option<&str>| Cli::Run {
             files: files.iter().map(PathBuf::from).collect(),
             control: control.map(PathBuf::from),
+            new_instance: false,
         };
         assert_eq!(args(&[]), run(&[], None));
         assert_eq!(args(&["a.xml", "b.xml"]), run(&["a.xml", "b.xml"], None));
@@ -261,6 +308,9 @@ mod tests {
         assert_eq!(args(&["--version", "a.xml"]), Cli::Version);
         assert_eq!(args(&["a.xml", "-h"]), Cli::Help);
         assert!(matches!(args(&["--control"]), Cli::Fail(_)));
+        assert_eq!(args(&["--new-instance", "a.xml"]), Cli::Run { files: vec!["a.xml".into()], control: None, new_instance: true });
+        // After `--` it is the name of a file.
+        assert_eq!(args(&["--", "--new-instance"]), run(&["--new-instance"], None));
         // An unknown option is ignored; after `--` even a name that starts with a hyphen is a file, and so is `--version`.
         assert_eq!(args(&["--bogus", "a.xml"]), run(&["a.xml"], None));
         assert_eq!(args(&["--", "-odd.xml", "--version", "--"]), run(&["-odd.xml", "--version", "--"], None));
@@ -275,11 +325,11 @@ mod tests {
         let files = vec![PathBuf::from(&odd), PathBuf::from(&odd)];
         assert_eq!(
             parse_args([odd.clone(), "--control".into(), odd.clone(), "--".into(), odd.clone()]),
-            Cli::Run { files, control: Some(PathBuf::from(&odd)) }
+            Cli::Run { files, control: Some(PathBuf::from(&odd)), new_instance: false }
         );
         // As an option it is unknown, and ignored like any other.
         let option = OsString::from_vec(b"--\xff".to_vec());
-        assert_eq!(parse_args([option]), Cli::Run { files: Vec::new(), control: None });
+        assert_eq!(parse_args([option]), Cli::Run { files: Vec::new(), control: None, new_instance: false });
     }
 
     #[test]

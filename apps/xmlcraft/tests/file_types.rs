@@ -36,11 +36,7 @@ const TYPES: &[(&str, &str)] = &[
 
 #[test]
 fn macos_offers_every_kind_of_file() {
-    let declared: Vec<&str> = PLIST
-        .split("<key>CFBundleTypeExtensions</key>")
-        .skip(1)
-        .filter_map(|rest| rest.split("</array>").next())
-        .collect();
+    let declared: Vec<&str> = PLIST.split("<key>CFBundleTypeExtensions</key>").skip(1).filter_map(|rest| rest.split("</array>").next()).collect();
     for (ext, _) in TYPES {
         let tag = format!("<string>{ext}</string>");
         assert!(declared.iter().any(|list| list.contains(&tag)), ".{ext} is in no document type of Info.plist.in");

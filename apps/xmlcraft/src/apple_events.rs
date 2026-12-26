@@ -8,7 +8,7 @@
 //! also takes the links the system hands to an app; XmlCraft declares no URL scheme and drops them.
 
 use fmv_macos_events::{Event, Inbox, Registration};
-use xmlcraft_ui_egui::{OsRequest, XmlCraftApp};
+use xmlcraft_ui_egui::OsRequest;
 
 /// The registered handlers. Hold it for as long as an event loop may run: dropping it unregisters them.
 pub struct AppleEvents {
@@ -24,12 +24,12 @@ impl AppleEvents {
         Self { _registration: registration, inbox }
     }
 
-    /// Hand what arrives to `app`, and wake `ctx` when something does.
-    pub fn connect(&self, app: &mut XmlCraftApp, ctx: &egui::Context) {
+    /// What arrives from here on, for the app to ask for; `ctx` is woken when something does.
+    pub fn source(&self, ctx: &egui::Context) -> impl FnMut() -> Vec<OsRequest> + 'static {
         let wake = ctx.clone();
         self.inbox.set_wake(move || wake.request_repaint());
         let inbox = self.inbox.clone();
-        app.set_os_requests(move || inbox.drain().into_iter().filter_map(request).collect());
+        move || inbox.drain().into_iter().filter_map(request).collect()
     }
 }
 

@@ -7520,6 +7520,7 @@ dependencies = [
  "tempfile",
  "winresource",
  "xmlcraft-automation",
+ "xmlcraft-platform",
  "xmlcraft-ui-egui",
 ]
 
