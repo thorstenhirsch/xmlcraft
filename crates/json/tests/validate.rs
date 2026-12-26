@@ -79,6 +79,21 @@ fn numbers_are_compared_exactly() {
 }
 
 #[test]
+fn a_very_wide_object_is_checked_in_time() {
+    // Looking through the object for every name (required, then each value) would be tens of thousands of millions of comparisons.
+    let names: Vec<String> = (0..200_000).map(|i| format!("\"key{i:06}\"")).collect();
+    let schema = format!(r#"{{"required":[{}],"additionalProperties":{{"type":"integer"}}}}"#, names.join(","));
+    let instance = format!("{{{}}}", names.iter().map(|n| format!("{n}:1")).collect::<Vec<_>>().join(","));
+    let (schema, instance) = (read(&schema), read(&instance));
+    let set = SchemaSet::new(schema, "", Draft::D2020_12, &NoLoader);
+    let started = std::time::Instant::now();
+    let found = set.validate(&instance);
+    let took = started.elapsed();
+    assert!(found.is_valid(), "{:?}", found.violations.first());
+    assert!(took < std::time::Duration::from_secs(30), "{took:?}");
+}
+
+#[test]
 fn equal_numbers_are_equal_however_far_they_are_spelled_out() {
     let long = "100000000000000000000000000000000000000000"; // 42 digits: not held exactly
     assert_eq!(check(&format!(r#"{{"enum":[{long}]}}"#), "1e41"), []);

@@ -88,6 +88,19 @@ fn what_cannot_be_read_is_reported_and_the_readable_part_stays() {
 }
 
 #[test]
+fn a_very_wide_mapping_is_read_in_time_and_its_duplicates_still_named() {
+    // Comparing each key with every one before it would be tens of thousands of millions of comparisons here.
+    let mut text: String = (0..300_000).map(|i| format!("key{i:06}: 1\n")).collect();
+    text.push_str("key000000: 2\nkey299999: 2\n");
+    let started = std::time::Instant::now();
+    let parsed = parse(&text, &Options::default());
+    let took = started.elapsed();
+    assert_eq!(parsed.diagnostics.iter().filter(|d| d.code == Code::YamlDuplicateKey).count(), 2);
+    assert!(matches!(parsed.documents.first().map(|d| &d.data), Some(Data::Object(members)) if members.len() == 300_002));
+    assert!(took < std::time::Duration::from_secs(30), "{took:?}");
+}
+
+#[test]
 fn places_are_right_whatever_the_line_breaks_are() {
     for text in ["a: 1\nb: 2\nc: é\n", "a: 1\r\nb: 2\r\nc: é\r\n", "a: 1\rb: 2\rc: é\r"] {
         let read = parse(text, &Options::default());
