@@ -63,6 +63,8 @@ pub(crate) enum Dialog {
     },
     /// The About window (drawn by `about.rs`).
     About(Box<crate::about::AboutForm>),
+    /// The Check for Updates window (drawn by `updates.rs`).
+    Updates(Box<crate::updates::UpdateForm>),
     /// Preferences (drawn by `preferences.rs`; what it edits is the app's own state).
     Preferences,
     /// The kinds of document to start from (drawn by `new_from_template.rs`).
@@ -124,6 +126,7 @@ impl Dialog {
             | Dialog::MapSchema(_)
             | Dialog::Resolution { .. }
             | Dialog::About(_)
+            | Dialog::Updates(_)
             | Dialog::Preferences
             | Dialog::NewFromTemplate(_)
             | Dialog::GenerateSchema(_)
@@ -251,6 +254,7 @@ impl XmlCraftApp {
             Dialog::AssignSchema(_)
             | Dialog::MapSchema(_)
             | Dialog::About(_)
+            | Dialog::Updates(_)
             | Dialog::Preferences
             | Dialog::NewFromTemplate(_)
             | Dialog::GenerateSchema(_)
@@ -275,6 +279,10 @@ impl XmlCraftApp {
         }
         if matches!(self.dialog, Some(Dialog::About(_))) {
             self.show_about(ctx);
+            return;
+        }
+        if matches!(self.dialog, Some(Dialog::Updates(_))) {
+            self.show_updates(ctx);
             return;
         }
         if matches!(self.dialog, Some(Dialog::Preferences)) {
