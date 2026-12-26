@@ -114,3 +114,36 @@ fn a_huge_document_is_refused_not_converted() {
     let e = convert(&mut a, json!({ "text": huge, "from": "json", "to": "yaml" })).expect_err("too large");
     assert!(e.to_string().contains("at most"), "{e}");
 }
+
+#[test]
+fn a_dtd_is_written_as_a_schema_and_a_schema_as_a_dtd() {
+    let dir = tempfile::tempdir().expect("dir");
+    std::fs::write(dir.path().join("book.dtd"), "<!ENTITY % parts SYSTEM \"parts.mod\">\n%parts;\n<!ELEMENT book (title, chapter+)>\n")
+        .expect("writes");
+    std::fs::write(dir.path().join("parts.mod"), "<!ELEMENT title (#PCDATA)>\n<!ELEMENT chapter (#PCDATA)>\n<!ATTLIST chapter id ID #REQUIRED>\n")
+        .expect("writes");
+    let mut a = Automation::with_root(dir.path()).expect("root");
+    let call = |a: &mut Automation, args: serde_json::Value| {
+        a.call("schema_convert", &args).map(|content| match content.into_iter().next() {
+            Some(xmlcraft_automation::Content::Json(v)) => v,
+            None => serde_json::Value::Null,
+        })
+    };
+    let xsd = call(&mut a, serde_json::json!({ "path": "book.dtd" })).expect("translates");
+    assert_eq!((xsd["from"].as_str(), xsd["to"].as_str()), (Some("dtd"), Some("xsd")), "{xsd}");
+    let schema = xsd["text"].as_str().expect("text");
+    assert!(schema.contains("<xs:element ref=\"chapter\" maxOccurs=\"unbounded\"/>") && schema.contains("type=\"xs:ID\""), "{schema}");
+    let back = call(&mut a, serde_json::json!({ "text": schema })).expect("translates back");
+    assert_eq!(back["to"], "dtd", "{back}");
+    let dtd = back["text"].as_str().expect("text");
+    assert!(dtd.contains("<!ELEMENT book (title, chapter+)>") && dtd.contains("id ID #REQUIRED"), "{dtd}");
+    for (args, why) in [
+        (serde_json::json!({ "text": "<doc/>" }), "not a grammar"),
+        (serde_json::json!({ "text": "<!ELEMENT a (" }), "has errors"),
+        (serde_json::json!({ "text": "<!ENTITY x \"y\">" }), "declares no element"),
+        (serde_json::json!({ "text": "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\"/>", "from": "xsd" }), "no global element"),
+    ] {
+        let error = call(&mut a, args.clone()).expect_err(why);
+        assert!(format!("{error:?}").contains(why), "{args}: {error:?}");
+    }
+}

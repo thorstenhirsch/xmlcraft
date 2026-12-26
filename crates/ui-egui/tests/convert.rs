@@ -205,3 +205,35 @@ fn a_long_result_is_previewed_by_its_first_lines_only() {
     let shown = h.get_by_label("The preview of the result").accesskit_node().value().unwrap_or_default().to_string();
     assert_eq!(shown.lines().count(), 200, "{}", shown.lines().count());
 }
+
+#[test]
+fn a_dtd_is_converted_to_an_xml_schema_with_the_files_it_refers_to() {
+    let dir = tempfile::tempdir().expect("dir");
+    file(dir.path(), "parts.mod", "<!ELEMENT title (#PCDATA)>\n");
+    let dtd = file(dir.path(), "book.dtd", "<!ELEMENT book (title+)>\n<!ENTITY % parts SYSTEM \"parts.mod\">\n%parts;\n");
+    let mut h = shell();
+    open(&mut h, &dtd);
+    assert!(h.state_mut().execute("file.convert"));
+    // The preview reads the grammar on a thread; the button waits for it.
+    wait_for(&mut h, "From DTD.");
+    wait_for(&mut h, "The preview of the result");
+    convert_button(&h).click();
+    h.run_steps(3);
+    let xsd = text_of(&h, "book.xsd");
+    assert!(xsd.contains("<xs:schema") && xsd.contains("<xs:element name=\"title\" type=\"xs:string\"/>"), "{xsd}\n{:?}", names(&h));
+}
+
+#[test]
+fn an_xml_schema_is_offered_as_a_dtd_first_and_can_still_be_read_as_data() {
+    let dir = tempfile::tempdir().expect("dir");
+    let xsd = "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\"><xs:element name=\"n\" type=\"xs:int\"/></xs:schema>";
+    let mut h = shell();
+    open(&mut h, &file(dir.path(), "number.xsd", xsd));
+    assert!(h.state_mut().execute("file.convert"));
+    wait_for(&mut h, "The preview of the result");
+    assert!(h.query_by_label("JSON").is_some(), "a schema is XML too");
+    convert_button(&h).click();
+    h.run_steps(3);
+    let dtd = text_of(&h, "number.dtd");
+    assert!(dtd.contains("<!ELEMENT n (#PCDATA)>") && dtd.contains("only text"), "{dtd}\n{:?}", names(&h));
+}

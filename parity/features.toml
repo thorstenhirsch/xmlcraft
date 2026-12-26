@@ -789,11 +789,11 @@ title = "Convert between DTD and XSD"
 area = "C"
 tier = "P2"
 milestone = "M6"
-status = "planned"
-commands = []
-tools = []
-evidence = []
-notes = ""
+status = "shipped"
+commands = ["file.convert"]
+tools = ["schema_convert"]
+evidence = ["crates/infer/tests/translate.rs::a_dtd_is_written_as_a_schema_that_says_the_same", "crates/infer/tests/translate.rs::and_the_schema_written_back_as_a_dtd_says_the_same_again", "crates/infer/tests/translate.rs::namespaces_occurrences_substitutions_and_what_a_dtd_cannot_say", "crates/automation/tests/convert.rs::a_dtd_is_written_as_a_schema_and_a_schema_as_a_dtd", "crates/ui-egui/tests/convert.rs::a_dtd_is_converted_to_an_xml_schema_with_the_files_it_refers_to"]
+notes = "Convert… (the Transform panel, also the Convert button of a DTD or XML Schema document) and the tool `schema_convert` write a DTD as an XML Schema (global elements and references, attribute types and defaults, a fixed xmlns as the target namespace, xml:* attributes by import) and an XML Schema as a DTD (one declaration for each element name, substitution groups as choices, counts written out up to 8). The files a grammar includes are read as validation reads them; a grammar with errors is refused; the result is read back, and what the other language cannot say is listed as comments at the top and in the panel. Not expressed: DTD entities and notations in XSD; data types, identity constraints, assertions, xsi:type and wildcards in DTD (an element with a wildcard is ANY); names of a second namespace in one direction become a wildcard."
 
 
 # ==================================================================================================

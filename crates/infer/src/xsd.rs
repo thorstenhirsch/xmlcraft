@@ -73,12 +73,12 @@ fn shape_of(stats: &ElementStats, options: &Options) -> Shape {
 }
 
 /// An XML writer: one element to a line.
-struct Xml {
+pub(crate) struct Xml {
     text: String,
     depth: usize,
 }
 
-fn escape(value: &str) -> String {
+pub(crate) fn escape(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for c in value.chars() {
         match c {
@@ -96,8 +96,17 @@ fn escape(value: &str) -> String {
 }
 
 impl Xml {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self { text: String::new(), depth: 0 }
+    }
+
+    /// One level further in, as inside an element that is written around the text.
+    pub(crate) fn indent(&mut self) {
+        self.depth += 1;
+    }
+
+    pub(crate) fn into_text(self) -> String {
+        self.text
     }
 
     fn line(&mut self, tag: &str, attrs: &[(&str, String)], kind: Tag) {
@@ -124,17 +133,17 @@ impl Xml {
         self.text.push_str(">\n");
     }
 
-    fn open(&mut self, tag: &str, attrs: &[(&str, String)]) {
+    pub(crate) fn open(&mut self, tag: &str, attrs: &[(&str, String)]) {
         self.line(tag, attrs, Tag::Open);
         self.depth += 1;
     }
 
-    fn close(&mut self, tag: &str) {
+    pub(crate) fn close(&mut self, tag: &str) {
         self.depth = self.depth.saturating_sub(1);
         self.line(tag, &[], Tag::Close);
     }
 
-    fn leaf(&mut self, tag: &str, attrs: &[(&str, String)]) {
+    pub(crate) fn leaf(&mut self, tag: &str, attrs: &[(&str, String)]) {
         self.line(tag, attrs, Tag::Empty);
     }
 }
