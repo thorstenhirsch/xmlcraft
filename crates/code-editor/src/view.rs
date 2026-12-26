@@ -14,6 +14,7 @@ use xmlcraft_editor::motion::{display_column, smart_home, snap_to_cluster};
 use xmlcraft_editor::whitespace::{Indentation, guide_step, line_end};
 use xmlcraft_editor::wrap::{byte_at_column_in_row, column_in_row};
 use xmlcraft_editor::{Editor, Motion};
+use xmlcraft_text::eol::Eol;
 use xmlcraft_text::{Buffer, Selection};
 
 use crate::a11y;
@@ -660,7 +661,9 @@ impl<'a> CodeEditor<'a> {
                 // window reaches the end of the line.)
                 let ending = (show_whitespace && row.last && layout.end_byte() >= text_end.saturating_sub(line_start))
                     .then(|| line_end(editor.buffer(), line))
-                    .flatten();
+                    .flatten()
+                    // (The `\n` in the buffer of a CR document are CR in the file.)
+                    .map(|end| if editor.settings().eol == Eol::Cr && end == Eol::Lf { Eol::Cr } else { end });
                 // Under everything else on the row: the guides of the indentation.
                 if let Some(indentation) = indentation.as_mut() {
                     let step = indentation.step();

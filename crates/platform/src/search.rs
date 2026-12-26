@@ -276,6 +276,8 @@ pub(crate) struct TextFile {
     pub(crate) loaded: crate::files::Loaded,
     pub(crate) detected: xmlcraft_text::encoding::Detected,
     pub(crate) text: String,
+    /// Its line breaks are CR: `text` has `\n` for them.
+    pub(crate) cr: bool,
 }
 
 /// Why a file has no text to search.
@@ -295,7 +297,12 @@ pub(crate) fn read_text(path: &Path) -> Result<TextFile, NoText> {
     if decoded.lossy || decoded.text.contains('\0') {
         return Err(NoText::NotText);
     }
-    Ok(TextFile { loaded, detected, text: decoded.text })
+    // A file with CR endings is read as the editor holds it, so that lines are lines; `cr` says to write them back.
+    let (text, cr) = match xmlcraft_text::eol::cr_to_buffer(&decoded.text) {
+        Some(text) => (text, true),
+        None => (decoded.text, false),
+    };
+    Ok(TextFile { loaded, detected, text, cr })
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

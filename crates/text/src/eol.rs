@@ -8,7 +8,8 @@ pub enum Eol {
     Lf,
     /// `\r\n`: Windows.
     CrLf,
-    /// `\r`: classic Mac OS. XML parsers read it as a line end; this editor shows such a file as one line.
+    /// `\r`: classic Mac OS. The buffer of a document with these holds `\n` for them ([`cr_to_buffer`]) and they are written back when
+    /// it is saved, so that everything that works on lines works on it.
     Cr,
 }
 
@@ -19,6 +20,12 @@ impl Eol {
             Eol::CrLf => "\r\n",
             Eol::Cr => "\r",
         }
+    }
+
+    /// The ending as it is in a text that is being edited: `\n` for [`Eol::Cr`] (see there), the ending itself for the others. What
+    /// writes a new line into a document writes this.
+    pub fn in_buffer(self) -> Eol {
+        if self == Eol::Cr { Eol::Lf } else { self }
     }
 
     pub fn label(self) -> &'static str {
@@ -91,6 +98,19 @@ impl LineEndings {
         }
     }
 
+    /// What new lines are written with, going by these counts: the more common of LF and CRLF (LF on a tie), or `None` when there
+    /// is neither. Never CR: a text whose breaks are all CR is held with `\n` ([`cr_to_buffer`]) and is told apart there, and in one
+    /// that mixes CR with others a new `\r` would not be a line of the editor.
+    pub fn for_new_lines(&self) -> Option<Eol> {
+        if self.lf == 0 && self.crlf == 0 {
+            None
+        } else if self.crlf > self.lf {
+            Some(Eol::CrLf)
+        } else {
+            Some(Eol::Lf)
+        }
+    }
+
     /// Whether more than one kind is present.
     pub fn is_mixed(&self) -> bool {
         usize::from(self.lf > 0) + usize::from(self.crlf > 0) + usize::from(self.cr > 0) > 1
@@ -99,6 +119,12 @@ impl LineEndings {
     pub fn total(&self) -> usize {
         self.lf + self.crlf + self.cr
     }
+}
+
+/// For a text whose line breaks are all a lone `\r`: the same text with `\n` for them, byte for byte (so every offset stays). `None` for a
+/// text without a break, or with a `\n` anywhere, which is left as it is. [`convert`] to [`Eol::Cr`] is the way back.
+pub fn cr_to_buffer(text: &str) -> Option<String> {
+    (text.contains('\r') && !text.contains('\n')).then(|| text.replace('\r', "\n"))
 }
 
 /// `text` with every line ending replaced by `eol`.
@@ -152,6 +178,29 @@ mod tests {
         assert!(LineEndings::count("a\nb\r\n").is_mixed());
         assert!(!LineEndings::count("a\nb\n").is_mixed());
         assert_eq!(LineEndings::count("a\nb\r\n").total(), 2);
+    }
+
+    #[test]
+    fn new_lines_are_never_bare_cr_by_count() {
+        assert_eq!(LineEndings::count("a\rb\rc\n").for_new_lines(), Some(Eol::Lf));
+        assert_eq!(LineEndings::count("a\rb\rc\r\n").for_new_lines(), Some(Eol::CrLf));
+        assert_eq!(LineEndings::count("a\r\nb\n").for_new_lines(), Some(Eol::Lf), "a tie");
+        assert_eq!(LineEndings::count("a\rb").for_new_lines(), None);
+        assert_eq!(LineEndings::count("ab").for_new_lines(), None);
+    }
+
+    #[test]
+    fn a_text_with_only_cr_breaks_is_held_with_lf_and_goes_back_byte_for_byte() {
+        for text in ["a\rb\r", "\r", "\r\r\r", "é\r日\r\tx"] {
+            let held = cr_to_buffer(text).unwrap_or_default();
+            assert_eq!(held.len(), text.len());
+            assert_eq!(convert(&held, Eol::Cr), text);
+        }
+        for text in ["", "no break", "a\nb", "a\r\nb", "a\rb\nc"] {
+            assert_eq!(cr_to_buffer(text), None, "{text:?}");
+        }
+        assert_eq!(Eol::Cr.in_buffer(), Eol::Lf);
+        assert_eq!(Eol::CrLf.in_buffer(), Eol::CrLf);
     }
 
     #[test]

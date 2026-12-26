@@ -227,7 +227,7 @@ impl XmlCraftApp {
         self.focus_editor = true;
         let doc = self.session.document_mut(index)?;
         doc.name_untitled(name);
-        doc.editor_mut().load(text);
+        doc.load_written(text);
         Some(doc.id())
     }
 

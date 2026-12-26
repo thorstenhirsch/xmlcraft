@@ -96,6 +96,32 @@ fn what_an_earlier_session_left_is_offered_and_recovered_with_its_edits_unsaved(
 }
 
 #[test]
+fn a_file_with_cr_endings_is_kept_and_recovered_with_them() {
+    let docs = tempfile::tempdir().expect("docs");
+    let keep = tempfile::tempdir().expect("keep");
+    let saved = file(docs.path(), "d.xml", "<d>\r<e/>\r</d>");
+    let mut h = shell(keep.path());
+    assert!(h.state_mut().open_path(&saved));
+    h.run_steps(3);
+    {
+        let doc = h.state_mut().session.active_document_mut().expect("shown");
+        doc.editor_mut().set_selection(0, 0);
+        doc.editor_mut().paste("<!--x-->\n");
+    }
+    until(&mut h, "the snapshot, with CR", || recovery::list(keep.path()).iter().any(|s| s.text == "<!--x-->\r<d>\r<e/>\r</d>"));
+    // The next start, after a session that did not end normally.
+    let kept = recovery::list(keep.path()).remove(0);
+    let other = tempfile::tempdir().expect("other");
+    recovery::write(other.path(), &Snapshot { key: "old-1".to_owned(), ..kept }).expect("writes");
+    let mut h = shell(other.path());
+    h.get_by_label("Recover").click_accesskit();
+    h.run_steps(4);
+    let doc = h.state().session.active_document().expect("shown");
+    assert!(doc.is_dirty());
+    assert_eq!(doc.to_bytes().expect("encodes"), b"<!--x-->\r<d>\r<e/>\r</d>");
+}
+
+#[test]
 fn discarding_deletes_what_was_left_and_later_keeps_it() {
     let keep = tempfile::tempdir().expect("keep");
     recovery::write(keep.path(), &snapshot("old-1", "x.xml", None, "<x/>")).expect("writes");

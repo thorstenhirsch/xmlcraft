@@ -444,9 +444,10 @@ pub(crate) fn tools() -> Vec<ToolDef> {
         ToolDef {
             name: "doc_set_line_endings",
             title: "Convert a document's line endings",
-            description: "Write every line break of an open document as `lf` or `crlf` (a lone CR counts as a break), as one undoable edit that changes only \
-                          the breaks that differ; new line breaks are written that way from now on. Returns how many breaks were changed.",
-            input_schema: object(json!({ "id": id.clone(), "eol": { "type": "string", "enum": ["lf", "crlf"] } }), &["id", "eol"]),
+            description: "Write every line break of an open document as `lf`, `crlf` or `cr` (classic Mac OS; a lone CR counts as a break), as one undoable \
+                          step that changes only the breaks that differ; new line breaks are written that way from now on. The text of a `cr` document \
+                          is given with `\\n` line breaks and saved with CR. Returns how many breaks are written differently.",
+            input_schema: object(json!({ "id": id.clone(), "eol": { "type": "string", "enum": ["lf", "crlf", "cr"] } }), &["id", "eol"]),
             read_only: false,
             destructive: false,
             handler: doc_set_line_endings,
@@ -926,9 +927,9 @@ fn doc_new(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
         match (template, text_arg(args, "text")) {
             (Some(template), _) => {
                 doc.name_untitled(template.name);
-                doc.editor_mut().load(template.text);
+                doc.load_written(template.text);
             }
-            (None, Some(text)) => doc.editor_mut().load(text),
+            (None, Some(text)) => doc.load_written(text),
             (None, None) => {}
         }
     }
@@ -1073,7 +1074,8 @@ fn doc_whitespace(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
         let lead: Vec<char> = text.chars().take_while(|c| matches!(c, ' ' | '\t')).collect();
         mixed_lines += usize::from(lead.contains(&' ') && lead.contains(&'\t'));
         trailing_lines += usize::from(runs.iter().any(|run| run.0 > last_ink));
-        let ending = line_end(buffer, line);
+        // (The `\n` in the buffer of a CR document are CR in the file.)
+        let ending = line_end(buffer, line).map(|end| if settings.eol == Eol::Cr && end == Eol::Lf { Eol::Cr } else { end });
         match ending {
             Some(Eol::Lf) => lf += 1,
             Some(Eol::CrLf) => crlf += 1,
@@ -1358,7 +1360,8 @@ fn doc_set_line_endings(a: &mut Automation, args: &Value) -> Result<Vec<Content>
     let eol = match text_arg(args, "eol") {
         Some("lf") => xmlcraft_text::eol::Eol::Lf,
         Some("crlf") => xmlcraft_text::eol::Eol::CrLf,
-        other => return Err(ToolError::InvalidArgs(format!("eol is lf or crlf, not {other:?}"))),
+        Some("cr") => xmlcraft_text::eol::Eol::Cr,
+        other => return Err(ToolError::InvalidArgs(format!("eol is lf, crlf or cr, not {other:?}"))),
     };
     let changed = doc.editor_mut().convert_line_endings(eol);
     json_result(json!({ "changed": changed, "document": describe(doc) }))
@@ -1405,7 +1408,7 @@ fn doc_quick_fix(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
         let problems: Vec<&Diagnostic> = validation.in_document().filter(|d| there(d)).take(MAX_FIXED_PROBLEMS).collect();
         let rules = (!problems.is_empty()).then(|| xmlcraft_engine::validity_fix::rules_of(&text, &location, &mut loader, &mut schemas)).flatten();
         let indent = if settings.use_tabs { "\t".to_owned() } else { " ".repeat(settings.indent_size.clamp(1, 16)) };
-        let fixer = rules.and_then(|rules| Some((ValidityFixer::new(text.clone(), &indent, settings.eol.as_str())?, rules)));
+        let fixer = rules.and_then(|rules| Some((ValidityFixer::new(text.clone(), &indent, settings.eol.in_buffer().as_str())?, rules)));
         if let Some((fixer, rules)) = fixer {
             let mut listed: Vec<(Diagnostic, QuickFix)> = Vec::new();
             for d in problems {

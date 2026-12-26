@@ -369,7 +369,7 @@ impl Editor {
         let mut replaced = false;
         if is_match {
             // New line breaks in the replacement are the document's.
-            let with = matcher.expand(&text, &selected, &convert_eol(replacement, self.settings().eol));
+            let with = matcher.expand(&text, &selected, &convert_eol(replacement, self.settings().eol.in_buffer()));
             replaced = self.apply_edits(&[Edit::replace(selected.clone(), with)]);
             // Carried through the edit, the caret is at the end of what was written.
         }
@@ -383,7 +383,7 @@ impl Editor {
         let text = self.text();
         let selection = self.primary();
         let within = if in_selection && !selection.is_empty() { selection.start()..selection.end() } else { 0..text.len() };
-        let edits = matcher.replace_all(&text, within, &convert_eol(replacement, self.settings().eol), MAX_MATCHES)?;
+        let edits = matcher.replace_all(&text, within, &convert_eol(replacement, self.settings().eol.in_buffer()), MAX_MATCHES)?;
         let count = edits.len();
         if count > 0 {
             self.apply_edits(&edits);

@@ -18,7 +18,7 @@ use xmlcraft_text::Edit;
 use xmlcraft_text::encoding::{
     Detected, EncodeError, Encoding, Unmappable, declared_encoding_span, decode, encode_chunks, sniff, unmappable_characters,
 };
-use xmlcraft_text::eol::LineEndings;
+use xmlcraft_text::eol::{Eol, LineEndings, convert, cr_to_buffer};
 
 /// Files larger than this are not opened (until large-file mode, M1.15).
 pub const MAX_OPEN_BYTES: usize = 256 * 1024 * 1024;
@@ -217,9 +217,7 @@ impl Document {
         }
         let encoding = sniff(bytes);
         let decoded = decode(bytes, &encoding);
-        let settings = settings_for(&decoded.text, Language::of_name(&name));
-        let mut editor = Editor::with_settings("", settings);
-        editor.load(&decoded.text);
+        let mut editor = editor_for(&decoded.text, Language::of_name(&name));
         let saved_encoding = (encoding.encoding, encoding.bom);
         editor.set_syntax(syntax_of(Language::of_name(&name)));
         Ok(Self {
@@ -320,8 +318,7 @@ impl Document {
         let data = pdf.embedded_data(chosen).map_err(|e| OpenError::Invalid(format!("the embedded file {} cannot be read ({e})", chosen.name)))?;
         let encoding = sniff(&data);
         let decoded = decode(&data, &encoding);
-        let mut editor = Editor::with_settings("", settings_for(&decoded.text, Language::Xml));
-        editor.load(&decoded.text);
+        let mut editor = editor_for(&decoded.text, Language::Xml);
         editor.set_syntax(Syntax::Xml);
         let source = PdfSource {
             file: Arc::new(bytes.to_vec()),
@@ -471,18 +468,53 @@ impl Document {
         self.stamp = stamp;
     }
 
+    /// The text with the line breaks it is written with (those of a CR document are CR): what is kept of unsaved work.
+    pub fn text_as_written(&self) -> String {
+        let text = self.editor.text();
+        if self.editor.settings().eol == Eol::Cr { convert(&text, Eol::Cr) } else { text }
+    }
+
+    /// Give a document that was just made this text, as if a file had held it: the breaks of a text that has only CR are lines.
+    pub fn load_written(&mut self, written: &str) {
+        let held = cr_to_buffer(written);
+        self.editor.load(held.as_deref().unwrap_or(written));
+        if held.is_some() {
+            let mut settings = self.editor.settings().clone();
+            settings.eol = Eol::Cr;
+            self.editor.set_settings(settings);
+        }
+    }
+
+    /// Put what [`Document::text_as_written`] gave in place of the text, as one undoable step. False when nothing changes.
+    pub fn restore_written(&mut self, written: &str) -> bool {
+        let held = cr_to_buffer(written);
+        let now = self.editor.settings().eol;
+        let eol = match &held {
+            Some(_) => Eol::Cr,
+            // (A CR document whose breaks are now others was converted. Without any break there is nothing to tell by.)
+            None if now == Eol::Cr => LineEndings::count(written).for_new_lines().unwrap_or(Eol::Cr),
+            None => now,
+        };
+        self.editor.restore_text(held.as_deref().unwrap_or(written), eol)
+    }
+
     /// The line endings in the text now. Counted once per version of the text, so asking every frame costs nothing while it does not
     /// change.
     pub fn line_endings(&self) -> LineEndings {
         let version = self.editor.version();
-        if let Some((counted_for, endings)) = self.endings.get()
-            && counted_for == version
-        {
-            return endings;
+        let counted = match self.endings.get() {
+            Some((counted_for, endings)) if counted_for == version => endings,
+            _ => {
+                let endings = LineEndings::count_chunks(self.editor.buffer().chunks());
+                self.endings.set(Some((version, endings)));
+                endings
+            }
+        };
+        // The `\n` in the buffer of a CR document are CR in the file.
+        match self.editor.settings().eol {
+            Eol::Cr => LineEndings { lf: 0, crlf: counted.crlf, cr: counted.cr.saturating_add(counted.lf) },
+            _ => counted,
         }
-        let endings = LineEndings::count_chunks(self.editor.buffer().chunks());
-        self.endings.set(Some((version, endings)));
-        endings
     }
 
     /// Write the file in another encoding from now on (with or without a byte-order mark; only UTF-8 and UTF-16 have one). The XML
@@ -544,7 +576,7 @@ impl Document {
         } else if has_declaration(&head) {
             version_end(&head).filter(|_| must_declare).map(|at| Edit::insert(at, format!(" encoding=\"{label}\"")))
         } else if must_declare {
-            Some(Edit::insert(0, format!("<?xml version=\"1.0\" encoding=\"{label}\"?>{}", self.editor.settings().eol.as_str())))
+            Some(Edit::insert(0, format!("<?xml version=\"1.0\" encoding=\"{label}\"?>{}", self.editor.settings().eol.in_buffer().as_str())))
         } else {
             None
         };
@@ -568,7 +600,7 @@ impl Document {
         let settings = self.editor.settings();
         let indent = if settings.use_tabs { Indent::Tab } else { Indent::Spaces(settings.indent_size) };
         let endings = self.line_endings();
-        let eol = if endings.total() == 0 { settings.eol } else { endings.dominant() };
+        let eol = if endings.total() == 0 { settings.eol } else { endings.dominant() }.in_buffer();
         FormatOptions { indent, eol, blank_lines: BlankLines::Keep, ..FormatOptions::default() }
     }
 
@@ -725,7 +757,14 @@ impl Document {
         if target == Language::Bson {
             return self.bson_bytes();
         }
-        encode_chunks(self.editor.buffer().chunks(), self.encoding.encoding, self.encoding.bom, Unmappable::Refuse).map_err(SaveError::Unmappable)
+        // The buffer of a CR document holds `\n` (see [`Eol::in_buffer`]); the file gets its CR breaks.
+        let written = if self.editor.settings().eol == Eol::Cr {
+            let text = convert(&self.editor.text(), Eol::Cr);
+            encode_chunks([text.as_str()], self.encoding.encoding, self.encoding.bom, Unmappable::Refuse)
+        } else {
+            encode_chunks(self.editor.buffer().chunks(), self.encoding.encoding, self.encoding.bom, Unmappable::Refuse)
+        };
+        written.map_err(SaveError::Unmappable)
     }
 
     /// The bytes of a BSON file: the documents the text stands for. A document that is the same (as shown) as one that was read is
@@ -855,11 +894,26 @@ fn version_end(head: &str) -> Option<usize> {
     Some(head.len() - value.len() + close + 1)
 }
 
+/// An editor holding the text of a file. One whose breaks are all CR is held with `\n` and written back with CR ([`Eol::in_buffer`]).
+fn editor_for(text: &str, language: Language) -> Editor {
+    let held = cr_to_buffer(text);
+    let text = held.as_deref().unwrap_or(text);
+    let settings = settings_for(text, language);
+    let mut editor = Editor::with_settings("", settings);
+    editor.load(text);
+    if held.is_some() {
+        let mut settings = editor.settings().clone();
+        settings.eol = Eol::Cr;
+        editor.set_settings(settings);
+    }
+    editor
+}
+
 /// Editor settings for a text: its dominant line ending and its indentation.
 fn settings_for(text: &str, language: Language) -> Settings {
     let endings = LineEndings::count(text);
     let (use_tabs, indent_size) = detect_indent(text, language);
-    Settings { eol: endings.dominant(), use_tabs, indent_size, ..Settings::default() }
+    Settings { eol: endings.for_new_lines().unwrap_or_default(), use_tabs, indent_size, ..Settings::default() }
 }
 
 /// Tabs or spaces, and how many spaces, judged from the first thousand lines: the most common step by which indentation deepens,
@@ -968,6 +1022,88 @@ mod tests {
         assert_eq!((d.name(), d.path()), ("b.xml", Some(Path::new("/tmp/b.xml"))));
         d.editor_mut().undo();
         assert!(d.is_dirty(), "undoing past the saved state is a change");
+    }
+
+    #[test]
+    fn a_file_with_cr_endings_has_lines_and_is_written_back_byte_for_byte() {
+        let bytes = b"<?xml version=\"1.0\"?>\r<a>\r  <b/>\r</a>\r";
+        let mut d = open(bytes);
+        assert_eq!(d.editor().buffer().line_count(), 5, "the last one empty");
+        assert_eq!(d.editor().settings().eol, Eol::Cr);
+        assert_eq!(d.line_endings(), LineEndings { lf: 0, crlf: 0, cr: 4 });
+        assert!(!d.is_dirty());
+        assert_eq!(d.to_bytes().expect("encodes"), bytes, "saving without edits writes the same bytes");
+        // A new line is a CR in the file too.
+        let at = d.editor().text().find("<b/>").expect("there");
+        d.editor_mut().set_selection(at + 4, at + 4);
+        d.editor_mut().insert_newline();
+        d.editor_mut().paste("<c/>\r\n<d/>");
+        let written = d.to_bytes().expect("encodes");
+        assert!(!written.contains(&b'\n'), "{}", String::from_utf8_lossy(&written));
+        assert_eq!(written, b"<?xml version=\"1.0\"?>\r<a>\r  <b/>\r  <c/>\r<d/>\r</a>\r");
+        // To LF and back: nothing but the endings.
+        d.editor_mut().convert_line_endings(Eol::Lf);
+        assert!(!d.to_bytes().expect("encodes").contains(&b'\r'));
+        assert!(d.editor_mut().undo());
+        assert_eq!(d.to_bytes().expect("encodes"), written);
+    }
+
+    #[test]
+    fn a_file_that_mixes_cr_with_other_breaks_keeps_every_byte() {
+        for bytes in [&b"a\r\rb\n"[..], b"<a>\r<b/>\r<c/>\r\n</a>", b"\r\0\n\r"] {
+            let mut d = open(bytes);
+            assert_ne!(d.editor().settings().eol, Eol::Cr, "{bytes:?}");
+            assert_eq!(d.to_bytes().expect("encodes"), bytes);
+            d.editor_mut().insert_newline();
+            assert!(d.to_bytes().expect("encodes").ends_with(bytes), "the rest is as it was: {bytes:?}");
+        }
+    }
+
+    #[test]
+    fn what_is_kept_of_unsaved_work_brings_back_the_line_endings() {
+        for (on_disk, convert_to) in [
+            (&b"<a>\r<b/>\r</a>"[..], None),
+            (b"<a>\r<b/>\r</a>", Some(Eol::Lf)),
+            (b"<a>\n<b/>\n</a>", Some(Eol::Cr)),
+            (b"<a>\r\n<b/>\r\n</a>", Some(Eol::Cr)),
+            (b"<a>\r\n<b/>\n</a>", None),
+        ] {
+            let mut worked = open(on_disk);
+            if let Some(eol) = convert_to {
+                worked.editor_mut().convert_line_endings(eol);
+            }
+            worked.editor_mut().paste("<!--x-->");
+            let kept = worked.text_as_written();
+            let expected = worked.to_bytes().expect("encodes");
+            assert_eq!(kept.as_bytes(), expected, "{on_disk:?}");
+            // The file opened again, with what was kept put back on top.
+            let mut again = open(on_disk);
+            assert!(again.restore_written(&kept), "{on_disk:?}");
+            assert_eq!(again.to_bytes().expect("encodes"), expected, "{on_disk:?}");
+            assert!(again.editor_mut().undo());
+            assert_eq!(again.to_bytes().expect("encodes"), on_disk, "one undo step is the file again");
+            assert!(again.editor_mut().redo());
+            assert_eq!(again.to_bytes().expect("encodes"), expected);
+            // A document that has no file gets the same text.
+            let mut fresh = Document::untitled(1, 1);
+            fresh.load_written(&kept);
+            assert_eq!(fresh.to_bytes().expect("encodes"), expected, "{on_disk:?}");
+        }
+    }
+
+    #[test]
+    fn converting_to_cr_makes_the_document_dirty_and_saving_writes_cr() {
+        let mut d = open(b"<a>\n<b/>\n</a>\n");
+        d.mark_saved(PathBuf::from("/tmp/a.xml"), None);
+        assert_eq!(d.editor_mut().convert_line_endings(Eol::Cr), 3);
+        assert!(d.is_dirty());
+        assert_eq!(d.to_bytes().expect("encodes"), b"<a>\r<b/>\r</a>\r");
+        assert!(d.pretty_print().is_ok());
+        assert!(!d.to_bytes().expect("encodes").contains(&b'\n'), "what the formatter writes is CR too");
+        while d.editor().settings().eol == Eol::Cr {
+            assert!(d.editor_mut().undo());
+        }
+        assert!(!d.is_dirty());
     }
 
     #[test]
