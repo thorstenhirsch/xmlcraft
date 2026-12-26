@@ -166,7 +166,14 @@ impl XmlCraftApp {
                 if c.kind == CompletionKind::Property && c.required {
                     detail = if detail.is_empty() { tl!("required").to_owned() } else { format!("{detail} · {}", tl!("required")) };
                 }
-                Item { info: c.documentation.clone().unwrap_or_default(), label: c.label.clone(), detail, text: c.insert.clone(), caret: c.cursor }
+                Item {
+                    also: None,
+                    info: c.documentation.clone().unwrap_or_default(),
+                    label: c.label.clone(),
+                    detail,
+                    text: c.insert.clone(),
+                    caret: c.cursor,
+                }
             })
             .collect();
         self.completion = Some(Completion { doc: id, version, start, caret: head, end, items, selected: 0, fixes: Vec::new() });

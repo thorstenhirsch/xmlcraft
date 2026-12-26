@@ -29,6 +29,19 @@ pub(crate) struct Item {
     pub caret: usize,
     /// More about it, shown under the list while it is chosen (the signature and what a function does); often empty.
     pub info: String,
+    /// What has to be written elsewhere, before the place, for the choice to mean what it says: a namespace declaration.
+    pub also: Option<(usize, String)>,
+}
+
+/// The document, version and caret that [`ReferenceValues`] were looked for at, and what was found.
+pub(crate) type ReferenceCache = Option<((u64, u64, usize), Option<std::sync::Arc<ReferenceValues>>)>;
+
+/// What the value of the attribute at the caret may name, in a schema document.
+pub(crate) struct ReferenceValues {
+    pub attribute: String,
+    /// The name at the caret, which a choice replaces.
+    pub replace: std::ops::Range<usize>,
+    pub items: Vec<Item>,
 }
 
 /// The popup that is open.
@@ -79,6 +92,7 @@ impl XmlCraftApp {
                 .filter_map(|c| {
                     let snippet = self.element_snippet_for(c, &choices.scope)?;
                     Some(Item {
+                        also: None,
                         info: String::new(),
                         label: c.name.clone(),
                         detail: if c.mandatory {
@@ -107,6 +121,7 @@ impl XmlCraftApp {
                     };
                     // The text starts with the space that separates attributes: there is one before the word already.
                     Item {
+                        also: None,
                         info: String::new(),
                         label: a.name.clone(),
                         detail: if a.mandatory { tl!("required").to_owned() } else { String::new() },
@@ -124,6 +139,7 @@ impl XmlCraftApp {
                     .map(|name| {
                         let snippet = attribute_snippet(name, None);
                         Item {
+                            also: None,
                             info: String::new(),
                             label: name.clone(),
                             detail: tl!("used in this document").to_owned(),
@@ -139,7 +155,7 @@ impl XmlCraftApp {
                     return attribute
                         .values
                         .iter()
-                        .map(|v| Item { info: String::new(), label: v.clone(), detail: String::new(), text: v.clone(), caret: v.len() })
+                        .map(|v| Item { also: None, info: String::new(), label: v.clone(), detail: String::new(), text: v.clone(), caret: v.len() })
                         .collect();
                 }
                 // A list (IDREFS): what is typed is one of its values, and a choice adds to the ones before it.
@@ -154,7 +170,7 @@ impl XmlCraftApp {
                     .filter(|v| !used.contains(&v.as_str()))
                     .map(|v| {
                         let text = format!("{before}{v}");
-                        Item { info: String::new(), label: text.clone(), detail: String::new(), caret: text.len(), text }
+                        Item { also: None, info: String::new(), label: text.clone(), detail: String::new(), caret: text.len(), text }
                     })
                     .collect()
             }
@@ -166,6 +182,7 @@ impl XmlCraftApp {
                     .into_iter()
                     .flatten()
                     .map(|value| Item {
+                        also: None,
                         info: String::new(),
                         label: value.clone(),
                         detail: tl!("used in this document").to_owned(),
@@ -188,6 +205,7 @@ impl XmlCraftApp {
                     .map(|e| {
                         let snippet = entity_snippet(&e.name);
                         Item {
+                            also: None,
                             info: String::new(),
                             label: format!("&{};", e.name),
                             detail: e.value.as_deref().and_then(crate::entry_helpers::shown_value).unwrap_or_default(),
@@ -204,6 +222,7 @@ impl XmlCraftApp {
                 .map(|name| {
                     let snippet = entity_snippet(name);
                     Item {
+                        also: None,
                         info: String::new(),
                         label: format!("&{name};"),
                         detail: tl!("used in this document").to_owned(),
@@ -213,6 +232,40 @@ impl XmlCraftApp {
                 })
                 .collect(),
         }
+    }
+
+    /// What the value at the caret may name, when the document is a schema and the caret is in a value that names components. Kept
+    /// for the text and caret it was found for (finding it reads what the schema includes and imports).
+    pub(crate) fn reference_values(&mut self) -> Option<std::sync::Arc<ReferenceValues>> {
+        let doc = self.session.active_document().filter(|d| d.language().is_xml() && d.editor().buffer().len() <= MAX_READ_BYTES)?;
+        let caret = doc.editor().primary().head();
+        let key = (doc.id(), doc.editor().version(), caret);
+        if let Some((seen, found)) = &self.reference_cache
+            && *seen == key
+        {
+            return found.clone();
+        }
+        let found = self.find_reference_values(caret).map(std::sync::Arc::new);
+        self.reference_cache = Some((key, found.clone()));
+        found
+    }
+
+    fn find_reference_values(&self, caret: usize) -> Option<ReferenceValues> {
+        let doc = self.session.active_document()?;
+        let context = xmlcraft_engine::xml_complete::context_in(doc.editor().buffer(), caret, true)?;
+        let xmlcraft_engine::xml_complete::Kind::Value(attribute) = context.kind else { return None };
+        if !xmlcraft_engine::xsd_complete::is_reference(&attribute) {
+            return None;
+        }
+        let items = self.schema_references(context.start, &attribute, "")?;
+        let text = doc.editor().text();
+        // The name at the caret, in a list (`memberTypes`) one of its names.
+        let typed = text.get(context.start..caret)?;
+        let start = context.start + typed.char_indices().rev().find(|(_, c)| c.is_whitespace()).map_or(0, |(i, c)| i + c.len_utf8());
+        let quote = text.get(..context.start)?.chars().next_back().filter(|c| matches!(c, '"' | '\''));
+        let rest = text.get(caret..)?;
+        let end = caret + rest.find(|c: char| c.is_whitespace() || Some(c) == quote || matches!(c, '/' | '<' | '>')).unwrap_or(0);
+        Some(ReferenceValues { attribute, replace: start..end, items })
     }
 
     /// The components that the value of `attribute`, which starts at `start`, may name, when the document is a schema and the attribute
@@ -245,7 +298,8 @@ impl XmlCraftApp {
                 .into_iter()
                 .map(|offer| {
                     let text = format!("{before}{}", offer.value);
-                    Item { label: text.clone(), detail: tl!(offer.detail).to_owned(), caret: text.len(), text, info: offer.info }
+                    let also = offer.declare.map(|d| (d.at, d.text));
+                    Item { also, label: text.clone(), detail: tl!(offer.detail).to_owned(), caret: text.len(), text, info: offer.info }
                 })
                 .collect(),
         )
@@ -262,7 +316,7 @@ impl XmlCraftApp {
             .take(xmlcraft_engine::xml_complete::MAX_NAMES)
             .map(|n| {
                 let (text, caret) = if end_tag { (format!("{n}>"), n.len() + 1) } else { (format!("<{n}></{n}>"), n.len() + 2) };
-                Item { info: String::new(), label: n.to_owned(), detail: tl!("used in this document").to_owned(), text, caret }
+                Item { also: None, info: String::new(), label: n.to_owned(), detail: tl!("used in this document").to_owned(), text, caret }
             })
             .collect()
     }
@@ -298,7 +352,7 @@ impl XmlCraftApp {
         let items: Vec<Item> = found
             .items
             .into_iter()
-            .map(|i| Item { info: String::new(), label: i.label, detail: i.detail, text: i.insert, caret: i.cursor })
+            .map(|i| Item { also: None, info: String::new(), label: i.label, detail: i.detail, text: i.insert, caret: i.cursor })
             .collect();
         self.completion = Some(Completion {
             doc: id,
@@ -330,7 +384,7 @@ impl XmlCraftApp {
         let items: Vec<Item> = found
             .items
             .into_iter()
-            .map(|i| Item { info: String::new(), label: i.label, detail: i.detail, text: i.insert, caret: i.cursor })
+            .map(|i| Item { also: None, info: String::new(), label: i.label, detail: i.detail, text: i.insert, caret: i.cursor })
             .collect();
         self.completion = Some(Completion {
             doc: id,
@@ -367,7 +421,7 @@ impl XmlCraftApp {
         let items: Vec<Item> = found
             .items
             .into_iter()
-            .map(|i| Item { info: String::new(), label: i.label, detail: i.detail, text: i.insert, caret: i.cursor })
+            .map(|i| Item { also: None, info: String::new(), label: i.label, detail: i.detail, text: i.insert, caret: i.cursor })
             .collect();
         let (start, end) = (found.replace.start, found.replace.end.max(head));
         self.completion = Some(Completion { doc: id, version, start, caret: head, end, items, selected: 0, fixes: Vec::new() });
@@ -479,8 +533,15 @@ impl XmlCraftApp {
         if c.end > editor.buffer().len() || c.start > c.caret || c.caret > c.end {
             return;
         }
-        if editor.apply_edits(&[Edit::replace(c.start..c.end, item.text.clone())]) {
-            let at = (c.start + item.caret).min(editor.buffer().len());
+        let mut edits = Vec::new();
+        let mut added = 0;
+        if let Some((at, text)) = item.also.as_ref().filter(|(at, _)| *at <= c.start) {
+            edits.push(Edit::insert(*at, text.clone()));
+            added = text.len();
+        }
+        edits.push(Edit::replace(c.start..c.end, item.text.clone()));
+        if editor.apply_edits(&edits) {
+            let at = (c.start + added + item.caret).min(editor.buffer().len());
             editor.set_selection(at, at);
             self.focus_editor = true;
         }
@@ -639,7 +700,7 @@ mod tests {
 
     #[test]
     fn what_was_typed_narrows_the_items_prefix_first() {
-        let item = |l: &str| Item { info: String::new(), label: l.to_owned(), detail: String::new(), text: l.to_owned(), caret: l.len() };
+        let item = |l: &str| Item { also: None, info: String::new(), label: l.to_owned(), detail: String::new(), text: l.to_owned(), caret: l.len() };
         let items = vec![item("book"), item("notebook"), item("Boat"), item("title")];
         let labels = |v: Vec<Item>| v.into_iter().map(|i| i.label).collect::<Vec<_>>();
         assert_eq!(labels(narrowed(items.clone(), "")), ["book", "notebook", "Boat", "title"]);

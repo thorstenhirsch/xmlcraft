@@ -4,6 +4,7 @@
 use serde_json::{Value, json};
 use xmlcraft_dtd::doctype_parts;
 use xmlcraft_engine::hover::{Hover, from_dtd, from_schema, tag_at};
+use xmlcraft_engine::language::Language;
 use xmlcraft_engine::schema_info::info_at;
 use xmlcraft_syntax::parse;
 use xmlcraft_text::Buffer;
@@ -20,7 +21,8 @@ pub(crate) fn tools() -> Vec<ToolDef> {
         description: "What the DTD (or, with no DOCTYPE, the XML Schema a document names) declares for the element or attribute whose name or \
                       value is at `line` and `column` (from 1) or a byte `offset` of an XML document (`id`, `path` or `text`): `title` (the name \
                       and its type), `facts` (occurrences, content, default or fixed value, attributes), `values`, the schema's `documentation`, \
-                      and `text`, the whole tip as lines. `found` is false, with a `reason`, anywhere else or where nothing is declared.",
+                      and `text`, the whole tip as lines. For a DTD file (`.dtd`, `.mod`, `.ent`): the declarations of the name at the place and the \
+                      comment before them. `found` is false, with a `reason`, anywhere else or where nothing is declared.",
         input_schema: json!({ "type": "object", "properties": language_source_and_position_properties(), "additionalProperties": false }),
         read_only: true,
         destructive: false,
@@ -33,8 +35,19 @@ fn xml_hover(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
     if document.text.len() > xmlcraft_engine::analysis::MAX_ANALYSED_BYTES {
         return fail("the text is too large to analyse");
     }
+    if document.language == Language::Dtd {
+        let buffer = Buffer::from_text(&document.text);
+        let offset = position_arg(&document.text, &buffer, args)?;
+        let location = document.path.as_deref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        return match xmlcraft_engine::dtd_refs::describe(&document.text, &location, offset, &schema_resolver(a)) {
+            Some(tip) => json_result(json!({
+                "found": true, "title": tip.title, "facts": tip.facts, "documentation": tip.documentation, "text": tip.text(),
+            })),
+            None => json_result(json!({ "found": false, "reason": "the place is not on a name of the DTD" })),
+        };
+    }
     if !document.language.is_xml() {
-        return fail("the tip is of XML documents");
+        return fail("the tip is of XML documents and DTD files");
     }
     let buffer = Buffer::from_text(&document.text);
     let offset = position_arg(&document.text, &buffer, args)?;

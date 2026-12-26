@@ -210,7 +210,7 @@ impl XmlCraftApp {
         }
         let items = fixes
             .iter()
-            .map(|f| Item { label: f.title.clone(), detail: String::new(), text: String::new(), caret: 0, info: String::new() })
+            .map(|f| Item { also: None, label: f.title.clone(), detail: String::new(), text: String::new(), caret: 0, info: String::new() })
             .collect();
         self.completion = Some(Completion { doc: id, version, start: caret, caret, end: caret, items, selected: 0, fixes });
         // The keyboard goes to the editor, and so to the list, also when the command came from a menu or the palette.

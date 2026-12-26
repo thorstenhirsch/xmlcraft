@@ -15,6 +15,7 @@ pub mod doc_kind;
 mod document;
 mod dtd_analysis;
 pub mod dtd_assist;
+pub mod dtd_refs;
 pub mod editor_preferences;
 pub mod einvoice;
 pub mod elements;

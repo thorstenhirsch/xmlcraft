@@ -52,7 +52,7 @@ pub(crate) fn popup_item(i: XQueryItem) -> Item {
         (true, false) => i.info,
         (false, false) => format!("{}\n{}", i.detail, i.info),
     };
-    Item { label: i.label, detail: i.kind.as_str().to_owned(), text: i.insert, caret: i.cursor, info }
+    Item { also: None, label: i.label, detail: i.kind.as_str().to_owned(), text: i.insert, caret: i.cursor, info }
 }
 
 impl XmlCraftApp {

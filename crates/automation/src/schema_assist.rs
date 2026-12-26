@@ -36,7 +36,8 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             description: "The names that may be written as the value of the attribute at a position of an XML Schema document (`type`, `base`, `itemType`, `memberTypes`, `ref`, `substitutionGroup`, \
                           `refer`, `defaultAttributes`): the components the schema declares, those of what it includes and imports (read from this computer only, never downloaded) and, for types, the built-in ones, \
                           written with the prefixes in scope. Put the position inside the quotes (`line` and `column` from 1, or a byte `offset`). `attribute` is the attribute there. Each item has the `value`, what it is (`detail`) and \
-                          its `documentation`. `count` 0 means the attribute there names no component, or the text is not a schema.",
+                          its `documentation`. A name whose namespace no prefix in scope says comes with `declare`, the \
+                          namespace declaration to insert at `declare.offset` of the root element's tag (else null). `count` 0 means the attribute there names no component, or the text is not a schema.",
             input_schema: json!({ "type": "object", "properties": properties(), "additionalProperties": false }),
             read_only: true,
             destructive: false,
@@ -63,6 +64,29 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             read_only: true,
             destructive: false,
             handler: dtd_definition,
+        },
+        ToolDef {
+            name: "dtd_references",
+            title: "Where a name of a DTD file is written",
+            description: "The places of a DTD file (`.dtd`, `.mod`, `.ent`; `text` needs `language` dtd) that name what is at a position: an element (its declaration, attribute lists and content models), a parameter entity, \
+                          an entity or a notation, each followed only as that kind, never into comments or values. `line` and `column` (from 1) or a byte `offset` say the place; each place says whether it is a `declaration`. Other files are not searched.",
+            input_schema: json!({ "type": "object", "properties": properties(), "additionalProperties": false }),
+            read_only: true,
+            destructive: false,
+            handler: dtd_references,
+        },
+        ToolDef {
+            name: "dtd_rename",
+            title: "Rename a name of a DTD file",
+            description: "Give the element, parameter entity, entity or notation at a position (`line` and `column`, from 1, or a byte `offset`) of an open DTD file (`id`) a new `name`, everywhere the file writes it, as one undoable edit. \
+                          Refused when the file only uses the name, or the new one is declared already. Other files are not changed.",
+            input_schema: json!({ "type": "object", "properties": {
+                "id": { "type": "integer" }, "name": { "type": "string", "minLength": 1 }, "line": { "type": "integer", "minimum": 1 },
+                "column": { "type": "integer", "minimum": 1 }, "offset": { "type": "integer", "minimum": 0 }
+            }, "required": ["id", "name"], "additionalProperties": false }),
+            read_only: false,
+            destructive: false,
+            handler: dtd_rename,
         },
     ]
 }
@@ -102,7 +126,13 @@ fn xsd_complete(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
         .and_then(|(name, start)| xmlcraft_engine::xsd_complete::references(text, *start, name, &location, &mut load))
         .unwrap_or_default();
     let (line, column) = position_json(&Buffer::from_text(text), offset);
-    let items: Vec<Value> = offers.iter().map(|o| json!({ "value": o.value, "detail": o.detail, "documentation": o.info })).collect();
+    let items: Vec<Value> = offers
+        .iter()
+        .map(|o| {
+            let declare = o.declare.as_ref().map(|d| json!({ "offset": d.at, "text": d.text }));
+            json!({ "value": o.value, "detail": o.detail, "documentation": o.info, "declare": declare })
+        })
+        .collect();
     json_result(json!({
         "line": line, "column": column, "offset": offset,
         "attribute": value.map(|(name, _)| name), "count": items.len(), "items": items, "lossy": source.lossy,
@@ -126,6 +156,43 @@ fn dtd_complete(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
     json_result(json!({
         "line": line, "column": column, "offset": offset, "start": start, "end": end, "count": items.len(), "items": items,
         "lossy": source.lossy,
+    }))
+}
+
+fn dtd_references(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
+    let (source, offset, _) = at(a, args, Language::Dtd, "dtd_references reads a DTD file: give language dtd for text")?;
+    let Some(found) = xmlcraft_engine::dtd_refs::occurrences(&source.text, offset) else { return json_result(json!({ "found": false })) };
+    let buffer = Buffer::from_text(&source.text);
+    let places: Vec<Value> = found
+        .ranges
+        .iter()
+        .enumerate()
+        .map(|(i, range)| {
+            let (line, column) = position_json(&buffer, range.start);
+            json!({ "line": line, "column": column, "offset": range.start, "end": range.end, "declaration": found.declarations.contains(&i) })
+        })
+        .collect();
+    json_result(json!({
+        "found": true, "kind": found.kind, "name": found.name, "count": places.len(), "places": places, "partial": found.partial,
+        "lossy": source.lossy,
+    }))
+}
+
+fn dtd_rename(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
+    let index = crate::documents::index_of(a, crate::documents::id_arg(args)?)?;
+    let Some(name) = crate::documents::text_arg(args, "name") else { return Err(crate::ToolError::InvalidArgs("dtd_rename needs a name".into())) };
+    let Some(doc) = a.session.document_mut(index) else { return fail("the document disappeared") };
+    if doc.language() != Language::Dtd {
+        return fail("dtd_rename renames in a DTD file");
+    }
+    let text = doc.editor().text();
+    let offset = position_arg(&text, &Buffer::from_text(&text), args)?;
+    let (found, edits) = xmlcraft_engine::dtd_refs::rename(&text, offset, name).map_err(|why| crate::ToolError::Failed(why.to_string()))?;
+    if !doc.editor_mut().apply_edits(&edits) {
+        return fail("the text could not be changed");
+    }
+    json_result(json!({
+        "kind": found.kind, "old": found.name, "new": name, "places": found.ranges.len(), "document": crate::documents::describe(doc),
     }))
 }
 

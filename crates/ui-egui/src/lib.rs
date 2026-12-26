@@ -361,6 +361,8 @@ pub struct XmlCraftApp {
     shortcut_note: String,
     shortcut_filter: String,
     /// The tip about the name the pointer rests on.
+    /// What the attribute value at the caret may name, for the document, version and caret it was found for.
+    reference_cache: completion::ReferenceCache,
     hover_help: hover_help::HoverHelp,
     /// The text typed into the Outline's filter box.
     outline_filter: String,
@@ -611,6 +613,7 @@ impl XmlCraftApp {
             recording: None,
             shortcut_note: String::new(),
             shortcut_filter: String::new(),
+            reference_cache: None,
             hover_help: hover_help::HoverHelp::default(),
             waiting: None,
             views: HashMap::new(),
