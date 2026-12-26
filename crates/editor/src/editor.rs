@@ -185,6 +185,8 @@ pub struct Editor {
     pub(crate) expanding: bool,
     /// The names of a start tag and its end tag that are renamed together ([`Editor::link_names`]), kept in step with the text.
     pub(crate) linked: Option<[Range<usize>; 2]>,
+    /// The stops of a snippet that Tab moves between.
+    pub(crate) stops: Option<crate::snippet::Stops>,
     history: History,
     /// The line ending at the states of the history on either side of a conversion ([`Editor::convert_line_endings`]): the buffer of a
     /// CR document holds `\n`, so the text alone cannot say which it was.
@@ -228,6 +230,7 @@ impl Editor {
             fold_map: FoldMap::default(),
             expansions: Vec::new(),
             linked: None,
+            stops: None,
             expanding: false,
             bookmarks: Default::default(),
             view: 0,
@@ -446,6 +449,7 @@ impl Editor {
         self.fold_map = FoldMap::default();
         self.expansions.clear();
         self.linked = None;
+        self.stops = None;
         self.carets = vec![Caret::at(0)];
         self.primary = 0;
         self.version += 1;
@@ -626,6 +630,9 @@ impl Editor {
         let first_changed = edits.iter().map(|e| e.range.start).min().unwrap_or(0);
         // The bytes after the last edit are only moved.
         let tail_bytes = self.buffer.len().saturating_sub(edits.iter().map(|e| e.range.end).max().unwrap_or(0));
+        if let Some(stops) = &mut self.stops {
+            stops.follow(&edits);
+        }
         // Last first: the offsets of the edits that come earlier in the text stay valid while the later ones are applied.
         let ordered: Vec<Edit> = edits.into_iter().rev().collect();
         let Ok(inverse) = self.buffer.apply_all(&ordered) else { return false };
@@ -866,7 +873,7 @@ impl Editor {
 
     // --- indentation ---------------------------------------------------------------------------------------------------------
 
-    fn indent_unit(&self) -> String {
+    pub(crate) fn indent_unit(&self) -> String {
         if self.settings.use_tabs { "\t".to_owned() } else { " ".repeat(self.settings.indent_size.max(1)) }
     }
 
@@ -1021,6 +1028,7 @@ impl Editor {
                 self.version += 1;
                 self.edit_log.record(self.version, self.history.state(), EditLog::changes_of(&applied.edits));
                 // The names of a pair of tags stay linked through an undo or a redo that changed them alike.
+                self.stops = None;
                 let linked = self.linked.take();
                 self.linked = linked.and_then(|names| self.linked_after_history(&names, &applied.edits));
                 // Which lines an undo touched first is not worked out here: everything from the top counts as changed. The bytes at the

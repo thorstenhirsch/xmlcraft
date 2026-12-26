@@ -56,6 +56,7 @@ pub mod schema_view;
 pub mod schemastore;
 pub mod schematron;
 pub mod selfcheck;
+pub mod snippets;
 pub mod soap;
 pub mod stream_validation;
 mod tag_context;

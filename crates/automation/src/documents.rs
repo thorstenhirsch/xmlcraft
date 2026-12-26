@@ -1158,7 +1158,7 @@ fn doc_edit(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
 }
 
 /// Put the caret at the `line` and `column` (from 1) of `args`, when they are given (both or neither).
-fn place_caret(doc: &mut Document, args: &Value) -> Result<()> {
+pub(crate) fn place_caret(doc: &mut Document, args: &Value) -> Result<()> {
     match (args.get("line"), args.get("column")) {
         (None, None) => return Ok(()),
         (Some(_), Some(_)) => {}
@@ -1259,7 +1259,7 @@ fn doc_toggle_comment(a: &mut Automation, args: &Value) -> Result<Vec<Content>> 
 }
 
 /// Where the carets of `doc` are, as the tools write positions.
-fn carets_json(doc: &Document) -> Vec<Value> {
+pub(crate) fn carets_json(doc: &Document) -> Vec<Value> {
     let buffer = doc.editor().buffer();
     doc.editor().carets().iter().map(|c| range_json(buffer, &(c.start()..c.end()))).collect()
 }
@@ -1292,7 +1292,12 @@ fn doc_type(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
                 }
                 let _ = editor.insert_newline();
             }
-            '\t' => drop(editor.indent()),
+            // (As in the window: inside a snippet, Tab moves to its next stop.)
+            '\t' => {
+                if !editor.next_stop() {
+                    editor.indent();
+                }
+            }
             c => drop(editor.type_input(&c.to_string())),
         }
         typed += 1;
@@ -1313,8 +1318,16 @@ fn doc_key(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
             "Backspace" => drop(editor.backspace()),
             "Delete" => drop(editor.delete_forward()),
             "Enter" => drop(editor.insert_newline()),
-            "Tab" => drop(editor.indent()),
-            "Shift+Tab" => drop(editor.outdent()),
+            "Tab" => {
+                if !editor.next_stop() {
+                    editor.indent();
+                }
+            }
+            "Shift+Tab" => {
+                if !editor.previous_stop() {
+                    editor.outdent();
+                }
+            }
             other => return fail(format!("{other}: no such key (Backspace, Delete, Enter, Tab, Shift+Tab)")),
         }
     }

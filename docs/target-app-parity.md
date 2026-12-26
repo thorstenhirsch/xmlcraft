@@ -10,7 +10,7 @@ The authoritative assessment of how close XmlCraft is to the leading commercial 
 
 | | Value | Kind |
 |---|---|---|
-| **Feature breadth**, unweighted | **73.2%** shipped, 83.2% with partial counted half (142 shipped + 39 partial of 194 counted; 63 P0, 65 P1, 57 P2, 9 P3) | measured (`cargo xtask parity` arithmetic, 2026-12-26) |
+| **Feature breadth**, unweighted | **73.7%** shipped, 83.8% with partial counted half (143 shipped + 39 partial of 194 counted; 63 P0, 65 P1, 57 P2, 9 P3) | measured (`cargo xtask parity` arithmetic, 2026-12-26) |
 | Must-have (P0) features | 95.2% shipped, 97.6% weighted (60 shipped + 3 partial of 63) | measured |
 | W3C xmlconf, not-well-formed | **100%** (1017 of 1017 applicable tests) | measured (`cargo xtask conformance xmlconf`, 2026-10-28) |
 | W3C xmlconf, valid and invalid | **100%** (721 of 721 valid, 227 of 227 invalid): a valid document has no well-formedness or validity error, an invalid one is well-formed and has at least one validity error (which one is not compared; 73 of the 227 are documents with no DOCTYPE, invalid because there is nothing to validate against) | measured (same run) |
@@ -207,6 +207,7 @@ The baseline is empty. How the 359 not-well-formed tests that needed the DTD clo
 
 ## Revision history
 
+- 2026-12-26: snippets: 143 shipped and 39 partial of 194 counted, 83.8% weighted.
 - 2026-12-26: DTD and XML Schema conversion: 142 shipped and 39 partial of 194 counted, 83.2% weighted.
 - 2026-12-26: references by $id and $anchor, YAML aliases: 141 shipped and 39 partial of 194 counted, 82.7% weighted.
 - 2026-12-26: large JSON files: 140 shipped and 40 partial of 194 counted, 82.5% weighted.

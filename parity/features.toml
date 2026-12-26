@@ -407,11 +407,11 @@ title = "Snippets and templates"
 area = "A"
 tier = "P2"
 milestone = "M10"
-status = "planned"
-commands = []
-tools = []
-evidence = []
-notes = ""
+status = "shipped"
+commands = ["edit.insert_snippet", "edit.my_snippets"]
+tools = ["snippet_list", "snippet_insert"]
+evidence = ["crates/editor/src/snippet.rs::tab_goes_from_stop_to_stop_and_ends_at_the_last", "crates/engine/src/snippets.rs::every_built_in_snippet_puts_in_what_it_says_and_every_stop_is_reached", "crates/automation/tests/snippets.rs::the_list_fits_the_document_and_a_snippet_is_filled_in_stop_by_stop", "crates/ui-egui/tests/snippets.rs::a_snippet_is_filtered_for_put_in_with_enter_and_filled_in_with_tab"]
+notes = "Edit ▸ Insert Snippet… lists the snippets for the kind of document (XML, XML Schema, XSLT, Schematron, DTD, JSON and JSON Schema, YAML, HTML, XQuery, RELAX NG compact), filtered by title, with a preview. A selection is wrapped where the snippet says so; Tab and Shift+Tab move between the fields, and a field written twice is typed once. The user's own snippets are kept in snippets.jsonc in the app's folder (Edit My Snippets); templates are New from Template…. Still missing: snippets offered in completion while typing, snippets kept with a project, and variables such as the date."
 
 [[feature]]
 id = "editor.zoom"
