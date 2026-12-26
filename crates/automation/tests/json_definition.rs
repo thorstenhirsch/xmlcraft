@@ -88,3 +88,17 @@ fn the_pointer_of_a_place_is_given_for_json_yaml_and_bson_text() {
     assert_eq!(b["pointer"], json!("/n"), "a type wrapper is one value");
     assert!(call(&mut a, "json_pointer_at", json!({ "text": "<a/>", "offset": 1 })).is_err(), "XML has XPaths");
 }
+
+#[test]
+fn anchors_ids_and_yaml_aliases_are_followed_too() {
+    let mut a = Automation::new();
+    let schema = "{\n  \"$id\": \"https://example.com/s/root.json\",\n  \"$defs\": {\"pet\": {\"$anchor\": \"pet\"}},\n  \"p\": {\"$ref\": \"root.json#pet\"}\n}";
+    let found = call(&mut a, "json_definition", json!({ "text": schema, "language": "json", "line": 4, "column": 18 })).expect("runs");
+    assert_eq!((found["selected"].clone(), found["line"].as_u64()), (json!("pet"), Some(3)), "{found}");
+    let yaml = "base: &base\n  a: 1\nuse: *base\n";
+    let alias = call(&mut a, "json_definition", json!({ "text": yaml, "language": "yaml", "line": 3, "column": 8 })).expect("runs");
+    assert_eq!((alias["selected"].clone(), alias["reference"].clone(), alias["line"].as_u64()), (json!("&base"), json!("*base"), Some(1)), "{alias}");
+    let unknown = "{\"p\": {\"$ref\": \"#nothing\"}}";
+    let error = call(&mut a, "json_definition", json!({ "text": unknown, "language": "json", "offset": 17 })).expect_err("no such anchor");
+    assert!(format!("{error:?}").contains("does not declare"), "{error:?}");
+}

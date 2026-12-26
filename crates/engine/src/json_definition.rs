@@ -1,13 +1,17 @@
-//! Go to definition for `$ref` in JSON, JSONC, JSON5, BSON (Extended JSON) and YAML documents (JSON Schema and OpenAPI), and the JSON
-//! Pointer of a place in a data document.
+//! Go to definition for `$ref` (and `$dynamicRef`, `$recursiveRef`) in JSON, JSONC, JSON5, BSON (Extended JSON) and YAML documents
+//! (JSON Schema and OpenAPI), for the aliases of YAML, and the JSON Pointer of a place in a data document.
 //!
-//! A reference is a URI reference whose fragment is a JSON Pointer (RFC 6901, `#/definitions/x`, with `~0` and `~1`, percent-decoded).
-//! A reference with a file part (`other.json#/x`) is read through the resolver, relative to the document: the open documents, the bundled
-//! schemas, files (inside the root when the session has one) and, when the session works online, the network, like every other
-//! reference of a grammar. Only one hop is resolved, so no cycle can loop. `$id`- and `$anchor`-based references are not resolved.
+//! A reference is a URI reference. It is resolved against the `$id` in effect where it stands; an address that a `$id` of the document
+//! declares is that part of the document. Its fragment is a JSON Pointer (RFC 6901, `#/definitions/x`, with `~0` and `~1`,
+//! percent-decoded) or a name that `$anchor`, `$dynamicAnchor` or an old-style `$id` (`#name`) declares. A reference to another
+//! document (`other.json#/x`) is read through the resolver: the open documents, the bundled schemas, files (inside the root when the
+//! session has one) and, when the session works online, the network, like every other reference of a grammar. Only one hop is
+//! resolved, so no cycle can loop.
+
+use std::collections::HashMap;
 
 use xmlcraft_json_syntax::{Data, Dialect, Options, Segment, Value, parse, parse_lines};
-use xmlcraft_resolve::{Budget, Request, Resolver};
+use xmlcraft_resolve::{Budget, Request, Resolver, join};
 use xmlcraft_text::Buffer;
 use xmlcraft_text::encoding::{decode, sniff};
 
@@ -93,6 +97,110 @@ fn percent_decode(text: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
+/// The parts of a document that have addresses and names of their own.
+#[derive(Default)]
+struct Ids {
+    /// Where each `$id` is: its address, and the path of the object that declares it.
+    resources: HashMap<String, Vec<Segment>>,
+    /// Where each `$anchor` is: the address it is a name under and the name, and the path of the object that declares it.
+    anchors: HashMap<(String, String), Vec<Segment>>,
+}
+
+/// The string member `name` of an object.
+fn string_of<'a>(value: &'a Value, name: &str) -> Option<&'a str> {
+    match &value.get(name)?.data {
+        Data::String(text) => Some(text),
+        _ => None,
+    }
+}
+
+/// The address in effect inside `value`, when it is `base` around it.
+fn base_within(value: &Value, base: &str) -> String {
+    match string_of(value, "$id").map(|id| id.split('#').next().unwrap_or_default()) {
+        Some(address) if !address.is_empty() => join(base, address),
+        _ => base.to_owned(),
+    }
+}
+
+impl Ids {
+    fn of(root: &Value, location: &str) -> Self {
+        let mut ids = Self::default();
+        ids.walk(root, &mut Vec::new(), location);
+        ids
+    }
+
+    /// (The reader bounds how deep a value nests, and so how deep this goes.)
+    fn walk(&mut self, value: &Value, path: &mut Vec<Segment>, base: &str) {
+        match &value.data {
+            Data::Object(members) => {
+                let inner = base_within(value, base);
+                if inner != base {
+                    self.resources.entry(inner.clone()).or_insert_with(|| path.clone());
+                }
+                let old_style = string_of(value, "$id").and_then(|id| id.split_once('#')).map(|(_, name)| name);
+                for name in [string_of(value, "$anchor"), string_of(value, "$dynamicAnchor"), old_style].into_iter().flatten() {
+                    if !name.is_empty() {
+                        self.anchors.entry((inner.clone(), name.to_owned())).or_insert_with(|| path.clone());
+                    }
+                }
+                for member in members {
+                    path.push(Segment::Key(member.key.clone()));
+                    self.walk(&member.value, path, &inner);
+                    path.pop();
+                }
+            }
+            Data::Array(items) => {
+                for (i, item) in items.iter().enumerate() {
+                    path.push(Segment::Index(i));
+                    self.walk(item, path, base);
+                    path.pop();
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The address in effect at the value `path` leads to from `root`, the document at `location`.
+fn base_at(root: &Value, path: &[Segment], location: &str) -> String {
+    let mut base = base_within(root, location);
+    let mut value = root;
+    for segment in path {
+        let next = match (segment, &value.data) {
+            (Segment::Key(key), Data::Object(_)) => value.get(key),
+            (Segment::Index(i), Data::Array(items)) => items.get(*i),
+            _ => None,
+        };
+        let Some(next) = next else { break };
+        value = next;
+        base = base_within(value, &base);
+    }
+    base
+}
+
+/// The keywords whose value is a reference.
+const REFERENCES: &[&str] = &["$ref", "$dynamicRef", "$recursiveRef"];
+
+/// The `&name` that the YAML alias at `offset` stands for.
+fn alias_definition(text: &str, location: &str, offset: usize) -> Option<Definition> {
+    let place = xmlcraft_yaml_syntax::anchor_of_alias(text, offset)?;
+    let selected = text.get(place.clone())?.to_owned();
+    let buffer = Buffer::from_text(text);
+    let (from, to) = (buffer.position(place.start), buffer.position(place.end));
+    Some(Definition {
+        kind: DefinitionKind::Reference,
+        name: selected.replacen('&', "*", 1),
+        selected,
+        location: location.to_owned(),
+        start: place.start,
+        end: place.end,
+        line: from.line,
+        column: from.col,
+        end_line: to.line,
+        end_column: to.col,
+    })
+}
+
 /// Where the `$ref` at `offset` of the document `text` (at `location`, if it has one) points, if there is one there. An `Err` says why a
 /// reference there cannot be followed (the file is not available, the pointer names nothing); `Ok(None)` is a place that is no `$ref`.
 pub fn definition(language: Language, text: &str, location: &str, offset: usize, resolver: &Resolver) -> Result<Option<Definition>, String> {
@@ -102,49 +210,72 @@ pub fn definition(language: Language, text: &str, location: &str, offset: usize,
     if text.len() > MAX_ANALYSED_BYTES {
         return Err("the text is too large to analyse".to_owned());
     }
+    if language == Language::Yaml
+        && let Some(found) = alias_definition(text, location, offset)
+    {
+        return Ok(Some(found));
+    }
     let roots = read_roots(text, language);
     let Some((root, path)) = path_at(&roots, offset) else { return Ok(None) };
-    if !matches!(path.last(), Some(Segment::Key(key)) if key == "$ref") {
+    if !matches!(path.last(), Some(Segment::Key(key)) if REFERENCES.contains(&key.as_str())) {
         return Ok(None);
     }
     let Some(Data::String(reference)) = root.pointer(&pointer_of(&path)).map(|v| &v.data) else { return Ok(None) };
     let (file, fragment) = reference.split_once('#').unwrap_or((reference.as_str(), ""));
-    let pointer =
+    let fragment =
         percent_decode(fragment).ok_or_else(|| format!("the reference {reference} has a % that is not followed by two hexadecimal digits"))?;
-    if !pointer.is_empty() && !pointer.starts_with('/') {
-        return Err(format!(
-            "the reference {reference} names a location by a plain name (an anchor), which is not resolved; JSON Pointer fragments (#/…) are"
-        ));
-    }
-    // The document the pointer is followed in: this one, or the file the reference names.
-    let (target_location, target_text, target_language, target_roots);
-    if file.is_empty() {
-        (target_location, target_text, target_language) = (location.to_owned(), text.to_owned(), language);
-        target_roots = roots.clone();
-    } else {
-        let found = resolver.resolve(&Request::uri(file, location), &mut Budget::default()).map_err(|f| f.message)?;
-        if found.bytes.len() > MAX_ANALYSED_BYTES {
-            return Err(format!("{} is too large to analyse", found.location));
+    // What the reference names, resolved against the address in effect where it stands.
+    let base = base_at(root, &path, location);
+    let address = if file.is_empty() { base.clone() } else { join(&base, file) };
+    let ids = Ids::of(root, location);
+    // A part of this document that declares that address, or the document itself.
+    let here = ids
+        .resources
+        .get(&address)
+        .cloned()
+        .or_else(|| (file.is_empty() || address == location || address == base_within(root, location)).then(Vec::new));
+    // The document the reference is followed in: this one, or the one it names.
+    let (target_location, target_text, target_roots, resource, ids) = match here {
+        Some(resource) => (location.to_owned(), text.to_owned(), roots.clone(), resource, ids),
+        None => {
+            // (An `$id` often names an address that nothing is served at: the file as written, next to this one, is tried too.)
+            let found = resolver
+                .resolve(&Request::uri(&address, location), &mut Budget::default())
+                .or_else(|first| resolver.resolve(&Request::uri(file, location), &mut Budget::default()).map_err(|_| first))
+                .map_err(|f| f.message)?;
+            if found.bytes.len() > MAX_ANALYSED_BYTES {
+                return Err(format!("{} is too large to analyse", found.location));
+            }
+            let decoded = decode(&found.bytes, &sniff(&found.bytes));
+            if decoded.lossy {
+                return Err(format!("{}: it has bytes that are not valid in its encoding", found.location));
+            }
+            let kind = match Language::of_name(&found.location) {
+                Language::Yaml => Language::Yaml,
+                // (Comments and trailing commas are read, as for a schema: editors allow them.)
+                _ => Language::Json(JsonFlavor::Json5),
+            };
+            let target_roots = read_roots(&decoded.text, kind);
+            let ids = target_roots.first().map(|r| Ids::of(r, &found.location)).unwrap_or_default();
+            let resource = ids.resources.get(&address).cloned().unwrap_or_default();
+            (found.location, decoded.text, target_roots, resource, ids)
         }
-        let decoded = decode(&found.bytes, &sniff(&found.bytes));
-        if decoded.lossy {
-            return Err(format!("{}: it has bytes that are not valid in its encoding", found.location));
-        }
-        let kind = match Language::of_name(&found.location) {
-            Language::Yaml => Language::Yaml,
-            // (Comments and trailing commas are read, as for a schema: editors allow them.)
-            _ => Language::Json(JsonFlavor::Json5),
-        };
-        target_roots = read_roots(&decoded.text, kind);
-        (target_location, target_text, target_language) = (found.location, decoded.text, kind);
-    }
-    let _ = target_language;
+    };
     let Some(target_root) = target_roots.first() else { return Err(format!("{} holds no value", shown(&target_location))) };
-    let (start, end) = if pointer.is_empty() {
+    let target = if fragment.is_empty() || fragment.starts_with('/') {
+        format!("{}{fragment}", pointer_of(&resource))
+    } else {
+        let under = base_at(target_root, &resource, &target_location);
+        let Some(at) = ids.anchors.get(&(under, fragment.clone())) else {
+            return Err(format!("the reference {reference} names the anchor {fragment}, which {} does not declare", shown(&target_location)));
+        };
+        pointer_of(at)
+    };
+    let (start, end) = if target.is_empty() {
         (target_root.span.start, target_root.span.start)
     } else {
-        let Some(place) = target_root.span_of_pointer(&pointer) else {
-            return Err(format!("the reference {reference} points to {pointer}, which does not exist in {}", shown(&target_location)));
+        let Some(place) = target_root.span_of_pointer(&target) else {
+            return Err(format!("the reference {reference} points to {target}, which does not exist in {}", shown(&target_location)));
         };
         inside_quotes(&target_text, place)
     };
@@ -155,7 +286,7 @@ pub fn definition(language: Language, text: &str, location: &str, offset: usize,
         kind: DefinitionKind::Reference,
         name: reference.clone(),
         selected,
-        location: if file.is_empty() { location.to_owned() } else { target_location },
+        location: target_location,
         start,
         end,
         line: from.line,
@@ -217,6 +348,63 @@ mod tests {
     fn go(language: Language, text: &str, needle: &str, files: &[(&str, &str)]) -> Result<Option<Definition>, String> {
         let at = text.find(needle).expect("the needle") + 1;
         definition(language, text, "/w/a.json", at, &resolver(files))
+    }
+
+    #[test]
+    fn anchors_and_ids_are_followed_inside_the_document() {
+        let text = r##"{
+  "$id": "https://example.com/schemas/root.json",
+  "$defs": {
+    "pet": {"$anchor": "pet", "type": "object"},
+    "tag": {"$id": "tag.json", "$defs": {"name": {"$anchor": "name"}, "inner": {"$ref": "#name"}}},
+    "old": {"$id": "#older"},
+    "dyn": {"$dynamicAnchor": "node"}
+  },
+  "a": {"$ref": "#pet"},
+  "b": {"$ref": "tag.json"},
+  "c": {"$ref": "https://example.com/schemas/tag.json#name"},
+  "d": {"$ref": "tag.json#/$defs/name"},
+  "e": {"$ref": "#older"},
+  "f": {"$dynamicRef": "#node"},
+  "g": {"$ref": "root.json#pet"},
+  "h": {"$ref": "#name"}
+}"##;
+        // What the reference written as `reference` selects.
+        let at = |reference: &str| {
+            // (The last of the same text: an `$id` may be written like the reference to it.)
+            let written = format!("ef\": \"{reference}\"}}");
+            let at = text.rfind(&written).expect("written") + 1;
+            definition(JSON, text, "/w/a.json", at, &resolver(&[])).map(|found| found.expect("a reference").selected)
+        };
+        for (reference, selected) in [("#pet", "pet"), ("tag.json", "tag"), ("#older", "old"), ("#node", "dyn"), ("root.json#pet", "pet")] {
+            assert_eq!(at(reference).as_deref(), Ok(selected), "{reference}");
+        }
+        assert_eq!(at("https://example.com/schemas/tag.json#name").as_deref(), Ok("name"));
+        assert_eq!(at("tag.json#/$defs/name").as_deref(), Ok("name"));
+        // A name belongs to the part that declares it: inside tag.json, `#name` is found; outside it, it is not.
+        assert!(at("#name").expect_err("not under the root").contains("does not declare"));
+        let inner = text.find("\"inner\": {\"$ref\": \"#name").expect("there") + "\"inner\": {\"$ref\": \"".len();
+        let found = definition(JSON, text, "/w/a.json", inner, &resolver(&[])).expect("runs").expect("found");
+        assert_eq!(found.selected, "name");
+    }
+
+    #[test]
+    fn a_reference_to_an_id_of_another_document_and_its_anchor_are_followed() {
+        let other = r##"{"$id": "https://example.com/other", "$defs": {"x": {"$anchor": "here"}}}"##;
+        let text = r##"{"a": {"$ref": "other.json#here"}}"##;
+        let found = go(JSON, text, "other.json#here", &[("/w/other.json", other)]).expect("runs").expect("found");
+        assert_eq!((found.location.as_str(), found.selected.as_str()), ("/w/other.json", "x"));
+        // The address the root declares is not served: the file as written next to the document is.
+        let based = r##"{"$id": "https://example.com/s/root.json", "a": {"$ref": "other.json#here"}}"##;
+        let found = go(JSON, based, "other.json#here", &[("/w/other.json", other)]).expect("runs").expect("found");
+        assert_eq!(found.location, "/w/other.json");
+    }
+
+    #[test]
+    fn a_yaml_alias_goes_to_its_anchor() {
+        let yaml = "base: &base\n  a: 1\nuse:\n  <<: *base\n";
+        let found = go(Language::Yaml, yaml, "*base", &[]).expect("runs").expect("found");
+        assert_eq!((found.selected.as_str(), found.name.as_str(), found.line), ("&base", "*base", 0));
     }
 
     #[test]

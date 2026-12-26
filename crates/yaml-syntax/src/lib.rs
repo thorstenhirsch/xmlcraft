@@ -11,11 +11,13 @@
 //! all placed at the alias, and the expansion is bounded ([`Options::max_nodes`]); `<<` merge keys are applied. The reader never panics
 //! and bounds its work: nesting and the number of problems are cut off, with a problem that says so.
 
+mod alias;
 mod highlight;
 mod layout;
 mod parser;
 mod tree;
 
+pub use alias::anchor_of_alias;
 pub use highlight::{Mode, Span, highlight_line};
 pub use layout::{Layout, LayoutError, layout};
 pub use parser::{Options, Parse, parse, plain as plain_data};
