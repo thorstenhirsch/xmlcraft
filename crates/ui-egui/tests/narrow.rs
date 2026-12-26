@@ -103,6 +103,12 @@ fn every_tool_on_the_rail_can_be_reached_in_a_low_window() {
     let dir = tempfile::tempdir().expect("dir");
     let mut h = shell(820.0, 520.0);
     open(&mut h, dir.path(), "a.xml", "<a/>", |app| app.problems().is_some());
+    // A plain document has no use for XBRL: the rail keeps it behind More.
+    assert!(h.query_by_label("Toggle XBRL").is_none());
+    h.get_by_label("Show More Tools").scroll_to_me();
+    h.run_steps(30);
+    h.get_by_label("Show More Tools").click();
+    h.run_steps(6);
     h.get_by_label("Toggle XBRL").scroll_to_me();
     h.run_steps(30);
     let tool = h.get_by_label("Toggle XBRL").rect();
