@@ -219,7 +219,7 @@ fn f8_checks_an_openapi_description_and_a_json_schema_against_the_bundled_schema
     open(&mut h, &file(dir.path(), "api.json", api));
     assert!(h.state_mut().execute("xml.validate"));
     wait(&mut h, (1, 0));
-    assert!(h.query_by_label_contains("title").is_some(), "the problem is listed");
+    assert!(h.query_by_label_contains("/info/title: ").is_some(), "the problem is listed, with where it is");
     // A JSON Schema that names its draft is checked against that draft's meta-schema.
     let schema = "{\n  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n  \"type\": \"strin\"\n}\n";
     open(&mut h, &file(dir.path(), "schema.json", schema));

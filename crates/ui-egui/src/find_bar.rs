@@ -7,7 +7,9 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use egui::{Key, vec2};
+use xmlcraft_editor::Editor;
 use xmlcraft_editor::find::{Direction, MAX_MATCHES, Matcher, Query, QueryError, Refused};
+use xmlcraft_text::Side;
 
 use crate::XmlCraftApp;
 use crate::editor_view::Matches;
@@ -25,11 +27,22 @@ pub(crate) struct FindStats {
     document: u64,
     version: u64,
     query: Query,
+    /// The part of the text looked through, with Find in selection on.
+    within: Option<Range<usize>>,
     /// The matches (at most [`MAX_MATCHES`]), in order, and whether there were more.
     matches: Arc<Vec<Range<usize>>>,
     more: bool,
     /// The text was small enough to look through (otherwise `matches` is empty and the bar does not count).
     counted: bool,
+}
+
+/// The part of a document that Find and Replace are kept in (Find in selection).
+#[derive(Clone, Debug)]
+struct Scope {
+    document: u64,
+    /// The version of the text that `range` is a place in.
+    version: u64,
+    range: Range<usize>,
 }
 
 #[derive(Default)]
@@ -48,9 +61,43 @@ pub(crate) struct FindBar {
     /// The query as compiled; changes with the text and the options. Shared, so a frame hands it on without compiling it again.
     compiled: Option<(Query, Result<Arc<Matcher>, QueryError>)>,
     stats: Option<FindStats>,
+    scope: Option<Scope>,
 }
 
 impl FindBar {
+    /// Where Find is kept in this document, after following what has been changed since it was last asked. It is forgotten when that
+    /// cannot be followed, or when nothing of it is left.
+    pub fn scope_in(&mut self, document: u64, editor: &Editor) -> Option<Range<usize>> {
+        let scope = self.scope.as_mut().filter(|scope| scope.document == document)?;
+        if scope.version != editor.version() {
+            let range = editor.shift_since(scope.version).map(|shift| {
+                // What is typed or written at the edges belongs to it, as what replaces its first or last match does.
+                shift.map(scope.range.start, Side::Before)..shift.map(scope.range.end, Side::After)
+            });
+            match range {
+                Some(range) if !range.is_empty() => {
+                    scope.range = range;
+                    scope.version = editor.version();
+                }
+                _ => {
+                    self.scope = None;
+                    return None;
+                }
+            }
+        }
+        Some(scope.range.clone())
+    }
+
+    /// The compiled search as it applies to this document: kept in the selection when that is asked for.
+    fn matcher_in(&mut self, document: u64, editor: &Editor) -> Option<Arc<Matcher>> {
+        let scope = self.scope_in(document, editor);
+        let matcher = self.matcher()?;
+        Some(match scope {
+            Some(range) => Arc::new(matcher.kept_within(range)),
+            None => matcher.clone(),
+        })
+    }
+
     fn current_query(&self) -> Query {
         Query { pattern: self.query.clone(), regex: self.regex, case_sensitive: self.case_sensitive, whole_word: self.whole_word }
     }
@@ -119,17 +166,21 @@ pub(crate) fn group_help() -> &'static str {
 }
 
 impl XmlCraftApp {
-    /// Show the bar (with the replace row when `replace`), put what is selected into the find box, and give it the keyboard.
+    /// Show the bar (with the replace row when `replace`) and give it the keyboard. A selection on one line is put into the find box; one
+    /// over several lines is what Find and Replace are kept in (typing would otherwise move the selection before it could be asked for).
     pub(crate) fn open_find(&mut self, replace: bool) {
         self.find.open = true;
         self.find.focus = true;
         self.find.show_replace |= replace;
         if let Some(doc) = self.session.active_document() {
             let selection = doc.editor().primary();
-            // A selection on one line is what to look for; otherwise what was typed before stays.
-            if !selection.is_empty()
-                && let Ok(text) = doc.editor().buffer().slice(selection.start()..selection.end())
-                && !text.contains(['\n', '\r'])
+            if selection.is_empty() {
+                return;
+            }
+            let buffer = doc.editor().buffer();
+            if buffer.line_of(selection.start()) != buffer.line_of(selection.end()) {
+                self.find.scope = Some(Scope { document: doc.id(), version: doc.editor().version(), range: selection.start()..selection.end() });
+            } else if let Ok(text) = buffer.slice(selection.start()..selection.end())
                 && text.chars().count() <= 200
             {
                 // In a regular-expression search the selected text is looked for as it is, not as a pattern.
@@ -141,39 +192,39 @@ impl XmlCraftApp {
     pub(crate) fn close_find(&mut self) {
         self.find.open = false;
         self.find.stats = None;
+        self.find.scope = None;
         self.focus_editor = true;
     }
 
     /// Select the next or previous match of the typed query (opening the bar when there is none yet).
     pub(crate) fn find_step(&mut self, direction: Direction) {
         // With a query typed before, F3 goes on with it even though the bar was closed; with none (or one that does not work) the bar opens.
-        let Some(matcher) = (!self.find.query.is_empty()).then(|| self.find.matcher().cloned()).flatten() else {
+        if self.find.query.is_empty() || self.find.matcher().is_none() {
             self.open_find(false);
             return;
-        };
-        if let Some(doc) = self.session.active_document_mut()
-            && doc.editor_mut().select_match(&matcher, direction).is_none()
-        {
+        }
+        let Some(doc) = self.session.active_document_mut() else { return };
+        let Some(matcher) = self.find.matcher_in(doc.id(), doc.editor()) else { return };
+        if doc.editor_mut().select_match(&matcher, direction).is_none() {
             self.status = fmt(tl!("No matches for “{text}”"), &[("text", &self.find.query)]);
         }
     }
 
     /// Replace the selected match and select the next one (the Replace button).
     pub(crate) fn replace_one(&mut self) {
-        let Some(matcher) = self.find.matcher().cloned() else { return };
         let replacement = self.find.replacement.clone();
-        if let Some(doc) = self.session.active_document_mut()
-            && let Err(refused) = doc.editor_mut().replace_next(&matcher, &replacement)
-        {
+        let Some(doc) = self.session.active_document_mut() else { return };
+        let Some(matcher) = self.find.matcher_in(doc.id(), doc.editor()) else { return };
+        if let Err(refused) = doc.editor_mut().replace_next(&matcher, &replacement) {
             self.status = refused_text(&refused);
         }
     }
 
     /// Replace every match (the Replace All button), and say how many.
     pub(crate) fn replace_everything(&mut self) {
-        let Some(matcher) = self.find.matcher().cloned() else { return };
         let replacement = self.find.replacement.clone();
         let Some(doc) = self.session.active_document_mut() else { return };
+        let Some(matcher) = self.find.matcher_in(doc.id(), doc.editor()) else { return };
         self.status = match doc.editor_mut().replace_all(&matcher, &replacement, false) {
             Ok(0) => fmt(tl!("No matches for “{text}”"), &[("text", &self.find.query)]),
             Ok(n) => plural(n, tl!("Replaced {count} match"), tl!("Replaced {count} matches")),
@@ -185,13 +236,13 @@ impl XmlCraftApp {
     pub(crate) fn select_all_occurrences(&mut self) {
         let typed = self.find.open && !self.find.query.is_empty();
         // A query that is typed but does not work selects nothing: the occurrences of something else would be a surprise.
+        let Some(doc) = self.session.active_document_mut() else { return };
         let matcher = if typed {
-            let Some(matcher) = self.find.matcher().cloned() else { return };
+            let Some(matcher) = self.find.matcher_in(doc.id(), doc.editor()) else { return };
             Some(matcher)
         } else {
             None
         };
-        let Some(doc) = self.session.active_document_mut() else { return };
         let matcher = matcher.or_else(|| {
             let editor = doc.editor_mut();
             if editor.primary().is_empty() {
@@ -212,15 +263,17 @@ impl XmlCraftApp {
     /// (counted from 1). The matches are found again only when the text or the query changed.
     fn find_summary(&mut self) -> Option<(usize, bool, Option<usize>)> {
         let query = self.find.current_query();
-        let matcher = self.find.matcher().cloned()?;
         let doc = self.session.active_document()?;
         let (document, version) = (doc.id(), doc.editor().version());
-        let fresh = self.find.stats.as_ref().is_some_and(|s| s.document == document && s.version == version && s.query == query);
+        let within = self.find.scope_in(document, doc.editor());
+        let matcher = self.find.matcher_in(document, doc.editor())?;
+        let fresh =
+            self.find.stats.as_ref().is_some_and(|s| s.document == document && s.version == version && s.query == query && s.within == within);
         if !fresh {
             let len = doc.editor().buffer().len();
             let counted = len <= COUNT_UP_TO;
             let (matches, more) = if counted { matcher.find_all(&doc.editor().text(), 0..len, MAX_MATCHES) } else { (Vec::new(), true) };
-            self.find.stats = Some(FindStats { document, version, query, matches: Arc::new(matches), more, counted });
+            self.find.stats = Some(FindStats { document, version, query, within, matches: Arc::new(matches), more, counted });
         }
         let stats = self.find.stats.as_ref()?;
         let selection = doc.editor().primary();
@@ -243,6 +296,12 @@ impl XmlCraftApp {
         // buttons after them stay in reach (the rest of a row is about 350 points).
         let field_width = (ui.available_width() - 420.0).clamp(48.0, 340.0);
         let before = self.find.current_query();
+        // Whether the switch for the selection is on, and whether it could be turned on.
+        let (scoped, selected) = match self.session.active_document() {
+            Some(doc) => (self.find.scope_in(doc.id(), doc.editor()).is_some(), !doc.editor().primary().is_empty()),
+            None => (false, false),
+        };
+        let mut keep_to_selection = scoped;
         let stats = self.find_summary();
         let error = self.find.error();
         let mut action: Option<Action> = None;
@@ -271,6 +330,7 @@ impl XmlCraftApp {
                 kit::mark_toggle(ui, &mut self.find.case_sensitive, "Aa", tl!("Match case"));
                 kit::mark_toggle(ui, &mut self.find.whole_word, "W", tl!("Whole word"));
                 kit::mark_toggle(ui, &mut self.find.regex, ".*", tl!("Regular expression"));
+                ui.add_enabled_ui(scoped || selected, |ui| kit::mark_toggle(ui, &mut keep_to_selection, "Sel", tl!("Find in selection")));
                 let summary = match (&error, stats, self.find.query.is_empty()) {
                     (_, _, true) => String::new(),
                     (Some(message), _, _) => message.clone(),
@@ -339,6 +399,17 @@ impl XmlCraftApp {
                 });
             }
         });
+        if keep_to_selection != scoped {
+            self.find.scope = self.session.active_document().filter(|_| keep_to_selection).map(|doc| {
+                let selection = doc.editor().primary();
+                Scope { document: doc.id(), version: doc.editor().version(), range: selection.start()..selection.end() }
+            });
+        }
+        // A switch of the bar leaves the keyboard in the find box, where it was.
+        let options = |query: &Query| (query.case_sensitive, query.whole_word, query.regex);
+        if keep_to_selection != scoped || options(&self.find.current_query()) != options(&before) {
+            self.find.focus = true;
+        }
         match action {
             Some(Action::Close) => self.close_find(),
             Some(Action::Step(direction)) => {
@@ -349,9 +420,9 @@ impl XmlCraftApp {
             Some(Action::ReplaceAll) => self.replace_everything(),
             None => {
                 // What was typed (or an option) changed: go to the first match at or after the caret, so the search follows the typing.
-                if self.find.current_query() != before
-                    && let Some(matcher) = self.find.matcher().cloned()
+                if (self.find.current_query() != before || (keep_to_selection && !scoped))
                     && let Some(doc) = self.session.active_document_mut()
+                    && let Some(matcher) = self.find.matcher_in(doc.id(), doc.editor())
                 {
                     doc.editor_mut().select_match_at_or_after_caret(&matcher);
                 }
@@ -392,7 +463,8 @@ mod tests {
         let mut bar = FindBar { open: true, query: "ab".into(), ..FindBar::default() };
         assert!(bar.matcher().is_some());
         let query = bar.current_query();
-        let stats = |counted| FindStats { document: 1, version: 2, query: query.clone(), matches: Arc::new(vec![0..2]), more: false, counted };
+        let stats =
+            |counted| FindStats { document: 1, version: 2, query: query.clone(), within: None, matches: Arc::new(vec![0..2]), more: false, counted };
         bar.stats = Some(stats(true));
         assert!(matches!(bar.shown_matches(1, 2), Some(Matches::Ranges(r)) if *r == vec![0..2]));
         // Too large to count: the matches are looked for on the lines that are drawn.

@@ -111,7 +111,7 @@ fn simple_values_are_checked_against_their_types() {
     assert_eq!(keys(ORDER, "<order><id>seven</id><item qty=\"1\"/></order>"), ["cvc.invalid-value"]);
     let found = problems(ORDER, "<order><id>7</id><item qty=\"0\"/></order>");
     assert_eq!(found.len(), 1, "{found:?}");
-    assert!(found[0].1.contains("the attribute 'qty'") && found[0].1.contains("cvc-minInclusive-valid"), "{found:?}");
+    assert!(found[0].1.contains("the attribute 'qty'") && found[0].1.ends_with("(cvc-minInclusive-valid)."), "{found:?}");
     let types = "<xs:simpleType name=\"code\"><xs:restriction base=\"xs:token\"><xs:pattern value=\"[A-Z]{2}\"/></xs:restriction></xs:simpleType>\
         <xs:element name=\"r\"><xs:complexType><xs:sequence><xs:element name=\"c\" type=\"code\" maxOccurs=\"unbounded\"/></xs:sequence></xs:complexType></xs:element>";
     assert_eq!(keys(types, "<r><c>DE</c><c>  FR </c></r>"), [], "token collapses white space before the pattern");

@@ -850,7 +850,7 @@ impl<'s> XsdValidator<'s> {
         if violation.kind == xmlcraft_datatypes::ViolationKind::NotChecked {
             self.report_at(Code::CvcNotChecked, range, &[&format!("The value of {what}"), &violation.message], declared);
         } else {
-            self.report_at(Code::CvcInvalidValue, range, &[what, &format!("{}: {}", violation.kind.code(), violation.message)], declared);
+            self.report_at(Code::CvcInvalidValue, range, &[what, &format!("{} ({})", violation.message, violation.kind.code())], declared);
         }
     }
 

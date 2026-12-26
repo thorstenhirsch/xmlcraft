@@ -11,7 +11,7 @@
 use std::cell::RefCell;
 use std::ops::Range;
 
-use xmlcraft_json::{Draft, Loader, SchemaSet};
+use xmlcraft_json::{Draft, Loader, SchemaSet, Violation};
 use xmlcraft_json_syntax::{Data, Dialect, Options, Severity, Value, parse, parse_lines};
 use xmlcraft_resolve::{Budget, Request, Resolver};
 use xmlcraft_syntax::{Code, Diagnostic};
@@ -331,17 +331,30 @@ pub fn validate_data(text: &str, language: Language, version: u64, location: &st
                 continue;
             }
             let at = value.span_of_pointer(&v.instance).unwrap_or_else(|| value.span.clone());
-            let args = vec![format!("{} ({})", v.message, v.keyword)];
-            problems.push(own(Code::JsonSchemaViolation, at, args));
+            problems.push(own(Code::JsonSchemaViolation, at, vec![said(&v)]));
         }
         for v in outcome.warnings {
             let at = value.span_of_pointer(&v.instance).unwrap_or_else(|| value.span.clone());
-            problems.push(own(Code::JsonSchemaFormat, at, vec![format!("{} ({})", v.message, v.keyword)]));
+            problems.push(own(Code::JsonSchemaFormat, at, vec![said(&v)]));
         }
     }
     let mut done = finish(version, problems);
     done.truncated |= truncated;
     done
+}
+
+/// The longest place said in a message; of a longer one the end is kept.
+const MAX_PLACE: usize = 80;
+
+/// What a problem says of a violation: the place in the instance (a JSON Pointer; nothing for the whole of it), what is wrong and
+/// the keyword that is not met.
+fn said(v: &Violation) -> String {
+    let place = match v.instance.char_indices().rev().nth(MAX_PLACE) {
+        Some((at, c)) => format!("…{}", v.instance.get(at + c.len_utf8()..).unwrap_or_default()),
+        None => v.instance.clone(),
+    };
+    let colon = if place.is_empty() { "" } else { ": " };
+    format!("{place}{colon}{} ({})", v.message, v.keyword)
 }
 
 #[cfg(test)]
@@ -384,6 +397,18 @@ mod tests {
 
     fn at<'t>(text: &'t str, v: &Validation, i: usize) -> &'t str {
         &text[v.problems[i].diagnostic.span.clone()]
+    }
+
+    #[test]
+    fn a_message_says_where_in_the_instance_it_is() {
+        let v = check(r#"{"$schema":"s.json","name":"a","n":"7"}"#, Language::Json(JsonFlavor::Json));
+        assert_eq!(v.problems.iter().map(|p| p.diagnostic.message()).collect::<Vec<_>>(), ["/n: Expected integer, found string. (type)"]);
+        // The whole of the instance has no place to say, and of a very long one the end is kept.
+        let violation =
+            |instance: &str| Violation { instance: instance.to_owned(), schema: String::new(), keyword: "type", message: "No.".to_owned() };
+        assert_eq!(said(&violation("")), "No. (type)");
+        let long = said(&violation(&format!("/{}/end", "é".repeat(200))));
+        assert!(long.starts_with('…') && long.ends_with("/end: No. (type)") && long.chars().count() < MAX_PLACE + 20, "{long}");
     }
 
     #[test]
