@@ -237,3 +237,47 @@ fn an_xml_schema_is_offered_as_a_dtd_first_and_can_still_be_read_as_data() {
     let dtd = text_of(&h, "number.dtd");
     assert!(dtd.contains("<!ELEMENT n (#PCDATA)>") && dtd.contains("only text"), "{dtd}\n{:?}", names(&h));
 }
+
+#[test]
+fn a_json_schema_is_converted_to_an_xml_schema_and_plain_data_is_not_offered_it() {
+    let dir = tempfile::tempdir().expect("dir");
+    let schema = "{\"$schema\": \"https://json-schema.org/draft/2020-12/schema\", \"type\": \"object\", \"required\": [\"order\"], \
+                  \"properties\": {\"order\": {\"type\": \"integer\"}}}";
+    let mut h = shell();
+    open(&mut h, &file(dir.path(), "order.schema.json", schema));
+    assert!(h.state_mut().execute("file.convert"));
+    wait_for(&mut h, "From JSON Schema.");
+    wait_for(&mut h, "The preview of the result");
+    assert!(h.query_by_label("XML Schema").is_some() && h.query_by_label("YAML").is_some());
+    convert_button(&h).click();
+    h.run_steps(3);
+    let xsd = text_of(&h, "order.xsd");
+    assert!(xsd.contains("<xs:element name=\"order\" type=\"xs:integer\"/>"), "{xsd}\n{:?}", names(&h));
+    open(&mut h, &file(dir.path(), "data.json", "{\"order\": 1}"));
+    assert!(h.state_mut().execute("file.convert"));
+    h.run_steps(3);
+    assert!(h.query_by_label("XML Schema").is_none() && h.query_by_label("YAML").is_some(), "data is only offered the data formats");
+}
+
+#[test]
+fn an_xml_schema_can_be_converted_to_a_json_schema() {
+    let dir = tempfile::tempdir().expect("dir");
+    let xsd = "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\"><xs:element name=\"n\" type=\"xs:int\"/></xs:schema>";
+    let mut h = shell();
+    open(&mut h, &file(dir.path(), "number.xsd", xsd));
+    assert!(h.state_mut().execute("file.convert"));
+    wait_for(&mut h, "The preview of the result");
+    h.get_by_label("JSON Schema").click();
+    h.run_steps(2);
+    // (The preview of the DTD stays on screen until the new one is there.)
+    let started = Instant::now();
+    while h.query_by_label_contains("Working out the preview").is_some() {
+        assert!(started.elapsed() < Duration::from_secs(10), "waiting for the JSON Schema");
+        h.run_steps(1);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    convert_button(&h).click();
+    h.run_steps(3);
+    let schema = text_of(&h, "number.schema.json");
+    assert!(schema.contains("\"integer\"") && schema.contains("draft/2020-12"), "{schema}\n{:?}", names(&h));
+}

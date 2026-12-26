@@ -31,7 +31,7 @@ compiles for the web).
 - Bounds: 256 MiB of documents in a run, 10,000 different counts of children per element name, 2,000,000 elements per document, elements
   nested at most 256 deep.
 
-## Translating between the two (`translate`)
+## Translating between grammar languages (`translate`)
 
 - `dtd_to_xsd(&Dtd, root)`: every element a global declaration and every use a reference. A fixed `xmlns` (or `xmlns:p` for the
   prefix of the first element) is the target namespace; `xml:*` attributes are referred to through `xml.xsd`; names of another
@@ -39,5 +39,10 @@ compiles for the web).
 - `xsd_to_dtd(&Schema)`: one declaration for each element name, written as documents write it (one namespace: the default one;
   more, or elements without one as well: prefixes `t`, `t2`, …). Substitution groups are choices; counts are written out up to 8,
   nested so that reading never has to guess; declarations of one name are merged into what lets in either.
-- Both give `Translated { text, notes }`: what the other language cannot say, which is also written as comments at the top. The
+- `xsd_to_json_schema(&Schema)`: the JSON Schema (2020-12) of the JSON that Convert writes for the schema's documents, with
+  numbers and booleans typed. Named types are `$defs`; a name that may occur more than once is one item or an array.
+- `json_schema_to_xsd(text)`: the XML Schema of the XML that Convert writes for the JSON Schema's instances. Definitions become
+  named types (a second one, `…_or_null`, where an empty element is also allowed); the root is the single required property,
+  else `root`.
+- All give `Translated { text, notes }`: what the other language cannot say, which is also written as comments at the top. The
   engine (`schema_convert`) reads the grammar with its included files, refuses one with errors, and reads the result back.

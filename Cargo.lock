@@ -7802,6 +7802,8 @@ dependencies = [
  "xmlcraft-datatypes",
  "xmlcraft-dtd",
  "xmlcraft-grammar",
+ "xmlcraft-json-syntax",
+ "xmlcraft-pattern",
  "xmlcraft-syntax",
  "xmlcraft-validate",
  "xmlcraft-xsd",

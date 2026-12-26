@@ -306,3 +306,4 @@ XmlCraft is a clean-room, open-source XML editor built to match the feature set 
 - 2026-12-22: M3, completion in a schema offers its own, included, imported and built-in components as the values of `type`, `base`, `ref` and the like.
 - 2026-12-22: M2, DTD files get completion by the place in the declaration and Go to Definition, also into their modules.
 - 2026-12-26: snippets (Edit ▸ Insert Snippet…, fields that Tab visits, the user's own in snippets.jsonc, `snippet_list` and `snippet_insert`), and the editor gets the keyboard back when a dialog closes.
+- 2026-12-26: XML Schema and JSON Schema are converted into each other (Convert… and `schema_convert`), and each result fits what Convert writes from the other side's documents. 144 of 194 counted features shipped.

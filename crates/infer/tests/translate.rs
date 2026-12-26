@@ -200,3 +200,50 @@ proptest::proptest! {
         proptest::prop_assert!(!back.text.is_empty());
     }
 }
+
+proptest::proptest! {
+    /// Whatever a JSON Schema says, what is written of it is an XML Schema that can be read, or it is refused.
+    #[test]
+    fn any_json_schema_is_translated_or_refused(
+        pieces in proptest::collection::vec(
+            proptest::sample::select(&[
+                "{", "}", "[", "]", ":", ",", "\"type\"", "\"object\"", "\"array\"", "\"string\"", "\"integer\"", "\"null\"", "\"properties\"",
+                "\"items\"", "\"$ref\"", "\"#/$defs/a\"", "\"$defs\"", "\"a\"", "\"@b\"", "\"#text\"", "\"required\"", "\"enum\"", "\"pattern\"",
+                "\"^(a|b\"", "\"minimum\"", "1", "-2.5e3", "true", "false", "\"a b\"", "\"anyOf\"", "\"additionalProperties\"",
+            ][..]),
+            0..60,
+        ),
+    ) {
+        let _ = xmlcraft_infer::translate::json_schema_to_xsd(&pieces.concat());
+    }
+
+    #[test]
+    fn any_nested_json_schema_reads_back(kinds in proptest::collection::vec(0usize..7, 1..12), nullable in proptest::bool::ANY) {
+        let mut schema = if nullable { "{\"type\": [\"string\", \"null\"], \"maxLength\": 3}".to_owned() } else { "{\"type\": \"integer\"}".to_owned() };
+        for kind in kinds {
+            schema = match kind {
+                0 => format!("{{\"type\": \"array\", \"items\": {schema}}}"),
+                1 => format!("{{\"type\": \"object\", \"properties\": {{\"a\": {schema}, \"b\": {schema}}}, \"required\": [\"a\"]}}"),
+                2 => format!("{{\"anyOf\": [{schema}, {{\"type\": \"null\"}}]}}"),
+                3 => format!("{{\"type\": [\"object\", \"null\"], \"properties\": {{\"@x\": {{\"type\": \"boolean\"}}, \"#text\": {schema}}}}}"),
+                4 => format!("{{\"type\": \"object\", \"properties\": {{\"c\": {schema}}}, \"additionalProperties\": false}}"),
+                5 => format!("{{\"type\": \"array\", \"items\": {schema}, \"minItems\": 2, \"maxItems\": 4}}"),
+                _ => format!("{{\"type\": \"object\", \"properties\": {{\"d\": {{\"enum\": [\"x\", \"y\"]}}, \"e\": {schema}}}}}"),
+            };
+            if schema.len() > 20_000 {
+                break;
+            }
+        }
+        let done = xmlcraft_infer::translate::json_schema_to_xsd(&schema).expect("a JSON Schema");
+        let documents = xmlcraft_xsd::load(&done.text, "", &mut xmlcraft_xsd::NoLoader);
+        let assembly = xmlcraft_xsd::assemble(&documents);
+        let errors: Vec<String> = documents
+            .diagnostics
+            .iter()
+            .chain(&assembly.diagnostics)
+            .filter(|d| d.diagnostic.severity() == xmlcraft_syntax::Severity::Error)
+            .map(|d| d.diagnostic.message())
+            .collect();
+        proptest::prop_assert!(errors.is_empty(), "{schema}\n{}\n{errors:?}", done.text);
+    }
+}
