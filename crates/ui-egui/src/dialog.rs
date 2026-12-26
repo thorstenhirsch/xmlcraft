@@ -69,6 +69,8 @@ pub(crate) enum Dialog {
     Preferences,
     /// The kinds of document to start from (drawn by `new_from_template.rs`).
     NewFromTemplate(Box<crate::new_from_template::TemplateForm>),
+    /// The snippets to choose from (drawn by `snippets.rs`).
+    InsertSnippet(Box<crate::snippets::SnippetForm>),
     /// The options of Generate Schema (drawn by `generate.rs`).
     GenerateSchema(Box<crate::generate::SchemaForm>),
     /// The options of Generate Sample XML (drawn by `generate.rs`).
@@ -129,6 +131,7 @@ impl Dialog {
             | Dialog::Updates(_)
             | Dialog::Preferences
             | Dialog::NewFromTemplate(_)
+            | Dialog::InsertSnippet(_)
             | Dialog::GenerateSchema(_)
             | Dialog::GenerateSample(_)
             | Dialog::RenameElement(_)
@@ -257,6 +260,7 @@ impl XmlCraftApp {
             | Dialog::Updates(_)
             | Dialog::Preferences
             | Dialog::NewFromTemplate(_)
+            | Dialog::InsertSnippet(_)
             | Dialog::GenerateSchema(_)
             | Dialog::GenerateSample(_)
             | Dialog::RenameElement(_)
@@ -291,6 +295,10 @@ impl XmlCraftApp {
         }
         if matches!(self.dialog, Some(Dialog::NewFromTemplate(_))) {
             self.show_new_from_template(ctx);
+            return;
+        }
+        if matches!(self.dialog, Some(Dialog::InsertSnippet(_))) {
+            self.show_insert_snippet(ctx);
             return;
         }
         if matches!(self.dialog, Some(Dialog::GenerateSchema(_) | Dialog::GenerateSample(_))) {

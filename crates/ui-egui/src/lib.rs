@@ -48,6 +48,7 @@ mod problems;
 mod quick_fix;
 mod recovery;
 mod shortcuts;
+mod snippets;
 mod split;
 mod status_pickers;
 mod structure;
@@ -325,6 +326,8 @@ pub struct XmlCraftApp {
     tab_strip: chrome::TabStripState,
     /// Autosave recovery: what is kept of unsaved documents, and what an earlier session left.
     recovery: recovery::Recovery,
+    /// The user's snippet file (none: only the built-in snippets).
+    snippets_file: Option<std::path::PathBuf>,
     /// Loads the XML Schema a document names, for Entry Helpers.
     xsd_schemas: xmlcraft_engine::xsd_schemas::XsdSchemas,
     /// Grammars made from a document that are not saved yet.
@@ -594,6 +597,7 @@ impl XmlCraftApp {
             schemas: Schemas::new(resolvers()),
             http: http_pane::HttpWorker::default(),
             recovery: recovery::Recovery::default(),
+            snippets_file: None,
             tab_strip: chrome::TabStripState::default(),
             xsd_schemas: xmlcraft_engine::xsd_schemas::XsdSchemas::new(resolvers()),
             assign_offers: Vec::new(),

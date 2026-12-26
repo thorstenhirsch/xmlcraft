@@ -1021,13 +1021,16 @@ impl XmlCraftApp {
     pub(crate) fn editor_pane(&mut self, ui: &mut egui::Ui, index: usize, pane: usize, focused: bool) -> bool {
         let kind = self.applied.unwrap_or(ThemeKind::Light);
         // Not in the frame of a click: egui takes the focus back from the editor at a click that is not on it (a clicked message or
-        // outline entry asks for the editor in that very frame), so the request waits one frame.
-        let focus = focused && self.focus_editor && !ui.input(|i| i.pointer.any_click());
+        // outline entry asks for the editor in that very frame), so the request waits one frame. Nor while a dialog was up in the
+        // frame before: egui gives nothing under one the keyboard, and the request of a dialog that just closed would be lost.
+        let waiting = ui.input(|i| i.pointer.any_click()) || ui.memory(|m| m.top_modal_layer().is_some());
+        let focus = focused && self.focus_editor && !waiting;
         if focus {
             self.focus_editor = false;
             // The editor is given the keyboard in this frame: a list at the caret that was just opened from a menu is its.
             self.editor_has_focus = true;
-        } else if focused && self.focus_editor {
+        } else if focused && self.focus_editor && self.dialog.is_none() {
+            // (A dialog that is open draws frames of its own accord: there is nothing to hurry it with.)
             ui.ctx().request_repaint();
         }
         let tokens = Tokens::get(ui.ctx());

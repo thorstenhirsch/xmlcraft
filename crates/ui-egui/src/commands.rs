@@ -141,6 +141,8 @@ impl XmlCraftApp {
         match id {
             "file.new" => self.new_document(),
             "file.new_from_template" => self.open_new_from_template(),
+            "edit.insert_snippet" => self.open_insert_snippet(),
+            "edit.my_snippets" => self.edit_my_snippets(),
             "file.open" => return self.pick_open(ctx),
             "file.clear_recent" => {
                 self.session.clear_recent();

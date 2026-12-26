@@ -180,6 +180,11 @@ impl Editor {
         true
     }
 
+    /// Where the stops that Tab still visits are.
+    pub fn snippet_places(&self) -> Vec<Range<usize>> {
+        self.stops.as_ref().map(|s| s.groups.iter().flatten().cloned().collect()).unwrap_or_default()
+    }
+
     /// Whether Tab moves to a stop of a snippet now.
     pub fn in_snippet(&self) -> bool {
         self.stops.is_some()
