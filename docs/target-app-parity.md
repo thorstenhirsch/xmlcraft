@@ -1,6 +1,6 @@
 # XmlCraft parity with the leading commercial XML editors
 
-> **Last reviewed:** 2026-12-26 · **Last updated:** 2026-12-26 · **Change:** figures with editing in the schema diagram. · **Target:** the leading commercial XML editors, 2026 (public documentation)
+> **Last reviewed:** 2026-12-26 · **Last updated:** 2026-12-26 · **Change:** figures with one window on every system and the About window's licences. · **Target:** the leading commercial XML editors, 2026 (public documentation)
 
 The authoritative assessment of how close XmlCraft is to the leading commercial XML editors. [ROADMAP.md](../ROADMAP.md) summarizes it and [gaps.md](gaps.md) lists every shortfall.
 
@@ -10,7 +10,7 @@ The authoritative assessment of how close XmlCraft is to the leading commercial 
 
 | | Value | Kind |
 |---|---|---|
-| **Feature breadth**, unweighted | **74.7%** shipped, 84.8% with partial counted half (145 shipped + 39 partial of 194 counted; 63 P0, 65 P1, 57 P2, 9 P3) | measured (`cargo xtask parity` arithmetic, 2026-12-26) |
+| **Feature breadth**, unweighted | **75.8%** shipped, 85.3% with partial counted half (147 shipped + 37 partial of 194 counted; 63 P0, 65 P1, 57 P2, 9 P3) | measured (`cargo xtask parity` arithmetic, 2026-12-26) |
 | Must-have (P0) features | 95.2% shipped, 97.6% weighted (60 shipped + 3 partial of 63) | measured |
 | W3C xmlconf, not-well-formed | **100%** (1017 of 1017 applicable tests) | measured (`cargo xtask conformance xmlconf`, 2026-10-28) |
 | W3C xmlconf, valid and invalid | **100%** (721 of 721 valid, 227 of 227 invalid): a valid document has no well-formedness or validity error, an invalid one is well-formed and has at least one validity error (which one is not compared; 73 of the 227 are documents with no DOCTYPE, invalid because there is nothing to validate against) | measured (same run) |
@@ -343,3 +343,4 @@ The baseline is empty. How the 359 not-well-formed tests that needed the DTD clo
 - 2026-12-22: XML that is written (transformation and query results, `fn:serialize`) keeps tabs and line breaks in attributes, and carriage returns, as character references: QT3 19,800 → 19,806, XSLT 3.0 3,513 → 3,515; no test that passed fails.
 - 2026-12-22: M9, the XBRL 2.1 conformance suite measured and ratcheted: 327 of 404 variations with an instance (248 of 250 valid accepted, 79 of 154 invalid reported), after fixing what reported valid instances (152 of 250 accepted at first).
 - 2026-12-22: faults of the query engines found by fuzzing: unions and paths over nodes of several documents keep the order of their operands, `innermost` and `outermost` give each node once, `distinct-values` keeps the first appearance, `document-node(element(…))` and `schema-element()` no longer stop the engine, and back-references are matched by XmlCraft's own backtracking: QT3 19,826 → 19,834, W3C XSLT 3.0 3,515 → 3,522; no test that passed fails.
+- 2026-12-26: files opened later go to the running window, and the About window lists every bundled schema's licence: 147 shipped and 37 partial of 194 counted, 85.3% weighted.

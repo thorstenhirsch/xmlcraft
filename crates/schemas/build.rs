@@ -3,10 +3,46 @@
 //!
 //! Layout (all integers little-endian): `XSB1`, the number of files (u32); per file the length of its path (u16), the path, the length
 //! of the file (u32), the length of its deflated bytes (u32) and where they start in the data that follows the index (u32); then the data.
+//!
+//! What the manifest says about the sets and their files is written out as Rust (`sets.rs`), for the credits.
 
 use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
+
+/// `manifest.toml` as the list `xmlcraft_schemas::sets` returns: a Rust expression of the sets, each with its files.
+fn sets(manifest: &str) -> Result<String, Box<dyn Error>> {
+    let manifest: toml::Table = toml::from_str(manifest)?;
+    let tables = |key: &str| manifest.get(key).and_then(toml::Value::as_array).into_iter().flatten().filter_map(toml::Value::as_table);
+    let text = |table: &toml::Table, key: &str| -> Result<String, Box<dyn Error>> {
+        Ok(table.get(key).and_then(toml::Value::as_str).ok_or_else(|| format!("manifest.toml: an entry has no `{key}`"))?.to_owned())
+    };
+    let mut out = String::from("&[\n");
+    for set in tables("set") {
+        let name = text(set, "name")?;
+        let licence_file = text(set, "licence_file")?;
+        let licence_file = licence_file.strip_prefix("schemas/").ok_or("manifest.toml: a licence file is outside schemas/")?;
+        out.push_str(&format!(
+            "Set {{ name: {name:?}, title: {:?}, author: {:?}, licence: {:?}, licence_file: {licence_file:?}, files: &[\n",
+            text(set, "title")?,
+            text(set, "author")?,
+            text(set, "licence")?,
+        ));
+        for file in tables("file") {
+            if text(file, "set")? == name {
+                out.push_str(&format!(
+                    "BundledFile {{ path: {:?}, title: {:?}, url: {:?} }},\n",
+                    text(file, "path")?,
+                    text(file, "title")?,
+                    text(file, "url")?,
+                ));
+            }
+        }
+        out.push_str("] },\n");
+    }
+    out.push_str("]\n");
+    Ok(out)
+}
 
 /// Files that are about the bundle rather than in it.
 const SKIPPED: &[&str] = &["manifest.toml"];
@@ -59,6 +95,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         data.extend_from_slice(&deflated);
     }
     index.extend_from_slice(&data);
-    fs::write(PathBuf::from(std::env::var("OUT_DIR")?).join("bundle.bin"), index)?;
+    let out = PathBuf::from(std::env::var("OUT_DIR")?);
+    fs::write(out.join("bundle.bin"), index)?;
+    let manifest = root.join("manifest.toml");
+    let listed = if manifest.is_file() { sets(&fs::read_to_string(manifest)?)? } else { "&[]\n".to_owned() };
+    fs::write(out.join("sets.rs"), listed)?;
     Ok(())
 }

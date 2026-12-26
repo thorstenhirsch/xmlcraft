@@ -19,6 +19,34 @@ pub const ROOT_CATALOG: &str = "catalog.xml";
 
 static BLOB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/bundle.bin"));
 
+/// The bundled files of one publisher, and the licence they come under.
+#[derive(Debug)]
+pub struct Set {
+    /// Also the folder of its files.
+    pub name: &'static str,
+    pub title: &'static str,
+    pub author: &'static str,
+    /// An SPDX identifier, or a `LicenseRef-` name for the publisher's own notice.
+    pub licence: &'static str,
+    /// The path of the licence text in the bundle.
+    pub licence_file: &'static str,
+    pub files: &'static [BundledFile],
+}
+
+/// One bundled file, as `schemas/manifest.toml` records it.
+#[derive(Debug)]
+pub struct BundledFile {
+    pub path: &'static str,
+    pub title: &'static str,
+    /// Where the publisher serves it.
+    pub url: &'static str,
+}
+
+/// The bundled sets, in the order of the manifest.
+pub fn sets() -> &'static [Set] {
+    include!(concat!(env!("OUT_DIR"), "/sets.rs"))
+}
+
 struct Entry {
     path: &'static str,
     len: usize,

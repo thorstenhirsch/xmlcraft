@@ -1,83 +1,14 @@
-//! The About window: what XmlCraft is and who made it. The credits are compiled into the binary (`contributors/contributors.json`, made by
-//! `cargo xtask contributors`; `docs/contributors.md`) and so is the NOTICE of third-party material: nothing is read at run time.
+//! The About window: what XmlCraft is, who made it and what it carries. The facts are compiled into the binary
+//! (`xmlcraft_engine::about`): nothing is read at run time, and the links open only when clicked.
 
 use egui::vec2;
-use serde_json::Value;
+use xmlcraft_engine::about::{CONTRIBUTORS_JSON, Credits, NOTICE, REPOSITORY, SchemaSet, credits_from, licence_text, schema_sets, shown_name};
 
 use crate::dialog::Dialog;
 use crate::i18n::{fmt, tl};
 use crate::kit;
 use crate::theme::{self, Tokens};
 use crate::{XmlCraftApp, widgets};
-
-/// The credits as the generator wrote them.
-const CONTRIBUTORS_JSON: &str = include_str!("../../../contributors/contributors.json");
-/// The third-party material the product carries, with its licences.
-const NOTICE: &str = include_str!("../../../NOTICE");
-
-/// Someone who contributed, as far as the credits say.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Contributor {
-    pub login: String,
-    /// The name they chose to be shown by (their own `people.toml` entry, verified by the generator).
-    pub display_name: Option<String>,
-    /// The name they said is theirs, shown only when the viewer asks for it.
-    pub real_name: Option<String>,
-    pub prs: u64,
-    pub commits: u64,
-    pub lines_added: u64,
-    pub lines_deleted: u64,
-}
-
-/// An AI model named in the `Co-Authored-By` trailers of commits.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Model {
-    pub name: String,
-    pub commits: u64,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Credits {
-    pub commits: u64,
-    pub contributors: Vec<Contributor>,
-    pub models: Vec<Model>,
-}
-
-/// The credits in `json`. Total: anything that is not what the generator writes gives fewer credits, not an error.
-pub(crate) fn credits_from(json: &str) -> Credits {
-    let Ok(value) = serde_json::from_str::<Value>(json) else { return Credits::default() };
-    let text = |v: &Value, key: &str| v.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
-    let number = |v: &Value, key: &str| v.get(key).and_then(Value::as_u64).unwrap_or(0);
-    let rows = |key: &str| value.get(key).and_then(Value::as_array).cloned().unwrap_or_default();
-    Credits {
-        commits: number(&value, "commits"),
-        contributors: rows("contributors")
-            .iter()
-            .filter_map(|c| {
-                Some(Contributor {
-                    login: text(c, "login")?,
-                    display_name: text(c, "display_name"),
-                    real_name: text(c, "real_name"),
-                    prs: number(c, "prs"),
-                    commits: number(c, "commits"),
-                    lines_added: number(c, "lines_added"),
-                    lines_deleted: number(c, "lines_deleted"),
-                })
-            })
-            .collect(),
-        models: rows("models").iter().filter_map(|m| Some(Model { name: text(m, "name")?, commits: number(m, "commits") })).collect(),
-    }
-}
-
-/// The name a contributor is shown by: the display name they chose (or, when the viewer asks for them and they gave one, their real name),
-/// and always their username.
-pub(crate) fn shown_name(contributor: &Contributor, real_names: bool) -> String {
-    let chosen = if real_names { contributor.real_name.as_ref().or(contributor.display_name.as_ref()) } else { contributor.display_name.as_ref() };
-    match chosen {
-        Some(name) => format!("{name} (@{})", contributor.login),
-        None => format!("@{}", contributor.login),
-    }
-}
 
 /// The state of the window.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -91,6 +22,7 @@ pub(crate) struct AboutForm {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tab {
     Credits,
+    Schemas,
     ThirdParty,
 }
 
@@ -143,12 +75,21 @@ fn form_ui(ui: &mut egui::Ui, form: &mut AboutForm) -> bool {
         )
         .wrap(),
     );
+    ui.add_space(kit::GAP);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = kit::GAP_GROUP;
+        ui.hyperlink_to(tl!("Source code"), REPOSITORY);
+        ui.hyperlink_to(tl!("MIT licence"), format!("{REPOSITORY}/blob/main/LICENSE-MIT"));
+        ui.hyperlink_to(tl!("Apache licence"), format!("{REPOSITORY}/blob/main/LICENSE-APACHE"));
+    });
     ui.add_space(kit::GAP_GROUP);
-    kit::segmented(ui, &mut form.tab, &[(Tab::Credits, tl!("Credits")), (Tab::ThirdParty, tl!("Third-party material"))]);
+    let tabs = [(Tab::Credits, tl!("Credits")), (Tab::Schemas, tl!("Bundled schemas")), (Tab::ThirdParty, tl!("Third-party material"))];
+    kit::segmented(ui, &mut form.tab, &tabs);
     ui.add_space(8.0);
     // A fixed height: the window does not change size while its text is laid out, so what is under the pointer stays there.
     egui::ScrollArea::vertical().min_scrolled_height(280.0).max_height(280.0).auto_shrink([false, false]).show(ui, |ui| match form.tab {
         Tab::Credits => credits(ui, &t, form),
+        Tab::Schemas => bundled(ui, &t),
         Tab::ThirdParty => {
             widgets::section_title(ui, tl!("Third-party material"));
             ui.label(egui::RichText::new(NOTICE).font(theme::mono(10.5)).color(t.text_muted));
@@ -194,70 +135,39 @@ fn credits(ui: &mut egui::Ui, t: &Tokens, form: &mut AboutForm) {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn contributor(login: &str, display: Option<&str>, real: Option<&str>) -> Contributor {
-        Contributor {
-            login: login.to_owned(),
-            display_name: display.map(str::to_owned),
-            real_name: real.map(str::to_owned),
-            prs: 1,
-            commits: 2,
-            lines_added: 3,
-            lines_deleted: 4,
-        }
+/// The bundled schemas: each publisher's set with its licence, its files and the text of the licence.
+fn bundled(ui: &mut egui::Ui, t: &Tokens) {
+    widgets::section_title(ui, tl!("Bundled schemas"));
+    let note = tl!("Unmodified files of their publishers, each set under its publisher's licence.");
+    ui.label(egui::RichText::new(note).font(theme::regular(11.5)).color(t.text_muted));
+    for set in schema_sets() {
+        egui::CollapsingHeader::new(egui::RichText::new(set_heading(set)).font(theme::medium(12.5)).color(t.text))
+            .id_salt(("xmlcraft-about-set", set.name))
+            .show(ui, |ui| set_ui(ui, t, set));
     }
+}
 
-    #[test]
-    fn the_credits_are_read_from_what_the_generator_writes() {
-        let json = r#"{"schema":1,"commits":135,"contributors":[
-            {"login":"alice","display_name":"Al","real_name":" Alice A ","prs":3,"commits":9,"lines_added":100,"lines_deleted":7},
-            {"login":"bob","display_name":null,"real_name":"","prs":0,"commits":1},
-            {"display_name":"nobody has a login"}],
-          "models":[{"name":"Model A","commits":5},{"commits":1}]}"#;
-        let credits = credits_from(json);
-        assert_eq!(credits.commits, 135);
-        assert_eq!(credits.contributors.len(), 2, "a row without a username is nobody");
-        assert_eq!(
-            credits.contributors[0],
-            Contributor {
-                login: "alice".into(),
-                display_name: Some("Al".into()),
-                real_name: Some("Alice A".into()),
-                prs: 3,
-                commits: 9,
-                lines_added: 100,
-                lines_deleted: 7
-            }
-        );
-        assert_eq!((credits.contributors[1].display_name.clone(), credits.contributors[1].real_name.clone()), (None, None), "empty is none");
-        assert_eq!(credits.models, [Model { name: "Model A".into(), commits: 5 }]);
-    }
+fn set_heading(set: &SchemaSet) -> String {
+    let count = set.files.len().to_string();
+    // A `LicenseRef-` name says nothing to a reader: the licence is the publisher's own notice, whose text is below.
+    let licence = if set.licence.starts_with("LicenseRef-") { tl!("publisher's own notice") } else { set.licence };
+    fmt(tl!("{title}: {licence}, {count} files"), &[("title", set.title), ("licence", licence), ("count", &count)])
+}
 
-    #[test]
-    fn what_is_not_the_credits_gives_none() {
-        for json in ["", "not json", "[]", "null", "{\"contributors\": 5}", "{\"contributors\": [5, null, \"x\"]}"] {
-            assert_eq!(credits_from(json), Credits::default(), "{json:?}");
-        }
-    }
-
-    #[test]
-    fn a_person_is_shown_by_the_name_they_chose_and_always_by_their_username() {
-        let c = contributor("alice", Some("Al"), Some("Alice A"));
-        assert_eq!(shown_name(&c, false), "Al (@alice)");
-        assert_eq!(shown_name(&c, true), "Alice A (@alice)", "real names only when the viewer asks");
-        // A real name nobody gave is not made up: the display name stands in, then the username alone.
-        assert_eq!(shown_name(&contributor("bob", Some("Bobby"), None), true), "Bobby (@bob)");
-        assert_eq!(shown_name(&contributor("carol", None, Some("Carol C")), false), "@carol", "a real name is not shown unless asked for");
-        assert_eq!(shown_name(&contributor("dave", None, None), true), "@dave");
-    }
-
-    #[test]
-    fn the_credits_that_ship_are_well_formed() {
-        let credits = credits_from(CONTRIBUTORS_JSON);
-        assert!(credits.commits > 0 && !credits.contributors.is_empty(), "run `cargo xtask contributors --write`");
-        assert!(NOTICE.contains("Third-party material"));
+fn set_ui(ui: &mut egui::Ui, t: &Tokens, set: &SchemaSet) {
+    ui.add(egui::Label::new(egui::RichText::new(set.author).font(theme::regular(11.5)).color(t.text_muted)).wrap());
+    egui::CollapsingHeader::new(tl!("Licence text")).id_salt(("xmlcraft-about-licence", set.name)).show(ui, |ui| {
+        // Read when it is asked for: the bundle is inflated one file at a time.
+        let id = egui::Id::unique("xmlcraft-about-licence-text").with(set.name);
+        let text = ui.data_mut(|d| d.get_temp::<std::sync::Arc<String>>(id)).unwrap_or_else(|| {
+            let text = std::sync::Arc::new(licence_text(set).unwrap_or_default());
+            ui.data_mut(|d| d.insert_temp(id, std::sync::Arc::clone(&text)));
+            text
+        });
+        ui.add(egui::Label::new(egui::RichText::new(text.as_str()).font(theme::mono(10.5)).color(t.text_muted)).wrap());
+    });
+    for file in set.files {
+        let row = ui.label(egui::RichText::new(file.path).font(theme::mono(10.5)).color(t.text_muted));
+        row.on_hover_text(format!("{}\n{}", file.title, file.url));
     }
 }

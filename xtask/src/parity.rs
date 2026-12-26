@@ -132,6 +132,7 @@ const TOOL_FILES: &[&str] = &[
     "crates/automation/src/preview.rs",
     "crates/automation/src/update.rs",
     "crates/automation/src/schematron.rs",
+    "crates/automation/src/about.rs",
     "crates/automation/src/einvoice.rs",
     "crates/automation/src/sample.rs",
     "crates/automation/src/load_schema.rs",
