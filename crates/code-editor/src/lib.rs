@@ -16,6 +16,7 @@
 //! - [`ViewState`] holds what the view keeps between frames (layouts, the composition being typed, scroll requests); the host keeps one
 //!   next to each [`xmlcraft_editor::Editor`].
 
+mod a11y;
 mod colors;
 mod guides;
 mod keys;
