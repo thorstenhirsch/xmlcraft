@@ -120,7 +120,7 @@ impl XmlCraftApp {
                 key: self.recovery.key(id),
                 name: doc.name().to_owned(),
                 path: doc.path().map(|p| p.to_string_lossy().into_owned()),
-                text: doc.editor().text(),
+                text: doc.text_as_written(),
             });
         }
         for id in &clean {
@@ -171,16 +171,9 @@ impl XmlCraftApp {
                 if self.open_path(path)
                     && let Some(doc) = self.session.active_document_mut()
                 {
-                    if doc.editor().text() == snapshot.text {
-                        // Nothing was unsaved after all.
-                        opened = true;
-                    } else {
-                        let editor = doc.editor_mut();
-                        editor.select_all();
-                        editor.type_text(&snapshot.text);
-                        opened = true;
-                        recovered += 1;
-                    }
+                    // (False: nothing was unsaved after all.)
+                    recovered += usize::from(doc.restore_written(&snapshot.text));
+                    opened = true;
                 }
             }
             if !opened {

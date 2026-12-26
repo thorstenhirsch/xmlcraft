@@ -134,7 +134,9 @@ fn text_of(path: &Path, open: Option<&OpenText>) -> std::io::Result<Option<Strin
     }
     let loaded = crate::files::read_file(path)?;
     let decoded = xmlcraft_text::encoding::decode(&loaded.bytes, &xmlcraft_text::encoding::sniff(&loaded.bytes));
-    Ok((!decoded.lossy && !decoded.text.contains('\0')).then_some(decoded.text))
+    // (A file with CR endings is compared as the editor holds it.)
+    let text = xmlcraft_text::eol::cr_to_buffer(&decoded.text).unwrap_or(decoded.text);
+    Ok((!decoded.lossy && !text.contains('\0')).then_some(text))
 }
 
 /// How the file at `first` stands to the file at `second`: the status, the differences and a note.

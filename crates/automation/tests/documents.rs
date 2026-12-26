@@ -716,7 +716,12 @@ fn line_endings_and_indentation_are_set_without_touching_anything_else() {
     assert_eq!(text(&mut a), "<a>\r\n<b/>\r\n</a>");
     ok(&mut a, "doc_undo", json!({ "id": id }));
     assert_eq!(text(&mut a), "<a>\n<b/>\r\n</a>");
-    assert!(err(&mut a, "doc_set_line_endings", json!({ "id": id, "eol": "cr" })).contains("eol"), "an ending the editor does not write is refused");
+    assert!(err(&mut a, "doc_set_line_endings", json!({ "id": id, "eol": "nel" })).contains("eol"), "an ending the editor does not write is refused");
+    let to_cr = ok(&mut a, "doc_set_line_endings", json!({ "id": id, "eol": "cr" }));
+    assert_eq!((to_cr["changed"].as_u64(), to_cr["document"]["line_ending"].as_str()), (Some(2), Some("CR")));
+    assert_eq!(text(&mut a), "<a>\n<b/>\n</a>", "the buffer holds line feeds, written as CR when saved");
+    ok(&mut a, "doc_undo", json!({ "id": id }));
+    assert_eq!(text(&mut a), "<a>\n<b/>\r\n</a>");
     let indent = ok(&mut a, "doc_set_indent", json!({ "id": id, "style": "spaces", "size": 4 }));
     assert_eq!((indent["style"].as_str(), indent["size"].as_u64()), (Some("spaces"), Some(4)));
     assert_eq!(text(&mut a), "<a>\n<b/>\r\n</a>", "the text is not changed");

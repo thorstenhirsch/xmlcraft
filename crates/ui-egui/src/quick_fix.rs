@@ -76,7 +76,7 @@ impl XmlCraftApp {
         let validity = rules_of(view).filter(|_| judged).and_then(|(rules, _)| {
             let settings = doc.editor().settings();
             let indent = if settings.use_tabs { "\t".to_owned() } else { " ".repeat(settings.indent_size.clamp(1, 16)) };
-            Some((ValidityFixer::new(text.clone(), &indent, settings.eol.as_str())?, rules))
+            Some((ValidityFixer::new(text.clone(), &indent, settings.eol.in_buffer().as_str())?, rules))
         });
         if let Some(view) = self.views.get_mut(&id) {
             view.fixes = Some(FixCache { key, by_problem, validity, worked_out: BTreeSet::new() });

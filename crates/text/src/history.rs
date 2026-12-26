@@ -184,6 +184,21 @@ impl History {
         self.trim();
     }
 
+    /// Record a step that changes no text, such as writing the line breaks of the same text another way: it has a state of its own, so
+    /// that the document counts as changed and undo can step back over it. Ends the redo stack.
+    pub fn record_mark(&mut self, selections: Vec<Selection>, time: f64) {
+        for undone in self.redo.drain(..) {
+            self.bytes = self.bytes.saturating_sub(undone.bytes());
+        }
+        let state = self.fresh_state();
+        let entry =
+            Entry { forward: Vec::new(), inverse: Vec::new(), before: selections.clone(), after: selections, kind: EditKind::Other, time, state };
+        self.bytes = self.bytes.saturating_add(entry.bytes());
+        self.undo.push(entry);
+        self.closed = true;
+        self.trim();
+    }
+
     /// Drop the oldest steps while over the memory limit (always keeping the newest).
     fn trim(&mut self) {
         let mut dropped = 0;

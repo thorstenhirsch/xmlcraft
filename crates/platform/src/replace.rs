@@ -31,7 +31,7 @@ use std::path::{Path, PathBuf};
 use xmlcraft_editor::find::{MAX_MATCHES, MAX_REPLACED_BYTES, Matcher, QueryError, Refused};
 use xmlcraft_text::Edit;
 use xmlcraft_text::encoding::{Unmappable, encode};
-use xmlcraft_text::eol::{LineEndings, convert};
+use xmlcraft_text::eol::{Eol, LineEndings, convert};
 
 use crate::search::{Lines, NoText, Options, cut, offset_of, read_text};
 
@@ -217,7 +217,7 @@ pub fn replace_in_files(request: &Request, may_write: &dyn Fn(&Path) -> Result<(
 /// The text of a file: the document's, or the file's with what is needed to write it back.
 enum Source<'a> {
     Open(&'a crate::search::OpenText),
-    Disk(crate::search::TextFile),
+    Disk(Box<crate::search::TextFile>),
 }
 
 impl Source<'_> {
@@ -259,16 +259,16 @@ fn one_file(
             if !std::fs::symlink_metadata(&real).is_ok_and(|m| m.is_file()) {
                 return Err(if named { Why::NotAFile } else { Why::NotText });
             }
-            Source::Disk(read_text(&real).map_err(|e| match e {
+            Source::Disk(Box::new(read_text(&real).map_err(|e| match e {
                 NoText::Unreadable(e) => Why::Unreadable(e.to_string()),
                 NoText::NotText => Why::NotText,
-            })?)
+            })?))
         }
     };
     out.searched += 1;
     let text = source.text();
     let eol = match &source {
-        Source::Open(open) => open.eol,
+        Source::Open(open) => open.eol.in_buffer(),
         Source::Disk(_) => LineEndings::count(text).dominant(),
     };
     let replacement = convert(&request.replacement, eol);
@@ -336,12 +336,13 @@ fn one_file(
 fn encoded(disk: &crate::search::TextFile, edits: &[Edit]) -> Result<Vec<u8>, Why> {
     let (encoding, bom) = (disk.detected.encoding, disk.detected.bom);
     // The text read must give back the very bytes it was read from, or the bytes around the matches would not survive.
-    let again = encode(&disk.text, encoding, bom, Unmappable::Refuse).map_err(|_| Why::NotText)?;
+    let on_disk = |text: &str| if disk.cr { convert(text, Eol::Cr) } else { text.to_owned() };
+    let again = encode(&on_disk(&disk.text), encoding, bom, Unmappable::Refuse).map_err(|_| Why::NotText)?;
     if again != disk.loaded.bytes {
         return Err(Why::NotText);
     }
     drop(again);
-    let edited = xmlcraft_text::apply_edits(&disk.text, edits);
+    let edited = on_disk(&xmlcraft_text::apply_edits(&disk.text, edits));
     let bytes = encode(&edited, encoding, bom, Unmappable::Refuse).map_err(|e| Why::Unmappable { ch: e.ch, encoding: encoding.name() })?;
     if bytes.len() > xmlcraft_engine::MAX_OPEN_BYTES {
         return Err(Why::TooLarge);

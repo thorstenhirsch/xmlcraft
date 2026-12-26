@@ -12,7 +12,8 @@
 //!   are remembered, so saving an unedited file writes it back exactly (CLAUDE.md, "The text is the model").
 //!
 //! A line ends at `\n`; a `\r` before it is part of the line ending, not of the line (so `\r\n` files work). A file with only `\r`
-//! line endings (classic Mac OS) is therefore one long line; [`eol::LineEndings`] reports it so the app can offer to convert.
+//! line breaks (classic Mac OS) is held with `\n` for them ([`eol::cr_to_buffer`]) and written back with `\r`, so its lines are lines.
+//! A lone `\r` in a file that also has `\n` stays a character of its line.
 
 mod buffer;
 pub mod encoding;

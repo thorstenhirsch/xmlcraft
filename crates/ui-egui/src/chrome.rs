@@ -836,7 +836,7 @@ fn status_parts(ui: &mut egui::Ui, doc: &xmlcraft_engine::Document) -> Option<St
                 let response = status_chip(ui, part, tl!("Line endings: click to convert the file"));
                 egui::Popup::menu(&response).show(|ui| {
                     ui.set_min_width(180.0);
-                    for (label, eol) in [("LF", Eol::Lf), ("CRLF", Eol::CrLf)] {
+                    for (label, eol) in [("LF", Eol::Lf), ("CRLF", Eol::CrLf), ("CR", Eol::Cr)] {
                         let on = !mixed && settings.eol == eol;
                         if ui.add(egui::Button::new(crate::i18n::fmt(tl!("Convert to {eol}"), &[("eol", label)])).selected(on)).clicked() {
                             chosen = Some(StatusChoice::LineEnding(eol));

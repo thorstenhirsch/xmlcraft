@@ -186,6 +186,9 @@ pub struct Editor {
     /// The names of a start tag and its end tag that are renamed together ([`Editor::link_names`]), kept in step with the text.
     pub(crate) linked: Option<[Range<usize>; 2]>,
     history: History,
+    /// The line ending at the states of the history on either side of a conversion ([`Editor::convert_line_endings`]): the buffer of a
+    /// CR document holds `\n`, so the text alone cannot say which it was.
+    pub(crate) eol_at: std::collections::HashMap<u64, Eol>,
     pub(crate) bookmarks: crate::bookmarks::Bookmarks,
     /// Which view the carets and folds are those of, and the other views (see `views.rs`).
     pub(crate) view: u32,
@@ -230,6 +233,7 @@ impl Editor {
             view: 0,
             parked: Vec::new(),
             history: History::new(),
+            eol_at: Default::default(),
             carets: vec![Caret::at(0)],
             primary: 0,
             settings,
@@ -434,6 +438,7 @@ impl Editor {
         self.settings.eol = line_ending_of(text, self.settings.eol);
         self.buffer = Buffer::from_text(text);
         self.history.clear();
+        self.eol_at.clear();
         self.parked.clear();
         self.bookmarks.clear();
         self.bookmarks.forget_states();
@@ -681,8 +686,9 @@ impl Editor {
         if text.is_empty() {
             return false;
         }
-        let normalized = eol::convert(text, self.settings.eol);
-        let lines: Vec<&str> = normalized.split(self.settings.eol.as_str()).collect();
+        let eol = self.settings.eol.in_buffer();
+        let normalized = eol::convert(text, eol);
+        let lines: Vec<&str> = normalized.split(eol.as_str()).collect();
         let distribute = self.carets.len() > 1 && lines.len() == self.carets.len();
         let pieces: Vec<String> =
             if distribute { lines.iter().map(|l| (*l).to_owned()).collect() } else { vec![normalized.clone(); self.carets.len()] };
@@ -695,7 +701,7 @@ impl Editor {
     /// [`Settings::smart_indent`]: after a start tag the new line is indented one level more, and between a start tag and its end tag
     /// (`<a>|</a>`) there is a line for the content and the end tag goes to a line of its own.
     pub fn insert_newline(&mut self) -> bool {
-        let eol = self.settings.eol.as_str().to_owned();
+        let eol = self.settings.eol.in_buffer().as_str().to_owned();
         let unit = self.indent_unit();
         let smart = self.settings.smart_indent;
         let carets: Vec<Caret> = self.carets.clone();
@@ -948,7 +954,7 @@ impl Editor {
     /// What to copy: the selections, one after another with line breaks between; with no selection anywhere, the whole lines the carets
     /// are on.
     pub fn copy_text(&self) -> String {
-        let eol = self.settings.eol.as_str();
+        let eol = self.settings.eol.in_buffer().as_str();
         if self.has_selection() {
             let parts: Vec<String> =
                 self.carets.iter().filter(|c| !c.is_empty()).filter_map(|c| self.buffer.slice(c.start()..c.end()).ok()).collect();
@@ -1031,9 +1037,15 @@ impl Editor {
                 self.remap_folds(&applied.edits);
                 self.follow_parked(&applied.edits);
                 // New line breaks are written as the text has most of them: after an undo (or a redo) of an edit that wrote line breaks,
-                // such as converting them, that is what the text is now.
-                if applied.edits.iter().any(|e| e.text.contains(['\r', '\n'])) {
-                    self.settings.eol = line_ending_of(&self.text(), self.settings.eol);
+                // that is what the text is now. A conversion left word of what it was.
+                if let Some(eol) = self.eol_at.get(&self.history.state()) {
+                    self.settings.eol = *eol;
+                } else if applied.edits.iter().any(|e| e.text.contains(['\r', '\n'])) {
+                    let found = line_ending_of(&self.text(), self.settings.eol);
+                    // (The `\n` in the buffer of a CR document are its CR breaks.)
+                    if !(self.settings.eol == Eol::Cr && found == Eol::Lf) {
+                        self.settings.eol = found;
+                    }
                 }
                 self.set_selections(&applied.selections);
                 true
@@ -1045,6 +1057,20 @@ impl Editor {
                 false
             }
         }
+    }
+
+    /// An undo step that changes no text: the same text is to be written another way.
+    pub(crate) fn record_mark(&mut self) {
+        let selections = self.selections_for_history();
+        self.history.record_mark(selections, self.time);
+        self.version += 1;
+        self.edit_log.record(self.version, self.history.state(), Vec::new());
+        self.log_change(self.buffer.line_count());
+    }
+
+    /// The state of the text (see [`Editor::state_id`]) as the history knows it.
+    pub(crate) fn history_state(&self) -> u64 {
+        self.history.state()
     }
 
     /// Apply edits made by something else (the formatter, a quick fix, Replace All) as one undoable step. They are in the coordinates of
@@ -1061,10 +1087,9 @@ impl Editor {
     }
 }
 
-/// The dominant line ending of `text`, or `fallback` when it has no line break.
+/// What new lines of `text` are written with ([`eol::LineEndings::for_new_lines`]), or `fallback` when it has neither LF nor CRLF.
 fn line_ending_of(text: &str, fallback: Eol) -> Eol {
-    let counts = eol::LineEndings::count(text);
-    if counts.total() == 0 { fallback } else { counts.dominant() }
+    eol::LineEndings::count(text).for_new_lines().unwrap_or(fallback)
 }
 
 /// Merge edits that overlap (only deletions can: a word deletion by one caret may reach into the range another deletes). The input

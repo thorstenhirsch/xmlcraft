@@ -72,7 +72,7 @@ fn xml_load_schema(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
             let index = a.session.new_document();
             if let Some(doc) = a.session.document_mut(index) {
                 doc.name_untitled(&link.label());
-                doc.editor_mut().load(&found.text);
+                doc.load_written(&found.text);
                 value["document"] = crate::documents::describe(doc);
             }
         }
