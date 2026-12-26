@@ -1,6 +1,6 @@
 # XmlCraft parity with the leading commercial XML editors
 
-> **Last reviewed:** 2026-12-26 · **Last updated:** 2026-12-26 · **Change:** figures with the download cache. · **Target:** the leading commercial XML editors, 2026 (public documentation)
+> **Last reviewed:** 2026-12-26 · **Last updated:** 2026-12-26 · **Change:** figures with the resolution trail. · **Target:** the leading commercial XML editors, 2026 (public documentation)
 
 The authoritative assessment of how close XmlCraft is to the leading commercial XML editors. [ROADMAP.md](../ROADMAP.md) summarizes it and [gaps.md](gaps.md) lists every shortfall.
 
@@ -10,7 +10,7 @@ The authoritative assessment of how close XmlCraft is to the leading commercial 
 
 | | Value | Kind |
 |---|---|---|
-| **Feature breadth**, unweighted | **71.1%** shipped, 82.0% with partial counted half (138 shipped + 42 partial of 194 counted; 63 P0, 65 P1, 57 P2, 9 P3) | measured (`cargo xtask parity` arithmetic, 2026-12-26) |
+| **Feature breadth**, unweighted | **71.6%** shipped, 82.2% with partial counted half (139 shipped + 41 partial of 194 counted; 63 P0, 65 P1, 57 P2, 9 P3) | measured (`cargo xtask parity` arithmetic, 2026-12-26) |
 | Must-have (P0) features | 93.7% shipped, 96.8% weighted (59 shipped + 4 partial of 63) | measured |
 | W3C xmlconf, not-well-formed | **100%** (1017 of 1017 applicable tests) | measured (`cargo xtask conformance xmlconf`, 2026-10-28) |
 | W3C xmlconf, valid and invalid | **100%** (721 of 721 valid, 227 of 227 invalid): a valid document has no well-formedness or validity error, an invalid one is well-formed and has at least one validity error (which one is not compared; 73 of the 227 are documents with no DOCTYPE, invalid because there is nothing to validate against) | measured (same run) |
@@ -207,6 +207,7 @@ The baseline is empty. How the 359 not-well-formed tests that needed the DTD clo
 
 ## Revision history
 
+- 2026-12-26: the resolution trail: 139 shipped and 41 partial of 194 counted, 82.2% weighted.
 - 2026-12-26: the download cache: 138 shipped and 42 partial of 194 counted, 82.0% weighted.
 - 2026-12-26: external general entities: 137 shipped and 43 partial of 194 counted, 81.7% weighted.
 - 2026-12-26: the editor basics and help from the schema: 135 shipped and 45 partial of 194 counted, 81.2% weighted.
