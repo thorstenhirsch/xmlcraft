@@ -102,7 +102,63 @@ pub(crate) fn escape_pending(ui: &egui::Ui, panel: Panel) -> bool {
 /// Whether the keyboard was in one of the fields of `panel` at the end of the last frame (for keys that belong to a tool while it has
 /// the keyboard).
 pub(crate) fn had_keyboard(ui: &egui::Ui, panel: Panel) -> bool {
-    ui.ctx().data(|d| d.get_temp::<bool>(focus_key(panel))).unwrap_or(false)
+    has_keyboard(ui.ctx(), panel)
+}
+
+/// [`had_keyboard`] where there is no `ui` yet. It says so of a panel that is shown; one that is not keeps what it last said.
+pub(crate) fn has_keyboard(ctx: &egui::Context, panel: Panel) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(focus_key(panel))).unwrap_or(false)
+}
+
+/// A place for the keyboard, at the start and again at the end of a panel that is to take it. egui moves it on from the first to the
+/// next widget that can have it: the panel's first, or else the second, so that it stays in the panel either way. A panel that has
+/// nothing else to give it to is ringed as a whole, so that it shows where the keyboard went.
+pub(crate) fn pane_anchor(ui: &mut egui::Ui, panel: Panel, end: bool, take: bool) {
+    let id = egui::Id::unique("pane-anchor").with((panel.key(), end));
+    if !take && ui.memory(|m| m.focused()) != Some(id) {
+        return;
+    }
+    if take {
+        // (Said for as long as the panel's body is drawn, between its two anchors, for `past_footer`.)
+        ui.data_mut(|d| d.insert_temp(taking_key(), !end));
+        if !end {
+            move_on_from(ui, id);
+        }
+    }
+    anchor(ui, id);
+}
+
+/// A panel's footer is laid out before what stands above it. While the panel is being given the keyboard, aim again from behind the
+/// footer, so that a field gets it rather than the button at the bottom.
+pub(crate) fn past_footer(ui: &mut egui::Ui) {
+    // (Only when a button of the footer took it. With none to take it, the keyboard still waits for the next control, and aiming
+    // again would pass that one over.)
+    let taken = ui.memory(|m| m.focused()).is_some();
+    if taken && ui.data(|d| d.get_temp::<bool>(taking_key())).unwrap_or(false) {
+        let id = ui.scope_id().with("past-footer");
+        move_on_from(ui, id);
+        anchor(ui, id);
+    }
+}
+
+fn taking_key() -> egui::Id {
+    egui::Id::unique("pane-taking")
+}
+
+/// Have egui give the keyboard to the first widget after `id` that can have it.
+fn move_on_from(ui: &mut egui::Ui, id: egui::Id) {
+    ui.memory_mut(|m| {
+        m.request_focus(id);
+        m.move_focus(egui::FocusDirection::Next);
+    });
+}
+
+fn anchor(ui: &mut egui::Ui, id: egui::Id) {
+    let rect = egui::Rect::from_min_size(ui.max_rect().min, egui::vec2(1.0, 1.0));
+    if ui.interact(rect, id, egui::Sense::focusable_noninteractive()).has_focus() {
+        let accent = crate::theme::Tokens::get(ui.ctx()).accent;
+        ui.painter().rect_stroke(ui.max_rect().shrink(2.0), 6.0, egui::Stroke::new(1.0, accent), egui::StrokeKind::Inside);
+    }
 }
 
 /// Call after drawing the body of `panel`: whether the keyboard is in one of its fields, for [`escape_pending`] at the next frame.

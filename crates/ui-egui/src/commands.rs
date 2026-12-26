@@ -336,6 +336,8 @@ impl XmlCraftApp {
             "view.split_side_by_side" => self.split_editor(Orientation::SideBySide),
             "view.split_stacked" => self.split_editor(Orientation::Stacked),
             "view.close_split" => return self.close_split(),
+            "view.next_pane" => self.cycle_pane(false),
+            "view.previous_pane" => self.cycle_pane(true),
             "view.focus_pane_1" => return self.focus_pane(0),
             "view.focus_pane_2" => return self.focus_pane(1),
             "view.next_document" => return self.show_next_document(),
@@ -373,8 +375,13 @@ impl XmlCraftApp {
         let typing = ctx.egui_wants_keyboard_input();
         // A row of the project's tree with the keyboard has its own F2 and Delete: the file's, not the element's.
         let tree = self.project.has_keyboard(ctx);
+        // While a query is being debugged in its panel, F6 is the debugger's Step Over (Shift+F6 and Escape still leave).
+        let stepping = self.query.debugging() && self.focused_pane() == Some(crate::Panel::Query);
         for (spec, shortcut) in bound {
             if tree && matches!(shortcut.logical_key, egui::Key::F2 | egui::Key::Delete | egui::Key::Backspace) {
+                continue;
+            }
+            if stepping && spec.id == "view.next_pane" {
                 continue;
             }
             if (typing && !spec.in_text) || !ctx.input_mut(|i| i.consume_shortcut(&shortcut)) {

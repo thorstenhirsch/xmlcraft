@@ -191,6 +191,15 @@ impl Press {
     }
 }
 
+/// The ring of a control that has the keyboard, drawn just outside `rect` (outside, so that it shows on an accent fill too). A control
+/// that paints itself has to draw it itself: without it the keyboard moves among such controls unseen.
+pub fn focus_ring(ui: &egui::Ui, resp: &Response, rect: Rect, radius: impl Into<CornerRadius>) {
+    if resp.has_focus() {
+        let stroke = Stroke::new(1.5, Tokens::get(ui.ctx()).accent);
+        ui.painter().rect_stroke(rect.expand(1.0), radius.into(), stroke, egui::StrokeKind::Outside);
+    }
+}
+
 /// Pointing hand, the cursor for a control that clicks.
 pub fn hand(resp: Response) -> Response {
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)

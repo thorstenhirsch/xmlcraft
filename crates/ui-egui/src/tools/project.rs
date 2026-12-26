@@ -139,6 +139,8 @@ pub(crate) struct ProjectTool {
     rows: Option<Vec<TreeRow>>,
     cursor: Option<PathBuf>,
     focus_cursor: bool,
+    /// The tree is to be given the keyboard: the chosen row, or the first.
+    take_keyboard: bool,
     filter: String,
     /// What the filtered rows were built for.
     filtered_for: String,
@@ -178,6 +180,11 @@ impl ProjectTool {
 
     pub(crate) fn root(&self) -> Option<&Path> {
         self.root.as_deref()
+    }
+
+    /// Have the tree give a row the keyboard when it next draws its rows, or no longer.
+    pub(crate) fn take_keyboard(&mut self, take: bool) {
+        self.take_keyboard = take;
     }
 
     /// Whether a row of the tree has the keyboard.
@@ -1032,6 +1039,13 @@ fn tree(ui: &mut egui::Ui, app: &mut XmlCraftApp, root: &Path, rows: &[TreeRow],
     let background = ui.interact(ui.available_rect_before_wrap(), ui.scope_id().with("project-background"), Sense::click());
     let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt("project-tree");
     ui.spacing_mut().item_spacing.y = 0.0;
+    if std::mem::take(&mut app.project.take_keyboard) {
+        let mut named = rows.iter().filter(|row| row.kind != RowKind::Note);
+        if !app.project.cursor.as_ref().is_some_and(|c| named.clone().any(|row| &row.path == c)) {
+            app.project.cursor = named.next().map(|row| row.path.clone());
+        }
+        app.project.focus_cursor = app.project.cursor.is_some();
+    }
     let target = app.project.cursor.as_ref().filter(|_| app.project.focus_cursor);
     if let Some(r) = target.and_then(|key| rows.iter().position(|row| row.kind != RowKind::Note && &row.path == key)) {
         let offset =

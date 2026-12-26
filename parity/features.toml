@@ -1892,8 +1892,8 @@ milestone = "M1"
 status = "partial"
 commands = []
 tools = []
-evidence = ["crates/code-editor/tests/widget.rs::a_screen_reader_gets_the_text_and_what_is_selected_in_it", "crates/code-editor/tests/widget.rs::only_the_rows_on_screen_are_told_and_the_caret_only_when_it_is_among_them", "crates/code-editor/tests/widget.rs::long_and_wrapped_lines_are_told_whole"]
-notes = "The window's controls are in the accessibility tree, and so is the text of the editor: the rows on screen with the caret or selection in them. Missing: nobody has tried it with a real screen reader (VoiceOver, NVDA, Orca); what is scrolled out of view is not in the tree; carets after the first are not told; the grid and keyboard-only use of every pane are not checked."
+evidence = ["crates/code-editor/tests/widget.rs::a_screen_reader_gets_the_text_and_what_is_selected_in_it", "crates/code-editor/tests/widget.rs::only_the_rows_on_screen_are_told_and_the_caret_only_when_it_is_among_them", "crates/code-editor/tests/widget.rs::long_and_wrapped_lines_are_told_whole", "crates/ui-egui/tests/keyboard.rs::f6_goes_through_every_open_panel_and_comes_back_and_escape_returns_to_the_editor", "crates/ui-egui/tests/keyboard.rs::the_control_that_has_the_keyboard_is_ringed"]
+notes = "The window's controls are in the accessibility tree, and so is the text of the editor: the rows on screen with the caret or selection in them. Without a mouse, F6 and Shift+F6 go through the editor and every open panel and Escape comes back; the Outline, the project tree and the Problems list are used with the arrows and Enter; the control that has the keyboard is ringed. Missing: nobody has tried it with a real screen reader (VoiceOver, NVDA, Orca); what is scrolled out of view is not in the tree; carets after the first are not told; keyboard-only use of the grid, the schema diagram and the result lists of the tool windows is not checked."
 
 [[feature]]
 id = "app.keyboard-shortcuts"

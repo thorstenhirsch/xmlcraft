@@ -362,6 +362,8 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("view.focus_pane_2", "Focus Second Pane", VIEW, Some(Shortcut::cmd("2")), Needs::Document, "chevron-right").under(SPLIT),
     c("view.close_split", "Close Split", VIEW, None, Needs::Document, "x").sep().under(SPLIT),
     c("view.next_document", "Show Next Document", VIEW, None, Needs::Document, "chevron-right"),
+    c("view.next_pane", "Focus Next Panel", VIEW, Some(Shortcut::key("F6")), Nothing, "chevron-right").sep(),
+    c("view.previous_pane", "Focus Previous Panel", VIEW, Some(Shortcut::shift_key("F6")), Nothing, "chevron-left"),
     c("view.zoom_in", "Zoom In", VIEW, Some(Shortcut::cmd("Equals")), Nothing, "plus").sep(),
     c("view.zoom_out", "Zoom Out", VIEW, Some(Shortcut::cmd("Minus")), Nothing, "minus"),
     c("view.zoom_reset", "Actual Size", VIEW, Some(Shortcut::cmd("0")), Nothing, "search"),

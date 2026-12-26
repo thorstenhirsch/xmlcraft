@@ -400,6 +400,9 @@ pub struct XmlCraftApp {
     ctx: Option<egui::Context>,
     /// Put the keyboard focus in the editor on the next frame.
     focus_editor: bool,
+    /// The panel that is to be given the keyboard when it is next drawn (F6).
+    pane_wanted: Option<Panel>,
+    problem_keys: problems::ProblemKeys,
     /// The app is closing, one document at a time, asking about each that has unsaved changes.
     quitting: bool,
     /// Every question is answered: the next close request goes through.
@@ -631,6 +634,8 @@ impl XmlCraftApp {
             pick_override: None,
             ctx: None,
             focus_editor: false,
+            pane_wanted: None,
+            problem_keys: Default::default(),
             quitting: false,
             quit_confirmed: false,
             was_focused: true,

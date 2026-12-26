@@ -327,6 +327,7 @@ fn row(ui: &mut egui::Ui, entry: &Entry, selected: bool, scroll: bool) -> egui::
         let at = egui::pos2(rect.right() - MARGIN - galley.size().x, rect.center().y - galley.size().y / 2.0);
         ui.painter().galley(at, galley, t.text_faint);
     }
+    theme::focus_ring(ui, &response, rect.shrink(3.0), 4);
     response
 }
 

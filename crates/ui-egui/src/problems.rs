@@ -338,6 +338,23 @@ fn nothing_wrong(app: &XmlCraftApp, ui: &egui::Ui, analysis_large: bool, says_we
     }
 }
 
+/// Where the keyboard is in the list.
+#[derive(Default)]
+pub(crate) struct ProblemKeys {
+    /// The line that has (or is to get) the keyboard.
+    row: Option<usize>,
+    pending: bool,
+    /// The list is to be given the keyboard at the next frame: the problem at the caret, else the first.
+    take: bool,
+}
+
+impl XmlCraftApp {
+    /// Have the list give a problem the keyboard when it next draws them, or no longer.
+    pub(crate) fn problems_take_keyboard(&mut self, take: bool) {
+        self.problem_keys.take = take;
+    }
+}
+
 pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
     let t = Tokens::get(ui.ctx());
     if app.session.active_document().is_none() {
@@ -408,9 +425,31 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
     let mut declaration_clicked: Option<(Option<Range<usize>>, DeclarationPlace)> = None;
     let selected = app.selected_problem();
     let xml = app.session.active_document().is_none_or(|d| d.language().says_well_formed());
-    egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, ROW, lines.len(), |ui, range| {
-        for line in lines.get(range).unwrap_or_default() {
-            let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
+    if std::mem::take(&mut app.problem_keys.take) {
+        let here = |line: &Line| matches!(line, Line::Problem(i) if problems.get(*i).and_then(|p| p.jump.as_ref()).is_some_and(|j| Some(j.start) == selected));
+        let any = |line: &Line| matches!(line, Line::Problem(_));
+        app.problem_keys.row = lines.iter().position(here).or_else(|| lines.iter().position(any));
+        app.problem_keys.pending = app.problem_keys.row.is_some();
+    }
+    // (A line that is no longer listed is not waited for: it would take the keyboard later, out of nowhere.)
+    app.problem_keys.pending &= app.problem_keys.row.is_some_and(|row| matches!(lines.get(row), Some(Line::Problem(_))));
+    let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt("problem-list");
+    if let Some(row) = app.problem_keys.row.filter(|_| app.problem_keys.pending) {
+        let offset =
+            egui::scroll_area::State::load(ui.ctx(), ui.make_persistent_id(egui::IdSalt::new("problem-list"))).map_or(0.0, |s| s.clamped_offset().y);
+        let (y, view) = (row as f32 * ROW, ui.available_height());
+        if y < offset || y + ROW > offset + view {
+            area = area.vertical_scroll_offset((y - view / 2.0).max(0.0));
+        }
+    }
+    // Where Up or Down is to take the keyboard, once the rows are drawn (so that one press moves one row).
+    let mut moved = None;
+    area.show_rows(ui, ROW, lines.len(), |ui, range| {
+        for at in range {
+            let Some(line) = lines.get(at) else { continue };
+            // A heading takes no click, and so no keyboard.
+            let sense = if matches!(line, Line::Heading(_)) { Sense::hover() } else { Sense::click() };
+            let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), sense);
             match line {
                 Line::Heading(group) => {
                     ui.painter().text(
@@ -426,11 +465,31 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
                     let (message, place) = (problem.message.as_str(), problem.place.clone());
                     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{message} ({place})")));
                     let row = rect.shrink2(vec2(6.0, 1.0));
+                    if app.problem_keys.pending && app.problem_keys.row == Some(at) {
+                        response.request_focus();
+                        app.problem_keys.pending = false;
+                    }
+                    let focused = response.has_focus();
+                    if focused {
+                        // Up and Down go from problem to problem and stay in the list; Enter is the row's click.
+                        let arrows = egui::EventFilter { vertical_arrows: true, ..Default::default() };
+                        ui.memory_mut(|m| m.set_focus_lock_filter(response.id, arrows));
+                        let problem_at = |i: &usize| matches!(lines.get(*i), Some(Line::Problem(_)));
+                        let (up, down) = ui.input(|i| (i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::ArrowDown)));
+                        if up {
+                            moved = (0..at).rev().find(problem_at);
+                        } else if down {
+                            moved = (at.saturating_add(1)..lines.len()).find(problem_at);
+                        }
+                    }
                     let is_selected = problem.jump.as_ref().is_some_and(|j| Some(j.start) == selected);
                     if is_selected {
                         ui.painter().rect_filled(row, 6.0, t.accent_soft);
                     } else if response.hovered() && problem.jump.is_some() {
                         ui.painter().rect_filled(row, 6.0, t.hover);
+                    }
+                    if focused {
+                        ui.painter().rect_stroke(row, 6.0, egui::Stroke::new(1.0, t.accent), egui::StrokeKind::Inside);
                     }
                     let (icon, color) = match problem.severity {
                         Severity::Error => ("circle-x", syntax.error),
@@ -528,6 +587,11 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
     if let Some(fix) = fix_clicked {
         app.apply_quick_fix(&fix);
         return;
+    }
+    if let Some(row) = moved {
+        app.problem_keys.row = Some(row);
+        app.problem_keys.pending = true;
+        ui.ctx().request_repaint();
     }
     if let Some((jump, declaration)) = declaration_clicked {
         // The caret is left on the problem, for the way back.

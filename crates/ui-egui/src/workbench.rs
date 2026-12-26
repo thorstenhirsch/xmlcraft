@@ -812,6 +812,76 @@ pub fn show(app: &mut XmlCraftApp, ui: &mut egui::Ui) {
     }
 }
 
+impl XmlCraftApp {
+    /// The panels that are shown in front, the editor's among them.
+    fn shown_panels(&self) -> Vec<(Vec<Panel>, usize)> {
+        let home = self.session.active().is_none();
+        let layout = if home { self.workbench.home_layout() } else { self.workbench.workspace.layout.clone() };
+        groups_of(&layout).into_iter().map(|g| (g.panels, g.active)).collect()
+    }
+
+    /// The panel that has the keyboard.
+    pub fn focused_pane(&self) -> Option<Panel> {
+        let ctx = self.ctx.as_ref()?;
+        // The tool windows first: what is kept of the editor is only brought up to date while its text is drawn, not its grid.
+        let shown = self.shown_panels().into_iter().filter_map(|(panels, active)| panels.get(active).copied());
+        let tool = shown.into_iter().find(|p| *p != Panel::Editor && self.workbench.is_visible(*p) && crate::tools::has_keyboard(ctx, *p));
+        // The grid reads the keys while no control has them.
+        let editor = || {
+            let in_grid = self.grid_shown() && ctx.memory(|m| m.focused()).is_none();
+            let written_in = !self.grid_shown() && self.editor_has_focus;
+            (in_grid || written_in || crate::tools::has_keyboard(ctx, Panel::Editor)).then_some(Panel::Editor)
+        };
+        tool.or_else(editor)
+    }
+
+    /// Give the keyboard to the panel after the one that has it, or with `back` the one before: the editor and every open tool window,
+    /// in the order of the layout.
+    pub(crate) fn cycle_pane(&mut self, back: bool) {
+        // A question that is being asked keeps the keyboard.
+        if self.dialog.is_some() {
+            return;
+        }
+        let order: Vec<Panel> = self.shown_panels().into_iter().flat_map(|(panels, _)| panels).filter(|p| self.workbench.is_visible(*p)).collect();
+        let len = order.len();
+        let at = self.focused_pane().and_then(|current| order.iter().position(|p| *p == current));
+        let next = match at {
+            Some(at) if back => at.saturating_add(len).saturating_sub(1),
+            Some(at) => at.saturating_add(1),
+            None if back => len.saturating_sub(1),
+            None => 0,
+        };
+        if let Some(panel) = next.checked_rem(len).and_then(|i| order.get(i)).copied() {
+            self.focus_pane_of(panel);
+        }
+    }
+
+    /// Have the rows of `panel` take the keyboard as they are next drawn, or no longer.
+    fn ask_rows_for_keyboard(&mut self, panel: Panel, take: bool) {
+        match panel {
+            Panel::Outline => self.outline_take_keyboard(take),
+            Panel::Project => self.project.take_keyboard(take),
+            Panel::Problems => self.problems_take_keyboard(take),
+            _ => {}
+        }
+    }
+
+    /// Show `panel` in front and give it the keyboard: its chosen row where it has rows, else its first control.
+    fn focus_pane_of(&mut self, panel: Panel) {
+        if panel != Panel::Editor
+            && let Err(e) = self.workbench.reveal(panel)
+        {
+            self.status = crate::i18n::fmt(tl!("{panel} cannot be shown: {reason}"), &[("panel", panel.title()), ("reason", &e.to_string())]);
+            return;
+        }
+        self.focus_editor = panel == Panel::Editor && self.session.active().is_some();
+        self.pane_wanted = (!self.focus_editor).then_some(panel);
+        if let Some(ctx) = &self.ctx {
+            ctx.request_repaint();
+        }
+    }
+}
+
 struct Content<'a> {
     app: &'a mut XmlCraftApp,
     /// Panels whose Close button was clicked this frame.
@@ -963,14 +1033,24 @@ impl Content<'_> {
 
 impl DockContent<Panel> for Content<'_> {
     fn body(&mut self, ui: &mut egui::Ui, panel: &Panel) {
-        // Escape in a field of a tool window gives the keyboard back to the editor (the window stays).
-        let tool = panel.spec().zone == Zone::Workspace;
-        // (With a completion list open in a field, Escape closes the list and nothing else.)
-        let escape = tool && crate::tools::escape_pending(ui, *panel) && !self.app.query_assist.is_open();
-        self.panel_body(ui, panel);
-        if tool {
-            crate::tools::note_focus(ui, *panel);
+        // Escape in a panel gives the keyboard back to the editor (the panel stays).
+        let tool = panel.spec().zone != Zone::Editor;
+        // (With a completion list or a menu open, Escape closes that and nothing else.)
+        let escape = tool && crate::tools::escape_pending(ui, *panel) && !self.app.query_assist.is_open() && !egui::Popup::is_any_open(ui.ctx());
+        let take = self.app.pane_wanted.take_if(|wanted| wanted == panel).is_some();
+        crate::tools::pane_anchor(ui, *panel, false, take);
+        // A panel with rows gives one of them the keyboard as it draws them (which the first control then does not keep).
+        if take {
+            self.app.ask_rows_for_keyboard(*panel, true);
         }
+        self.panel_body(ui, panel);
+        if take {
+            // (Not asked for later: a panel that drew no rows would otherwise take the keyboard when it next has some.)
+            self.app.ask_rows_for_keyboard(*panel, false);
+        }
+        crate::tools::pane_anchor(ui, *panel, true, take);
+        // (The editor's place is noted for the home view, which is drawn in it.)
+        crate::tools::note_focus(ui, *panel);
         if escape {
             self.app.focus_editor = true;
         }
