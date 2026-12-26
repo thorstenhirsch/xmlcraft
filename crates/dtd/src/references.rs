@@ -8,6 +8,7 @@
 
 use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::Arc;
 
 use xmlcraft_syntax::{Code, Diagnostic, Severity, SyntaxKind, SyntaxNode, is_name_char, is_name_start_char, parse};
 
@@ -131,6 +132,9 @@ fn range_of(node: &SyntaxNode) -> Range<usize> {
     usize::from(node.text_range().start())..usize::from(node.text_range().end())
 }
 
+/// An external entity that was read: its name and its content.
+pub type EntityText = (String, Arc<str>);
+
 struct Checker<'a> {
     entities: HashMap<&'a str, &'a EntityDecl>,
     /// The rule that an entity be declared holds: there is no other place it might be declared.
@@ -146,6 +150,8 @@ struct Checker<'a> {
     loaded_bytes: usize,
     /// External entities that could not be read since the last report: (entity, why).
     not_read: Vec<(String, String)>,
+    /// The external entities read since they were last taken: (entity, its content).
+    texts: Vec<EntityText>,
 }
 
 impl<'a> Checker<'a> {
@@ -170,6 +176,7 @@ impl<'a> Checker<'a> {
             loads: 0,
             loaded_bytes: 0,
             not_read: Vec::new(),
+            texts: Vec::new(),
         }
     }
 
@@ -247,7 +254,12 @@ impl<'a> Checker<'a> {
                 if self.version_1_0 && split.version.as_deref().is_some_and(|v| v != "1.0") {
                     return Some(Problem::new(Code::EntityNotWellFormed, &[name, "it is XML 1.1 and the document is XML 1.0"]));
                 }
-                self.analyze_content(name, loaded.text.get(split.content..).unwrap_or_default(), decl)
+                // What validation reads in place of the reference: without the text declaration, the line ends as XML reads them.
+                let content = loaded.text.get(split.content..).unwrap_or_default();
+                let content: Arc<str> =
+                    if content.contains('\r') { content.replace("\r\n", "\n").replace('\r', "\n").into() } else { content.into() };
+                self.texts.push((name.to_owned(), content.clone()));
+                self.analyze_content(name, &content, decl)
             }
         }
     }
@@ -337,6 +349,11 @@ impl<'a> References<'a> {
         self.checker.report(&mut self.out, 0, range, problem);
     }
 
+    /// The external entities read since the last call, each once: its name, and its content without the text declaration.
+    pub fn take_texts(&mut self) -> Vec<EntityText> {
+        std::mem::take(&mut self.checker.texts)
+    }
+
     /// The end of the document: the problems found, those of the default values after those of the references.
     pub fn finish(mut self) -> Vec<DtdDiagnostic> {
         for list in &self.dtd.attlists {
@@ -363,6 +380,16 @@ impl<'a> References<'a> {
 /// DTD declares. `dtd` is what was read of the DTD, `location` is where the document is, and `loader` gives the external entities that
 /// the document refers to in text (what is not read is not checked, and said so with a warning).
 pub fn check_references(root: &SyntaxNode, dtd: &Dtd, location: &str, loader: &mut dyn SubsetLoader) -> Vec<DtdDiagnostic> {
+    check_references_reading(root, dtd, location, loader).0
+}
+
+/// [`check_references`], with the text of the external entities it read.
+pub(crate) fn check_references_reading(
+    root: &SyntaxNode,
+    dtd: &Dtd,
+    location: &str,
+    loader: &mut dyn SubsetLoader,
+) -> (Vec<DtdDiagnostic>, Vec<EntityText>) {
     let mut references = References::new(root, dtd, location, loader);
     let doctype = root.children().find(|n| n.kind() == SyntaxKind::Doctype).map(|n| range_of(&n));
     for token in root.descendants_with_tokens().filter_map(|element| element.into_token()) {
@@ -378,5 +405,6 @@ pub fn check_references(root: &SyntaxNode, dtd: &Dtd, location: &str, loader: &m
         let name = token.text().trim_start_matches('&').trim_end_matches(';');
         references.reference(name, in_attribute, range);
     }
-    references.finish()
+    let texts = references.take_texts();
+    (references.finish(), texts)
 }

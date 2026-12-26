@@ -88,6 +88,11 @@ impl<'g> Validator<'g> {
         self.tally.tables = tables;
     }
 
+    /// What is told from here on is the text of `entity` (none: the document's own).
+    pub(crate) fn set_within(&mut self, entity: Option<String>) {
+        self.tally.within = entity;
+    }
+
     /// Report a problem that comes from no declaration of the DTD.
     fn report(&mut self, code: Code, range: Range<usize>, args: &[&str]) {
         self.report_at(code, range, args, None);

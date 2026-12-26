@@ -236,12 +236,29 @@ fn an_undeclared_entity_is_a_validity_error_where_it_is_not_a_well_formedness_er
 }
 
 #[test]
-fn external_entities_are_not_read_and_their_content_is_not_judged() {
+fn an_external_entity_that_cannot_be_read_is_not_judged() {
     let dtd = "<!ENTITY ext SYSTEM 'e.ent'><!ELEMENT r (a, b)><!ELEMENT a EMPTY><!ELEMENT b EMPTY>";
     // The element is not called incomplete for what an entity that cannot be read might hold.
     valid(&doc(dtd, "<r><a/>&ext;</r>"));
     assert_eq!(invalid(&doc(dtd, "<r><a/></r>")), [Code::VcContentIncomplete]);
     assert_eq!(invalid(&doc("<!ENTITY ext SYSTEM 'e.ent'><!ELEMENT r EMPTY>", "<r>&ext;</r>")), [Code::VcEmptyHasContent]);
+}
+
+#[test]
+fn what_an_external_entity_brings_is_validated_and_the_problem_names_the_entity() {
+    let dtd = "<!ENTITY part SYSTEM 'part.ent'><!ENTITY inner SYSTEM 'inner.ent'><!ELEMENT r (a, b)><!ELEMENT a EMPTY><!ELEMENT b EMPTY>";
+    let text = doc(dtd, "<r><a/>&part;</r>");
+    // The text declaration and the carriage returns are not content.
+    let ok = [("part.ent", "<?xml encoding='UTF-8'?>\r\n&inner;\r\n"), ("inner.ent", "<b/>")];
+    assert_eq!(invalid_with(&text, &ok), Vec::<Code>::new());
+
+    // What is missing is missed, and what does not belong is reported at the reference, naming the entity it is in.
+    assert_eq!(invalid_with(&text, &[("part.ent", "")]), [Code::VcContentIncomplete]);
+    let found = problems(&text, &mut Files::of(&[("part.ent", "&inner;"), ("inner.ent", "<c/>")]));
+    let first = &found.validity.first().expect("a problem").diagnostic;
+    assert_eq!(first.within.as_deref(), Some("inner"), "{found:?}", found = first.message());
+    assert!(first.message().ends_with("(in the entity 'inner')."), "{}", first.message());
+    assert_eq!(text.get(first.span.clone()), Some("&part;"));
 }
 
 #[test]

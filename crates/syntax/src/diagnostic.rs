@@ -316,11 +316,13 @@ pub struct Diagnostic {
     pub span: Range<usize>,
     /// Fills the placeholders of the message template.
     pub args: Vec<String>,
+    /// The entity whose text the problem is in, when it is not in the document's own text (the span is then the reference to it).
+    pub within: Option<String>,
 }
 
 impl Diagnostic {
     pub fn new(code: Code, span: Range<usize>, args: Vec<String>) -> Self {
-        Self { code, span, args }
+        Self { code, span, args, within: None }
     }
 
     pub fn severity(&self) -> Severity {
@@ -351,7 +353,10 @@ impl Diagnostic {
             }
         }
         out.push_str(rest);
-        out
+        match &self.within {
+            Some(entity) => format!("{} (in the entity '{entity}').", out.strip_suffix('.').unwrap_or(&out)),
+            None => out,
+        }
     }
 }
 
@@ -381,6 +386,9 @@ mod tests {
         assert_eq!(d.severity(), Severity::Error);
         assert_eq!(Diagnostic::new(Code::NoRootElement, 0..0, vec![]).message(), "The document has no root element.");
         assert_eq!(Code::NestingTooDeep.severity(), Severity::Warning);
+        let mut within = Diagnostic::new(Code::NoRootElement, 0..0, vec![]);
+        within.within = Some("chap1".into());
+        assert_eq!(within.message(), "The document has no root element (in the entity 'chap1').");
         // A missing argument leaves the placeholder visible rather than failing.
         assert_eq!(Diagnostic::new(Code::UnclosedElement, 0..1, vec![]).message(), "The element <{0}> is not closed.");
     }

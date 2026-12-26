@@ -9,7 +9,8 @@
 //!   declaration). It knows nothing of trees or files.
 //! - [`validate_document`] drives it over a syntax tree, replacing the references to internal entities in content by their text (read
 //!   once, walked each time, with limits on depth and on the number of events, so an entity bomb costs a bounded amount).
-//!   External entities cannot be read here; their content is taken as unknown.
+//!   An external entity is read the same way, with the content the check of the references loaded; one that could not be read has
+//!   unknown content, and the element it is in is not called incomplete.
 //! - [`XsdValidator`] is the same for an assembled XML Schema (`xmlcraft-xsd`): the declaration of the root and of each child through
 //!   the compiled content models, the type of an element or the `xsi:type` it names, `xsi:nil`, attributes, simple values through
 //!   `xmlcraft-datatypes`, fixed values, and IDs and ID references (XSD 1.1: each ID bound to an element, lists and unions of IDs

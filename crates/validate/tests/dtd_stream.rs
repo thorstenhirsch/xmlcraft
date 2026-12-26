@@ -2,7 +2,7 @@
 //! declarations.
 
 use proptest::prelude::*;
-use xmlcraft_dtd::{DtdDiagnostic, NoLoader};
+use xmlcraft_dtd::{DtdDiagnostic, LoadRequest, Loaded, NoLoader, SubsetLoader};
 use xmlcraft_syntax::{Severity, parse};
 use xmlcraft_validate::{Declaration, DtdStream, Limits, StreamDtd, StreamLimits, StreamStop, StreamedDtd, XsdLimits, check};
 
@@ -116,6 +116,32 @@ fn documents_with_every_kind_of_problem_give_the_same_problems() {
     for size in [1, 7, 1 << 20] {
         assert_same(xml, &[size]);
     }
+}
+
+/// Gives one external entity, whatever is asked for.
+struct Part(&'static str);
+
+impl SubsetLoader for Part {
+    fn load(&mut self, _: &LoadRequest<'_>) -> Result<Loaded, String> {
+        Ok(Loaded { text: self.0.to_owned(), location: "mem:part.ent".to_owned() })
+    }
+}
+
+#[test]
+fn an_external_entity_is_validated_in_a_document_read_in_pieces_too() {
+    let xml = "<!DOCTYPE r [<!ENTITY part SYSTEM 'part.ent'><!ELEMENT r (a)><!ELEMENT a EMPTY><!ELEMENT c EMPTY>]><r>&part;</r>";
+    let head = parse(xml);
+    let dtd = StreamDtd::read(&head.syntax(), xml, "", &mut Part("<c/>")).expect("a DOCTYPE");
+    let mut loader = Part("<c/>");
+    let mut stream = DtdStream::new(&dtd, &head.syntax(), "", &mut loader, StreamLimits::default(), &Limits::default());
+    for c in xml.chars() {
+        stream.push(c.encode_utf8(&mut [0; 4])).expect("goes on");
+    }
+    let found = stream.finish().problems;
+    let tree = check(&head.syntax(), xml, head.diagnostics(), "", &mut Part("<c/>"));
+    assert_eq!(listed(&found.validity, &found.declarations), listed(&tree.validity, &tree.declarations));
+    let messages: Vec<String> = found.validity.iter().map(|p| p.diagnostic.message()).collect();
+    assert!(messages.iter().any(|m| m.ends_with("(in the entity 'part').")), "{messages:?}");
 }
 
 #[test]
