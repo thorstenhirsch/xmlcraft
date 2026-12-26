@@ -36,7 +36,10 @@ fn the_content_model_is_followed_through_the_children_before_the_position() {
     assert_eq!(names(&at(&g, "<r><a/><b/>|</r>")), [pair("c", true)]);
     assert_eq!(names(&at(&g, "<r><a/><c/>|</r>")), Vec::<(String, bool)>::new(), "the content is complete: nothing more may come");
     // Between children, only those before the position count.
-    assert_eq!(names(&at(&g, "<r><a/>|<c/></r>")), [pair("b", false), pair("c", true)]);
+    // What is there already is not asked for again: a second one would leave the first no place.
+    let between = at(&g, "<r><a/>|<c/></r>");
+    assert_eq!(names(&between), [pair("b", false), pair("c", false)]);
+    assert_eq!(between.elements.iter().map(|e| e.blocked).collect::<Vec<_>>(), [false, true]);
     // An element that is not closed yet.
     assert_eq!(names(&at(&g, "<r><a/>|")), [pair("b", false), pair("c", true)]);
     // A child that does not fit ends the following.

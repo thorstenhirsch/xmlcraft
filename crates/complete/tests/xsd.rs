@@ -362,8 +362,8 @@ fn a_wildcard_takes_a_declared_element_and_an_undeclared_one_is_not_typed() {
          <xs:element name=\"skip\"><xs:complexType><xs:sequence><xs:any processContents=\"skip\"/></xs:sequence></xs:complexType></xs:element>\
          <xs:element name=\"known\"><xs:complexType><xs:sequence><xs:element name=\"leaf\" type=\"xs:string\"/></xs:sequence></xs:complexType></xs:element>",
     );
-    // A wildcard offers no names (any would do), but what is in it, if declared, is typed.
-    assert!(at(&s, "<any xmlns=\"urn:o\">|</any>").elements.is_empty());
+    // A lax or strict wildcard offers the declared elements it lets in, none of them required, and what is in one is typed.
+    assert_eq!(names(&at(&s, "<any xmlns=\"urn:o\">|</any>")), [pair("any", false), pair("skip", false), pair("known", false)]);
     assert_eq!(names(&at(&s, "<any xmlns=\"urn:o\"><known>|</known></any>")), [pair("leaf", true)]);
     assert!(at(&s, "<any xmlns=\"urn:o\"><stranger>|</stranger></any>").elements.is_empty());
     // A `skip` wildcard does not type what is in it, though the name is declared.

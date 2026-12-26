@@ -2,6 +2,7 @@
 //! the declarations of an assembled schema. The element at the position is typed by walking down from the root element: each child is
 //! matched to a declaration by the content model of its parent, after the siblings before it; `xsi:type` changes the type.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use xmlcraft_datatypes::{Primitive, SimpleType, Value, Variety};
@@ -11,7 +12,7 @@ use xmlcraft_xsd::model::{ProcessContents, QName};
 use xmlcraft_xsd::schema::{AttributeUse, ContentType, ElementId, Schema, TypeId, TypeKind};
 use xmlcraft_xsd::{ContentModel, ModelState, Symbol};
 
-use crate::choices::{AttributeChoice, Choices, ElementChoice, Place, attribute_end, locate, name_of, range_of};
+use crate::choices::{AttributeChoice, Choices, ElementChoice, Place, attribute_end, follows, locate, name_of, range_of};
 use crate::scope::{Scope, XSI_NAMESPACE, attributes_of};
 
 /// The most values of an enumeration that are offered.
@@ -88,7 +89,8 @@ pub(crate) fn element_choice(schema: &Schema, id: ElementId, mandatory: bool, sc
         return None;
     }
     let written = scope.write(decl.name.namespace.as_deref(), &decl.name.local, false);
-    Some(ElementChoice { name: written.name, mandatory, empty: is_empty(schema, decl.type_id), id: Some(id.0), declare: written.declare })
+    let empty = is_empty(schema, decl.type_id);
+    Some(ElementChoice { name: written.name, mandatory, empty, id: Some(id.0), declare: written.declare, blocked: false })
 }
 
 /// The attributes the type has: which the start tag has, which are required, what values they can take. An IDREF or IDREFS offers
@@ -150,6 +152,102 @@ fn advance(parent: &SyntaxNode, parent_scope: &Scope, model: &ContentModel, stop
         }
     }
     (state, true)
+}
+
+/// The `xsi:type` attribute an element of the abstract type `of` needs, with the types that may stand for it as its values (those
+/// whose name can be written here without a new namespace declaration); none when there is no such type.
+fn type_choice(schema: &Schema, of: TypeId, start: &SyntaxNode, scope: &Scope) -> Option<AttributeChoice> {
+    let values: Vec<String> = (0..schema.types.len())
+        .map(TypeId)
+        .filter(|&id| id != of && schema.derives_from(id, of))
+        .filter_map(|id| {
+            let entry = schema.type_entry(id)?;
+            if matches!(&entry.kind, TypeKind::Complex(c) if c.abstract_) {
+                return None;
+            }
+            let name = entry.name.as_ref()?;
+            let written = scope.write(name.namespace.as_deref(), &name.local, false);
+            written.declare.is_none().then_some(written.name)
+        })
+        .take(MAX_VALUES)
+        .collect();
+    if values.is_empty() {
+        return None;
+    }
+    let written = scope.write(Some(XSI_NAMESPACE), "type", true);
+    let used =
+        attributes_of(start).iter().any(|(name, _)| scope.expand(name, false).namespace.as_deref() == Some(XSI_NAMESPACE) && name.ends_with("type"));
+    Some(AttributeChoice { name: written.name, mandatory: true, used, values, list: false, declare: written.declare })
+}
+
+/// The most following children that a choice is checked against.
+const MAX_FOLLOWING: usize = 200;
+
+/// Whether `following` can be read on from `state`.
+fn reads(model: &ContentModel, state: &ModelState, following: &[Name]) -> bool {
+    let mut state = state.clone();
+    following.iter().all(|name| match model.step(&state, name) {
+        Some((next, _)) => {
+            state = next;
+            true
+        }
+        None => false,
+    })
+}
+
+/// The elements that may come at `state` of the content of `parent`. A name a wildcard lets in is offered from the global
+/// declarations. When the children after the place (`from`; none when those before it did not fit) can be read on as they are, a
+/// choice that would leave them no place is marked [`ElementChoice::blocked`].
+fn elements_after(
+    schema: &Schema,
+    model: &ContentModel,
+    state: &ModelState,
+    parent: &SyntaxNode,
+    scope: &Scope,
+    from: Option<usize>,
+) -> Vec<ElementChoice> {
+    let following: Vec<Name> = parent
+        .children()
+        .filter(|c| c.kind() == SyntaxKind::Element && from.is_some_and(|offset| follows(c, offset)))
+        .take(MAX_FOLLOWING)
+        .filter_map(|child| {
+            let written = name_of(&child)?;
+            let mut inner = scope.clone();
+            if let Some(start) = start_tag_of(&child) {
+                inner.declare_in(&start);
+            }
+            Some(grammar_name(&inner.expand(&written, true)))
+        })
+        .collect();
+    let must_leave_room = !following.is_empty() && reads(model, state, &following);
+    let mut out: Vec<ElementChoice> = Vec::new();
+    let mut seen = HashSet::new();
+    for next in model.expected(state) {
+        let candidates: Vec<(ElementId, bool)> = match next.symbol {
+            Symbol::Element(id) => vec![(*id, next.mandatory)],
+            // (What a `skip` wildcard takes is not checked against the schema, so no declaration is offered for it.)
+            Symbol::Wildcard(w) if w.process_contents != ProcessContents::Skip && !w.not_defined && !w.not_sibling => (0..schema.elements.len())
+                .map(ElementId)
+                .filter(|&id| schema.is_global(id) && schema.element(id).is_some_and(|d| w.allows_name(&d.name)))
+                .take(MAX_ELEMENTS)
+                .map(|id| (id, false))
+                .collect(),
+            Symbol::Wildcard(_) => Vec::new(),
+        };
+        for (id, mandatory) in candidates {
+            if out.len() >= MAX_ELEMENTS {
+                return out;
+            }
+            let Some(declared) = schema.element(id) else { continue };
+            let Some(choice) = element_choice(schema, id, mandatory, scope) else { continue };
+            let name = grammar_name(&declared.name);
+            let blocked = must_leave_room && !model.step(state, &name).is_some_and(|(after, _)| reads(model, &after, &following));
+            if seen.insert(choice.name.clone()) {
+                out.push(ElementChoice { mandatory: choice.mandatory && !blocked, blocked, ..choice });
+            }
+        }
+    }
+    out
 }
 
 /// The type an `xsi:type` in the start tag names, if there is one that is declared.
@@ -338,6 +436,14 @@ pub fn xsd_choices_at(root: &SyntaxNode, offset: usize, schema: &Schema) -> Choi
         out.attributes = attribute_choices(schema, &complex.attributes, Some(start), &typed.scope, &ids);
         out.attribute_at = Some(attribute_end(start));
     }
+    // An abstract type cannot be an element's own: the element has to say which of the types made from it it is.
+    if let (Some(complex), Some(start)) = (complex, &start)
+        && complex.abstract_
+        && let Some(choice) = type_choice(schema, type_id, start, &typed.scope)
+    {
+        out.attributes.insert(0, choice);
+        out.attribute_at = Some(attribute_end(start));
+    }
     if matches!(place, Place::StartTag) {
         return out;
     }
@@ -354,16 +460,8 @@ pub fn xsd_choices_at(root: &SyntaxNode, offset: usize, schema: &Schema) -> Choi
         Some(ContentType::ElementOnly(_) | ContentType::Mixed(_)) => {
             let Some(model) = schema.content_model(type_id) else { return out };
             // The children before the position, as far as they fit; a child that does not fit ends the following.
-            let (state, _) = advance(&element, &typed.scope, model, |child| range_of(child).end > offset);
-            out.elements = model
-                .expected(&state)
-                .into_iter()
-                .filter_map(|next| match next.symbol {
-                    Symbol::Element(id) => element_choice(schema, *id, next.mandatory, &typed.scope),
-                    Symbol::Wildcard(_) => None,
-                })
-                .take(MAX_ELEMENTS)
-                .collect();
+            let (state, fitted) = advance(&element, &typed.scope, model, |child| range_of(child).end > offset);
+            out.elements = elements_after(schema, model, &state, &element, &typed.scope, fitted.then_some(offset));
         }
     }
     out

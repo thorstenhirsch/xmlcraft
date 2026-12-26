@@ -9,6 +9,7 @@ use xmlcraft_complete::{
     xsd_attribute_snippet, xsd_choices_at, xsd_element_snippet,
 };
 use xmlcraft_engine::doc_kind::DocKind;
+use xmlcraft_engine::hover::Hover;
 use xmlcraft_engine::html_choices;
 use xmlcraft_engine::language::{JsonFlavor, Language};
 use xmlcraft_engine::schema::Schema;
@@ -171,6 +172,27 @@ impl XmlCraftApp {
         view.helpers.choices(version, offset, html, || doc.editor().text()).cloned()
     }
 
+    /// What the grammar says of what a choice would put into the text: the same words as resting on it once it is there.
+    fn choice_tip(&mut self, ctx: &egui::Context, what: &Insert, scope: &[Declaration]) -> Option<Hover> {
+        let (replaced, snippet, name) = match what {
+            Insert::Element(choice) => {
+                let selection = self.session.active_document()?.editor().primary();
+                (selection.start()..selection.end(), self.element_snippet_for(choice, scope)?, &choice.name)
+            }
+            Insert::Attribute { name, at, first_value, declare } => {
+                let snippet = match declare {
+                    Some(_) => xsd_attribute_snippet(name, first_value.as_deref(), declare.as_ref()),
+                    None => attribute_snippet(name, first_value.as_deref()),
+                };
+                (*at..*at, snippet, name)
+            }
+            // (An entity and a value are what their row says they are.)
+            Insert::Entity(_) | Insert::Value(_) => return None,
+        };
+        let name_at = snippet.text.find(name.as_str())?;
+        self.would_be_hover(ctx, replaced, &snippet.text, name_at)
+    }
+
     /// Put an element at the caret, with what its declaration requires when the option is on. `scope` are the namespace declarations at
     /// the caret (from the choices), for the names an XML Schema element is written with.
     pub(crate) fn insert_element(&mut self, choice: &ElementChoice, scope: &[Declaration]) {
@@ -250,7 +272,9 @@ impl XmlCraftApp {
 }
 
 /// One row of a list: the name, with a mark for what is required, greyed when it is used already. A double click is what the row is for.
-fn row(ui: &mut egui::Ui, name: &str, detail: Option<&str>, mandatory: bool, used: bool, selected: bool, scroll: bool) -> egui::Response {
+fn row(ui: &mut egui::Ui, entry: &Entry, selected: bool, scroll: bool) -> egui::Response {
+    let &Entry { mandatory, used, blocked: faint, .. } = entry;
+    let (name, detail) = (entry.name.as_str(), entry.detail.as_deref());
     let t = Tokens::get(ui.ctx());
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
     let label = if mandatory { format!("{name} (required)") } else { name.to_owned() };
@@ -263,7 +287,7 @@ fn row(ui: &mut egui::Ui, name: &str, detail: Option<&str>, mandatory: bool, use
     } else if response.hovered() && !used {
         ui.painter().rect_filled(rect, 0.0, t.hover);
     }
-    let color = if used { t.text_faint } else { t.text };
+    let color = if used || faint { t.text_faint } else { t.text };
     if mandatory {
         ui.painter().text(rect.left_center() + vec2(MARGIN + 6.0, 0.0), egui::Align2::CENTER_CENTER, "!", theme::semibold(12.0), t.accent);
     }
@@ -417,6 +441,8 @@ struct Entry {
     detail: Option<String>,
     mandatory: bool,
     used: bool,
+    /// Putting it at the caret would leave what follows with no place.
+    blocked: bool,
     /// What choosing it does; none for what cannot be chosen (an attribute that is there already).
     insert: Option<Insert>,
 }
@@ -450,9 +476,10 @@ fn groups_of(choices: &Choices) -> Vec<Group> {
                 .iter()
                 .map(|c| Entry {
                     name: c.name.clone(),
-                    detail: c.empty.then(|| "EMPTY".to_owned()),
+                    detail: if c.blocked { Some(tl!("does not fit here").to_owned()) } else { c.empty.then(|| "EMPTY".to_owned()) },
                     mandatory: c.mandatory,
                     used: false,
+                    blocked: c.blocked,
                     insert: Some(Insert::Element(c.clone())),
                 })
                 .collect(),
@@ -471,6 +498,7 @@ fn groups_of(choices: &Choices) -> Vec<Group> {
                     detail: (!values.is_empty()).then(|| values.join(" | ")),
                     mandatory: *mandatory,
                     used: *used,
+                    blocked: false,
                     insert: match (used, choices.attribute_at) {
                         (false, Some(at)) => {
                             Some(Insert::Attribute { name: name.clone(), at, first_value: values.first().cloned(), declare: declare.clone() })
@@ -491,7 +519,14 @@ fn groups_of(choices: &Choices) -> Vec<Group> {
             entries: choices
                 .values
                 .iter()
-                .map(|v| Entry { name: v.clone(), detail: None, mandatory: false, used: false, insert: Some(Insert::Value(v.clone())) })
+                .map(|v| Entry {
+                    name: v.clone(),
+                    detail: None,
+                    mandatory: false,
+                    used: false,
+                    blocked: false,
+                    insert: Some(Insert::Value(v.clone())),
+                })
                 .collect(),
         });
     }
@@ -508,6 +543,7 @@ fn groups_of(choices: &Choices) -> Vec<Group> {
                     detail: value.as_deref().and_then(shown_value),
                     mandatory: false,
                     used: false,
+                    blocked: false,
                     insert: Some(Insert::Entity(name.clone())),
                 })
                 .collect(),
@@ -615,7 +651,23 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
             section(ui, &group.title, &group.name, group.empty);
             for (i, entry) in group.entries.iter().enumerate() {
                 let chosen = selected == Some((g, i)) && had_focus;
-                let response = row(ui, &entry.name, entry.detail.as_deref(), entry.mandatory, entry.used, chosen, moved);
+                let mut response = row(ui, entry, chosen, moved);
+                if response.hovered() {
+                    let tip = entry.insert.as_ref().and_then(|what| app.choice_tip(&ui.ctx().clone(), what, &choices.scope));
+                    if tip.is_some() || entry.blocked {
+                        let blocked = entry.blocked;
+                        response = response.on_hover_ui(|ui| {
+                            ui.set_max_width(320.0);
+                            if let Some(tip) = &tip {
+                                crate::hover_help::show(ui, tip);
+                            }
+                            if blocked {
+                                let why = tl!("Put here, what follows would have no place. It can still replace a selection.");
+                                ui.label(egui::RichText::new(why).font(theme::regular(12.0)).color(Tokens::get(ui.ctx()).text_muted));
+                            }
+                        });
+                    }
+                }
                 if response.double_clicked()
                     && let Some(what) = &entry.insert
                 {

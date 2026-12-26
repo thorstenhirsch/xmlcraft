@@ -1243,3 +1243,50 @@ fn what_is_under_the_pointer_is_described_from_the_dtd_or_the_schema() {
     assert_eq!(found["title"], "n : xs:int", "{found}");
     assert_eq!(found["documentation"], "A count.");
 }
+
+#[test]
+fn entry_helpers_offer_wildcard_names_and_nothing_that_would_break_what_follows() {
+    let mut a = Automation::new();
+    let dtd = "<!DOCTYPE r [<!ELEMENT r (a, b*, c)><!ELEMENT a EMPTY><!ELEMENT b EMPTY><!ELEMENT c EMPTY>]>\n<r><a/><c/></r>\n";
+    let id = ok(&mut a, "doc_new", json!({ "text": dtd }))["id"].as_u64().expect("id");
+    let found = ok(&mut a, "xml_entry_helpers", json!({ "id": id, "line": 2, "column": 8 }));
+    let names = |v: &serde_json::Value| {
+        v["elements"].as_array().expect("elements").iter().map(|e| e["name"].as_str().unwrap_or("").to_owned()).collect::<Vec<_>>()
+    };
+    assert_eq!(names(&found), ["b", "c"], "{found}");
+    assert_eq!((&found["elements"][0]["fits"], &found["elements"][1]["fits"]), (&json!(true), &json!(false)), "a second c would have nowhere to go");
+    let dir = tempfile::tempdir().expect("dir");
+    std::fs::write(
+        dir.path().join("w.xsd"),
+        "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\"><xs:element name=\"box\"><xs:complexType><xs:sequence><xs:any processContents=\"lax\" maxOccurs=\"unbounded\"/></xs:sequence></xs:complexType></xs:element><xs:element name=\"pen\" type=\"xs:string\"/></xs:schema>",
+    )
+    .expect("writes");
+    std::fs::write(
+        dir.path().join("w.xml"),
+        "<box xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:noNamespaceSchemaLocation=\"w.xsd\">\n\n</box>\n",
+    )
+    .expect("writes");
+    let found = ok(&mut a, "xml_entry_helpers", json!({ "path": dir.path().join("w.xml"), "line": 2, "column": 1 }));
+    assert_eq!(names(&found), ["box", "pen"], "what the wildcard lets in: {found}");
+}
+
+#[test]
+fn entry_helpers_offer_the_types_that_stand_for_an_abstract_one() {
+    let mut a = Automation::new();
+    let dir = tempfile::tempdir().expect("dir");
+    std::fs::write(
+        dir.path().join("p.xsd"),
+        "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\"><xs:complexType name=\"Pet\" abstract=\"true\"/>\
+         <xs:complexType name=\"Cat\"><xs:complexContent><xs:extension base=\"Pet\"/></xs:complexContent></xs:complexType>\
+         <xs:element name=\"pet\" type=\"Pet\"/></xs:schema>",
+    )
+    .expect("writes");
+    std::fs::write(
+        dir.path().join("p.xml"),
+        "<pet xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:noNamespaceSchemaLocation=\"p.xsd\"/>\n",
+    )
+    .expect("writes");
+    let found = ok(&mut a, "xml_entry_helpers", json!({ "path": dir.path().join("p.xml"), "line": 1, "column": 5 }));
+    let first = &found["attributes"][0];
+    assert_eq!((&first["name"], &first["required"], &first["values"]), (&json!("xsi:type"), &json!(true), &json!(["Cat"])), "{found}");
+}
