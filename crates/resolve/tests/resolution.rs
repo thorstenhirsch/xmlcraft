@@ -699,3 +699,19 @@ fn a_connection_that_failed_and_a_fault_of_the_server_are_asked_again() {
         assert_eq!(w.net.urls().len(), 2 * asked, "{answer}");
     }
 }
+
+#[test]
+fn what_was_asked_for_is_listed_once_for_each_answer() {
+    let w = World::new();
+    w.net.serve("https://example.org/a.xsd", "<schema/>");
+    let r = w.resolver();
+    for _ in 0..3 {
+        r.resolve(&Request::uri("http://example.org/a.xsd", ""), &mut Budget::new()).expect("found");
+        r.resolve(&Request::uri("gone.xsd", ""), &mut Budget::new()).expect_err("nothing");
+    }
+    let lookups = r.lookups();
+    // (The second time it comes from the cache: another answer.)
+    let listed: Vec<(&str, bool)> = lookups.iter().map(|l| (l.what.as_str(), l.result.is_ok())).collect();
+    assert_eq!(listed, [("http://example.org/a.xsd", true), ("gone.xsd", false), ("http://example.org/a.xsd", true)]);
+    assert!(lookups.iter().all(|l| !l.trail.steps.is_empty()));
+}
