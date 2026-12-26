@@ -1265,7 +1265,10 @@ fn run_command(editor: &mut Editor, view: &mut ViewState, command: Command, read
             }
         }
         Command::SelectAll => editor.select_all(),
-        Command::KeepPrimaryCaret => editor.keep_primary_only(),
+        Command::KeepPrimaryCaret => {
+            editor.end_snippet();
+            editor.keep_primary_only();
+        }
         _ if read_only => {}
         Command::Backspace => drop(editor.backspace()),
         Command::Delete => drop(editor.delete_forward()),
@@ -1274,8 +1277,17 @@ fn run_command(editor: &mut Editor, view: &mut ViewState, command: Command, read
         Command::DeleteToLineStart => drop(editor.delete_to_line_start()),
         Command::DeleteToLineEnd => drop(editor.delete_to_line_end()),
         Command::Newline => drop(editor.insert_newline()),
-        Command::Indent => drop(editor.indent()),
-        Command::Outdent => drop(editor.outdent()),
+        // (Inside a snippet, Tab and Shift+Tab move between its stops.)
+        Command::Indent => {
+            if !editor.next_stop() {
+                editor.indent();
+            }
+        }
+        Command::Outdent => {
+            if !editor.previous_stop() {
+                editor.outdent();
+            }
+        }
         Command::Undo => drop(editor.undo()),
         Command::Redo => drop(editor.redo()),
     }

@@ -46,6 +46,7 @@ mod schemastore;
 mod schematron;
 mod script;
 mod settings;
+mod snippets;
 mod soap_proxy;
 mod tools;
 mod update;
