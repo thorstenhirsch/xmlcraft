@@ -25,11 +25,11 @@ pub(crate) fn tools() -> Vec<ToolDef> {
     vec![
         ToolDef {
             name: "json_definition",
-            title: "Find where a $ref of a JSON or YAML document points",
-            description: "Find the target of the `$ref` at a place of a JSON, JSONC, JSON5, BSON (Extended JSON) or YAML document (JSON Schema, OpenAPI): `#/definitions/x` or `other.json#/x`, the fragment a JSON Pointer (RFC 6901: `~0`, `~1` and percent-encoding are decoded). A file part is read with the resolver the \
-                      validation uses (open documents, the schemas that ship with the app, files through the root confinement; nothing is downloaded unless the session works online), relative to the document. Only one hop is followed. `$id` and `$anchor` references are not resolved. \
+            title: "Find where a $ref or alias of a JSON or YAML document points",
+            description: "Find the target of the `$ref`, `$dynamicRef` or `$recursiveRef` at a place of a JSON, JSONC, JSON5, BSON (Extended JSON) or YAML document (JSON Schema, OpenAPI), or of the YAML alias there: `#/definitions/x`, `#name` or `other.json#/x`, the fragment a JSON Pointer (RFC 6901: `~0`, `~1` and percent-encoding are decoded) or a name that `$anchor`, `$dynamicAnchor` or `$id: \"#name\"` declares; the reference is resolved against the `$id` in effect. A file part is read with the resolver the \
+                      validation uses (open documents, the schemas that ship with the app, files through the root confinement; nothing is downloaded unless the session works online), relative to the document. Only one hop is followed. \
                       `line` and `column` (from 1) or a byte `offset` say the place (text needs `language`); the result has `found`, `reference`, the `file` (when it is another document), the byte range, the `line` and `column` (from 1) of the target's name \
-                      (the member's key; the start of the item for an array element) and `selected`. A place that is no `$ref` is `found: false`; a reference that cannot be followed (the file is not available, the pointer names nothing) is an error that says why.",
+                      (the member's key; the start of the item for an array element) and `selected`. A place that is neither is `found: false`; a reference that cannot be followed (the file is not available, the pointer names nothing) is an error that says why.",
             input_schema: json!({ "type": "object", "properties": data_position_properties(), "additionalProperties": false }),
             read_only: true,
             destructive: false,
