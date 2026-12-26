@@ -650,6 +650,10 @@ impl XmlCraftApp {
             Some(Skipped::Failed) => fmt(tl!("Checking {name} failed. This is a bug; the document is unchanged."), &[("name", &name)]),
             // (Only a validation is stopped by the person.)
             Some(Skipped::Cancelled) => fmt(tl!("{name} is not checked"), &[("name", &name)]),
+            // (A data file this large is read without a tree, which a JSON Schema needs.)
+            None if analysis.error_count() == 0 && analysis.large && analysis.language.is_data() => {
+                fmt(tl!("{name} has no syntax errors. A file this large is not checked against a schema."), &[("name", &name)])
+            }
             None if analysis.error_count() == 0 && !analysis.language.says_well_formed() => {
                 fmt(tl!("{name} has no syntax errors"), &[("name", &name)])
             }

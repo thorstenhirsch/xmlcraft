@@ -160,8 +160,8 @@ pub struct Analysis {
     pub root_namespace: Option<String>,
     /// The text was not analysed, and why.
     pub skipped: Option<Skipped>,
-    /// Large-file mode: an XML text over [`MAX_ANALYSED_BYTES`], read without a syntax tree. It has its well-formedness, outline and
-    /// folds, and nothing that needs the tree; it is not checked against a DTD or a schema.
+    /// Large-file mode: an XML or JSON text over [`MAX_ANALYSED_BYTES`], read without a syntax tree. It has its well-formedness, outline
+    /// and folds, and nothing that needs the tree; its analysis is not checked against a DTD or a schema.
     pub large: bool,
     /// The RELAX NG schema that an `<?xml-model?>` of an XML document names (the first, as written).
     pub relaxng: Option<String>,
@@ -169,7 +169,7 @@ pub struct Analysis {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Skipped {
-    /// Larger than [`MAX_ANALYSED_BYTES`], and not an XML document that large-file mode reads (or larger than that reads).
+    /// Larger than [`MAX_ANALYSED_BYTES`], and not an XML or JSON document that large-file mode reads (or larger than that reads).
     TooLarge,
     /// The analysis itself failed (a bug); the document is untouched.
     Failed,
@@ -220,7 +220,7 @@ impl Analysis {
     }
 
     /// The analysis of a text that has nothing to be listed, outlined or folded.
-    fn empty(version: u64, language: Language) -> Self {
+    pub(crate) fn empty(version: u64, language: Language) -> Self {
         Self {
             version,
             language,
@@ -298,10 +298,10 @@ pub fn analyze_as(language: Language, text: &str, version: u64) -> Analysis {
 /// The reading of [`analyze_as`], without the places of the folds.
 fn read_as(language: Language, text: &str, version: u64) -> Analysis {
     if text.len() > MAX_ANALYSED_BYTES {
-        return if reads_large(language, text.len()) {
-            crate::large_analysis::analyze_large(text, version, &Limits::default())
-        } else {
-            Analysis::skipped(version, language, Skipped::TooLarge)
+        return match language {
+            _ if !reads_large(language, text.len()) => Analysis::skipped(version, language, Skipped::TooLarge),
+            Language::Json(flavor) => crate::large_json::analyze_large_json(text, version, flavor),
+            _ => crate::large_analysis::analyze_large(text, version, &Limits::default()),
         };
     }
     if let Language::Json(flavor) = language {
@@ -361,7 +361,7 @@ fn read_as(language: Language, text: &str, version: u64) -> Analysis {
 
 /// Whether large-file mode reads a text of this language and length.
 fn reads_large(language: Language, length: usize) -> bool {
-    language == Language::Xml && length <= Limits::default().max_bytes
+    matches!(language, Language::Xml | Language::Json(_)) && length <= Limits::default().max_bytes
 }
 
 fn outline_of(root: &xmlcraft_syntax::SyntaxNode, text: &str) -> (Vec<OutlineItem>, bool) {

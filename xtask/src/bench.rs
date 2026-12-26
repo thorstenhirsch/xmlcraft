@@ -36,6 +36,7 @@ type Scenario = fn() -> Result<Measured>;
 /// Every scenario: its name, what it stands for and how to run it.
 const SCENARIOS: &[(&str, &str, Scenario)] = &[
     ("open_100mb", "open a 100 MB file: bytes to a document", open_100mb),
+    ("analyse_100mb_json", "problems, outline and folds of a 100 MB JSON document, read without a tree", analyse_100mb_json),
     ("scroll_100mb_far", "show 60 lines after a jump to a far place in a 100 MB document (cold)", scroll_100mb_far),
     (
         "widest_line_100mb",
@@ -210,6 +211,30 @@ fn reparse_1mb() -> Result<Measured> {
 
 fn reparse_10mb() -> Result<Measured> {
     reparse(10 * 1024 * 1024, 3)
+}
+
+fn analyse_100mb_json() -> Result<Measured> {
+    use std::fmt::Write as _;
+    let mut text = String::from("[\n");
+    let mut i = 0usize;
+    while text.len() < 100 * 1024 * 1024 {
+        // (Writing to a string does not fail.)
+        let _ = writeln!(text, "  {{\"id\": {i}, \"name\": \"item {i}\", \"tags\": [\"a\", \"b\"], \"price\": 12.5, \"ok\": true}},");
+        i += 1;
+    }
+    text.push_str("  null\n]\n");
+    let started = Instant::now();
+    let analysis =
+        xmlcraft_engine::analysis::analyze_as(xmlcraft_engine::language::Language::Json(xmlcraft_engine::language::JsonFlavor::Json), &text, 1);
+    let elapsed = started.elapsed();
+    if !analysis.large || analysis.error_count() > 0 {
+        bail!("the document was not read in large-file mode, or has problems");
+    }
+    Ok(Measured {
+        millis: millis(elapsed),
+        what: "once",
+        note: format!("{i} records, {} outline items, {} fold ranges", analysis.outline.len(), analysis.folds.len()),
+    })
 }
 
 fn format_1mb() -> Result<Measured> {
