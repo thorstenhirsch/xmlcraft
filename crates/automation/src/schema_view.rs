@@ -101,7 +101,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
 }
 
 /// The document asked about and the schema that describes it.
-fn model(a: &mut Automation, args: &Value) -> Result<(Source, SchemaModel)> {
+pub(crate) fn model(a: &mut Automation, args: &Value) -> Result<(Source, SchemaModel)> {
     let named = ["id", "path", "text"].iter().any(|k| args.get(*k).is_some_and(|v| !v.is_null()));
     let schema = text_arg(args, "schema");
     // With only `schema`, that file is the document.

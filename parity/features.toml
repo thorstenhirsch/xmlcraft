@@ -395,11 +395,11 @@ title = "Hover documentation, types and diagnostics"
 area = "A"
 tier = "P1"
 milestone = "M2"
-status = "partial"
+status = "shipped"
 commands = []
-tools = ["xquery_hover"]
-evidence = ["crates/ui-egui/tests/problems.rs::the_pointer_resting_on_a_mistake_shows_its_message", "crates/ui-egui/tests/problems.rs::what_is_wrong_at_a_place_is_what_the_hover_tip_says", "crates/engine/src/xquery_assist.rs::hover_says_the_signature_or_the_declaration", "crates/automation/tests/xquery_assist.rs::hover_and_definition_reach_into_the_module_file"]
-notes = "Resting the pointer on text that has a problem shows its message (up to four, the well-formedness ones first, an icon for the severity) in a tip, for well-formedness and, once validated (F8), validity problems of the document; text edited since the analysis shows nothing rather than a tip in the wrong place. In an XQuery document (M7.27, `xquery_hover`) the tip says what the function or variable under the pointer is: a built-in's signature and what it does, the signature and line of a declared function, a global's declaration, where a local variable is bound or which function it is a parameter of, and for a name of an imported module its signature and the module; F12 (`xquery_definition`) goes to the declaration, also into the module file. Missing: the schema's documentation and type of the element or attribute under the pointer (a tip needs the grammar at that place), tips for problems in other files, and a headless tool (the messages are the ones `xml_check` and `xml_validate` return)."
+tools = ["xml_hover", "info_at", "xquery_hover"]
+evidence = ["crates/engine/src/hover.rs::what_the_pointer_is_on_is_read_from_its_tag", "crates/engine/src/hover.rs::a_dtd_declaration_is_written_as_the_dtd_would", "crates/ui-egui/tests/analysis.rs::resting_on_a_name_says_what_the_dtd_declares", "crates/automation/tests/documents.rs::what_is_under_the_pointer_is_described_from_the_dtd_or_the_schema", "crates/ui-egui/tests/problems.rs::the_pointer_resting_on_a_mistake_shows_its_message", "crates/ui-egui/tests/problems.rs::what_is_wrong_at_a_place_is_what_the_hover_tip_says", "crates/engine/src/xquery_assist.rs::hover_says_the_signature_or_the_declaration", "crates/automation/tests/xquery_assist.rs::hover_and_definition_reach_into_the_module_file"]
+notes = "Resting the pointer on text that has a problem shows its message (up to four, the well-formedness ones first, an icon for the severity). On the name of an element or attribute of an XML document it also shows what the grammar declares: from a DTD the content model and the attributes, or the type, default and values of the attribute; from an XML Schema the type, occurrences, content, values and the annotation's documentation. In an XQuery document (`xquery_hover`) it says what the function or variable is, and in JSON and YAML what the JSON Schema says. `xml_hover` and `info_at` answer the same headlessly. Not done: tips for problems in other files."
 
 [[feature]]
 id = "editor.snippets"

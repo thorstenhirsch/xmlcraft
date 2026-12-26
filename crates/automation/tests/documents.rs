@@ -1217,3 +1217,29 @@ fn doc_view_keeps_carets_and_folds_per_view_and_carries_every_edit_into_each() {
     assert!(err(&mut a, "doc_view", json!({ "id": id, "action": "switch" })).contains("view"));
     assert!(err(&mut a, "doc_view", json!({ "id": id, "action": "switch", "view": 9 })).contains("view"));
 }
+
+#[test]
+fn what_is_under_the_pointer_is_described_from_the_dtd_or_the_schema() {
+    let mut a = Automation::new();
+    let dtd = "<!DOCTYPE library [<!ELEMENT library (book+)><!ELEMENT book EMPTY><!ATTLIST book kind (old|new) \"new\">]>\n<library><book kind=\"old\"/></library>\n";
+    let id = ok(&mut a, "doc_new", json!({ "text": dtd }))["id"].as_u64().expect("id");
+    let found = ok(&mut a, "xml_hover", json!({ "id": id, "line": 2, "column": 17 }));
+    assert_eq!(found["title"], "kind : one of", "{found}");
+    assert_eq!(found["values"], json!(["old", "new"]));
+    let nothing = ok(&mut a, "xml_hover", json!({ "id": id, "line": 1, "column": 3 }));
+    assert_eq!(nothing["found"], false, "{nothing}");
+    let dir = tempfile::tempdir().expect("dir");
+    std::fs::write(
+        dir.path().join("n.xsd"),
+        "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\"><xs:element name=\"n\" type=\"xs:int\"><xs:annotation><xs:documentation>A count.</xs:documentation></xs:annotation></xs:element></xs:schema>",
+    )
+    .expect("writes");
+    std::fs::write(
+        dir.path().join("n.xml"),
+        "<n xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:noNamespaceSchemaLocation=\"n.xsd\">7</n>",
+    )
+    .expect("writes");
+    let found = ok(&mut a, "xml_hover", json!({ "path": dir.path().join("n.xml"), "line": 1, "column": 2 }));
+    assert_eq!(found["title"], "n : xs:int", "{found}");
+    assert_eq!(found["documentation"], "A count.");
+}

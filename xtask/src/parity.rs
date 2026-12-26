@@ -109,6 +109,7 @@ const TOOL_FILES: &[&str] = &[
     "crates/automation/src/project.rs",
     "crates/automation/src/complete.rs",
     "crates/automation/src/entry_helpers.rs",
+    "crates/automation/src/hover.rs",
     "crates/automation/src/assign.rs",
     "crates/automation/src/bundled.rs",
     "crates/automation/src/convert.rs",

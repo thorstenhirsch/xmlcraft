@@ -4,7 +4,7 @@
 //! cargo run -p xmlcraft-ui-egui --example shot -- out.png [--size 1440x900] [--scale 2] [--theme light|dark|system]
 //!     [--tabs a.xml,b.xml] [--active 0] [--width 1200] [--open FILE.xml [--find TEXT] [--goto LINE:COL] [--command ID]...]
 //!     [--panes outline,entry_helpers,problems,search] [--right entry_helpers] [--search TEXT [--search-in DIR]]
-//!     [--activate problems] [--project DIR] [--also FILE]... [--type LABEL=TEXT]... [--click LABEL]... [--wait TEXT [--wait-secs N]] [--wait-before TEXT]...
+//!     [--activate problems] [--project DIR] [--also FILE]... [--type LABEL=TEXT]... [--click LABEL]... [--hover LINE:COL] [--wait TEXT [--wait-secs N]] [--wait-before TEXT]...
 //! ```
 //! `--bookmarks 3,8` bookmarks those lines (from 1) of the `--open` file before the commands run.
 //! `--activate PANEL` makes that panel the shown tab of its group; `--click LABEL` (repeatable) clicks the widget with that accessible
@@ -67,6 +67,7 @@ fn main() -> Result<(), String> {
     let mut search_in: Option<String> = None;
     let mut activate: Vec<Panel> = Vec::new();
     let mut clicks: Vec<String> = Vec::new();
+    let mut hover: Option<(usize, usize)> = None;
     let mut also: Vec<std::path::PathBuf> = Vec::new();
     let mut project: Option<std::path::PathBuf> = None;
     let mut types: Vec<(String, String)> = Vec::new();
@@ -110,6 +111,15 @@ fn main() -> Result<(), String> {
                 untils.push((label.to_owned(), text.to_owned()));
             }
             Some("click") => clicks.push(args.next().ok_or("--click needs an accessible name")?),
+            Some("hover") => {
+                let v = args.next().unwrap_or_default();
+                let (line, column) = v.split_once(':').ok_or("--hover LINE:COL")?;
+                let place = (line.parse::<usize>().map_err(|_| "bad line")?, column.parse::<usize>().map_err(|_| "bad column")?);
+                if place.0 == 0 || place.1 == 0 {
+                    return Err("--hover counts lines and columns from 1".into());
+                }
+                hover = Some(place);
+            }
             Some("search-in") => search_in = Some(args.next().ok_or("--search-in needs a folder")?),
             Some("caret") => caret = Some(args.next().ok_or("--caret needs a text of the document")?),
             Some("goto") => {
@@ -345,6 +355,19 @@ fn main() -> Result<(), String> {
     }
     std::thread::sleep(Duration::from_millis(250));
     harness.run_steps(4);
+    // `--hover`: the pointer rests on a character of the first screen of the editor, until its tip is up.
+    if let Some((line, column)) = hover {
+        let geometry = harness.state().editor_geometry().ok_or("--hover: no editor is drawn")?;
+        let at = egui::pos2(
+            geometry.text_x + geometry.column_width * (column as f32 - 0.5),
+            geometry.origin.y + geometry.row_height * (line as f32 - 0.5),
+        );
+        harness.hover_at(at);
+        for _ in 0..60 {
+            std::thread::sleep(Duration::from_millis(20));
+            harness.run_steps(1);
+        }
+    }
     let mut image = harness.render()?;
     if let Some(w) = width.filter(|w| *w < image.width()) {
         let h = (f64::from(image.height()) * f64::from(w) / f64::from(image.width())).round() as u32;

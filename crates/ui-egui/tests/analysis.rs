@@ -347,3 +347,20 @@ fn underlines_and_problems_stay_on_their_text_before_it_is_read_again() {
     let selected = editor.primary().sel;
     assert_eq!(editor.text().get(selected.start()..selected.end()), Some("</c"), "the jump goes where the problem is now");
 }
+
+#[test]
+fn resting_on_a_name_says_what_the_dtd_declares() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut h = shell();
+    open(&mut h, &file(dir.path(), "tip.xml", "<!DOCTYPE a [<!ELEMENT a (b+)><!ELEMENT b EMPTY>]>\n<a><b/></a>\n"));
+    let geometry = h.state().editor_geometry().expect("the editor was drawn");
+    // Line 2: the pointer goes to the name of the root element.
+    let at = egui::pos2(geometry.text_x + geometry.column_width * 1.5, geometry.origin.y + geometry.row_height * 1.5);
+    h.hover_at(at);
+    let started = std::time::Instant::now();
+    while h.query_by_label_contains("content: (b+)").is_none() {
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "waiting for the tip");
+        h.run_steps(1);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}

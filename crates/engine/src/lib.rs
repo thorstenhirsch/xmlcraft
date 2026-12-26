@@ -22,6 +22,7 @@ pub mod file_watch;
 pub mod folding;
 pub mod generate;
 pub mod grid;
+pub mod hover;
 mod html_analysis;
 pub mod html_choices;
 pub mod html_complete;
