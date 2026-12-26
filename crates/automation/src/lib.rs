@@ -43,6 +43,7 @@ mod schema_view;
 mod schemastore;
 mod schematron;
 mod script;
+mod settings;
 mod soap_proxy;
 mod tools;
 mod update;

@@ -15,6 +15,7 @@ pub mod doc_kind;
 mod document;
 mod dtd_analysis;
 pub mod dtd_assist;
+pub mod editor_preferences;
 pub mod einvoice;
 pub mod elements;
 pub mod file_watch;
@@ -76,6 +77,7 @@ mod yaml_assist;
 mod yaml_quickfix;
 
 pub use document::{Document, FileStamp, MAX_OPEN_BYTES, OpenError, PdfEmbedded, SaveAsPrep, SaveError};
+pub use editor_preferences::EditorPreferences;
 pub use recent::Recent;
 
 /// The open documents, and which one is shown.
@@ -86,6 +88,7 @@ pub struct Session {
     next_id: u64,
     untitled: usize,
     recent: Recent,
+    preferences: EditorPreferences,
 }
 
 impl std::fmt::Debug for Session {
@@ -100,6 +103,31 @@ impl std::fmt::Debug for Session {
 impl Session {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// What new documents are written with and what the editor does as you type.
+    pub fn editor_preferences(&self) -> &EditorPreferences {
+        &self.preferences
+    }
+
+    /// Use these from now on: what typing does and how wide a tab is shown change in every open document; line endings and
+    /// indentation are taken by the documents opened or made from now on.
+    pub fn set_editor_preferences(&mut self, preferences: EditorPreferences) {
+        self.preferences = preferences.sanitized();
+        for document in &mut self.documents {
+            document.apply_preferences(&self.preferences);
+        }
+    }
+
+    /// A new document that is not a file yet, made by the app (a template, a generated schema), shown and named `name`: `text` is
+    /// written with the line ending chosen for new documents. Returns its index.
+    pub fn new_generated(&mut self, name: &str, text: &str) -> usize {
+        let index = self.new_document();
+        if let Some(document) = self.documents.get_mut(index) {
+            document.name_untitled(name);
+            document.load_generated(text, self.preferences.new_line_ending);
+        }
+        index
     }
 
     /// The files opened or saved lately, newest first.
@@ -190,7 +218,9 @@ impl Session {
     pub fn new_document(&mut self) -> usize {
         self.untitled += 1;
         let id = self.next_id();
-        self.documents.push(Document::untitled(id, self.untitled));
+        let mut document = Document::untitled(id, self.untitled);
+        document.adopt_preferences(&self.preferences);
+        self.documents.push(document);
         let index = self.documents.len() - 1;
         self.active = Some(index);
         index
@@ -217,7 +247,9 @@ impl Session {
         }
         let id = self.next_id();
         let remembered = path.clone();
-        self.documents.push(Document::from_bytes(id, path, bytes, stamp)?);
+        let mut document = Document::from_bytes(id, path, bytes, stamp)?;
+        document.adopt_preferences(&self.preferences);
+        self.documents.push(document);
         if let Some(path) = remembered {
             self.recent.push(path);
         }

@@ -152,6 +152,8 @@ fn preferences_say_how_much_a_catalog_maps_and_why_one_is_not_used() {
     h.state_mut().add_user_catalog(bad.to_str().expect("utf-8"));
     assert!(h.state_mut().execute("app.preferences"));
     h.run_steps(4);
+    h.get_by_label("Schemas").click();
+    h.run_steps(3);
     assert!(h.query_by_label("1 entry").is_some());
     assert!(h.query_by_label_contains("Not used: the root element is not a `catalog`").is_some());
 }

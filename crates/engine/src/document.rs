@@ -11,6 +11,7 @@ use std::time::SystemTime;
 
 use xmlcraft_editor::{Editor, Settings, Syntax};
 
+use crate::editor_preferences::EditorPreferences;
 use crate::language::{JsonFlavor, Language};
 use xmlcraft_format::{BlankLines, FormatError, FormatOptions, Indent};
 use xmlcraft_syntax::{Lexer, TokenKind};
@@ -468,6 +469,47 @@ impl Document {
         self.stamp = stamp;
     }
 
+    /// Take what typing does and how wide a tab is shown from the person's preferences.
+    pub fn apply_preferences(&mut self, preferences: &EditorPreferences) {
+        let mut settings = self.editor.settings().clone();
+        settings.tab_width = preferences.tab_width;
+        settings.auto_pair = preferences.auto_pair;
+        settings.auto_close = preferences.auto_close;
+        self.editor.set_settings(settings);
+    }
+
+    /// Take the preferences for a document that was just made or opened: also how new lines are ended and indented, where its
+    /// text does not say.
+    pub fn adopt_preferences(&mut self, preferences: &EditorPreferences) {
+        self.apply_preferences(preferences);
+        let mut settings = self.editor.settings().clone();
+        if self.line_endings().total() == 0 {
+            settings.eol = preferences.new_line_ending;
+        }
+        let buffer = self.editor.buffer();
+        let mut end = buffer.len().min(INDENT_SAMPLE);
+        while end > 0 && !buffer.is_boundary(end) {
+            end -= 1;
+        }
+        let head = buffer.slice(0..end).unwrap_or_default();
+        match detect_indent(&head, self.language()) {
+            None => (settings.use_tabs, settings.indent_size) = (preferences.use_tabs, preferences.indent_size),
+            // (Tabs say nothing about how wide a level is.)
+            Some((true, None)) => settings.indent_size = preferences.indent_size,
+            Some(_) => {}
+        }
+        self.editor.set_settings(settings);
+    }
+
+    /// Give a document the app made this text, written with `eol`.
+    pub fn load_generated(&mut self, text: &str, eol: Eol) {
+        let text = convert(text, eol.in_buffer());
+        self.editor.load(&text);
+        let mut settings = self.editor.settings().clone();
+        settings.eol = eol;
+        self.editor.set_settings(settings);
+    }
+
     /// The text with the line breaks it is written with (those of a CR document are CR): what is kept of unsaved work.
     pub fn text_as_written(&self) -> String {
         let text = self.editor.text();
@@ -861,7 +903,12 @@ impl Document {
     /// Replace the text with the contents of the file as they are now on disk (revert, or accepting a change made elsewhere). The undo
     /// history is dropped.
     pub fn reload(&mut self, bytes: &[u8], stamp: Option<FileStamp>) -> Result<(), OpenError> {
-        let fresh = Self::from_bytes(self.id, self.path.clone(), bytes, stamp)?;
+        let mut fresh = Self::from_bytes(self.id, self.path.clone(), bytes, stamp)?;
+        // What the person chose for typing stays; what the file says is read from it again.
+        let chosen = self.editor.settings();
+        let mut settings = fresh.editor.settings().clone();
+        (settings.tab_width, settings.auto_pair, settings.auto_close) = (chosen.tab_width, chosen.auto_pair, chosen.auto_close);
+        fresh.editor.set_settings(settings);
         let before = self.editor.version();
         // The bookmarked lines stay marked, where the new text has them.
         let marked = self.editor.bookmarked_lines();
@@ -912,14 +959,17 @@ fn editor_for(text: &str, language: Language) -> Editor {
 /// Editor settings for a text: its dominant line ending and its indentation.
 fn settings_for(text: &str, language: Language) -> Settings {
     let endings = LineEndings::count(text);
-    let (use_tabs, indent_size) = detect_indent(text, language);
-    Settings { eol: endings.for_new_lines().unwrap_or_default(), use_tabs, indent_size, ..Settings::default() }
+    let (use_tabs, step) = detect_indent(text, language).unwrap_or((false, None));
+    Settings { eol: endings.for_new_lines().unwrap_or_default(), use_tabs, indent_size: step.unwrap_or(2), ..Settings::default() }
 }
+
+/// How much of a text is looked at for its indentation, when preferences are taken.
+const INDENT_SAMPLE: usize = 64 * 1024;
 
 /// Tabs or spaces, and how many spaces, judged from the first thousand lines: the most common step by which indentation deepens,
 /// the smaller of two as common. Lines that only continue something say nothing about it and are left out: in XML and HTML the
 /// lines that do not start with `<` (an attribute lined up under its tag, the text of a comment), in YAML the lines of a block scalar.
-fn detect_indent(text: &str, language: Language) -> (bool, usize) {
+fn detect_indent(text: &str, language: Language) -> Option<(bool, Option<usize>)> {
     let (mut tabs, mut spaces) = (0usize, 0usize);
     let mut steps = [0usize; 9];
     let mut previous = 0usize;
@@ -956,8 +1006,9 @@ fn detect_indent(text: &str, language: Language) -> (bool, usize) {
         .skip(1)
         .filter(|(_, count)| **count > 0)
         .max_by_key(|(size, count)| (**count, std::cmp::Reverse(*size)))
-        .map_or(2, |(size, _)| size);
-    (tabs > spaces, best)
+        .map(|(size, _)| size);
+    // (No line is indented: the text says nothing, and the person's preference decides.)
+    (tabs + spaces > 0).then_some((tabs > spaces, best))
 }
 
 /// Whether a line of YAML ends with the indicator of a block scalar (`|`, `>`, with chomping and indentation).
@@ -1318,9 +1369,13 @@ mod tests {
         assert!(!d.is_dirty());
     }
 
+    fn detected(text: &str, language: Language) -> (bool, usize) {
+        detect_indent(text, language).map_or((false, 2), |(tabs, step)| (tabs, step.unwrap_or(2)))
+    }
+
     #[test]
     fn indentation_detection() {
-        let of = |text| detect_indent(text, Language::Dtd);
+        let of = |text| detected(text, Language::Dtd);
         assert_eq!(of("a\n  b\n    c\n  d\ne"), (false, 2));
         assert_eq!(of("a\n   b\n      c\n"), (false, 3));
         assert_eq!(of("a\n\tb\n\t\tc\n"), (true, 2));
@@ -1331,11 +1386,11 @@ mod tests {
 
     #[test]
     fn lines_that_continue_something_do_not_decide_the_indentation() {
-        let xml = |text| detect_indent(text, Language::Xml);
+        let xml = |text| detected(text, Language::Xml);
         assert_eq!(xml("<r xmlns:a=\"a\"\n      xmlns:b=\"b\">\n  <c/>\n</r>"), (false, 2), "an attribute under its tag");
         assert_eq!(xml("<r>\n<!--\n       art\n       more\n-->\n<a>\n    <b/>\n</a>\n</r>"), (false, 4), "a comment's text");
         assert_eq!(xml("<r>\n\t<a>\n       words\n\t</a>\n</r>"), (true, 2));
-        let yaml = |text| detect_indent(text, Language::Yaml);
+        let yaml = |text| detected(text, Language::Yaml);
         assert_eq!(yaml("a:\n  b:\n  - 1\nd: |\n       deep\n       down\ne: >2- # note\n     x\n"), (false, 2));
         assert_eq!(yaml("k: |\n  text\na:\n    b: 1\n"), (false, 4), "what follows a block is counted again");
     }

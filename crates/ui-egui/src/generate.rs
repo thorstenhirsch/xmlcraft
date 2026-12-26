@@ -223,12 +223,9 @@ impl XmlCraftApp {
 
     /// A new document that is not a file yet, with `text`, shown; its id.
     pub(crate) fn open_generated(&mut self, name: &str, text: &str) -> Option<u64> {
-        let index = self.session.new_document();
+        let index = self.session.new_generated(name, text);
         self.focus_editor = true;
-        let doc = self.session.document_mut(index)?;
-        doc.name_untitled(name);
-        doc.load_written(text);
-        Some(doc.id())
+        self.session.document(index).map(xmlcraft_engine::Document::id)
     }
 
     /// The edits that assign the grammar in document `grammar`, which is a file now, to document `document`, and the location they

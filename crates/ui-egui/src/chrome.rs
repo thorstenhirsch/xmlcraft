@@ -814,7 +814,11 @@ fn status_standing(app: &XmlCraftApp, ui: &mut egui::Ui) -> bool {
         let warnings = plural(warnings, tl!("{count} warning"), tl!("{count} warnings"));
         text = fmt(tl!("{standing}, {warnings}"), &[("standing", &text), ("warnings", &warnings)]);
     }
+    // (The icon stands close to its words, not a field apart.)
+    let spacing = ui.spacing().item_spacing.x;
+    ui.spacing_mut().item_spacing.x = 5.0;
     let (icon_rect, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
+    ui.spacing_mut().item_spacing.x = spacing;
     icons::paint(ui, icon_rect, standing.icon, 12.0, ink);
     let response = ui.add(egui::Button::new(egui::RichText::new(&text).font(theme::regular(11.5)).color(ink)).frame(false));
     // (The header says it too: read out, this one says what it is about.)

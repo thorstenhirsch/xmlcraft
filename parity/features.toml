@@ -179,11 +179,11 @@ title = "Auto-pair quotes and brackets"
 area = "A"
 tier = "P1"
 milestone = "M1"
-status = "partial"
+status = "shipped"
 commands = []
-tools = ["doc_type", "doc_key"]
-evidence = ["crates/editor/src/typing.rs::a_quote_after_an_equals_sign_is_paired_and_the_closing_one_stepped_over", "crates/editor/src/typing.rs::a_quote_anywhere_else_is_only_a_character", "crates/editor/src/typing.rs::backspace_between_an_empty_pair_takes_both_quotes", "crates/editor/src/typing.rs::what_is_typed_after_an_edit_elsewhere_is_read_from_the_new_text", "crates/code-editor/tests/widget.rs::a_quote_typed_in_a_tag_is_paired_but_what_an_input_method_commits_is_not", "crates/automation/tests/documents.rs::typing_and_keys_work_as_the_keyboard_does"]
-notes = "In a tag, a quote typed after `=` (and before something that is not a name or a quote) writes both quotes with the caret between, the closing quote typed next steps over the one that is there, and Backspace between an empty pair removes both; the place is read with the lexer, so a quote in text, a comment or a value opened by the other quote is only a character. An input method's text and a paste are never paired. Typed with the keyboard through `doc_type` and `doc_key` headlessly. Not yet: pairs for brackets (`<!--`, `[`, `(` in a DOCTYPE), wrapping a selection in quotes, and a Preferences switch (the editor setting `auto_pair` exists)."
+tools = ["doc_type", "doc_key", "app_settings"]
+evidence = ["crates/editor/src/typing.rs::a_quote_after_an_equals_sign_is_paired_and_the_closing_one_stepped_over", "crates/editor/src/typing.rs::a_quote_anywhere_else_is_only_a_character", "crates/editor/src/typing.rs::backspace_between_an_empty_pair_takes_both_quotes", "crates/editor/src/typing.rs::what_is_typed_after_an_edit_elsewhere_is_read_from_the_new_text", "crates/code-editor/tests/widget.rs::a_quote_typed_in_a_tag_is_paired_but_what_an_input_method_commits_is_not", "crates/automation/tests/documents.rs::typing_and_keys_work_as_the_keyboard_does", "crates/editor/src/typing.rs::the_openers_of_a_comment_and_a_cdata_section_get_their_closers", "crates/editor/src/typing.rs::a_quote_or_bracket_typed_on_a_selection_goes_around_it", "crates/ui-egui/tests/preferences.rs::the_editors_preferences_are_chosen_here_kept_and_followed"]
+notes = "In XML a quote typed after `=` writes the pair, the closing quote typed next steps over it and Backspace between an empty pair removes both; the `-` that completes `<!--` and the `[` that completes `<![CDATA[` write the closer where nothing would be cut in two. In JSON quotes and `{`/`[` pair where a value can start. A quote (in JSON also a bracket) typed on a selection goes around it. Places are read with the lexer, and an input method's text or a paste is never paired. Preferences turns pairing and end tags off. Not paired: `[` and `(` inside a DOCTYPE."
 
 [[feature]]
 id = "editor.tag-rename-sync"
@@ -311,11 +311,11 @@ title = "Detect, show and convert line endings"
 area = "A"
 tier = "P0"
 milestone = "M1"
-status = "partial"
+status = "shipped"
 commands = []
-tools = ["doc_open", "doc_set_line_endings"]
-evidence = ["crates/editor/src/line_endings.rs::only_the_breaks_that_differ_are_changed_in_one_undoable_step", "crates/ui-egui/tests/status_pickers.rs::the_line_ending_menu_converts_the_file_in_one_undoable_step", "crates/automation/tests/documents.rs::line_endings_and_indentation_are_set_without_touching_anything_else", "crates/engine/src/document.rs::new_lines_use_the_files_line_ending_and_its_indentation", "crates/ui-egui/tests/documents.rs::typing_and_saving_keep_the_encoding_the_byte_order_mark_and_the_line_endings", "crates/engine/src/document.rs::a_character_the_encoding_cannot_hold_is_reported_and_becomes_a_reference_in_the_text", "crates/engine/src/document.rs::a_file_with_cr_endings_has_lines_and_is_written_back_byte_for_byte", "crates/ui-egui/tests/recovery.rs::a_file_with_cr_endings_is_kept_and_recovered_with_them"]
-notes = "LF, CRLF and CR are detected, kept, used for new lines and shown (including mixed). A file whose breaks are all CR has its lines like any other (the text in memory holds LF, and CR is what is written back, byte for byte), in the editor, in find and replace in files, in the folder comparison and in what recovery keeps. The status bar's line-ending menu (and `doc_set_line_endings`) converts the whole file to LF, CRLF or CR as one undoable step that rewrites only the breaks that differ (a lone CR counts as a break). Not yet: the line ending of new documents cannot be chosen in Preferences."
+tools = ["doc_open", "doc_set_line_endings", "app_settings"]
+evidence = ["crates/editor/src/line_endings.rs::only_the_breaks_that_differ_are_changed_in_one_undoable_step", "crates/ui-egui/tests/status_pickers.rs::the_line_ending_menu_converts_the_file_in_one_undoable_step", "crates/automation/tests/documents.rs::line_endings_and_indentation_are_set_without_touching_anything_else", "crates/engine/src/document.rs::new_lines_use_the_files_line_ending_and_its_indentation", "crates/ui-egui/tests/documents.rs::typing_and_saving_keep_the_encoding_the_byte_order_mark_and_the_line_endings", "crates/engine/src/document.rs::a_character_the_encoding_cannot_hold_is_reported_and_becomes_a_reference_in_the_text", "crates/engine/src/document.rs::a_file_with_cr_endings_has_lines_and_is_written_back_byte_for_byte", "crates/ui-egui/tests/recovery.rs::a_file_with_cr_endings_is_kept_and_recovered_with_them", "crates/engine/src/editor_preferences.rs::a_generated_document_is_written_with_the_chosen_line_ending"]
+notes = "LF, CRLF and CR are detected, kept, used for new lines and shown (including mixed). A file whose breaks are all CR has its lines like any other (the text in memory holds LF, and CR is what is written back, byte for byte), in the editor, in find and replace in files, in the folder comparison and in what recovery keeps. The status bar's line-ending menu (and `doc_set_line_endings`) converts the whole file to LF, CRLF or CR as one undoable step that rewrites only the breaks that differ (a lone CR counts as a break). The line ending of new documents is chosen in Preferences."
 
 [[feature]]
 id = "editor.byte-faithful-save"
@@ -1800,11 +1800,11 @@ title = "Persistent settings"
 area = "K"
 tier = "P0"
 milestone = "M0"
-status = "partial"
+status = "shipped"
 commands = ["app.preferences"]
-tools = []
-evidence = ["crates/ui-egui/tests/preferences.rs::the_theme_the_size_and_the_switches_change_at_once", "crates/ui-egui/tests/preferences.rs::the_window_opens_from_the_edit_menu_command_and_done_closes_it", "crates/ui-egui/src/lib.rs::preferences_round_trip", "crates/ui-egui/src/lib.rs::hostile_preference_values_are_repaired"]
-notes = "Theme, pane visibility and pane sizes persist between runs, and damaged or hostile values are repaired on load. Edit ▸ Preferences… (⌘, / Ctrl+,) is one window for the theme, the size of the editor's text, validating while typing, Entry Helpers' required content, the download cache and the catalogs; each change takes effect at once and is kept. Missing: settings for the editor itself (tab width, indentation default, line ending of new documents, auto-pairing and auto-closing, wrapping), the validation delay, a switch for the local network (`XMLCRAFT_ALLOW_PRIVATE_HOSTS`), and a headless tool."
+tools = ["app_settings"]
+evidence = ["crates/ui-egui/tests/preferences.rs::the_theme_the_size_and_the_switches_change_at_once", "crates/ui-egui/tests/preferences.rs::the_window_opens_from_the_edit_menu_command_and_done_closes_it", "crates/ui-egui/src/lib.rs::preferences_round_trip", "crates/ui-egui/src/lib.rs::hostile_preference_values_are_repaired", "crates/ui-egui/tests/preferences.rs::the_editors_preferences_are_chosen_here_kept_and_followed", "crates/automation/tests/documents.rs::the_preferences_are_read_changed_and_followed_by_new_documents", "crates/engine/src/editor_preferences.rs::new_documents_and_files_that_say_nothing_follow_the_preferences", "crates/platform/src/http.rs::the_switch_opens_and_closes_the_local_network_while_the_client_is_in_use"]
+notes = "Edit ▸ Preferences… (⌘, / Ctrl+,) has three pages: Appearance (theme, editor text size, whitespace marks, indentation guides, soft wrap, installed fonts), Editing (indentation, tab width and line ending of new documents, pairing and end tags, validation while typing and its delay, Entry Helpers' required content) and Schemas (the download cache, downloads from the local network, catalogs). Each change takes effect at once and is kept with the pane layout; damaged or hostile values are repaired on load. `app_settings` reads and changes the editor's settings headlessly; the local-network switch is the person's alone and no tool turns it on."
 
 [[feature]]
 id = "app.single-instance"
@@ -1848,11 +1848,11 @@ title = "Headless automation tools for every feature"
 area = "K"
 tier = "P0"
 milestone = "M0"
-status = "partial"
+status = "shipped"
 commands = []
-tools = ["app_info", "command_list"]
-evidence = ["crates/automation/src/lib.rs::arguments_are_checked_against_the_schema_before_the_tool_runs", "crates/automation/src/file_access.rs::a_link_inside_the_root_cannot_lead_out_of_it"]
-notes = "The framework is in place: JSON Schema checked arguments, panics caught, --root confinement including symbolic links. Features add their tools as they ship (`xmlcraft-cli tools` lists them). Missing: some things of the window have none (zoom, hover tips, the add-next-occurrence commands)."
+tools = ["app_info", "command_list", "doc_select"]
+evidence = ["crates/automation/src/lib.rs::arguments_are_checked_against_the_schema_before_the_tool_runs", "crates/automation/src/file_access.rs::a_link_inside_the_root_cannot_lead_out_of_it", "crates/automation/tests/documents.rs::the_next_or_every_occurrence_is_selected_and_typed_over"]
+notes = "Every feature that works on a document or a file has a tool: JSON Schema checked arguments, panics caught, --root confinement including symbolic links (`xmlcraft-cli tools` lists them). What only concerns the window (highlighting, line numbers, zoom, tabs, themes, the command palette, recovery of its sessions) has none and is driven through the opt-in control channel (`xmlcraft-cli ui`)."
 
 [[feature]]
 id = "app.mcp-server"

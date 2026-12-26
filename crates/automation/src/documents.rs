@@ -368,7 +368,9 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             title: "Select text",
             description: "Put the caret of an open document at `line` and `column` (from 1), or select from there to `end_line` and `end_column`. With `columns` true the selection \
                           is a rectangle (as a drag with Alt makes): on every line between the two, the text from the display column of one end to the display column of the other \
-                          (a tab is as wide as it is drawn; a shorter line gets a caret at its end), so that typing edits every line at once. Returns where the selection is.",
+                          (a tab is as wide as it is drawn; a shorter line gets a caret at its end), so that typing edits every line at once. With `occurrences`, then \
+                          add to the selection as the Edit menu does: `next` selects the word at the caret, or adds the next occurrence of what is selected; \
+                          `all` selects every occurrence. Leave out `line` and `column` to start from the selection there is. Returns where the selection is.",
             input_schema: object(
                 json!({
                     "id": id.clone(),
@@ -377,8 +379,9 @@ pub(crate) fn tools() -> Vec<ToolDef> {
                     "end_line": { "type": "integer", "minimum": 1 },
                     "end_column": { "type": "integer", "minimum": 1 },
                     "columns": { "type": "boolean" },
+                    "occurrences": { "type": "string", "enum": ["next", "all"] },
                 }),
-                &["id", "line", "column"],
+                &["id"],
             ),
             read_only: false,
             destructive: false,
@@ -922,12 +925,13 @@ fn doc_new(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
     if template.is_some() && text_arg(args, "text").is_some() {
         return fail("give a template or a text, not both");
     }
+    let eol = a.session.editor_preferences().new_line_ending;
     let index = a.session.new_document();
     if let Some(doc) = a.session.document_mut(index) {
         match (template, text_arg(args, "text")) {
             (Some(template), _) => {
                 doc.name_untitled(template.name);
-                doc.load_written(template.text);
+                doc.load_generated(template.text, eol);
             }
             (None, Some(text)) => doc.load_written(text),
             (None, None) => {}
@@ -1188,8 +1192,31 @@ fn doc_select(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
         let from = offset_from(buffer, args.get("line").and_then(Value::as_u64), args.get("column").and_then(Value::as_u64), "start")?;
         let to = offset_from(buffer, args.get("end_line").and_then(Value::as_u64), args.get("end_column").and_then(Value::as_u64), "end")?;
         doc.editor_mut().select_columns(from, to);
+    } else if args.get("line").is_none() && args.get("column").is_none() && args.get("occurrences").is_none() {
+        return Err(ToolError::InvalidArgs("give line and column, or occurrences".into()));
     } else {
         place_selection(doc, args)?;
+    }
+    match text_arg(args, "occurrences") {
+        Some("next") => {
+            doc.editor_mut().select_next_occurrence();
+        }
+        Some("all") => {
+            let editor = doc.editor_mut();
+            if editor.primary().is_empty() {
+                editor.select_next_occurrence();
+            }
+            let primary = editor.primary();
+            let text = editor.buffer().slice(primary.start()..primary.end()).map_err(|e| ToolError::Failed(e.to_string()))?;
+            // (No word at the caret: nothing to look for.)
+            if !text.is_empty() {
+                let matcher = Matcher::new(&Query::text(&text)).map_err(|e| ToolError::Failed(e.to_string()))?;
+                if editor.select_all_matches(&matcher).is_none() {
+                    return fail(format!("there are more than {MAX_MATCHES} occurrences: none were selected"));
+                }
+            }
+        }
+        _ => {}
     }
     json_result(json!({ "carets": carets_json(doc) }))
 }

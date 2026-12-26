@@ -8,6 +8,7 @@
 
 #[cfg(any(test, not(target_arch = "wasm32")))]
 use std::ffi::OsString;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use xmlcraft_resolve::{Buffers, Clock, Environment, Fetcher, FileAccess, Policy, Resolver, ResourceCache};
@@ -40,6 +41,8 @@ struct Inner {
     clock: Arc<dyn Clock>,
     /// The catalogs the person named (locations), consulted before the ones that ship with the app.
     user_catalogs: Mutex<Vec<(String, String)>>,
+    /// The person lets this computer and the local network be downloaded from.
+    private_hosts: Arc<AtomicBool>,
 }
 
 /// How a download is made and how long a copy is kept. Clones share the catalogs the person named.
@@ -54,9 +57,12 @@ impl Network {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn standard() -> Self {
         let agent = format!("XmlCraft/{} (+https://github.com/thorstenhirsch/xmlcraft)", env!("CARGO_PKG_VERSION"));
-        let fetcher = HttpFetcher::new(&agent).allow_private_hosts(is_on(std::env::var_os("XMLCRAFT_ALLOW_PRIVATE_HOSTS")));
+        let private_hosts = Arc::new(AtomicBool::new(false));
+        let fetcher = HttpFetcher::new(&agent)
+            .allow_private_hosts(is_on(std::env::var_os("XMLCRAFT_ALLOW_PRIVATE_HOSTS")))
+            .private_hosts_switch(Arc::clone(&private_hosts));
         let cache = default_cache_dir().map(|dir| Arc::new(DiskCache::new(dir)) as Arc<dyn ResourceCache>);
-        Self::new(Some(Arc::new(fetcher)), cache, Arc::new(SystemClock))
+        Self::assemble(Some(Arc::new(fetcher)), cache, Arc::new(SystemClock), private_hosts)
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -71,7 +77,27 @@ impl Network {
 
     /// A network made of the parts given.
     pub fn new(fetcher: Option<Arc<dyn Fetcher>>, cache: Option<Arc<dyn ResourceCache>>, clock: Arc<dyn Clock>) -> Self {
-        Self { inner: Arc::new(Inner { fetcher, cache, clock, user_catalogs: Mutex::new(Vec::new()) }) }
+        Self::assemble(fetcher, cache, clock, Arc::default())
+    }
+
+    fn assemble(
+        fetcher: Option<Arc<dyn Fetcher>>,
+        cache: Option<Arc<dyn ResourceCache>>,
+        clock: Arc<dyn Clock>,
+        private_hosts: Arc<AtomicBool>,
+    ) -> Self {
+        Self { inner: Arc::new(Inner { fetcher, cache, clock, user_catalogs: Mutex::new(Vec::new()), private_hosts }) }
+    }
+
+    /// Let this computer and the local network be downloaded from, or not: the person's preference, off unless they turn it on.
+    /// (`XMLCRAFT_ALLOW_PRIVATE_HOSTS=1` allows it whatever this says.)
+    pub fn set_private_hosts(&self, on: bool) {
+        self.inner.private_hosts.store(on, Ordering::Relaxed);
+    }
+
+    /// What [`Network::set_private_hosts`] was last told.
+    pub fn private_hosts(&self) -> bool {
+        self.inner.private_hosts.load(Ordering::Relaxed)
     }
 
     /// Use these catalogs (paths of OASIS catalog files) from now on, before the bundled ones: seen by the resolvers made after this. What

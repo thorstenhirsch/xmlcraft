@@ -94,6 +94,7 @@ fn quoted_after(src: &str, prefixes: &[&str]) -> HashSet<String> {
 const TOOL_FILES: &[&str] = &[
     "crates/automation/src/tools.rs",
     "crates/automation/src/documents.rs",
+    "crates/automation/src/settings.rs",
     "crates/automation/src/catalog.rs",
     "crates/automation/src/validate.rs",
     "crates/automation/src/json_assist.rs",

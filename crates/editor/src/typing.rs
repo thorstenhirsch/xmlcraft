@@ -1,4 +1,5 @@
-//! What typing does beyond inserting the characters: the quotes of an attribute value (XML), the quotes and brackets of JSON.
+//! What typing does beyond inserting the characters: the quotes of an attribute value (XML), the quotes and brackets of JSON, the
+//! closers of a comment and a CDATA section, end tags, and quotes or brackets put around a selection.
 //!
 //! In a tag, a quote typed after `=` writes both quotes and leaves the caret between them; the closing quote typed next steps over the
 //! one that is there; and Backspace between an empty pair removes both. The place is read with the lexer, so a quote in text, in a
@@ -20,6 +21,8 @@ enum Plan {
     Write { text: String, caret: usize },
     /// The closing quote is already there: move over it.
     StepOver,
+    /// Put the pair around the selection, which stays selected.
+    Surround { open: char, close: char },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,6 +85,11 @@ impl Editor {
     ///   `<a>|</a>`; not for `/>`, for an end tag, or where the end tag is already there.
     /// - `/` after `<` completes the end tag of the element that is open (`</` becomes `</name>`).
     ///
+    /// - The `-` that completes `<!--` writes `-->` after the caret, and the `[` that completes `<![CDATA[` writes `]]>`, where
+    ///   nothing the closer would cut in two follows.
+    ///
+    /// With text selected, `"` and `'` (in JSON also `{` and `[`) are put around it (when [`crate::Settings::auto_pair`] is on).
+    ///
     /// What an input method commits and what is pasted are text, not typing: they go through `type_text` and `paste`.
     pub fn type_input(&mut self, text: &str) -> bool {
         let mut chars = text.chars();
@@ -93,7 +101,7 @@ impl Editor {
         let aided = if json {
             matches!(key, '"' | '{' | '[' | '}' | ']') || (key == '\'' && self.syntax() == Syntax::Json5)
         } else {
-            matches!(key, '"' | '\'' | '>' | '/')
+            matches!(key, '"' | '\'' | '>' | '/' | '-' | '[')
         };
         if !aided {
             return self.type_text(text);
@@ -107,11 +115,15 @@ impl Editor {
             carets
                 .iter()
                 .zip(&plans)
-                .filter_map(|(c, plan)| match plan {
-                    Plan::Literal => Some(Edit::replace(c.start()..c.end(), text)),
-                    Plan::Write { text, .. } => Some(Edit::insert(c.head(), text.clone())),
-                    Plan::StepOver => None,
+                .flat_map(|(c, plan)| match plan {
+                    Plan::Literal => [Some(Edit::replace(c.start()..c.end(), text)), None],
+                    Plan::Write { text, .. } => [Some(Edit::insert(c.head(), text.clone())), None],
+                    Plan::StepOver => [None, None],
+                    Plan::Surround { open, close } => {
+                        [Some(Edit::insert(c.start(), open.to_string())), Some(Edit::insert(c.end(), close.to_string()))]
+                    }
                 })
+                .flatten()
                 .collect(),
         );
         let after: Vec<Caret> = carets
@@ -121,19 +133,28 @@ impl Editor {
                 Plan::Literal => Caret::at(map_offset(&edits, c.start(), Bias::Before) + text.len()),
                 Plan::Write { caret, .. } => Caret::at(map_offset(&edits, c.head(), Bias::Before) + caret),
                 Plan::StepOver => Caret::at(map_offset(&edits, c.head() + 1, Bias::Before)),
+                Plan::Surround { .. } => {
+                    // Inside the pair, selected the same way round.
+                    let (start, end) = (map_offset(&edits, c.start(), Bias::After), map_offset(&edits, c.end(), Bias::Before));
+                    if c.sel.head < c.sel.anchor { Caret::new(end, start) } else { Caret::new(start, end) }
+                }
             })
             .collect();
-        self.commit(edits, after, EditKind::Typing)
+        // (A pair put around a selection is a step of its own: undo takes that back, not the words typed before it as well.)
+        let wraps = plans.iter().any(|p| matches!(p, Plan::Surround { .. }));
+        self.commit(edits, after, if wraps { EditKind::Other } else { EditKind::Typing })
     }
 
     fn plan_key(&mut self, caret: &Caret, key: char) -> Plan {
         if !caret.is_empty() {
-            return Plan::Literal;
+            return self.plan_surround(caret, key);
         }
         if !self.syntax().is_markup() {
             return self.plan_json_key(caret.head(), key);
         }
         match key {
+            '-' if self.settings().auto_pair => self.plan_closer(caret.head(), "<!-", key, "-->"),
+            '[' if self.settings().auto_pair => self.plan_closer(caret.head(), "<![CDATA", key, "]]>"),
             '>' if self.settings().auto_close => self.plan_close_tag(caret.head()),
             '/' if self.settings().auto_close => self.plan_end_tag(caret.head()),
             _ => match quote_of(key) {
@@ -141,6 +162,42 @@ impl Editor {
                 _ => Plan::Literal,
             },
         }
+    }
+
+    /// A quote (in JSON also a bracket) typed with text selected is put around it.
+    fn plan_surround(&self, caret: &Caret, key: char) -> Plan {
+        let markup = self.syntax().is_markup();
+        let close = match key {
+            '"' => '"',
+            '\'' if markup || self.syntax() == Syntax::Json5 => '\'',
+            '{' if !markup => '}',
+            '[' if !markup => ']',
+            _ => return Plan::Literal,
+        };
+        // (Inside a JSON string or comment a quote is part of the text.)
+        if !self.settings().auto_pair || (!markup && self.json_place(caret.start()) != JsonPlace::Code) {
+            return Plan::Literal;
+        }
+        Plan::Surround { open: key, close }
+    }
+
+    /// `key` typed at `head` completes an opener (`before` and the key) of a comment or a CDATA section: its closer is written too,
+    /// unless what follows would be cut in two by it.
+    fn plan_closer(&mut self, head: usize, before: &str, key: char, closer: &str) -> Plan {
+        let Some(start) = head.checked_sub(before.len()) else { return Plan::Literal };
+        if self.buffer.slice(start..head).ok().as_deref() != Some(before) {
+            return Plan::Literal;
+        }
+        let free = match self.buffer.char_at(head) {
+            None => true,
+            // An end tag may follow: the caret is at the end of an element's content.
+            Some('<') => self.buffer.char_at(head + 1) == Some('/'),
+            Some(c) => c.is_whitespace(),
+        };
+        if !free || !matches!(self.lexer.mode_at(&self.buffer, start), Mode::Content | Mode::Subset) {
+            return Plan::Literal;
+        }
+        Plan::Write { text: format!("{key}{closer}"), caret: key.len_utf8() }
     }
 
     /// A quote or a bracket typed in JSON: a quote pairs where a string can start and steps over its closing quote; `{` and `[` write
@@ -468,11 +525,72 @@ mod tests {
     }
 
     #[test]
+    fn the_openers_of_a_comment_and_a_cdata_section_get_their_closers() {
+        assert_eq!(typed("<a>|</a>", "<!--"), "<a><!--|--></a>");
+        assert_eq!(typed("<a>|</a>", "<!--x"), "<a><!--x|--></a>");
+        assert_eq!(typed("<a>\n  |\n</a>", "<![CDATA["), "<a>\n  <![CDATA[|]]>\n</a>");
+        assert_eq!(typed("|", "<!--"), "<!--|-->", "at the end of the text");
+        assert_eq!(typed("|<b/>", "<!--"), "<!--|<b/>", "not in front of what is to be commented out");
+        assert_eq!(typed("<!-- | -->", "<!--"), "<!-- <!--| -->", "not in a comment");
+        assert_eq!(typed("<a b=\"|\"/>", "<!--"), "<a b=\"<!--|\"/>", "not in a value");
+        assert_eq!(typed("a |", "-["), "a -[|", "nor after other text");
+        let mut e = at("|");
+        e.set_settings(Settings { auto_pair: false, ..Settings::default() });
+        for key in ["<", "!", "-", "-"] {
+            e.type_input(key);
+        }
+        assert_eq!(shown(&e), "<!--|");
+        // One undo step takes back the typing with its closer.
+        let mut e = at("|");
+        for key in ["<", "!", "-", "-"] {
+            e.type_input(key);
+        }
+        assert!(e.undo());
+        assert!(!e.text().contains("-->"), "{}", e.text());
+    }
+
+    #[test]
+    fn a_quote_or_bracket_typed_on_a_selection_goes_around_it() {
+        let mut e = Editor::new("<a>word</a>");
+        e.set_selection(3, 7);
+        e.type_input("\"");
+        assert_eq!(e.text(), "<a>\"word\"</a>");
+        assert_eq!((e.primary().sel.anchor, e.primary().sel.head), (4, 8), "the word stays selected");
+        e.type_input("'");
+        assert_eq!(e.text(), "<a>\"'word'\"</a>");
+        assert!(e.undo() && e.undo());
+        assert_eq!(e.text(), "<a>word</a>");
+        // Selected backwards, it stays backwards; two selections side by side each get their own pair.
+        e.set_selection(7, 3);
+        e.type_input("\"");
+        assert_eq!((e.primary().sel.anchor, e.primary().sel.head), (8, 4));
+        let mut e = Editor::new("abcd");
+        e.set_selections(&[xmlcraft_text::Selection { anchor: 0, head: 2 }, xmlcraft_text::Selection { anchor: 2, head: 4 }]);
+        e.type_input("\"");
+        assert_eq!(shown(&e), "\"[ab|\"\"[cd|\"");
+        // JSON: brackets too, but not inside a string.
+        let mut e = Editor::new("[1, \"two\"]");
+        e.set_syntax(Syntax::Json);
+        e.set_selection(1, 2);
+        e.type_input("{");
+        assert_eq!(e.text(), "[{1}, \"two\"]");
+        let at_two = e.text().find("two").expect("there");
+        e.set_selection(at_two, at_two + 3);
+        e.type_input("\"");
+        assert_eq!(e.text(), "[{1}, \"\"\"]", "in a string the quote replaces");
+        // Switched off, a key replaces the selection.
+        let mut e = Editor::with_settings("word", Settings { auto_pair: false, ..Settings::default() });
+        e.set_selection(0, 4);
+        e.type_input("\"");
+        assert_eq!(e.text(), "\"");
+    }
+
+    #[test]
     fn a_selection_is_replaced_and_other_text_is_typed_as_it_is() {
         let mut e = at("<a b=|x|>");
         e.set_selection(5, 6);
-        e.type_input("\"");
-        assert_eq!(shown(&e), "<a b=\"|>");
+        e.type_input("y");
+        assert_eq!(shown(&e), "<a b=y|>");
         let mut e = at("<a b=|>");
         e.type_input("ab\"");
         assert_eq!(shown(&e), "<a b=ab\"|>", "more than one character is text, not typing");

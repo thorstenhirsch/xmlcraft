@@ -41,6 +41,11 @@ fn open_preferences(h: &mut Harness<'static, XmlCraftApp>) {
     h.run_steps(3);
 }
 
+fn page_of(h: &mut Harness<'static, XmlCraftApp>, page: &str) {
+    h.get_by_label(page).click();
+    h.run_steps(3);
+}
+
 fn file(dir: &Path, name: &str, text: &str) -> PathBuf {
     let path = dir.join(name);
     std::fs::write(&path, text).expect("writes");
@@ -52,12 +57,15 @@ fn the_window_opens_from_the_edit_menu_command_and_done_closes_it() {
     let mut h = shell(&Arc::new(Web::default()));
     open_preferences(&mut h);
     assert!(h.query_by_label("Preferences").is_some());
-    for section in ["APPEARANCE", "EDITING", "SCHEMAS"] {
-        assert!(h.query_by_label(section).is_some(), "{section}");
+    for (page, shows) in [("Appearance", "Theme"), ("Editing", "Validate while typing"), ("Schemas", "Add Catalog\u{2026}")] {
+        page_of(&mut h, page);
+        // (The label of a row is painted, not a widget: its control is what is looked for.)
+        let shown = if shows == "Theme" { "Dark" } else { shows };
+        assert!(h.query_by_label(shown).is_some(), "{page}: {shows}");
     }
     h.get_by_label("Done").click();
     h.run_steps(3);
-    assert!(h.query_by_label("APPEARANCE").is_none(), "closed");
+    assert!(h.query_by_label("Schemas").is_none(), "closed");
 }
 
 #[test]
@@ -74,6 +82,7 @@ fn the_theme_the_size_and_the_switches_change_at_once() {
     h.run_steps(2);
     assert_eq!(h.state().editor_zoom(), 1.0);
     assert_eq!(h.state().command_checked("xml.validate_typing"), Some(true));
+    page_of(&mut h, "Editing");
     h.get_by_label("Validate while typing").click();
     h.run_steps(2);
     assert_eq!(h.state().command_checked("xml.validate_typing"), Some(false));
@@ -86,6 +95,7 @@ fn the_downloads_are_counted_and_can_be_deleted() {
     let web = Arc::new(Web::default());
     let mut h = shell(&web);
     open_preferences(&mut h);
+    page_of(&mut h, "Schemas");
     assert!(h.query_by_label_contains("0 files").is_some());
     assert!(h.get_by_label("Clear Cache").accesskit_node().is_disabled(), "nothing to delete");
     h.state_mut().session.open(Some(file(dir.path(), "n.xml", DOCUMENT)), DOCUMENT.as_bytes(), None).expect("opens");
@@ -110,6 +120,7 @@ fn a_catalog_is_added_listed_kept_once_and_removed() {
     h.state_mut().add_user_catalog("  ");
     assert_eq!(h.state().user_catalogs(), ["/x/catalog.xml"], "twice is once, nothing is nothing");
     open_preferences(&mut h);
+    page_of(&mut h, "Schemas");
     assert!(h.query_by_label("/x/catalog.xml").is_some(), "the path is listed");
     h.get_by_label("Remove /x/catalog.xml").click();
     h.run_steps(3);
@@ -126,4 +137,32 @@ fn a_catalog_path_is_kept_exactly_as_it_was_chosen() {
     assert_eq!(h.state().user_catalogs(), [" /x/c.xml ", "/x/c.xml"], "a file name may begin or end with a space");
     h.state_mut().add_user_catalog("   ");
     assert_eq!(h.state().user_catalogs().len(), 2, "but nothing is not a path");
+}
+
+#[test]
+fn the_editors_preferences_are_chosen_here_kept_and_followed() {
+    let mut h = shell(&Arc::new(Web::default()));
+    open_preferences(&mut h);
+    page_of(&mut h, "Editing");
+    for choice in ["4 spaces", "8 columns", "CRLF", "Write end tags", "After 2 s"] {
+        h.get_by_label(choice).click();
+        h.run_steps(2);
+    }
+    page_of(&mut h, "Schemas");
+    h.get_by_label("Download schemas from this computer and the local network").click();
+    h.run_steps(2);
+    let chosen = h.state().session.editor_preferences().clone();
+    assert_eq!((chosen.use_tabs, chosen.indent_size, chosen.tab_width, chosen.auto_close, chosen.auto_pair), (false, 4, 8, false, true));
+    h.get_by_label("Done").click();
+    h.run_steps(3);
+    // A new document is written and indented that way; typing writes no end tag.
+    assert!(h.state_mut().execute("file.new"));
+    h.run_steps(2);
+    let doc = h.state_mut().session.active_document_mut().expect("shown");
+    doc.editor_mut().type_input("<");
+    doc.editor_mut().paste("a");
+    doc.editor_mut().type_input(">");
+    doc.editor_mut().insert_newline();
+    assert_eq!(doc.to_bytes().expect("encodes"), b"<a>\r\n    ", "CRLF, one level of four spaces, no end tag");
+    assert_eq!(doc.editor().settings().indent_size, 4);
 }
