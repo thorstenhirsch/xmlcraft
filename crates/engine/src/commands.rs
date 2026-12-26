@@ -105,8 +105,20 @@ impl Shortcut {
             "Minus" => "-",
             "Comma" => ",",
             "Period" => ".",
-            "ArrowRight" => "→",
-            "ArrowLeft" => "←",
+            "ArrowRight" | "Right" => "→",
+            "ArrowLeft" | "Left" => "←",
+            "Up" => "↑",
+            "Down" => "↓",
+            "Plus" => "+",
+            "Semicolon" => ";",
+            "Colon" => ":",
+            "Quote" => "'",
+            "Backtick" => "`",
+            "Questionmark" => "?",
+            "Exclamationmark" => "!",
+            "Pipe" => "|",
+            "OpenCurlyBracket" => "{",
+            "CloseCurlyBracket" => "}",
             other => other,
         }
     }
@@ -188,6 +200,8 @@ const SORT_BY: &str = "Sort Keys By";
 const SPLIT: &str = "Split Editor";
 /// The submenu of the bookmark commands.
 const BOOKMARKS: &str = "Bookmarks";
+/// The submenu of the files opened lately: the window lists the files above its command.
+pub const OPEN_RECENT: &str = "Open Recent";
 
 impl CommandSpec {
     const fn toggle(mut self) -> Self {
@@ -235,9 +249,9 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("file.new", "New", FILE, Some(Shortcut::cmd("N")), Nothing, "file-plus"),
     c("file.new_from_template", "New from Template…", FILE, Some(Shortcut::cmd_shift("N")), Nothing, "file-plus"),
     c("file.open", "Open…", FILE, Some(Shortcut::cmd("O")), Nothing, "folder-open"),
+    c("file.clear_recent", "Clear Recent Files", FILE, None, Nothing, "trash-2").under(OPEN_RECENT),
     c("file.open_folder", "Open Folder…", FILE, Some(Shortcut::cmd_alt("O")), Nothing, "folder-open"),
     c("file.close_folder", "Close Folder", FILE, None, Nothing, "folder"),
-    c("file.clear_recent", "Clear Recent Files", FILE, None, Nothing, "trash-2"),
     c("file.save", "Save", FILE, Some(Shortcut::cmd("S")), Needs::Document, "save").sep(),
     c("file.save_as", "Save As…", FILE, Some(Shortcut::cmd_shift("S")), Needs::Document, "save"),
     c("file.revert", "Revert", FILE, None, Needs::Document, "file-text"),
@@ -366,6 +380,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("view.tool.xbrl", "XBRL", VIEW, None, Nothing, "rows-3").toggle(),
     c("view.tool.schema", "Schema", VIEW, None, Nothing, "book-open").toggle(),
     c("view.tool.info", "Info", VIEW, None, Nothing, "info").toggle(),
+    c("app.keyboard_shortcuts", "Keyboard Shortcuts…", HELP, None, Nothing, "settings"),
     c("help.check_updates", "Check for Updates…", HELP, None, Nothing, "external-link"),
     c("app.about", "About XmlCraft", HELP, None, Nothing, "circle-help"),
 ];
@@ -481,9 +496,9 @@ mod tests {
                 "file.new",
                 "file.new_from_template",
                 "file.open",
+                "file.clear_recent",
                 "file.open_folder",
                 "file.close_folder",
-                "file.clear_recent",
                 "file.save",
                 "file.save_as",
                 "file.revert",

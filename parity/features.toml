@@ -443,11 +443,11 @@ title = "Recent files"
 area = "A"
 tier = "P1"
 milestone = "M1"
-status = "partial"
+status = "shipped"
 commands = ["file.clear_recent"]
 tools = ["recent_files"]
-evidence = ["crates/engine/src/recent.rs::the_newest_is_first_a_path_is_there_once_and_the_list_is_capped", "crates/engine/src/lib.rs::files_that_are_opened_or_saved_are_remembered_newest_first", "crates/ui-egui/src/lib.rs::the_recent_files_are_saved_with_the_preferences_and_read_back", "crates/ui-egui/tests/documents.rs::the_home_view_lists_the_files_opened_lately_and_a_click_opens_one", "crates/automation/tests/documents.rs::the_files_that_were_opened_are_listed_newest_first_and_the_list_can_be_cleared"]
-notes = "The last 12 files opened or saved are kept (newest first, no path twice), saved with the preferences, listed on the home view (a click opens one; a file that is gone is reported and dropped) and emptied by File > Clear Recent Files; `recent_files` lists (and clears) them headlessly. Missing: an Open Recent menu or palette entries (the command registry is static), pinning, and a list that follows files that were moved."
+evidence = ["crates/ui-egui/tests/documents.rs::a_recent_file_is_reopened_from_the_file_menu_and_from_the_palette", "crates/engine/src/recent.rs::the_newest_is_first_a_path_is_there_once_and_the_list_is_capped", "crates/engine/src/lib.rs::files_that_are_opened_or_saved_are_remembered_newest_first", "crates/ui-egui/src/lib.rs::the_recent_files_are_saved_with_the_preferences_and_read_back", "crates/ui-egui/tests/documents.rs::the_home_view_lists_the_files_opened_lately_and_a_click_opens_one", "crates/automation/tests/documents.rs::the_files_that_were_opened_are_listed_newest_first_and_the_list_can_be_cleared"]
+notes = "The last 12 files opened or saved are kept (newest first, no path twice) and saved with the preferences. They are listed on the home view, in File > Open Recent (with Clear Recent Files) and, once something is typed, in the command palette; a file that is gone is reported and dropped. `recent_files` lists (and clears) them headlessly. Not done: pinning, and following files that were moved."
 
 [[feature]]
 id = "editor.autosave-recovery"
@@ -1896,11 +1896,11 @@ title = "Customisable keyboard shortcuts"
 area = "K"
 tier = "P2"
 milestone = "M10"
-status = "planned"
-commands = []
+status = "shipped"
+commands = ["app.keyboard_shortcuts"]
 tools = []
-evidence = []
-notes = "craft-keymap."
+evidence = ["crates/ui-egui/tests/preferences.rs::a_shortcut_is_chosen_on_the_keyboard_page_and_works", "crates/ui-egui/src/shortcuts.rs::a_chosen_shortcut_is_taken_from_the_command_that_had_it", "crates/ui-egui/src/shortcuts.rs::keys_that_type_or_that_the_editor_uses_are_refused", "crates/ui-egui/src/shortcuts.rs::what_was_kept_is_read_back_and_nonsense_is_left_out"]
+notes = "Preferences ▸ Keyboard (also Help ▸ Keyboard Shortcuts…) lists every command with its keys, with a filter by name or keys. A click records new keys; keys another command had move over, and that is said. Esc keeps the old keys, Backspace removes them, each command and all of them can be restored. Keys that type text and the editor's own (arrows, clipboard, undo) cannot be taken. The choices are kept with the preferences and shown in menus, tooltips and the palette. Window-only, so no tool (the control channel lists the commands with their keys). Not done: keymap sets of other editors, and two-key sequences."
 
 [[feature]]
 id = "app.about-credits"

@@ -684,7 +684,7 @@ impl Host for crate::XmlCraftApp {
                     "id": c.id,
                     "label": c.label,
                     "menu": c.menu,
-                    "shortcut": c.shortcut.map(|s| s.label(false)),
+                    "shortcut": self.shortcuts.of(c).map(|s| s.label(false)),
                     "enabled": self.command_enabled(c),
                     "checked": self.command_checked(c.id),
                 })

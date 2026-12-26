@@ -25,9 +25,10 @@ pub(crate) fn shortcut_label(ctx: &egui::Context, s: Shortcut) -> String {
     s.label(mac_shortcuts(ctx))
 }
 
-/// How a registered command's shortcut is written on this platform ("" without one).
+/// How a registered command's shortcut (the person's, or its own) is written on this platform ("" without one).
 pub(crate) fn command_shortcut_label(ctx: &egui::Context, id: &str) -> String {
-    commands::command(id).and_then(|c| c.shortcut).map(|s| shortcut_label(ctx, s)).unwrap_or_default()
+    let chosen = crate::shortcuts::published(ctx);
+    commands::command(id).and_then(|c| chosen.of(c)).map(|s| shortcut_label(ctx, s)).unwrap_or_default()
 }
 
 /// The egui key and modifiers for a registry shortcut on this platform (`mac`: macOS); `None` for a key name egui does not know.
@@ -61,6 +62,7 @@ impl XmlCraftApp {
             }
             // Nothing to close without a folder. (Validate Project and Find in Schemas then show the panel that offers to open one.)
             "file.close_folder" => enabled && self.project_folder().is_some(),
+            "file.clear_recent" => enabled && !self.recent_files().is_empty(),
             // Only while the validation of a large document runs.
             "xml.stop_validation" => enabled && self.validation_progress().is_some(),
             "view.close_split" | "view.focus_pane_1" | "view.focus_pane_2" => enabled && self.split.is_some(),
@@ -277,6 +279,13 @@ impl XmlCraftApp {
                     self.dialog = Some(crate::dialog::Dialog::Preferences);
                 }
             }
+            "app.keyboard_shortcuts" => {
+                // Not over a question that is being asked: its answer would be lost.
+                if self.dialog.is_none() || matches!(self.dialog, Some(crate::dialog::Dialog::Preferences)) {
+                    self.preferences_page = crate::preferences::Page::Keyboard;
+                    self.dialog = Some(crate::dialog::Dialog::Preferences);
+                }
+            }
             "view.zoom_in" => self.zoom_editor(Some(1)),
             "view.zoom_out" => self.zoom_editor(Some(-1)),
             "view.zoom_reset" => self.zoom_editor(None),
@@ -345,10 +354,15 @@ impl XmlCraftApp {
 
     /// Run the command whose shortcut was pressed this frame, if any. More specific shortcuts (more modifiers) win.
     pub(crate) fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        // While keys are being recorded, a key press is for that and nothing else.
+        if let Some(id) = self.recording {
+            self.record_shortcut(ctx, id);
+            return;
+        }
         let mac = mac_shortcuts(ctx);
-        let mut bound: Vec<(&CommandSpec, egui::KeyboardShortcut)> =
-            COMMANDS.iter().filter_map(|c| Some((c, egui_shortcut(c.shortcut?, mac)?))).collect();
-        bound.sort_by_key(|(c, _)| std::cmp::Reverse(c.shortcut.map_or(0, |s| s.modifier_count(mac))));
+        let mut bound: Vec<(&CommandSpec, Shortcut)> = COMMANDS.iter().filter_map(|c| Some((c, self.shortcuts.of(c)?))).collect();
+        bound.sort_by_key(|(_, s)| std::cmp::Reverse(s.modifier_count(mac)));
+        let bound: Vec<(&CommandSpec, egui::KeyboardShortcut)> = bound.into_iter().filter_map(|(c, s)| Some((c, egui_shortcut(s, mac)?))).collect();
         // While a text field has focus, only the commands that say so keep their shortcut (Quit does; ⌘Z, ⌘A would not).
         let typing = ctx.egui_wants_keyboard_input();
         for (spec, shortcut) in bound {
@@ -369,6 +383,7 @@ impl XmlCraftApp {
 /// The items of one menu, straight from the registry: actions, check boxes for toggles, radio buttons for choices, and the submenus.
 pub(crate) fn registry_menu(app: &mut XmlCraftApp, ui: &mut egui::Ui, menu: &str) {
     let mut run: Option<&'static str> = None;
+    let mut reopen: Option<std::path::PathBuf> = None;
     let mut items = commands::in_menu(menu).peekable();
     while let Some(spec) = items.next() {
         if spec.separator_before {
@@ -382,6 +397,10 @@ pub(crate) fn registry_menu(app: &mut XmlCraftApp, ui: &mut egui::Ui, menu: &str
         let mut group = vec![spec];
         group.extend(std::iter::from_fn(|| items.next_if(|next| next.submenu == Some(submenu))));
         ui.menu_button(crate::i18n::t(submenu), |ui| {
+            // The files themselves come before the command of this submenu.
+            if submenu == commands::OPEN_RECENT && recent_entries(app, ui, &mut reopen) {
+                ui.separator();
+            }
             for (index, spec) in group.into_iter().enumerate() {
                 if index > 0 && spec.separator_before {
                     ui.separator();
@@ -394,6 +413,32 @@ pub(crate) fn registry_menu(app: &mut XmlCraftApp, ui: &mut egui::Ui, menu: &str
         ui.close();
         app.execute(id);
     }
+    if let Some(path) = reopen {
+        ui.close();
+        app.open_path(&path);
+    }
+}
+
+/// The most characters of a file's name a menu shows.
+const MENU_NAME: usize = 48;
+
+/// The files opened lately, newest first: each by its name, with the folder it is in. The one clicked is left in `reopen`. Returns
+/// whether there were any.
+fn recent_entries(app: &XmlCraftApp, ui: &mut egui::Ui, reopen: &mut Option<std::path::PathBuf>) -> bool {
+    let recent = app.recent_files();
+    for path in recent {
+        let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
+        let cut = name.chars().count() > MENU_NAME;
+        let shown = if cut { format!("{}…", name.chars().take(MENU_NAME - 1).collect::<String>()) } else { name.clone() };
+        let response = ui.add(egui::Button::new(shown).shortcut_text(crate::home::short_folder(path)));
+        // (The whole path, so that two files of one name can be told apart.)
+        let label = format!("{name}, {}", path.display());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+        if response.on_hover_text(path.display().to_string()).clicked() {
+            *reopen = Some(path.clone());
+        }
+    }
+    !recent.is_empty()
 }
 
 /// One command in a menu; its id is left in `run` when it is clicked.
@@ -405,7 +450,7 @@ fn menu_item(app: &XmlCraftApp, ui: &mut egui::Ui, spec: &CommandSpec, run: &mut
             (Kind::Toggle, Some(mut checked)) => ui.add(crate::widgets::checkbox(&mut checked, label)).clicked(),
             (Kind::Choice, Some(selected)) => ui.add(crate::widgets::radio(selected, label)).clicked(),
             _ => {
-                let shortcut = spec.shortcut.map(|s| shortcut_label(ui.ctx(), s)).unwrap_or_default();
+                let shortcut = command_shortcut_label(ui.ctx(), spec.id);
                 ui.add(egui::Button::new(label).shortcut_text(shortcut)).clicked()
             }
         })

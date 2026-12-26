@@ -166,3 +166,31 @@ fn the_editors_preferences_are_chosen_here_kept_and_followed() {
     assert_eq!(doc.to_bytes().expect("encodes"), b"<a>\r\n    ", "CRLF, one level of four spaces, no end tag");
     assert_eq!(doc.editor().settings().indent_size, 4);
 }
+
+#[test]
+fn a_shortcut_is_chosen_on_the_keyboard_page_and_works() {
+    let web = Arc::new(Web::default());
+    let mut h = shell(&web);
+    assert!(h.state_mut().execute("app.keyboard_shortcuts"));
+    h.run_steps(4);
+    h.get_by_label("Filter commands").focus();
+    h.run_steps(2);
+    h.get_by_label("Filter commands").type_text("New");
+    h.run_steps(4);
+    let new = h.get_by_label_contains("Shortcut of New:");
+    new.click();
+    h.run_steps(3);
+    // A letter by itself is refused, with the reason; the recording goes on.
+    h.key_press(egui::Key::U);
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("the key alone types").is_some());
+    let chord = egui::Modifiers::COMMAND | egui::Modifiers::ALT;
+    h.key_press_modifiers(chord, egui::Key::U);
+    h.run_steps(3);
+    h.get_by_label("Done").click();
+    h.run_steps(3);
+    let before = h.state().tabs().len();
+    h.key_press_modifiers(chord, egui::Key::U);
+    h.run_steps(3);
+    assert_eq!(h.state().tabs().len(), before + 1, "the new keys make a new document");
+}
