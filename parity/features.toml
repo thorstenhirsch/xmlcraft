@@ -1832,8 +1832,8 @@ milestone = "M0"
 status = "partial"
 commands = []
 tools = []
-evidence = []
-notes = "The macOS and Windows packages register XML, XSD, XSL, XSLT, WSDL, DTD, ENT and MOD files; the Linux desktop file names the XML, XSD, DTD, external entity and XSLT MIME types. Missing: JSON, YAML, BSON and HTML files, and a check by hand on each desktop."
+evidence = ["apps/xmlcraft/tests/file_types.rs::macos_offers_every_kind_of_file", "apps/xmlcraft/tests/file_types.rs::windows_offers_every_kind_of_file_and_the_installer_test_asks_for_it", "apps/xmlcraft/tests/file_types.rs::linux_offers_every_kind_of_file"]
+notes = "The macOS, Windows and Linux packages offer XmlCraft for XML, XSD, XSL, XSLT, WSDL, XHTML, DTD, ENT and MOD files, RELAX NG, Schematron, XQuery, JSON (also JSONC, JSON5 and JSON Lines), YAML, BSON and HTML files, under Open With and never as the default on install. One test holds the three lists to each other, and the Windows installer test reads the registry of the built package. Missing: a check by hand on each desktop, and the other names XmlCraft reads as JSON (GeoJSON, notebooks, source maps, HAR)."
 
 [[feature]]
 id = "app.cli"

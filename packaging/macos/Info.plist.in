@@ -45,7 +45,7 @@
   <key>NSHumanReadableCopyright</key>
   <string>Copyright © the XmlCraft contributors. MIT OR Apache-2.0.</string>
 
-  <!-- File types XmlCraft knows that the system does not (XSD, DTD, entity and XSLT files). Imported, not exported: they describe
+  <!-- File types XmlCraft knows that the system does not (XSD, DTD, XSLT, schema, XQuery, JSON Lines and BSON files). Imported, not exported: they describe
        files other apps own too. -->
   <key>UTImportedTypeDeclarations</key>
   <array>
@@ -107,6 +107,103 @@
         <array><string>wsdl</string></array>
       </dict>
     </dict>
+    <dict>
+      <key>UTTypeIdentifier</key>
+      <string>io.github.thorstenhirsch.xmlcraft.jsonc</string>
+      <key>UTTypeDescription</key>
+      <string>JSON with Comments</string>
+      <key>UTTypeConformsTo</key>
+      <array><string>public.text</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key>
+        <array><string>jsonc</string><string>json5</string></array>
+      </dict>
+    </dict>
+    <dict>
+      <key>UTTypeIdentifier</key>
+      <string>io.github.thorstenhirsch.xmlcraft.jsonl</string>
+      <key>UTTypeDescription</key>
+      <string>JSON Lines</string>
+      <key>UTTypeConformsTo</key>
+      <array><string>public.text</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key>
+        <array><string>jsonl</string><string>ndjson</string></array>
+      </dict>
+    </dict>
+    <dict>
+      <key>UTTypeIdentifier</key>
+      <string>io.github.thorstenhirsch.xmlcraft.bson</string>
+      <key>UTTypeDescription</key>
+      <string>BSON Document</string>
+      <key>UTTypeConformsTo</key>
+      <array><string>public.data</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key>
+        <array><string>bson</string></array>
+        <key>public.mime-type</key>
+        <array><string>application/bson</string></array>
+      </dict>
+    </dict>
+    <dict>
+      <key>UTTypeIdentifier</key>
+      <string>io.github.thorstenhirsch.xmlcraft.rng</string>
+      <key>UTTypeDescription</key>
+      <string>RELAX NG Schema</string>
+      <key>UTTypeConformsTo</key>
+      <array><string>public.xml</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key>
+        <array><string>rng</string></array>
+      </dict>
+    </dict>
+    <dict>
+      <key>UTTypeIdentifier</key>
+      <string>io.github.thorstenhirsch.xmlcraft.rnc</string>
+      <key>UTTypeDescription</key>
+      <string>RELAX NG Compact Schema</string>
+      <key>UTTypeConformsTo</key>
+      <array><string>public.text</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key>
+        <array><string>rnc</string></array>
+        <key>public.mime-type</key>
+        <array><string>application/relax-ng-compact-syntax</string></array>
+      </dict>
+    </dict>
+    <dict>
+      <key>UTTypeIdentifier</key>
+      <string>io.github.thorstenhirsch.xmlcraft.sch</string>
+      <key>UTTypeDescription</key>
+      <string>Schematron Schema</string>
+      <key>UTTypeConformsTo</key>
+      <array><string>public.text</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key>
+        <array><string>sch</string></array>
+      </dict>
+    </dict>
+    <dict>
+      <key>UTTypeIdentifier</key>
+      <string>io.github.thorstenhirsch.xmlcraft.xquery</string>
+      <key>UTTypeDescription</key>
+      <string>XQuery</string>
+      <key>UTTypeConformsTo</key>
+      <array><string>public.text</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key>
+        <array><string>xq</string><string>xquery</string></array>
+        <key>public.mime-type</key>
+        <array><string>application/xquery</string></array>
+      </dict>
+    </dict>
   </array>
 
   <!-- Documents XmlCraft opens: it is offered under Open With and can be made the default, without taking over from the system's
@@ -148,6 +245,117 @@
       <array><string>io.github.thorstenhirsch.xmlcraft.dtd</string></array>
       <key>CFBundleTypeExtensions</key>
       <array><string>dtd</string><string>ent</string><string>mod</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key>
+      <string>JSON Document</string>
+      <key>CFBundleTypeRole</key>
+      <string>Editor</string>
+      <key>LSHandlerRank</key>
+      <string>Alternate</string>
+      <key>CFBundleTypeIconFile</key>
+      <string>XmlCraft</string>
+      <key>LSItemContentTypes</key>
+      <array>
+        <string>public.json</string>
+        <string>io.github.thorstenhirsch.xmlcraft.jsonc</string>
+        <string>io.github.thorstenhirsch.xmlcraft.jsonl</string>
+      </array>
+      <key>CFBundleTypeExtensions</key>
+      <array><string>json</string><string>jsonc</string><string>json5</string><string>jsonl</string><string>ndjson</string></array>
+      <key>CFBundleTypeMIMETypes</key>
+      <array><string>application/json</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key>
+      <string>YAML Document</string>
+      <key>CFBundleTypeRole</key>
+      <string>Editor</string>
+      <key>LSHandlerRank</key>
+      <string>Alternate</string>
+      <key>CFBundleTypeIconFile</key>
+      <string>XmlCraft</string>
+      <key>LSItemContentTypes</key>
+      <array>
+        <string>public.yaml</string>
+      </array>
+      <key>CFBundleTypeExtensions</key>
+      <array><string>yaml</string><string>yml</string></array>
+      <key>CFBundleTypeMIMETypes</key>
+      <array><string>application/yaml</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key>
+      <string>BSON Document</string>
+      <key>CFBundleTypeRole</key>
+      <string>Editor</string>
+      <key>LSHandlerRank</key>
+      <string>Alternate</string>
+      <key>CFBundleTypeIconFile</key>
+      <string>XmlCraft</string>
+      <key>LSItemContentTypes</key>
+      <array>
+        <string>io.github.thorstenhirsch.xmlcraft.bson</string>
+      </array>
+      <key>CFBundleTypeExtensions</key>
+      <array><string>bson</string></array>
+      <key>CFBundleTypeMIMETypes</key>
+      <array><string>application/bson</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key>
+      <string>HTML Document</string>
+      <key>CFBundleTypeRole</key>
+      <string>Editor</string>
+      <key>LSHandlerRank</key>
+      <string>Alternate</string>
+      <key>CFBundleTypeIconFile</key>
+      <string>XmlCraft</string>
+      <key>LSItemContentTypes</key>
+      <array>
+        <string>public.html</string>
+        <string>public.xhtml</string>
+      </array>
+      <key>CFBundleTypeExtensions</key>
+      <array><string>html</string><string>htm</string><string>xhtml</string></array>
+      <key>CFBundleTypeMIMETypes</key>
+      <array><string>text/html</string><string>application/xhtml+xml</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key>
+      <string>Schema Document</string>
+      <key>CFBundleTypeRole</key>
+      <string>Editor</string>
+      <key>LSHandlerRank</key>
+      <string>Alternate</string>
+      <key>CFBundleTypeIconFile</key>
+      <string>XmlCraft</string>
+      <key>LSItemContentTypes</key>
+      <array>
+        <string>io.github.thorstenhirsch.xmlcraft.rng</string>
+        <string>io.github.thorstenhirsch.xmlcraft.rnc</string>
+        <string>io.github.thorstenhirsch.xmlcraft.sch</string>
+      </array>
+      <key>CFBundleTypeExtensions</key>
+      <array><string>rng</string><string>rnc</string><string>sch</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key>
+      <string>XQuery</string>
+      <key>CFBundleTypeRole</key>
+      <string>Editor</string>
+      <key>LSHandlerRank</key>
+      <string>Alternate</string>
+      <key>CFBundleTypeIconFile</key>
+      <string>XmlCraft</string>
+      <key>LSItemContentTypes</key>
+      <array>
+        <string>io.github.thorstenhirsch.xmlcraft.xquery</string>
+      </array>
+      <key>CFBundleTypeExtensions</key>
+      <array><string>xq</string><string>xquery</string></array>
+      <key>CFBundleTypeMIMETypes</key>
+      <array><string>application/xquery</string></array>
     </dict>
   </array>
 

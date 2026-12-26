@@ -5,9 +5,9 @@
     wix build xmlcraft.wxs -arch x64 -d Version=1.2.3 -d BinDir=... -d IconPath=... -o out.msi
 
   Per-machine install into Program Files, a Start Menu shortcut, a desktop shortcut (on by default, optional, and an update keeps
-  it only if it is still there), an App Paths entry, and XmlCraft registered as a handler for XML, XSD, DTD, entity, XSLT and WSDL
-  files (offered under "Open with" and in Default apps, never forced as the default). Files opened with XmlCraft arrive on its
-  command line.
+  it only if it is still there), an App Paths entry, and XmlCraft registered as a handler for XML, schema, DTD, XSLT, WSDL, XQuery,
+  JSON, YAML, BSON and HTML files (offered under "Open with" and in Default apps, never forced as the default). Files opened with
+  XmlCraft arrive on its command line.
 
   The UpgradeCode below identifies this product to Windows Installer for ever: never change it (docs/releasing.md).
 -->
@@ -63,7 +63,7 @@
 
   <Fragment>
     <ComponentGroup Id="XmlcraftFiles" Directory="INSTALLFOLDER">
-      <!-- XML-family files: XmlCraft is offered under "Open with" and in Settings > Default apps, through Windows' Default
+      <!-- The files XmlCraft opens: it is offered under "Open with" and in Settings > Default apps, through Windows' Default
            Programs registration (a ProgID, OpenWithProgids, Capabilities and RegisteredApplications). It never takes over an
            existing default: no extension's own default value is touched, and the user chooses. -->
       <Component Id="XmlcraftApp">
@@ -72,6 +72,21 @@
         <RegistryValue Root="HKLM" Key="Software\Classes\XmlCraft.Document" Value="XML Document" Type="string" />
         <RegistryValue Root="HKLM" Key="Software\Classes\XmlCraft.Document\DefaultIcon" Value="&quot;[#XmlcraftExe]&quot;,0" Type="string" />
         <RegistryValue Root="HKLM" Key="Software\Classes\XmlCraft.Document\shell\open\command" Value="&quot;[#XmlcraftExe]&quot; &quot;%1&quot;" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\XmlCraft.Json" Value="JSON Document" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\XmlCraft.Json\DefaultIcon" Value="&quot;[#XmlcraftExe]&quot;,0" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\XmlCraft.Json\shell\open\command" Value="&quot;[#XmlcraftExe]&quot; &quot;%1&quot;" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\XmlCraft.Yaml" Value="YAML Document" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\XmlCraft.Yaml\DefaultIcon" Value="&quot;[#XmlcraftExe]&quot;,0" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\XmlCraft.Yaml\shell\open\command" Value="&quot;[#XmlcraftExe]&quot; &quot;%1&quot;" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\XmlCraft.Bson" Value="BSON Document" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\XmlCraft.Bson\DefaultIcon" Value="&quot;[#XmlcraftExe]&quot;,0" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\XmlCraft.Bson\shell\open\command" Value="&quot;[#XmlcraftExe]&quot; &quot;%1&quot;" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\XmlCraft.Html" Value="HTML Document" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\XmlCraft.Html\DefaultIcon" Value="&quot;[#XmlcraftExe]&quot;,0" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\XmlCraft.Html\shell\open\command" Value="&quot;[#XmlcraftExe]&quot; &quot;%1&quot;" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\XmlCraft.Text" Value="Source Document" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\XmlCraft.Text\DefaultIcon" Value="&quot;[#XmlcraftExe]&quot;,0" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\XmlCraft.Text\shell\open\command" Value="&quot;[#XmlcraftExe]&quot; &quot;%1&quot;" Type="string" />
         <RegistryValue Root="HKLM" Key="Software\Classes\.xml\OpenWithProgids" Name="XmlCraft.Document" Value="" Type="string" />
         <RegistryValue Root="HKLM" Key="Software\Classes\.xsd\OpenWithProgids" Name="XmlCraft.Document" Value="" Type="string" />
         <RegistryValue Root="HKLM" Key="Software\Classes\.dtd\OpenWithProgids" Name="XmlCraft.Document" Value="" Type="string" />
@@ -80,6 +95,22 @@
         <RegistryValue Root="HKLM" Key="Software\Classes\.xsl\OpenWithProgids" Name="XmlCraft.Document" Value="" Type="string" />
         <RegistryValue Root="HKLM" Key="Software\Classes\.xslt\OpenWithProgids" Name="XmlCraft.Document" Value="" Type="string" />
         <RegistryValue Root="HKLM" Key="Software\Classes\.wsdl\OpenWithProgids" Name="XmlCraft.Document" Value="" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.rng\OpenWithProgids" Name="XmlCraft.Document" Value="" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.sch\OpenWithProgids" Name="XmlCraft.Document" Value="" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.xhtml\OpenWithProgids" Name="XmlCraft.Document" Value="" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.json\OpenWithProgids" Name="XmlCraft.Json" Value="" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.jsonc\OpenWithProgids" Name="XmlCraft.Json" Value="" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.json5\OpenWithProgids" Name="XmlCraft.Json" Value="" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.jsonl\OpenWithProgids" Name="XmlCraft.Json" Value="" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.ndjson\OpenWithProgids" Name="XmlCraft.Json" Value="" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.yaml\OpenWithProgids" Name="XmlCraft.Yaml" Value="" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.yml\OpenWithProgids" Name="XmlCraft.Yaml" Value="" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.bson\OpenWithProgids" Name="XmlCraft.Bson" Value="" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.html\OpenWithProgids" Name="XmlCraft.Html" Value="" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.htm\OpenWithProgids" Name="XmlCraft.Html" Value="" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.rnc\OpenWithProgids" Name="XmlCraft.Text" Value="" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.xq\OpenWithProgids" Name="XmlCraft.Text" Value="" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.xquery\OpenWithProgids" Name="XmlCraft.Text" Value="" Type="string" />
         <RegistryValue Root="HKLM" Key="Software\Classes\Applications\xmlcraft.exe" Name="FriendlyAppName" Value="XmlCraft" Type="string" />
         <RegistryValue Root="HKLM" Key="Software\Classes\Applications\xmlcraft.exe\DefaultIcon" Value="&quot;[#XmlcraftExe]&quot;,0" Type="string" />
         <RegistryValue Root="HKLM" Key="Software\Classes\Applications\xmlcraft.exe\SupportedTypes" Name=".xml" Value="" Type="string" />
@@ -90,6 +121,22 @@
         <RegistryValue Root="HKLM" Key="Software\Classes\Applications\xmlcraft.exe\SupportedTypes" Name=".xsl" Value="" Type="string" />
         <RegistryValue Root="HKLM" Key="Software\Classes\Applications\xmlcraft.exe\SupportedTypes" Name=".xslt" Value="" Type="string" />
         <RegistryValue Root="HKLM" Key="Software\Classes\Applications\xmlcraft.exe\SupportedTypes" Name=".wsdl" Value="" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\Applications\xmlcraft.exe\SupportedTypes" Name=".rng" Value="" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\Applications\xmlcraft.exe\SupportedTypes" Name=".sch" Value="" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\Applications\xmlcraft.exe\SupportedTypes" Name=".xhtml" Value="" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\Applications\xmlcraft.exe\SupportedTypes" Name=".json" Value="" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\Applications\xmlcraft.exe\SupportedTypes" Name=".jsonc" Value="" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\Applications\xmlcraft.exe\SupportedTypes" Name=".json5" Value="" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\Applications\xmlcraft.exe\SupportedTypes" Name=".jsonl" Value="" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\Applications\xmlcraft.exe\SupportedTypes" Name=".ndjson" Value="" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\Applications\xmlcraft.exe\SupportedTypes" Name=".yaml" Value="" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\Applications\xmlcraft.exe\SupportedTypes" Name=".yml" Value="" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\Applications\xmlcraft.exe\SupportedTypes" Name=".bson" Value="" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\Applications\xmlcraft.exe\SupportedTypes" Name=".html" Value="" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\Applications\xmlcraft.exe\SupportedTypes" Name=".htm" Value="" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\Applications\xmlcraft.exe\SupportedTypes" Name=".rnc" Value="" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\Applications\xmlcraft.exe\SupportedTypes" Name=".xq" Value="" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\Applications\xmlcraft.exe\SupportedTypes" Name=".xquery" Value="" Type="string" />
         <RegistryValue Root="HKLM" Key="Software\Classes\Applications\xmlcraft.exe\shell\open\command" Value="&quot;[#XmlcraftExe]&quot; &quot;%1&quot;" Type="string" />
         <RegistryValue Root="HKLM" Key="Software\XmlCraft\Capabilities" Name="ApplicationName" Value="XmlCraft" Type="string" />
         <RegistryValue Root="HKLM" Key="Software\XmlCraft\Capabilities" Name="ApplicationDescription" Value="Open-source XML editor" Type="string" />
@@ -102,6 +149,22 @@
         <RegistryValue Root="HKLM" Key="Software\XmlCraft\Capabilities\FileAssociations" Name=".xsl" Value="XmlCraft.Document" Type="string" />
         <RegistryValue Root="HKLM" Key="Software\XmlCraft\Capabilities\FileAssociations" Name=".xslt" Value="XmlCraft.Document" Type="string" />
         <RegistryValue Root="HKLM" Key="Software\XmlCraft\Capabilities\FileAssociations" Name=".wsdl" Value="XmlCraft.Document" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\XmlCraft\Capabilities\FileAssociations" Name=".rng" Value="XmlCraft.Document" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\XmlCraft\Capabilities\FileAssociations" Name=".sch" Value="XmlCraft.Document" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\XmlCraft\Capabilities\FileAssociations" Name=".xhtml" Value="XmlCraft.Document" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\XmlCraft\Capabilities\FileAssociations" Name=".json" Value="XmlCraft.Json" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\XmlCraft\Capabilities\FileAssociations" Name=".jsonc" Value="XmlCraft.Json" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\XmlCraft\Capabilities\FileAssociations" Name=".json5" Value="XmlCraft.Json" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\XmlCraft\Capabilities\FileAssociations" Name=".jsonl" Value="XmlCraft.Json" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\XmlCraft\Capabilities\FileAssociations" Name=".ndjson" Value="XmlCraft.Json" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\XmlCraft\Capabilities\FileAssociations" Name=".yaml" Value="XmlCraft.Yaml" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\XmlCraft\Capabilities\FileAssociations" Name=".yml" Value="XmlCraft.Yaml" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\XmlCraft\Capabilities\FileAssociations" Name=".bson" Value="XmlCraft.Bson" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\XmlCraft\Capabilities\FileAssociations" Name=".html" Value="XmlCraft.Html" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\XmlCraft\Capabilities\FileAssociations" Name=".htm" Value="XmlCraft.Html" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\XmlCraft\Capabilities\FileAssociations" Name=".rnc" Value="XmlCraft.Text" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\XmlCraft\Capabilities\FileAssociations" Name=".xq" Value="XmlCraft.Text" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\XmlCraft\Capabilities\FileAssociations" Name=".xquery" Value="XmlCraft.Text" Type="string" />
         <RegistryValue Root="HKLM" Key="Software\RegisteredApplications" Name="XmlCraft" Value="Software\XmlCraft\Capabilities" Type="string" />
       </Component>
 

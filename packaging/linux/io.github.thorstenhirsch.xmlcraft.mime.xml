@@ -1,10 +1,47 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- XML Schema files have no type of their own in every shared-mime-info release; this one makes sure .xsd files are offered to
-     XmlCraft. It is a kind of XML, so every XML editor still opens it. -->
+<!-- Files that have no type of their own in every shared-mime-info release, so that they are offered to XmlCraft. What is a kind
+     of XML or of text stays one, so every editor still opens it. -->
 <mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
   <mime-type type="application/x-xmlcraft-xsd">
     <comment>XML Schema Definition</comment>
     <sub-class-of type="application/xml"/>
     <glob pattern="*.xsd" weight="40"/>
+  </mime-type>
+  <mime-type type="application/x-xmlcraft-rng">
+    <comment>RELAX NG Schema</comment>
+    <sub-class-of type="application/xml"/>
+    <glob pattern="*.rng" weight="40"/>
+  </mime-type>
+  <mime-type type="application/x-xmlcraft-sch">
+    <comment>Schematron Schema</comment>
+    <sub-class-of type="text/plain"/>
+    <glob pattern="*.sch" weight="40"/>
+  </mime-type>
+  <mime-type type="application/relax-ng-compact-syntax">
+    <comment>RELAX NG Compact Schema</comment>
+    <sub-class-of type="text/plain"/>
+    <glob pattern="*.rnc" weight="40"/>
+  </mime-type>
+  <mime-type type="application/xquery">
+    <comment>XQuery</comment>
+    <sub-class-of type="text/plain"/>
+    <glob pattern="*.xq" weight="40"/>
+    <glob pattern="*.xquery" weight="40"/>
+  </mime-type>
+  <mime-type type="application/x-xmlcraft-jsonc">
+    <comment>JSON with Comments</comment>
+    <sub-class-of type="text/plain"/>
+    <glob pattern="*.jsonc" weight="40"/>
+    <glob pattern="*.json5" weight="40"/>
+  </mime-type>
+  <mime-type type="application/x-ndjson">
+    <comment>JSON Lines</comment>
+    <sub-class-of type="text/plain"/>
+    <glob pattern="*.jsonl" weight="40"/>
+    <glob pattern="*.ndjson" weight="40"/>
+  </mime-type>
+  <mime-type type="application/bson">
+    <comment>BSON Document</comment>
+    <glob pattern="*.bson" weight="40"/>
   </mime-type>
 </mime-info>

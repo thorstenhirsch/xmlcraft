@@ -47,6 +47,9 @@
     <binary>xmlcraft</binary>
     <mediatype>application/xml</mediatype>
     <mediatype>application/xml-dtd</mediatype>
+    <mediatype>application/json</mediatype>
+    <mediatype>application/yaml</mediatype>
+    <mediatype>text/html</mediatype>
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
