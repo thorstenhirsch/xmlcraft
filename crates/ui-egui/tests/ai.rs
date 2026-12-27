@@ -393,3 +393,24 @@ fn a_generated_sample_is_filled_with_values_its_schema_still_accepts() {
     assert!(w.h.state_mut().execute("edit.undo"));
     assert_eq!(text(&w.h), sample, "one undo step");
 }
+
+#[test]
+fn a_transformation_can_be_described_from_the_xslt_and_xquery_tabs() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut w = shell_with(None, "unused");
+    let path = dir.path().join("order.xml");
+    std::fs::write(&path, "<order><item/></order>\n").expect("writes");
+    assert!(w.h.state_mut().open_path(&path));
+    w.h.run_steps(5);
+    assert!(w.h.state_mut().execute("xml.xpath"));
+    w.h.run_steps(3);
+    for tab in ["XSLT", "XQuery"] {
+        click(&mut w.h, tab);
+        click(&mut w.h, "Describe the result in words…");
+        assert!(w.h.query_by_label("Transform with AI").is_some(), "from the {tab} tab");
+        w.h.key_press(egui::Key::Escape);
+        w.h.run_steps(3);
+        assert!(w.h.query_by_label("Transform with AI").is_none());
+    }
+    assert!(w.provider.requests().is_empty());
+}

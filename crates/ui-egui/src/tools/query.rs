@@ -145,6 +145,8 @@ enum CostView {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Xslt {
+    /// "Describe the result in words…" was clicked.
+    describe: bool,
     /// Result, Profile or Debug.
     mode: Mode,
     /// The last profile, and how it is listed.
@@ -1022,6 +1024,7 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
             Tab::XQuery => {}
         }
     });
+    asked.describe_result |= std::mem::take(&mut app.query.xslt.describe) || xquery_asked.as_ref().is_some_and(|x| x.describe);
     // The completion list of the field that was drawn (after the form, over the panel).
     match app.query.tab {
         Tab::XPath => app.query_field_popup(ui.ctx(), FieldKind::XPath),
@@ -1429,6 +1432,10 @@ fn xslt_form(ui: &mut egui::Ui, xslt: &mut Xslt, choices: &[(String, Other)], sh
         r.on_hover_text(tl!(
             "Click in the result to see the instruction and the source node behind a place, and in the stylesheet or the source to see what was written from there."
         ));
+        // (A transformation is described for the document shown, so not while that is the stylesheet.)
+        if !sheet_shown && kit::pill(ui, kit::PillKind::Ghost, Some("wand-sparkles"), tl!("Describe the result in words…")).clicked() {
+            xslt.describe = true;
+        }
     }
     // (While a session runs, the help gives its room to what the debugger shows.)
     if !xslt.debugging() {
