@@ -1295,6 +1295,18 @@ evidence = ["crates/sample/tests/sample.rs::a_dtd_gives_a_valid_document", "crat
 notes = "A document from a DTD: content models, mixed content, attributes (required ones; defaults and fixed values used, enumerations walked through, ID numbered and IDREF pointing at the first, NMTOKEN), prefixed names as written with their `xmlns` attributes, recursion cut at the depth. The tool reads a `.dtd` file or text as the external subset of a document, with its parameter entities read through the root confinement. In the app, Generate Sample XML… (Schema menu) reads the schema or DTD being shown (as it is being edited, not as saved) on a worker thread, offers the elements a document can start with, and asks for the content options; the result is a new document (`sample.xml`). Also the tool `xml_sample` and `xmlcraft-cli sample`. For a document that names its DTD or schema, the sample is made from that one. Missing: choosing a schema by a catalog name."
 
 [[feature]]
+id = "generate.ai-values"
+title = "Realistic sample data filled in by AI"
+area = "F"
+tier = "P2"
+milestone = "M22"
+status = "partial"
+commands = ["edit.fill_values_with_ai"]
+tools = ["ai_fill_values"]
+evidence = ["crates/engine/src/ai/values.rs::the_values_of_xml_and_json_are_found_with_their_paths", "crates/engine/src/ai/values.rs::a_value_that_does_not_fit_is_given_back_and_asked_about_once_more", "crates/engine/src/ai/values.rs::a_problem_shown_at_a_name_takes_back_that_value_only", "crates/engine/src/ai/grammar.rs::a_document_is_held_against_a_grammar_it_does_not_name", "crates/engine/src/ai/grammar.rs::a_sample_is_held_against_what_the_document_it_was_made_for_names", "crates/automation/tests/ai.rs::values_are_filled_in_and_those_the_grammar_refuses_stay", "crates/automation/tests/ai.rs::values_are_held_against_a_schema_the_document_does_not_name", "crates/ui-egui/tests/ai.rs::a_generated_sample_is_filled_with_values_its_schema_still_accepts"]
+notes = "Fill in Realistic Values… (Edit menu and palette) and \"Then fill in realistic values with AI\" in Generate Sample XML: for XML and JSON, the model is sent each value with its path (and what the person says the document is about), not the document; the proposed values are written as minimal edits and checked against the grammar (the one the sample was made from, else the one the document names, else well-formedness), a value that brings a new problem is asked about once more and else left as it was, and the changes are listed before they are applied as one undo step. `ai_fill_values` does the same headlessly, with `schema_path` for a grammar the document does not name. Missing: YAML, JSON Lines and BSON; element text mixed with comments or CDATA sections is not replaced; more than 300 values (the first 300 are filled)."
+
+[[feature]]
 id = "generate.sample-options"
 title = "Sample options: root, optional parts, repeats, recursion depth, values"
 area = "F"

@@ -127,6 +127,44 @@ fn a_problem_is_explained_in_the_language_asked_for_and_nothing_changes() {
 }
 
 #[test]
+fn values_are_filled_in_and_those_the_grammar_refuses_stay() {
+    // An NMTOKEN cannot hold a space.
+    let first = says(r#"{"values":{"1":"two words","2":"Berta"}}"#);
+    let second = says(r#"{"values":{"1":"B7"}}"#);
+    let (mut a, _, sent) = answering(&[], vec![first, second]);
+    let text = "<!DOCTYPE p [<!ELEMENT p (#PCDATA)><!ATTLIST p n NMTOKEN #REQUIRED>]>\n<p n=\"x\">string</p>";
+    let done = call(&mut a, "ai_fill_values", json!({ "text": text, "description": "a person", "apply": true })).expect("runs");
+    let changes = done["changes"].as_array().expect("changes");
+    assert_eq!((done["checked_against_grammar"].as_bool(), done["refused"].as_u64(), changes.len()), (Some(true), Some(0), 2), "{done}");
+    assert_eq!(done["attempts"].as_u64(), Some(2));
+    assert!(done["text"].as_str().expect("text").ends_with("<p n=\"B7\">Berta</p>"), "{done}");
+    let sent = sent.lock().expect("log").join("\n");
+    assert!(sent.contains("a person") && sent.contains("/p/@n"), "{sent}");
+}
+
+#[test]
+fn values_are_held_against_a_schema_the_document_does_not_name() {
+    let xsd = "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\"><xs:element name=\"n\" type=\"xs:int\"/></xs:schema>";
+    let folder = tempfile::tempdir().expect("folder");
+    let schema = folder.path().join("n.xsd");
+    std::fs::write(&schema, xsd).expect("written");
+    let (mut a, _, _) = answering(&[], vec![says(r#"{"values":{"1":"seven"}}"#), says(r#"{"values":{"1":"7"}}"#)]);
+    let path = schema.to_str().expect("a name");
+    let done = call(&mut a, "ai_fill_values", json!({ "text": "<n>0</n>", "schema_path": path, "apply": true })).expect("runs");
+    assert_eq!(done["text"].as_str(), Some("<n>7</n>"), "{done}");
+    assert_eq!((done["checked_against_grammar"].as_bool(), done["attempts"].as_u64()), (Some(true), Some(2)));
+    // A session confined to a folder reads no schema outside it.
+    let inside = tempfile::tempdir().expect("folder");
+    let (_, asked, _) = answering(&[], Vec::new());
+    let mut confined = Automation::with_root(inside.path()).expect("root").with_ai(AiAccess {
+        transport: Box::new(Answers { answers: Mutex::new(Vec::new()), asked: Arc::clone(&asked), sent: Log::default() }),
+        environment: Box::new(|_| None),
+    });
+    let outside = call(&mut confined, "ai_fill_values", json!({ "text": "<n>0</n>", "schema_path": path }));
+    assert!(outside.is_err() && asked.lock().expect("log").is_empty(), "the root is kept: {outside:?}");
+}
+
+#[test]
 fn a_transformation_is_written_from_the_outline_and_run_here() {
     let answer = "output: text\nThe ids.\n```xquery\ndeclare variable $input external;\nstring-join(parse-json($input)?items?*?id, ',')\n```";
     let (mut a, _, sent) = answering(&[], vec![says(answer)]);

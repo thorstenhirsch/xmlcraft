@@ -257,6 +257,7 @@ impl XmlCraftApp {
             "xml.xpath" => self.open_xpath(),
             "xml.xpath_with_ai" if self.dialog.is_none() => self.query_with_ai(),
             "xml.transform_with_ai" if self.dialog.is_none() => self.transform_with_ai(),
+            "edit.fill_values_with_ai" if self.dialog.is_none() => self.fill_values_with_ai(),
             "xml.transform" => self.open_transform(),
             "xml.xquery" => self.open_xquery(),
             "xml.soap" => self.open_soap(),

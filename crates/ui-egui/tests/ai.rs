@@ -351,3 +351,45 @@ fn a_transformation_is_described_checked_and_its_result_opened() {
     assert_eq!(text(&w.h), "A-1\nB-2");
     assert!(w.h.query_by_label("Open the result").is_none(), "the window is gone");
 }
+
+#[test]
+fn a_generated_sample_is_filled_with_values_its_schema_still_accepts() {
+    let dir = tempfile::tempdir().expect("dir");
+    // The first value is no number: it is asked about once more, and then stays as it was.
+    let mut w = shell_with(None, r#"{"values":{"1":"seven","2":"Tea"}}"#);
+    let path = dir.path().join("order.xsd");
+    std::fs::write(
+        &path,
+        "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\"><xs:element name=\"order\"><xs:complexType><xs:sequence><xs:element name=\"id\" type=\"xs:int\"/><xs:element name=\"item\" type=\"xs:string\"/></xs:sequence></xs:complexType></xs:element></xs:schema>",
+    )
+    .expect("writes");
+    assert!(w.h.state_mut().open_path(&path));
+    w.h.run_steps(5);
+    assert!(w.h.state_mut().execute("xml.generate_sample"));
+    w.h.run_steps(3);
+    let started = Instant::now();
+    while w.h.query_by_label("Reading the schema…").is_some() {
+        assert!(started.elapsed() < Duration::from_secs(10), "waiting for the schema");
+        w.h.run_steps(1);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    w.h.run_steps(2);
+    click(&mut w.h, "Then fill in realistic values with AI");
+    w.h.get_by_label("Generate").click();
+    wait_for(&mut w.h, "Ask");
+    let sample = text(&w.h);
+    assert!(sample.contains("<item>string</item>") && !sample.contains("schemaLocation"), "{sample}");
+    // The description may be left out.
+    click(&mut w.h, "Ask");
+    assert!(w.h.query_by_label_contains("values of the document with their paths").is_some());
+    assert!(w.provider.requests().is_empty(), "nothing is sent before the person says so");
+    click(&mut w.h, "Send");
+    wait_for(&mut w.h, "Fill in 1 value");
+    assert!(w.h.query_by_label("1 value to fill in · 1 kept: the new one did not fit · checked against its grammar").is_some());
+    assert_eq!(text(&w.h), sample, "nothing changes until the person says so");
+    assert_eq!(w.provider.requests().len(), 2);
+    click(&mut w.h, "Fill in 1 value");
+    assert_eq!(text(&w.h), sample.replace("<item>string</item>", "<item>Tea</item>"));
+    assert!(w.h.state_mut().execute("edit.undo"));
+    assert_eq!(text(&w.h), sample, "one undo step");
+}

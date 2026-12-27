@@ -1,6 +1,9 @@
 //! The Generate Schema and Generate Sample XML dialogs: forms for the options of the generators. The work is done on worker threads
 //! (`xmlcraft_engine::generate`), so the window does not wait; the results are opened as new documents.
 
+use std::sync::Arc;
+
+use xmlcraft_engine::ai::grammar::{Grammar, Kind};
 use xmlcraft_engine::assign::{Assignment, assign, relative_location, schema_namespace};
 use xmlcraft_engine::generate::{GrammarKind, SampleJob, SchemaJob};
 use xmlcraft_engine::json_infer::{InferJob, Options as JsonInferOptions};
@@ -78,6 +81,8 @@ pub(crate) struct SampleForm {
     /// Say where the schema is (it has to be a file, or be said by the document the sample is made for).
     location: bool,
     has_file: bool,
+    /// Ask for realistic values once the sample is made.
+    values: bool,
     /// The document shown names its grammar, and the sample is made from that: what names it, and where the document says it is.
     named: Option<String>,
     written: Option<String>,
@@ -130,7 +135,7 @@ impl XmlCraftApp {
         let location = doc.path().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
         let open = self.open_documents();
         let serial = self.next_serial();
-        self.json_sample_waiting = Some(serial);
+        self.json_sample_waiting = Some((serial, Grammar { kind: Kind::JsonSchema, text: schema.clone(), location: location.clone() }));
         self.json_sample_generator.submit(JsonSampleJob { serial, schema, location, open, options: JsonSampleOptions::default() });
         self.status = tl!("Generating a sample…").to_owned();
     }
@@ -172,6 +177,7 @@ impl XmlCraftApp {
             options: SampleOptions::default(),
             location: false,
             has_file,
+            values: false,
             named: None,
             written: None,
             phase: Phase::Reading(serial),
@@ -219,6 +225,24 @@ impl XmlCraftApp {
             root,
             options,
         })
+    }
+
+    /// What the sample of `form` is made from.
+    fn sample_grammar(&self, form: &SampleForm) -> Option<Grammar> {
+        let doc = self.session.position_of(form.source).and_then(|i| self.session.document(i))?;
+        let kind = match (&form.named, form.kind?) {
+            (Some(_), _) => Kind::Named,
+            (None, GrammarKind::Xsd) => Kind::Xsd,
+            (None, GrammarKind::Dtd) => Kind::Dtd,
+        };
+        let location = doc.path().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        Some(Grammar { kind, text: doc.editor().text(), location })
+    }
+
+    /// Keep what the sample in `document` was made from (and forget that of the documents that are closed).
+    fn remember_grammar(&mut self, document: u64, grammar: Grammar) {
+        self.sample_grammars.retain(|id, _| self.session.position_of(*id).is_some());
+        self.sample_grammars.insert(document, Arc::new(grammar));
     }
 
     /// A new document that is not a file yet, with `text`, shown; its id.
@@ -332,16 +356,17 @@ impl XmlCraftApp {
             }
         }
         for outcome in self.json_sample_generator.poll() {
-            if self.json_sample_waiting != Some(outcome.serial) {
+            let Some((_, grammar)) = self.json_sample_waiting.take_if(|(serial, _)| *serial == outcome.serial) else {
                 continue; // an answer to something that was asked before
-            }
-            self.json_sample_waiting = None;
+            };
             match outcome.result {
                 Ok(done) => {
-                    self.open_generated("sample.json", &done.text);
+                    if let Some(id) = self.open_generated("sample.json", &done.text) {
+                        self.remember_grammar(id, grammar);
+                    }
                     self.status = match done.warnings.first() {
                         Some(first) => fmt(tl!("Generated sample.json; {first}"), &[("first", first)]),
-                        None => tl!("Generated sample.json").to_owned(),
+                        None => tl!("Generated sample.json. Edit > Fill in Realistic Values puts in data that reads well.").to_owned(),
                     };
                 }
                 Err(message) => self.status = message,
@@ -368,7 +393,13 @@ impl XmlCraftApp {
                     }
                 }
                 (Phase::Making(serial), Ok(done)) if serial == outcome.serial => {
-                    self.open_generated("sample.xml", &done.text);
+                    let (grammar, values) = match &self.dialog {
+                        Some(Dialog::GenerateSample(form)) => (self.sample_grammar(form), form.values),
+                        _ => (None, false),
+                    };
+                    if let (Some(id), Some(grammar)) = (self.open_generated("sample.xml", &done.text), grammar) {
+                        self.remember_grammar(id, grammar);
+                    }
                     self.dialog = None;
                     self.status = match done.warnings.first() {
                         Some(first) => fmt(
@@ -377,6 +408,9 @@ impl XmlCraftApp {
                         ),
                         None => tl!("Generated sample.xml").to_owned(),
                     };
+                    if values {
+                        self.fill_values_with_ai();
+                    }
                 }
                 (Phase::Reading(serial) | Phase::Making(serial), Err(message)) if serial == outcome.serial => self.set_form_error(&message),
                 _ => {} // an answer to something that was asked before
@@ -617,6 +651,7 @@ fn sample_form(ui: &mut egui::Ui, form: &mut SampleForm) -> Option<Action> {
             ui.add(widgets::checkbox(&mut form.options.optional, tl!("Optional elements and attributes")));
             let can_say = if form.named.is_some() { form.written.is_some() } else { form.has_file };
             ui.add_enabled(can_say, widgets::checkbox(&mut form.location, tl!("Say where the schema is (xsi:schemaLocation)")));
+            ui.add(widgets::checkbox(&mut form.values, tl!("Then fill in realistic values with AI")));
             ui.add_space(4.0);
             kit::row(ui, tl!("Repetitions"), tl!("How often an element that may repeat occurs."), |ui| {
                 number(ui, &mut form.options.repeat, 0..=100, tl!("How often an element repeats"));

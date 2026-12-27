@@ -5,14 +5,17 @@ mod explain_view;
 mod fix_view;
 mod query_view;
 mod transform_view;
+mod values_view;
 
 use std::sync::Arc;
 
 use xmlcraft_ai::{AiError, Config, Progress, Prompt};
 use xmlcraft_engine::ai::explain::{self, Explanation};
 use xmlcraft_engine::ai::fix::{self, Fix, Task};
+use xmlcraft_engine::ai::grammar::Grammar;
 use xmlcraft_engine::ai::query;
 use xmlcraft_engine::ai::transform;
+use xmlcraft_engine::ai::values::{self, Filled};
 use xmlcraft_engine::language::Language;
 use xmlcraft_engine::validation::OpenDocuments;
 use xmlcraft_syntax::Diagnostic;
@@ -40,19 +43,24 @@ enum Kind {
         wish: String,
         input: Arc<transform::Input>,
     },
+    /// Realistic values, for a document about what these words say, held against this grammar (else the one it names).
+    Values {
+        wish: String,
+        grammar: Option<Arc<Grammar>>,
+    },
 }
 
 impl Kind {
     /// What was typed, for the features that are asked in words.
     fn wish(&self) -> Option<&str> {
         match self {
-            Kind::Query(wish) | Kind::Transform { wish, .. } => Some(wish),
+            Kind::Query(wish) | Kind::Transform { wish, .. } | Kind::Values { wish, .. } => Some(wish),
             Kind::Fix | Kind::Explain(_) => None,
         }
     }
 
     fn set_wish(&mut self, words: String) {
-        if let Kind::Query(wish) | Kind::Transform { wish, .. } = self {
+        if let Kind::Query(wish) | Kind::Transform { wish, .. } | Kind::Values { wish, .. } = self {
             *wish = words;
         }
     }
@@ -76,6 +84,10 @@ impl Question {
             (Kind::Explain(code), Some(problem)) => explain::prompt(self.language, &self.text, problem, explain::language_name(code)),
             (Kind::Query(wish), _) => query::prompt(&self.text, wish),
             (Kind::Transform { wish, input }, _) => transform::prompt(input, wish),
+            (Kind::Values { wish, .. }, _) => {
+                let fields = values::fields(self.language, &self.text).map(|(fields, _)| fields).unwrap_or_default();
+                values::prompt(&fields, wish)
+            }
             _ => fix::prompt(self.language, &self.text, &self.asked),
         }
     }
@@ -86,6 +98,8 @@ enum Answer {
     Explanation(Explanation),
     Query(query::Proposed),
     Transform(transform::Proposed),
+    /// The values, and whether they were checked against a grammar.
+    Values(Box<Filled>, bool),
 }
 
 pub(crate) struct Review {
@@ -111,6 +125,7 @@ enum Stage {
     Explained(Explanation),
     Proposed(query::Proposed),
     Transformed(transform::Proposed),
+    Filled(Box<Filled>, bool),
     Failed(String),
 }
 
@@ -145,6 +160,8 @@ struct Wording {
     hint: &'static str,
     help: &'static str,
     missing: &'static str,
+    /// The words may be left out.
+    optional: bool,
 }
 
 fn wording(kind: &Kind) -> Wording {
@@ -155,12 +172,21 @@ fn wording(kind: &Kind) -> Wording {
             hint: tl!("For example: a CSV with the id and price of every item"),
             help,
             missing: tl!("Say what should come out."),
+            optional: false,
+        },
+        Kind::Values { .. } => Wording {
+            question: tl!("What is the document about? (optional)"),
+            hint: tl!("For example: an order of office supplies from a shop in Vienna"),
+            help: tl!("The model is sent each value with its path, not the rest of the document."),
+            missing: "",
+            optional: true,
         },
         _ => Wording {
             question: tl!("What are you looking for?"),
             hint: tl!("For example: the names of all buyers with more than ten items"),
             help,
             missing: tl!("Say what you are looking for."),
+            optional: false,
         },
     }
 }
@@ -203,7 +229,7 @@ impl XmlCraftApp {
     fn submit_wish(&mut self, review: &mut Review) {
         let Stage::Wish { wish, .. } = &review.stage else { return };
         let wish = wish.trim().to_owned();
-        if wish.is_empty() {
+        if wish.is_empty() && !wording(&review.question.kind).optional {
             return;
         }
         Arc::make_mut(&mut review.question).kind.set_wish(wish);
@@ -239,6 +265,18 @@ impl XmlCraftApp {
                 }
                 (Kind::Query(wish), _) => query::propose(&question.text, wish, &mut ask).map(Answer::Query),
                 (Kind::Transform { wish, input }, _) => transform::propose(input, wish, &mut ask).map(Answer::Transform),
+                (Kind::Values { wish, grammar }, _) => {
+                    let resolver = network.resolver(Arc::new(OpenDocuments::new(question.open.clone())));
+                    let (language, text, location) = (question.language, question.text.as_str(), question.location.as_str());
+                    match grammar.as_deref().and_then(|g| g.checker(&resolver).ok()) {
+                        Some(mut check) => values::fill(language, text, wish, &mut ask, &mut *check).map(|f| Answer::Values(Box::new(f), true)),
+                        None => {
+                            let named = fix::check(&resolver, language, text, location, false).validity.is_some();
+                            let mut check = |text: &str| fix::check(&resolver, language, text, location, false).all().cloned().collect();
+                            values::fill(language, text, wish, &mut ask, &mut check).map(|f| Answer::Values(Box::new(f), named))
+                        }
+                    }
+                }
                 _ => {
                     let resolver = network.resolver(Arc::new(OpenDocuments::new(question.open.clone())));
                     let task = Task {
@@ -264,13 +302,20 @@ impl XmlCraftApp {
                         Ok(Ok(Answer::Explanation(explanation))) => Stage::Explained(explanation),
                         Ok(Ok(Answer::Query(proposed))) => Stage::Proposed(proposed),
                         Ok(Ok(Answer::Transform(proposed))) => Stage::Transformed(proposed),
+                        Ok(Ok(Answer::Values(filled, grammar))) => Stage::Filled(filled, grammar),
                         Ok(Err(e)) => Stage::Failed(e.to_string()),
                         Err(()) => Stage::Failed(tl!("Asking failed. This is a bug; the document is unchanged.").to_owned()),
                     };
                 }
             }
             Stage::Ready(ready) => ready.collect(),
-            Stage::Wish { .. } | Stage::Consent | Stage::Explained(_) | Stage::Proposed(_) | Stage::Transformed(_) | Stage::Failed(_) => {}
+            Stage::Wish { .. }
+            | Stage::Consent
+            | Stage::Explained(_)
+            | Stage::Proposed(_)
+            | Stage::Transformed(_)
+            | Stage::Filled(..)
+            | Stage::Failed(_) => {}
         }
     }
 
@@ -290,6 +335,7 @@ impl XmlCraftApp {
             Kind::Explain(_) => ("circle-help", tl!("Explain this problem")),
             Kind::Query(_) => ("search", tl!("Write a query with AI")),
             Kind::Transform { .. } => ("wand-sparkles", tl!("Transform with AI")),
+            Kind::Values { .. } => ("sparkles", tl!("Fill in realistic values")),
         };
         let (act, closed) = kit::dialog(ctx, "xmlcraft-ai-review", 700.0, icon, title, &subtitle, |ui| review_ui(ui, &mut review));
         let act = if closed { Act::Close } else { act };
@@ -321,7 +367,11 @@ impl XmlCraftApp {
                 true
             }
             Act::Apply => {
-                self.apply_review(&mut review);
+                if matches!(review.stage, Stage::Filled(..)) {
+                    self.apply_filled(&mut review);
+                } else {
+                    self.apply_review(&mut review);
+                }
                 matches!(review.stage, Stage::Failed(_))
             }
             Act::Settings => {
@@ -369,6 +419,7 @@ fn review_ui(ui: &mut egui::Ui, review: &mut Review) -> Act {
         Stage::Explained(explanation) => explain_view::explained_ui(ui, &review.question, explanation),
         Stage::Proposed(proposed) => query_view::proposed_ui(ui, proposed),
         Stage::Transformed(proposed) => transform_view::transformed_ui(ui, proposed),
+        Stage::Filled(filled, grammar) => values_view::filled_ui(ui, &review.question, filled, *grammar),
         Stage::Ready(ready) => fix_view::ready_ui(ui, &review.question, ready),
         Stage::Asking(job) => {
             let t = Tokens::get(ui.ctx());
@@ -389,6 +440,7 @@ fn review_ui(ui: &mut egui::Ui, review: &mut Review) -> Act {
                     Kind::Explain(_) => tl!("An explanation is a model's opinion; the problem's own message is what was checked."),
                     Kind::Query(_) => tl!("The expression is run here before you see it."),
                     Kind::Transform { .. } => tl!("The program is run here before you see it. It can read nothing but this document."),
+                    Kind::Values { .. } => tl!("The values are checked before you see them. Nothing is changed until you say so."),
                 },
             );
             if kit::close_footer(ui, tl!("Stop")) { Act::Close } else { Act::Nothing }
@@ -423,6 +475,7 @@ fn consent_ui(ui: &mut egui::Ui, question: &Question, remember: &mut bool) -> Ac
         Kind::Fix => tl!("The problems and the parts of the document around them are sent ({size})."),
         Kind::Explain(_) => tl!("The problem and the part of the document around it are sent ({size})."),
         Kind::Query(_) | Kind::Transform { .. } => tl!("Your words and the outline of the document are sent ({size})."),
+        Kind::Values { .. } => tl!("The values of the document with their paths are sent ({size})."),
     };
     kit::help(ui, &fmt(what, &[("size", &crate::preferences::human_size(sent.len() as u64))]));
     what_is_sent(ui, tl!("What will be sent"), &sent);
@@ -451,7 +504,7 @@ fn wish_ui(ui: &mut egui::Ui, wording: &Wording, wish: &mut String, focus: &mut 
     }
     let entered = field.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.command);
     kit::help(ui, wording.help);
-    let typed = !wish.trim().is_empty();
+    let typed = wording.optional || !wish.trim().is_empty();
     match kit::footer(ui, tl!("Cancel"), tl!("Ask"), Some("wand-sparkles"), typed, wording.missing) {
         Footer::Primary => Act::Submit,
         Footer::Cancel => Act::Close,
