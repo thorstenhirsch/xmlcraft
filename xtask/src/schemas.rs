@@ -68,6 +68,19 @@ pub struct File {
     pub sha256: String,
     /// The day the file was fetched (`YYYY-MM-DD`); empty until then.
     pub retrieved: String,
+    /// The file's own licence and its text, for a file its publisher does not release under the licence of the rest of its set;
+    /// both empty otherwise.
+    #[serde(default)]
+    pub licence: String,
+    #[serde(default)]
+    pub licence_file: String,
+}
+
+impl File {
+    /// The licence and licence file that hold for this file: its own, else its set's.
+    fn licensed<'a>(&'a self, set: &'a Set) -> (&'a str, &'a str) {
+        if self.licence.is_empty() { (&set.licence, &set.licence_file) } else { (&self.licence, &self.licence_file) }
+    }
 }
 
 const HEADER: &str =
@@ -96,8 +109,13 @@ pub fn render_manifest(m: &Manifest) -> String {
     }
     for f in &m.file {
         let member = if f.member.is_empty() { String::new() } else { format!("member = {}\n", quote(&f.member)) };
+        let own = if f.licence.is_empty() {
+            String::new()
+        } else {
+            format!("licence = {}\nlicence_file = {}\n", quote(&f.licence), quote(&f.licence_file))
+        };
         out.push_str(&format!(
-            "\n[[file]]\nset = {}\npath = {}\ntitle = {}\nurl = {}\n{member}sha256 = {}\nretrieved = {}\n",
+            "\n[[file]]\nset = {}\npath = {}\ntitle = {}\nurl = {}\n{member}sha256 = {}\nretrieved = {}\n{own}",
             quote(&f.set),
             quote(&f.path),
             quote(&f.title),
@@ -125,14 +143,15 @@ pub fn render_attribution(m: &Manifest) -> String {
     files.sort_by(|a, b| a.path.cmp(&b.path));
     for f in files {
         let Some(set) = m.set.iter().find(|s| s.name == f.set) else { continue };
+        let (licence, licence_file) = f.licensed(set);
         out.push_str(&format!(
             "\n[[asset]]\npath = {}\ntitle = {}\nauthor = {}\nsource = {}\nlicence = {}\nlicence_file = {}\nkind = \"schema\"\nusage = {}\nsha256 = {}\n",
             quote(&format!("{SCHEMA_DIR}{}", f.path)),
             quote(&f.title),
             quote(&set.author),
             quote(&source_of(f)),
-            quote(&set.licence),
-            quote(&set.licence_file),
+            quote(licence),
+            quote(licence_file),
             quote("Bundled standard schema so that documents validate without downloading: XML schemas and DTDs are found through the bundled catalog (schemas/catalog.xml), JSON Schema and OpenAPI schemas by their $id or version in the JSON validator"),
             quote(&f.sha256)
         ));
@@ -200,6 +219,16 @@ pub fn problems(m: &Manifest, files: &BTreeMap<String, Vec<u8>>, attribution: &s
         }
         if !m.set.iter().any(|s| s.name == f.set) {
             out.push(format!("{}: names the set {}, which is not declared", f.path, f.set));
+        }
+        if f.licence.is_empty() != f.licence_file.is_empty() {
+            out.push(format!("{}: a licence of its own needs both `licence` and `licence_file`", f.path));
+        } else if !f.licence.is_empty() {
+            if !SCHEMA_LICENCES.contains(&f.licence.as_str()) {
+                out.push(format!("{}: the licence {} is not on the closed allowlist for bundled schemas (AGENTS.md §1.6)", f.path, f.licence));
+            }
+            if !files.contains_key(f.licence_file.strip_prefix(SCHEMA_DIR).unwrap_or(&f.licence_file)) {
+                out.push(format!("{}: licence file {} is missing", f.path, f.licence_file));
+            }
         }
         if !f.path.starts_with(&format!("{}/", f.set)) || f.path.split('/').any(|part| part.is_empty() || part == "..") {
             out.push(format!("{}: the path must be inside the folder of its set ({}/) and plain", f.path, f.set));
@@ -462,8 +491,32 @@ mod tests {
                 member: String::new(),
                 sha256: sha256_hex(bytes),
                 retrieved: "2026-10-28".into(),
+                licence: String::new(),
+                licence_file: String::new(),
             }],
         }
+    }
+
+    #[test]
+    fn a_file_with_a_licence_of_its_own_is_attributed_under_it_and_checked() {
+        let mut m = manifest();
+        m.file[0].licence = "W3C-19980720".into();
+        m.file[0].licence_file = "schemas/w3c/LICENSE-1998.html".into();
+        let mut f = files();
+        let found = problems(&m, &f, &attribution(&m));
+        assert!(found.iter().any(|p| p.contains("licence file schemas/w3c/LICENSE-1998.html is missing")), "{found:?}");
+        f.insert("w3c/LICENSE-1998.html".into(), b"licence".to_vec());
+        assert_eq!(problems(&m, &f, &attribution(&m)), Vec::<String>::new());
+        let written = attribution(&m);
+        assert!(written.contains("licence = \"W3C-19980720\"") && !written.contains("licence = \"W3C-20150513\""), "{written}");
+        // It is what `--update` writes back and reads again.
+        assert_eq!(toml::from_str::<Manifest>(&render_manifest(&m)).expect("reads"), m);
+        // Only half of it, or one that is not allowed, is refused.
+        m.file[0].licence_file = String::new();
+        assert!(problems(&m, &f, &attribution(&m)).iter().any(|p| p.contains("needs both")));
+        m.file[0].licence = "CC-BY-SA-4.0".into();
+        m.file[0].licence_file = "schemas/w3c/LICENSE-1998.html".into();
+        assert!(problems(&m, &f, &attribution(&m)).iter().any(|p| p.contains("not on the closed allowlist")));
     }
 
     const CATALOG: &str =

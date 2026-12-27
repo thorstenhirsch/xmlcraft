@@ -3,7 +3,7 @@
 
 use serde_json::Value;
 
-pub use xmlcraft_schemas::{BundledFile, Set as SchemaSet, sets as schema_sets};
+pub use xmlcraft_schemas::{BundledFile, FileLicence, Set as SchemaSet, sets as schema_sets};
 
 /// The credits as `cargo xtask contributors` writes them (`docs/contributors.md`).
 pub const CONTRIBUTORS_JSON: &str = include_str!("../../../contributors/contributors.json");
@@ -78,12 +78,23 @@ pub fn shown_name(contributor: &Contributor, real_names: bool) -> String {
     }
 }
 
-/// The text of a set's licence, to be read on screen: an HTML licence without its markup (the bundled file stays as it is). `None`
-/// when the bundle has no such file.
-pub fn licence_text(set: &SchemaSet) -> Option<String> {
-    let text = xmlcraft_schemas::get(set.licence_file)?;
+/// The licences the files of a set are under: the set's own first, then any that single files have instead, each once.
+pub fn set_licences(set: &SchemaSet) -> Vec<FileLicence> {
+    let mut all = vec![FileLicence { licence: set.licence, licence_file: set.licence_file }];
+    for own in set.files.iter().filter_map(|file| file.own_licence) {
+        if !all.contains(&own) {
+            all.push(own);
+        }
+    }
+    all
+}
+
+/// The text of a licence, to be read on screen: an HTML licence without its markup (the bundled file stays as it is). `None` when
+/// the bundle has no such file.
+pub fn licence_text(licence_file: &str) -> Option<String> {
+    let text = xmlcraft_schemas::get(licence_file)?;
     let text = String::from_utf8_lossy(&text);
-    let html = [".html", ".htm"].iter().any(|end| set.licence_file.ends_with(end));
+    let html = [".html", ".htm"].iter().any(|end| licence_file.ends_with(end));
     Some(if html { plain(&text) } else { text.into_owned() })
 }
 
@@ -128,7 +139,7 @@ fn plain(html: &str) -> String {
         }
     }
     out.push_str(rest);
-    let out = [("&copy;", "©"), ("&nbsp;", " "), ("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&amp;", "&")]
+    let out = [("&copy;", "©"), ("&reg;", "®"), ("&nbsp;", " "), ("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&amp;", "&")]
         .iter()
         .fold(out, |text, (reference, character)| text.replace(reference, character));
     let mut lines: Vec<&str> = Vec::new();
@@ -214,20 +225,32 @@ mod tests {
             assert!(!set.files.is_empty(), "{}", set.name);
             assert!(set.files.iter().all(|file| xmlcraft_schemas::contains(file.path)), "{}", set.name);
             assert!(!set.licence.is_empty() && !set.title.is_empty(), "{}", set.name);
-            let text = licence_text(set);
-            assert!(text.as_ref().is_some_and(|t| t.len() > 100 && !t.contains("<p>") && !t.contains("</")), "{}: {text:.80?}", set.name);
-            // The fonts that ship draw no East Asian scripts: a character of one would be a box on a system without such a font.
-            assert!(text.is_some_and(|t| t.chars().all(|c| c < '\u{2E80}')), "{}", set.name);
+            for licence in set_licences(set) {
+                let text = licence_text(licence.licence_file);
+                assert!(text.as_ref().is_some_and(|t| t.len() > 100 && !t.contains("<p>") && !t.contains("</")), "{}: {text:.80?}", set.name);
+                // The fonts that ship draw no East Asian scripts: a character of one would be a box on a system without such a font.
+                assert!(text.is_some_and(|t| t.chars().all(|c| c < '\u{2E80}')), "{}", set.name);
+            }
         }
     }
 
     #[test]
     fn a_licence_saved_from_a_web_site_is_read_without_the_site_around_it() {
         let w3c = schema_sets().iter().find(|set| set.licence_file.ends_with(".html")).expect("the W3C licence is a page");
-        let text = licence_text(w3c).expect("read");
+        let text = licence_text(w3c.licence_file).expect("read");
         assert!(text.starts_with("Software and Document license"), "{text:.200}");
         assert!(text.contains("Permission to copy, modify, and distribute") && text.contains("COPYRIGHT HOLDERS WILL NOT BE LIABLE"));
         assert!(!text.contains("Skip to content") && !text.contains("Become a member"), "{text}");
+    }
+
+    #[test]
+    fn a_file_under_another_licence_brings_that_licence_with_it() {
+        let w3c = schema_sets().iter().find(|set| set.name == "w3c").expect("the W3C set");
+        let names: Vec<&str> = set_licences(w3c).iter().map(|l| l.licence).collect();
+        assert_eq!(names, ["W3C-20150513", "W3C-19980720"]);
+        let old = w3c.files.iter().find(|f| f.path == "w3c/xmlenc/xenc-schema.xsd").and_then(|f| f.own_licence).expect("its own");
+        let text = licence_text(old.licence_file).expect("read");
+        assert!(text.contains("SOFTWARE NOTICE AND LICENSE") && text.contains("W3C®") && !text.contains("&reg;"), "{text:.300}");
     }
 
     #[test]

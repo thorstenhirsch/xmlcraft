@@ -40,6 +40,15 @@ pub struct BundledFile {
     pub title: &'static str,
     /// Where the publisher serves it.
     pub url: &'static str,
+    /// The file's own licence, where it is not the licence of its set.
+    pub own_licence: Option<FileLicence>,
+}
+
+/// A licence of a single file, and the path of its text in the bundle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileLicence {
+    pub licence: &'static str,
+    pub licence_file: &'static str,
 }
 
 /// The bundled sets, in the order of the manifest.
