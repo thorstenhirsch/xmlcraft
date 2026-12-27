@@ -23,6 +23,11 @@ XmlCraft is a clean-room, open-source XML editor built to match the feature set 
 
 ## Progress log
 
+- 2026-12-27: towards 0.8.0, polish: the home view leads to e-invoices; property tests give every AI feature hostile replies, the invoice writer any field and the PDF readers damaged files (no panic; a repaired PDF is no longer said to have kept its pages), and 150,000 runs of the mutation fuzzer found nothing.
+- 2026-12-27: large XML documents: typing in a 30 MB one went from 29 ms to 1 ms a frame, and after an edit in one of 4 MiB or more only the edited element is read again (the analysis of 30 MB from about 1 s to 0.2 s, at about 250 MB of memory for the tree). Entry Helpers list what a JSON Schema allows, and RELAX NG schemas complete and offer quick fixes (M5.28, M21.10).
+- 2026-12-27: E-Rechnung: the XML is checked against the pages of the PDF, also for a whole folder; a new invoice is written from a form or read from a PDF; the PDF takes a logo, a colour, a footer and a GiroCode; the XML is added to your own PDF (M9.23–M9.26). EXTENDED invoices are no longer failed for what the profile adds to EN 16931.
+- 2026-12-27: AI help (M22): fix validation problems, explain one, write a query or a transformation from a description, fill a sample with realistic values, a second opinion on a hybrid invoice. Keys from the environment or the system keychain; the free gateway asks first; everything is checked before it changes anything.
+- 2026-12-27: the W3C XML Encryption schema ships, under its 1998 licence; the outline shows a value as it reads.
 - 2026-12-27: **0.7.0 released** (v0.7.0, from f094f0b; 18 files and `SHA256SUMS.txt`, checksums verified). The owner approved the five new bundled sets, waived signing and a check with a real input method, and asked for the release.
 - 2026-12-27: with a RELAX NG schema, Entry Helpers, Load Schema and embedded Schematron rules say what is not done yet (they said there was no schema).
 - 2026-12-27: formatting a text that mixes CR with other line breaks settles in one run (a fuzzer finding; 0.6.0 does it too).
