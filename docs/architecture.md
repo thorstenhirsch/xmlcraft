@@ -19,7 +19,7 @@ One Cargo workspace (edition 2024, Rust ≥ 1.95, `MIT OR Apache-2.0`): library 
 
 | Layer | Crates | Role |
 |---|---|---|
-| L0 foundation | `text`, `pattern`, `schemas` | Rope buffer, positions, encodings and undo log; XSD regular expressions; the embedded bundle of standard schemas |
+| L0 foundation | `text`, `pattern`, `schemas`, `ai` | Rope buffer, positions, encodings and undo log; XSD regular expressions; the embedded bundle of standard schemas; AI providers' requests and answers behind a transport trait (no network of its own) |
 | L1 syntax and datatypes | `syntax`, `datatypes` | Restartable lexer, lossless error-tolerant CST, streaming reader, well-formedness, namespaces, the shared `Diagnostic` type (on `text`); the 44 XSD built-in types and facets (on `pattern`) |
 | L2 core model | `grammar`, `catalog` | **The one schema model both DTD and XSD compile into** (declarations, content-model automata, identity constraints, documentation, origin spans); OASIS XML Catalogs |
 | L3 core services | `dtd`, `xsd`, `relaxng` (M21), `resolve`, `json` (M5) | Schema readers that compile to `grammar`; the resolution chain (open documents → catalogs → local files → cache → network) behind traits; JSON Schema (`json`; the JSON and YAML syntax crates are L1) |
@@ -70,7 +70,7 @@ XPath 3.1 and XSLT run on Paligo's `xee` (MIT): the published crates and a vendo
 - **One grammar model.** DTD and XSD compile to the same `grammar` IR, so validation, completion, Entry Helpers, sample generation and the Info pane never care which schema language is in use. Content models are Glushkov automata that can answer "what is allowed next" and "what is the shortest valid completion".
 - **Analysis runs off the UI thread**, debounced and tagged with a generation number so stale results are dropped, behind `catch_unwind`.
 - **The editor is its own crate** (`code-editor`): it is large, reused by every language view, tested in isolation and kept out of the shell crate where merge conflicts collect.
-- **Network is a trait.** `resolve` knows nothing about HTTP; `platform` provides the fetcher and cache, and tests use a mock.
+- **Network is a trait.** `resolve` knows nothing about HTTP; `platform` provides the fetcher and cache, and tests use a mock. `ai` is the same: it builds requests and reads answers, `platform` sends them (and keeps keys in the system keychain).
 - **Bundled schemas are unmodified upstream files** (`AGENTS.md` §1.6).
 
 ## Revision history

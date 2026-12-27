@@ -384,6 +384,8 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
     let others = problems.len() - errors;
     // The filters, and the way from one problem to the next.
     let mut step = 0isize;
+    // The problem a model is to fix: all of them, or the one that starts here.
+    let mut fix_with_ai: Option<Option<(usize, &'static str)>> = None;
     egui::Frame::NONE.inner_margin(egui::Margin { left: 12, right: 10, top: 0, bottom: 6 }).show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
@@ -401,6 +403,13 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
                 }
                 if icons::button(ui, "chevron-up", 26.0, false, &tip(ui, "xml.previous_problem", tl!("Previous problem"))).clicked() {
                     step = -1;
+                }
+                ui.add_space(6.0);
+                if kit::pill_sized(ui, kit::PillKind::Secondary, Some("wand-sparkles"), tl!("Fix with AI"), 24.0)
+                    .on_hover_text(tl!("Ask a model to fix these. You see the checked changes before anything is applied."))
+                    .clicked()
+                {
+                    fix_with_ai = Some(None);
                 }
             });
         });
@@ -566,6 +575,12 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
                         t.text,
                     );
                     response.context_menu(|ui| {
+                        if let Some(jump) = &problem.jump
+                            && ui.button(tl!("Fix with AI…")).clicked()
+                        {
+                            fix_with_ai = Some(Some((jump.start, problem.code)));
+                            ui.close();
+                        }
                         let go = egui::Button::new(tl!("Go to declaration"));
                         if ui.add_enabled(problem.declaration.is_some(), go).clicked() {
                             declaration_clicked = problem.declaration.clone().map(|d| (problem.jump.clone(), d));
@@ -586,6 +601,10 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
     }
     if let Some(fix) = fix_clicked {
         app.apply_quick_fix(&fix);
+        return;
+    }
+    if let Some(at) = fix_with_ai {
+        app.fix_with_ai(at);
         return;
     }
     if let Some(row) = moved {

@@ -1,0 +1,187 @@
+//! The AI tools: what would answer (`ai_status`), which models a provider has (`ai_models`), and putting problems right (`ai_fix`).
+//!
+//! Nothing is sent to a provider unless the program gave the session [`AiAccess`] (`xmlcraft-cli … --allow-ai`): the person who
+//! starts the tools decides that text may leave the computer, as `AGENTS.md` §4 says.
+
+use std::sync::atomic::AtomicBool;
+
+use serde_json::{Value, json};
+use xmlcraft_ai::{Choice, Config, Provider, Transport};
+use xmlcraft_engine::ai::fix;
+use xmlcraft_syntax::Diagnostic;
+use xmlcraft_text::Buffer;
+
+use crate::documents::{index_of, json_result, language_source_properties, source, text_arg};
+use crate::tools::ToolDef;
+use crate::{Automation, Content, Result, ToolError};
+
+/// Reads an environment variable.
+pub type Environment = Box<dyn Fn(&str) -> Option<String> + Send>;
+
+/// What the tools ask providers with.
+pub struct AiAccess {
+    pub transport: Box<dyn Transport + Send>,
+    /// Where the keys and the choice of provider come from.
+    pub environment: Environment,
+}
+
+/// What a person is told when their text would go to the free gateway.
+pub const FREE_GATEWAY_WARNING: &str =
+    "no API key was found, so this goes to the free Kilo gateway without an account; the providers behind it may log and keep what is sent";
+
+const NOT_ALLOWED: &str = "this session may not ask AI providers: the program that serves these tools has to be started with --allow-ai";
+
+pub(crate) fn tools() -> Vec<ToolDef> {
+    let provider = json!({
+        "type": "string",
+        "enum": Provider::ALL.iter().map(|p| p.id()).collect::<Vec<_>>(),
+        "description": "The provider to use instead of the one the environment names (XMLCRAFT_AI_PROVIDER, else the first provider whose key is set, else the free Kilo gateway)"
+    });
+    let mut fix_properties = language_source_properties();
+    if let Some(map) = fix_properties.as_object_mut() {
+        map.insert("line".into(), json!({ "type": "integer", "minimum": 1, "description": "Only the problems that start on this line" }));
+        map.insert(
+            "apply".into(),
+            json!({ "type": "boolean", "description": "Make the changes: an open document is edited as one undo step (not saved), otherwise the new `text` is returned" }),
+        );
+        map.insert("show_sent".into(), json!({ "type": "boolean", "description": "Also return everything that was sent to the provider" }));
+        map.insert("provider".into(), provider.clone());
+        map.insert("model".into(), json!({ "type": "string", "description": "The model to ask instead of the provider's default" }));
+    }
+    vec![
+        ToolDef {
+            name: "ai_fix",
+            title: "Fix problems with AI",
+            description: "Ask a model to put right what is wrong with a document (its syntax, and the grammar it names: DTD, XML Schema, RELAX NG, Schematron, JSON Schema, e-invoice rules), check the changed text the same way and say what it found: how many of the problems are gone, what would be new, and each change. Nothing is changed unless `apply` is true. The document, or the parts around the problems, is sent to the provider; needs --allow-ai.",
+            input_schema: json!({ "type": "object", "properties": fix_properties, "required": [], "additionalProperties": false }),
+            read_only: false,
+            destructive: false,
+            handler: ai_fix,
+        },
+        ToolDef {
+            name: "ai_status",
+            title: "Which AI provider answers",
+            description: "Which provider and model the AI tools would ask, where its key comes from (never the key), and whether this session may ask at all. Sends nothing.",
+            input_schema: json!({ "type": "object", "properties": { "provider": provider }, "required": [], "additionalProperties": false }),
+            read_only: true,
+            destructive: false,
+            handler: ai_status,
+        },
+        ToolDef {
+            name: "ai_models",
+            title: "List a provider's models",
+            description: "The names of the models the provider offers. Asks the provider, so the session must allow AI (--allow-ai); no document is sent.",
+            input_schema: json!({ "type": "object", "properties": { "provider": provider }, "required": [], "additionalProperties": false }),
+            read_only: true,
+            destructive: false,
+            handler: ai_models,
+        },
+    ]
+}
+
+/// The provider, model and key that answer, from the environment, or the reason there is none.
+pub(crate) fn config(access: &AiAccess, args: &Value) -> Result<Config> {
+    let choice = Choice {
+        provider: text_arg(args, "provider").and_then(Provider::from_id),
+        model: text_arg(args, "model").unwrap_or_default().to_owned(),
+        ..Choice::default()
+    };
+    xmlcraft_ai::config::resolve(&choice, &*access.environment, &|_| None).map_err(|e| ToolError::Failed(e.to_string()))
+}
+
+/// The session's access, or why it has none.
+pub(crate) fn access(a: &Automation) -> Result<&AiAccess> {
+    a.ai.as_ref().ok_or_else(|| ToolError::Failed(NOT_ALLOWED.to_owned()))
+}
+
+fn ai_status(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
+    let Some(access) = a.ai.as_ref() else {
+        return json_result(json!({ "allowed": false, "why": NOT_ALLOWED }));
+    };
+    let config = config(access, args)?;
+    let mut out = json!({
+        "allowed": true,
+        "provider": config.provider.id(),
+        "model": config.model,
+        "address": config.base_url,
+        "key": match config.key_source {
+            xmlcraft_ai::config::KeySource::Saved => "saved",
+            xmlcraft_ai::config::KeySource::Environment => "environment",
+            xmlcraft_ai::config::KeySource::None => "none",
+        },
+        "free_gateway": config.is_free_gateway(),
+    });
+    if config.is_free_gateway() {
+        out["warning"] = json!(FREE_GATEWAY_WARNING);
+    }
+    json_result(out)
+}
+
+fn ai_models(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
+    let access = access(a)?;
+    let config = config(access, args)?;
+    let models = xmlcraft_ai::list_models(&*access.transport, &config).map_err(|e| ToolError::Failed(e.to_string()))?;
+    json_result(json!({ "provider": config.provider.id(), "count": models.len(), "models": models }))
+}
+
+/// Problems as a tool lists them: where they are in `text`, and what is wrong.
+fn listed(text: &Buffer, problems: &[Diagnostic]) -> Vec<Value> {
+    problems.iter().map(|d| json!({ "line": text.position(d.span.start.min(text.len())).line + 1, "message": d.message() })).collect()
+}
+
+fn ai_fix(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
+    let config = config(access(a)?, args)?;
+    let source = source(a, args)?;
+    let location = source.path.as_deref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    let resolver = crate::validate::schema_resolver(a);
+    let buffer = Buffer::from_text(&source.text);
+    let line = args.get("line").and_then(Value::as_u64);
+    let checked = fix::check(&resolver, source.language, &source.text, &location, true);
+    let on_line = |d: &&Diagnostic| line.is_none_or(|l| u64::try_from(buffer.position(d.span.start.min(buffer.len())).line).ok() == l.checked_sub(1));
+    let asked: Vec<Diagnostic> = checked.all().filter(on_line).take(fix::MAX_PROBLEMS_ASKED).cloned().collect();
+    if asked.is_empty() {
+        return json_result(json!({ "asked": 0, "message": "nothing is found wrong there, so nobody was asked" }));
+    }
+    let task = fix::Task { language: source.language, text: &source.text, location: &location, invoice_rules: true, asked: &asked };
+    let access = access(a)?;
+    let stop = AtomicBool::new(false);
+    let found = fix::fix(&resolver, &task, &mut |prompt| xmlcraft_ai::complete(&*access.transport, &config, prompt, &stop, &mut |_| {}))
+        .map_err(|e| ToolError::Failed(e.to_string()))?;
+    let changes: Vec<Value> = found
+        .proposal
+        .changes
+        .iter()
+        .map(|c| json!({ "line": c.line, "replaces": source.text.get(c.edit.range.clone()), "with": c.edit.text, "why": c.why }))
+        .collect();
+    let after = Buffer::from_text(&found.text);
+    let apply = args.get("apply").and_then(Value::as_bool).unwrap_or(false) && !found.proposal.changes.is_empty();
+    let mut out = json!({
+        "provider": config.provider.id(),
+        "model": if found.model.is_empty() { config.model.as_str() } else { found.model.as_str() },
+        "asked": asked.len(),
+        "fixed": found.outcome.fixed,
+        "still_there": found.outcome.left,
+        "added": listed(&after, &found.outcome.added),
+        "newly_checked": listed(&after, &found.outcome.revealed),
+        "changes": changes,
+        "left_out": found.proposal.left_out,
+        "attempts": found.attempts,
+        "applied": apply,
+    });
+    if args.get("show_sent").and_then(Value::as_bool).unwrap_or(false) {
+        out["sent"] = json!(found.sent);
+    }
+    if apply {
+        match source.id {
+            Some(id) => {
+                let index = index_of(a, id)?;
+                let changed = a.session.document_mut(index).is_some_and(|doc| doc.editor_mut().apply_edits(&found.proposal.edits(|_| true)));
+                if !changed {
+                    return Err(ToolError::Failed("the text could not be changed".to_owned()));
+                }
+            }
+            None => out["text"] = json!(found.text),
+        }
+    }
+    json_result(out)
+}

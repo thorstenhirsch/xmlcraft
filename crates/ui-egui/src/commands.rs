@@ -275,6 +275,17 @@ impl XmlCraftApp {
             "xml.schema_resolution" => self.show_schema_resolution(),
             "xml.map_schema" => self.open_map_schema(),
             "edit.quick_fix" => self.quick_fix_at_caret(),
+            "edit.fix_with_ai" => {
+                // Not over a question that is being asked: its answer would be lost.
+                if self.dialog.is_none() {
+                    self.fix_with_ai(None);
+                }
+            }
+            "app.ai_settings" => {
+                if self.dialog.is_none() || matches!(self.dialog, Some(crate::dialog::Dialog::Preferences)) {
+                    self.open_ai_settings();
+                }
+            }
             "edit.complete" => self.complete_at_caret(),
             // Both say whether the panel could be shown (not in the browser build, not when the layout refuses it).
             "edit.find_in_files" => return self.open_search(),

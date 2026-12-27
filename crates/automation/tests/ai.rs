@@ -1,0 +1,135 @@
+//! The AI tools: nothing is asked unless the program allows it, and what is asked goes through the transport it gives.
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use xmlcraft_ai::{Head, HttpRequest, Transport};
+use xmlcraft_automation::{AiAccess, Automation, Content, ToolError};
+
+fn call(a: &mut Automation, tool: &str, args: Value) -> Result<Value, ToolError> {
+    a.call(tool, &args).map(|content| match content.into_iter().next() {
+        Some(Content::Json(v)) => v,
+        None => Value::Null,
+    })
+}
+
+/// Answers each request with the next of `answers` (the last one from then on) and remembers where each went and what it held.
+struct Answers {
+    answers: Mutex<Vec<String>>,
+    asked: Arc<Mutex<Vec<String>>>,
+    sent: Arc<Mutex<Vec<String>>>,
+}
+
+impl Transport for Answers {
+    fn send(&self, request: &HttpRequest, body: &mut dyn FnMut(u16, &[u8]) -> bool) -> Result<Head, String> {
+        self.asked.lock().expect("lock").push(request.url.clone());
+        self.sent.lock().expect("lock").push(String::from_utf8_lossy(&request.body).into_owned());
+        let mut answers = self.answers.lock().expect("lock");
+        let answer = if answers.len() > 1 { answers.remove(0) } else { answers.first().cloned().unwrap_or_default() };
+        body(200, answer.as_bytes());
+        Ok(Head { status: 200, retry_after: None })
+    }
+
+    fn pause(&self, _time: Duration) {}
+}
+
+type Log = Arc<Mutex<Vec<String>>>;
+
+fn answering(variables: &'static [(&'static str, &'static str)], answers: Vec<String>) -> (Automation, Log, Log) {
+    let (asked, sent) = (Log::default(), Log::default());
+    let access = AiAccess {
+        transport: Box::new(Answers { answers: Mutex::new(answers), asked: Arc::clone(&asked), sent: Arc::clone(&sent) }),
+        environment: Box::new(move |name| variables.iter().find(|(n, _)| *n == name).map(|(_, v)| (*v).to_owned())),
+    };
+    (Automation::new().with_ai(access), asked, sent)
+}
+
+fn session(variables: &'static [(&'static str, &'static str)], answer: &str) -> (Automation, Log) {
+    let (a, asked, _) = answering(variables, vec![answer.to_owned()]);
+    (a, asked)
+}
+
+/// A streamed answer of the chat completions API that says `text`.
+fn says(text: &str) -> String {
+    format!("data: {}\n\ndata: [DONE]\n\n", json!({ "choices": [{ "delta": { "content": text }, "finish_reason": "stop" }] }))
+}
+
+#[test]
+fn a_session_that_was_not_allowed_asks_nobody() {
+    let mut a = Automation::new();
+    let status = call(&mut a, "ai_status", json!({})).expect("runs");
+    assert_eq!(status["allowed"], json!(false), "{status}");
+    let refused = call(&mut a, "ai_models", json!({})).expect_err("not allowed").to_string();
+    assert!(refused.contains("--allow-ai"), "{refused}");
+    assert_eq!(a.ai_warning(), None);
+}
+
+#[test]
+fn with_no_key_the_free_gateway_answers_and_says_what_that_means() {
+    let (mut a, asked) = session(&[], "{\"data\":[{\"id\":\"kilo-auto/free\"},{\"id\":\"some/paid\"}]}");
+    let status = call(&mut a, "ai_status", json!({})).expect("runs");
+    assert_eq!((status["provider"].as_str(), status["free_gateway"].as_bool()), (Some("kilo"), Some(true)));
+    assert!(status["warning"].as_str().is_some_and(|w| w.contains("without an account")), "{status}");
+    assert!(a.ai_warning().is_some());
+    assert!(asked.lock().expect("lock").is_empty(), "status sends nothing");
+    let models = call(&mut a, "ai_models", json!({})).expect("runs");
+    assert_eq!(models["models"], json!(["kilo-auto/free"]));
+    assert_eq!(asked.lock().expect("lock").as_slice(), ["https://api.kilo.ai/api/gateway/models"]);
+}
+
+#[test]
+fn a_key_names_the_provider_and_is_never_shown() {
+    let (mut a, asked) = session(&[("MISTRAL_API_KEY", "very-secret-key")], "{\"data\":[{\"id\":\"mistral-small-latest\"}]}");
+    let status = call(&mut a, "ai_status", json!({})).expect("runs");
+    assert_eq!(
+        (status["provider"].as_str(), status["key"].as_str(), status["free_gateway"].as_bool()),
+        (Some("mistral"), Some("environment"), Some(false))
+    );
+    assert!(!status.to_string().contains("very-secret"));
+    assert_eq!(a.ai_warning(), None);
+    let models = call(&mut a, "ai_models", json!({ "provider": "mistral" })).expect("runs");
+    assert_eq!(models["count"], 1);
+    assert_eq!(asked.lock().expect("lock").as_slice(), ["https://api.mistral.ai/v1/models"]);
+    let other = call(&mut a, "ai_models", json!({ "provider": "openai" })).expect_err("no key").to_string();
+    assert!(other.contains("OPENAI_API_KEY"), "{other}");
+}
+
+#[test]
+fn a_fix_is_checked_before_it_is_offered_and_changes_nothing_until_asked_to() {
+    let answer = says(r#"{"changes":[{"line":2,"old":"<b>one</c>","new":"<b>one</b>","why":"the end tag"}]}"#);
+    let (mut a, _, sent) = answering(&[], vec![answer]);
+    let text = "<a>\r\n <b>one</c>\r\n</a>\r\n";
+    let found = call(&mut a, "ai_fix", json!({ "text": text })).expect("runs");
+    assert_eq!((found["asked"].as_u64() >= Some(1), found["still_there"].as_u64(), found["attempts"].as_u64()), (true, Some(0), Some(1)), "{found}");
+    assert_eq!((found["added"].clone(), found["applied"].clone(), found.get("text")), (json!([]), json!(false), None), "{found}");
+    assert_eq!(found["changes"][0]["with"], "b", "{found}");
+    assert!(sent.lock().expect("lock")[0].contains("2|  <b>one</c>"), "the document is what is sent");
+    let applied = call(&mut a, "ai_fix", json!({ "text": text, "apply": true })).expect("runs");
+    assert_eq!(applied["text"], "<a>\r\n <b>one</b>\r\n</a>\r\n", "{applied}");
+}
+
+#[test]
+fn an_answer_that_does_not_do_is_asked_about_once_more_and_a_schema_has_the_last_word() {
+    let folder = tempfile::tempdir().expect("folder");
+    std::fs::write(
+        folder.path().join("q.xsd"),
+        "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\"><xs:element name=\"q\" type=\"xs:int\"/></xs:schema>",
+    )
+    .expect("written");
+    let document = folder.path().join("q.xml");
+    std::fs::write(&document, "<q xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:noNamespaceSchemaLocation=\"q.xsd\">two</q>\n")
+        .expect("written");
+    let wrong = says(r#"{"changes":[{"line":1,"old":">two<","new":">zwei<"}]}"#);
+    let right = says(r#"{"changes":[{"line":1,"old":">two<","new":">2<"}]}"#);
+    let (mut a, asked, sent) = answering(&[], vec![wrong, right]);
+    let found = call(&mut a, "ai_fix", json!({ "path": document.to_str().expect("a name") })).expect("runs");
+    assert_eq!((found["fixed"].as_u64(), found["still_there"].as_u64(), found["attempts"].as_u64()), (Some(1), Some(0), Some(2)), "{found}");
+    assert_eq!(found["changes"][0]["with"], "2");
+    assert_eq!(asked.lock().expect("lock").len(), 2);
+    assert!(sent.lock().expect("lock")[1].contains("That did not work"), "the second question says why");
+    // A text with nothing wrong is not sent at all.
+    let fine = call(&mut a, "ai_fix", json!({ "text": "<a/>" })).expect("runs");
+    assert_eq!(fine["asked"], 0, "{fine}");
+    assert_eq!(asked.lock().expect("lock").len(), 2);
+}

@@ -33,6 +33,7 @@ pub const TABLE: &[(&str, Class)] = &[
     ("text", Class::Standalone(0)),
     ("pattern", Class::Standalone(0)),
     ("schemas", Class::Standalone(0)),
+    ("ai", Class::Standalone(0)),
     // L1 syntax and datatypes (each builds on one L0 crate)
     ("syntax", Class::Standalone(1)),
     ("datatypes", Class::Standalone(1)),

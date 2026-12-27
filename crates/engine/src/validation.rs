@@ -702,6 +702,21 @@ pub fn lookups_of(resolver: &Resolver, text: &Buffer, location: &str, language: 
     resolver.lookups()
 }
 
+/// Validate `text` as the window does in the background, but in this thread: the grammar it names (a DTD, an XML Schema, RELAX NG,
+/// Schematron rules, a JSON Schema), and with `invoice_rules` the rules of an electronic invoice.
+pub fn validate_now(resolver: &Resolver, text: &str, location: &str, language: Language, invoice_rules: bool) -> Validation {
+    let request = Request {
+        version: 0,
+        text: Buffer::from_text(text),
+        location: location.to_owned(),
+        open: Vec::new(),
+        language,
+        self_check: false,
+        invoice_rules,
+    };
+    run_with(resolver, request)
+}
+
 fn run_with(resolver: &Resolver, request: Request) -> Validation {
     if request.language == Language::Dtd {
         let (text, version, location) = (request.text.text(), request.version, request.location);

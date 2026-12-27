@@ -16,6 +16,7 @@ default = ["mcp"]
 mcp = []
 
 [dependencies]
+xmlcraft-ai = { workspace = true }
 xmlcraft-catalog = { workspace = true }
 xmlcraft-pdf = { workspace = true }
 xmlcraft-pdf-render = { workspace = true }

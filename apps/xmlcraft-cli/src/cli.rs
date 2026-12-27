@@ -35,7 +35,8 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value, json};
 use xmlcraft_automation::control::ControlClient;
 use xmlcraft_automation::file_access::Confinement;
-use xmlcraft_automation::{Automation, Content, Network};
+use xmlcraft_automation::{AiAccess, Automation, Content, Network};
+use xmlcraft_platform::ai::AiTransport;
 
 pub const USAGE: &str = "Usage:
   xmlcraft-cli check FILE|DIR... [--root DIR] [--json]
@@ -47,9 +48,9 @@ pub const USAGE: &str = "Usage:
   xmlcraft-cli format FILE [--minify] [--indent N | --tabs] [--blank-lines keep|remove] [--check | --in-place] [--root DIR]
   xmlcraft-cli tools [--json]
   xmlcraft-cli check-one FILE [--edit] [--as xpath|xquery|xslt|xsd|relaxng]
-  xmlcraft-cli run <tool> [key=value ...] [--root DIR]
-  xmlcraft-cli run --script FILE [--root DIR] [--keep-going]
-  xmlcraft-cli mcp [--root DIR]
+  xmlcraft-cli run <tool> [key=value ...] [--root DIR] [--allow-ai]
+  xmlcraft-cli run --script FILE [--root DIR] [--keep-going] [--allow-ai]
+  xmlcraft-cli mcp [--root DIR] [--allow-ai]
   xmlcraft-cli ui --control FILE <method> [key=value ...] [--out FILE.png]
   xmlcraft-cli --version | --help
 
@@ -57,6 +58,9 @@ check-one holds the engine to its promises on one file (the fuzzer runs it); --e
 expression, a query or a stylesheet and runs it on a sample document.
 A key=value value is read as JSON when it is valid JSON (3, true, [\"a\"]), and as text otherwise.
 --root DIR confines every path a tool reads or writes to DIR.
+--allow-ai lets the AI tools send text to an AI provider: the one XMLCRAFT_AI_PROVIDER names, else the first whose key is set
+(OPENAI_API_KEY, ANTHROPIC_API_KEY, ...), else the free Kilo gateway, which needs no key and may log what is sent. Without it
+nothing is ever sent.
 A schema or DTD that a document names and that is not found in the open documents, the catalogs, the schemas that ship with the app or
 a file is downloaded and kept on disk.";
 
@@ -114,15 +118,18 @@ pub enum Command {
         tool: String,
         args: Value,
         root: Option<PathBuf>,
+        allow_ai: bool,
     },
     Script {
         file: PathBuf,
         root: Option<PathBuf>,
         keep_going: bool,
+        allow_ai: bool,
     },
     #[cfg(feature = "mcp")]
     Mcp {
         root: Option<PathBuf>,
+        allow_ai: bool,
     },
     Ui {
         control: PathBuf,
@@ -385,10 +392,11 @@ pub fn parse(args: &[OsString]) -> Result<Command, String> {
         }
         "run" => {
             let root = take_path(&mut rest, "--root")?;
+            let allow_ai = take_flag(&mut rest, "--allow-ai");
             if let Some(file) = take_path(&mut rest, "--script")? {
                 let keep_going = take_flag(&mut rest, "--keep-going");
                 no_extra(&rest)?;
-                return Ok(Command::Script { file, root, keep_going });
+                return Ok(Command::Script { file, root, keep_going, allow_ai });
             }
             if take_flag(&mut rest, "--keep-going") {
                 return Err("--keep-going only applies to --script".into());
@@ -396,13 +404,14 @@ pub fn parse(args: &[OsString]) -> Result<Command, String> {
             let mut rest = rest.into_iter();
             let tool = rest.next().filter(|t| !is_option(t)).ok_or("run needs a tool name (xmlcraft-cli tools lists them) or --script FILE")?;
             let tool = text(tool, "the tool name")?;
-            Ok(Command::Run { tool, args: object(pairs(rest)?), root })
+            Ok(Command::Run { tool, args: object(pairs(rest)?), root, allow_ai })
         }
         #[cfg(feature = "mcp")]
         "mcp" => {
             let root = take_path(&mut rest, "--root")?;
+            let allow_ai = take_flag(&mut rest, "--allow-ai");
             no_extra(&rest)?;
-            Ok(Command::Mcp { root })
+            Ok(Command::Mcp { root, allow_ai })
         }
         "ui" => {
             let control = take_path(&mut rest, "--control")?.ok_or("ui needs --control FILE (the file the app was started with)")?;
@@ -478,8 +487,8 @@ pub fn execute(command: Command, out: &mut impl Write, err: &mut impl Write) -> 
         Command::Sample { file, options, out: target, force, root } => sample(&file, options, target.as_deref(), force, root, out, err),
         Command::Infer { files, options, out: dir, force, root } => infer(&files, options, dir.as_deref(), force, root, out, err),
         Command::Format { file, options, root, mode } => format_file(&file, options, root, mode, out, err),
-        Command::Run { tool, args, root } => {
-            let mut automation = match automation(root) {
+        Command::Run { tool, args, root, allow_ai } => {
+            let mut automation = match with_ai(automation(root), allow_ai, err) {
                 Ok(a) => a,
                 Err(e) => return fail(err, &e),
             };
@@ -493,7 +502,7 @@ pub fn execute(command: Command, out: &mut impl Write, err: &mut impl Write) -> 
                 Err(e) => fail(err, &e.to_string()),
             }
         }
-        Command::Script { file, root, keep_going } => {
+        Command::Script { file, root, keep_going, allow_ai } => {
             let text = match std::fs::read_to_string(&file) {
                 Ok(t) => t,
                 Err(e) => return fail(err, &format!("{}: {e}", file.display())),
@@ -502,7 +511,7 @@ pub fn execute(command: Command, out: &mut impl Write, err: &mut impl Write) -> 
                 Ok(v) => v,
                 Err(e) => return fail(err, &format!("{} is not JSON: {e}", file.display())),
             };
-            let mut automation = match automation(root) {
+            let mut automation = match with_ai(automation(root), allow_ai, err) {
                 Ok(a) => a,
                 Err(e) => return fail(err, &e),
             };
@@ -515,8 +524,8 @@ pub fn execute(command: Command, out: &mut impl Write, err: &mut impl Write) -> 
             }
         }
         #[cfg(feature = "mcp")]
-        Command::Mcp { root } => {
-            let automation = match automation(root) {
+        Command::Mcp { root, allow_ai } => {
+            let automation = match with_ai(automation(root), allow_ai, err) {
                 Ok(a) => a,
                 Err(e) => return fail(err, &e),
             };
@@ -951,6 +960,23 @@ fn automation(root: Option<PathBuf>) -> Result<Automation, String> {
     Ok(automation.with_network(network()))
 }
 
+/// The session, allowed to ask AI providers when the person said `--allow-ai`. Their text goes to the free gateway when no key is
+/// set, so they are told.
+fn with_ai(session: Result<Automation, String>, allow_ai: bool, err: &mut dyn Write) -> Result<Automation, String> {
+    let session = session?;
+    if !allow_ai {
+        return Ok(session);
+    }
+    let session = session.with_ai(AiAccess {
+        transport: Box::new(AiTransport::new(concat!("xmlcraft-cli/", env!("CARGO_PKG_VERSION")))),
+        environment: Box::new(|name| std::env::var(name).ok()),
+    });
+    if let Some(warning) = session.ai_warning() {
+        let _ = writeln!(err, "xmlcraft-cli: warning: {warning}");
+    }
+    Ok(session)
+}
+
 /// What the tools download with: the web through the cache on disk. (A test never goes to the web.)
 fn network() -> Network {
     if cfg!(test) {
@@ -994,7 +1020,8 @@ mod tests {
             Command::Run {
                 tool: "command_list".into(),
                 args: json!({"menu": "View", "n": 3, "flag": true, "list": [1, 2], "text": "a=b"}),
-                root: Some(PathBuf::from("/tmp"))
+                root: Some(PathBuf::from("/tmp")),
+                allow_ai: false
             }
         );
     }
@@ -1022,7 +1049,7 @@ mod tests {
     fn script_options_parse() {
         assert_eq!(
             parse(&args("run --script s.json --keep-going --root r")),
-            Ok(Command::Script { file: "s.json".into(), root: Some("r".into()), keep_going: true })
+            Ok(Command::Script { file: "s.json".into(), root: Some("r".into()), keep_going: true, allow_ai: false })
         );
     }
 
@@ -1081,7 +1108,10 @@ mod tests {
             parse(&line(&["check", "?", "--root", "?"])),
             Ok(Command::Check { files: vec![(&odd).into()], root: Some((&odd).into()), json: false })
         );
-        assert_eq!(parse(&line(&["run", "--script", "?"])), Ok(Command::Script { file: (&odd).into(), root: None, keep_going: false }));
+        assert_eq!(
+            parse(&line(&["run", "--script", "?"])),
+            Ok(Command::Script { file: (&odd).into(), root: None, keep_going: false, allow_ai: false })
+        );
         // What has to be text says so.
         for words in [
             &["?"][..],
@@ -1151,16 +1181,16 @@ mod tests {
 
     #[test]
     fn run_prints_the_tools_json_and_reports_failures_on_stderr() {
-        let (code, out, _) = run(Command::Run { tool: "app_info".into(), args: json!({}), root: None });
+        let (code, out, _) = run(Command::Run { tool: "app_info".into(), args: json!({}), root: None, allow_ai: false });
         assert_eq!(code, 0);
         assert_eq!(serde_json::from_str::<Value>(&out).expect("JSON")["name"], "XmlCraft");
-        let (code, out, err) = run(Command::Run { tool: "no_such_tool".into(), args: json!({}), root: None });
+        let (code, out, err) = run(Command::Run { tool: "no_such_tool".into(), args: json!({}), root: None, allow_ai: false });
         assert_eq!((code, out.as_str()), (1, ""));
         assert!(err.contains("unknown tool"), "{err}");
-        let (code, _, err) = run(Command::Run { tool: "command_list".into(), args: json!({"menu": "Nope"}), root: None });
+        let (code, _, err) = run(Command::Run { tool: "command_list".into(), args: json!({"menu": "Nope"}), root: None, allow_ai: false });
         assert_eq!(code, 1);
         assert!(err.contains("expected one of"), "{err}");
-        let (code, _, err) = run(Command::Run { tool: "app_info".into(), args: json!({}), root: Some("/no/such/folder".into()) });
+        let (code, _, err) = run(Command::Run { tool: "app_info".into(), args: json!({}), root: Some("/no/such/folder".into()), allow_ai: false });
         assert_eq!(code, 1);
         assert!(err.contains("cannot be used"), "{err}");
     }
@@ -1170,33 +1200,33 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         let good = dir.path().join("good.json");
         std::fs::write(&good, r#"[{"tool": "app_info"}, {"tool": "command_list", "args": {"menu": "File"}}]"#).expect("write");
-        let (code, out, _) = run(Command::Script { file: good, root: None, keep_going: false });
+        let (code, out, _) = run(Command::Script { file: good, root: None, keep_going: false, allow_ai: false });
         assert_eq!(code, 0);
         let results: Value = serde_json::from_str(&out).expect("JSON");
         assert_eq!(results.as_array().map(Vec::len), Some(2));
         assert!(results.as_array().is_some_and(|r| r.iter().all(|s| s["ok"] == true)));
         let bad = dir.path().join("bad.json");
         std::fs::write(&bad, r#"[{"tool": "app_info"}, {"tool": "nope"}, {"tool": "app_info"}]"#).expect("write");
-        let (code, out, _) = run(Command::Script { file: bad.clone(), root: None, keep_going: false });
+        let (code, out, _) = run(Command::Script { file: bad.clone(), root: None, keep_going: false, allow_ai: false });
         assert_eq!(code, 1);
         assert_eq!(serde_json::from_str::<Value>(&out).expect("JSON").as_array().map(Vec::len), Some(2), "stopped at the failure");
-        let (_, out, _) = run(Command::Script { file: bad, root: None, keep_going: true });
+        let (_, out, _) = run(Command::Script { file: bad, root: None, keep_going: true, allow_ai: false });
         assert_eq!(serde_json::from_str::<Value>(&out).expect("JSON").as_array().map(Vec::len), Some(3));
     }
 
     #[test]
     fn a_bad_script_file_is_explained() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let (code, _, err) = run(Command::Script { file: dir.path().join("missing.json"), root: None, keep_going: false });
+        let (code, _, err) = run(Command::Script { file: dir.path().join("missing.json"), root: None, keep_going: false, allow_ai: false });
         assert_eq!(code, 1);
         assert!(err.contains("missing.json"), "{err}");
         let junk = dir.path().join("junk.json");
         std::fs::write(&junk, "{not json").expect("write");
-        let (_, _, err) = run(Command::Script { file: junk, root: None, keep_going: false });
+        let (_, _, err) = run(Command::Script { file: junk, root: None, keep_going: false, allow_ai: false });
         assert!(err.contains("is not JSON"), "{err}");
         let shape = dir.path().join("shape.json");
         std::fs::write(&shape, "42").expect("write");
-        let (_, _, err) = run(Command::Script { file: shape, root: None, keep_going: false });
+        let (_, _, err) = run(Command::Script { file: shape, root: None, keep_going: false, allow_ai: false });
         assert!(err.contains("array of steps"), "{err}");
     }
 

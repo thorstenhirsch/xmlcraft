@@ -75,26 +75,26 @@ impl Response {
 const FRAMING: &[&str] = &["host", "content-length", "transfer-encoding", "connection", "upgrade", "te", "trailer"];
 
 #[cfg(not(target_arch = "wasm32"))]
-/// Whether the request may go where it says (see the module documentation).
-fn check(request: &Request) -> Result<(), String> {
-    let target = target_of(&request.url)?;
-    if request.allow_private_hosts {
+/// Whether a request may go to `url` (see the module documentation).
+pub(crate) fn check_address(url: &str, allow_private_hosts: bool) -> Result<(), String> {
+    let target = target_of(url)?;
+    if allow_private_hosts {
         return Ok(());
     }
     if is_local_name(target.host) {
-        return Err(format!("{}: {} is this computer; allow private hosts to send there", request.url, target.host));
+        return Err(format!("{url}: {} is this computer; allow private hosts to send there", target.host));
     }
     match target.host.parse::<IpAddr>() {
         Ok(address) if !is_public_address_for_client(address) => {
-            Err(format!("{}: {} is not an address on the internet; allow private hosts to send there", request.url, target.host))
+            Err(format!("{url}: {} is not an address on the internet; allow private hosts to send there", target.host))
         }
         Ok(_) => Ok(()),
         Err(_) => {
             let addresses = lookup(target.host, target.port)?;
             match first_private(&addresses) {
                 Some(address) => Err(format!(
-                    "{}: {} leads to {address}, which is not an address on the internet; allow private hosts to send there",
-                    request.url, target.host
+                    "{url}: {} leads to {address}, which is not an address on the internet; allow private hosts to send there",
+                    target.host
                 )),
                 None => Ok(()),
             }
@@ -117,7 +117,7 @@ pub fn send(user_agent: &str, request: &Request) -> Result<Response, String> {
     if request.body.len() > MAX_REQUEST_BYTES {
         return Err(format!("the body is larger than {} MB", MAX_REQUEST_BYTES / (1024 * 1024)));
     }
-    check(request)?;
+    check_address(&request.url, request.allow_private_hosts)?;
     let started = Instant::now();
     let tls = ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
     let proxy = ureq::Proxy::try_from_env();

@@ -1,0 +1,235 @@
+//! AI help in the real shell, with a provider and a keychain that exist only in memory: nothing leaves the computer, and no key of
+//! the machine the tests run on is read.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use xmlcraft_ai::{Head, HttpRequest, Provider, Secret, Transport};
+use xmlcraft_platform::ai::KeyStore;
+use xmlcraft_ui_egui::{AiBackend, Network, Panel, XmlCraftApp};
+
+/// Answers every request with the same text, and remembers the requests.
+struct Fake {
+    says: String,
+    requests: Mutex<Vec<HttpRequest>>,
+}
+
+impl Fake {
+    fn requests(&self) -> Vec<HttpRequest> {
+        self.requests.lock().expect("lock").clone()
+    }
+}
+
+impl Transport for Fake {
+    fn send(&self, request: &HttpRequest, body: &mut dyn FnMut(u16, &[u8]) -> bool) -> Result<Head, String> {
+        self.requests.lock().expect("lock").push(request.clone());
+        let chunk = serde_json::json!({ "choices": [{ "delta": { "content": self.says }, "finish_reason": "stop" }] });
+        body(200, format!("data: {chunk}\n\ndata: [DONE]\n\n").as_bytes());
+        Ok(Head { status: 200, retry_after: None })
+    }
+
+    fn pause(&self, _time: Duration) {}
+}
+
+#[derive(Default)]
+struct Keys(Mutex<HashMap<&'static str, String>>);
+
+impl KeyStore for Keys {
+    fn get(&self, provider: Provider) -> Result<Option<Secret>, String> {
+        Ok(self.0.lock().expect("lock").get(provider.id()).cloned().and_then(Secret::new))
+    }
+
+    fn set(&self, provider: Provider, key: &Secret) -> Result<(), String> {
+        self.0.lock().expect("lock").insert(provider.id(), key.expose().to_owned());
+        Ok(())
+    }
+
+    fn delete(&self, provider: Provider) -> Result<(), String> {
+        self.0.lock().expect("lock").remove(provider.id());
+        Ok(())
+    }
+}
+
+/// What eframe keeps between runs, in memory.
+#[derive(Default)]
+struct Memory(HashMap<String, String>);
+
+impl eframe::Storage for Memory {
+    fn get_string(&self, key: &str) -> Option<String> {
+        self.0.get(key).cloned()
+    }
+
+    fn set_string(&mut self, key: &str, value: String) {
+        self.0.insert(key.to_owned(), value);
+    }
+
+    fn remove_string(&mut self, key: &str) {
+        self.0.remove(key);
+    }
+
+    fn flush(&mut self) {}
+}
+
+struct World {
+    h: Harness<'static, XmlCraftApp>,
+    provider: Arc<Fake>,
+    keys: Arc<Keys>,
+}
+
+fn shell_with(saved: Option<String>, says: &str) -> World {
+    let provider = Arc::new(Fake { says: says.to_owned(), requests: Mutex::new(Vec::new()) });
+    let keys = Arc::new(Keys::default());
+    let backend = AiBackend { transport: provider.clone(), keys: keys.clone(), environment: Arc::new(|_| None) };
+    let mut h = Harness::builder().with_size(egui::vec2(1280.0, 900.0)).build_eframe(move |cc| {
+        let mut app = XmlCraftApp::with_saved_preferences(cc, Network::none(), saved.as_deref());
+        app.set_ai_backend(backend);
+        app
+    });
+    h.run_steps(4);
+    World { h, provider, keys }
+}
+
+/// The fix the fake provider proposes for [`BROKEN`].
+const ANSWER: &str = r#"{"changes":[{"line":1,"old":"a & b","new":"a &amp; b","why":"an ampersand has to be written as a reference"}]}"#;
+const BROKEN: &str = "<r>a & b</r>\n";
+const FIXED: &str = "<r>a &amp; b</r>\n";
+const VERDICT: &str = "Fixes 1 of 1 problem · adds none · checked as text";
+
+fn saved(h: &mut Harness<'static, XmlCraftApp>) -> String {
+    let mut storage = Memory::default();
+    eframe::App::save(h.state_mut(), &mut storage);
+    eframe::Storage::get_string(&storage, XmlCraftApp::STORAGE_KEY).expect("the preferences are saved")
+}
+
+/// Step until something with `label` is shown.
+fn wait_for(h: &mut Harness<'static, XmlCraftApp>, label: &str) {
+    let started = Instant::now();
+    while h.query_by_label(label).is_none() {
+        assert!(started.elapsed() < Duration::from_secs(10), "waiting for {label:?}");
+        h.run_steps(1);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    h.run_steps(2);
+}
+
+fn click(h: &mut Harness<'static, XmlCraftApp>, label: &str) {
+    h.get_by_label(label).click();
+    h.run_steps(3);
+}
+
+fn open(h: &mut Harness<'static, XmlCraftApp>, dir: &Path) {
+    let path = dir.join("broken.xml");
+    std::fs::write(&path, BROKEN).expect("writes");
+    assert!(h.state_mut().open_path(&path));
+    let started = Instant::now();
+    while h.state().problems().is_none() {
+        assert!(started.elapsed() < Duration::from_secs(10), "waiting for the first analysis");
+        h.run_steps(1);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    h.run_steps(3);
+}
+
+fn text(h: &Harness<'static, XmlCraftApp>) -> String {
+    h.state().session.active_document().expect("shown").editor().text()
+}
+
+#[test]
+fn a_problem_is_fixed_after_the_person_saw_the_checked_change() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut w = shell_with(None, ANSWER);
+    open(&mut w.h, dir.path());
+    w.h.state_mut().set_panel_visible(Panel::Problems, true);
+    w.h.run_steps(3);
+    click(&mut w.h, "Fix with AI");
+    // Without a key, this would go to the free gateway: the person is told before anything is sent.
+    assert!(w.h.query_by_label_contains("free gateway").is_some());
+    assert!(w.provider.requests().is_empty(), "nothing is sent before the person says so");
+    click(&mut w.h, "Send");
+    wait_for(&mut w.h, "Apply 1 change");
+    assert!(w.h.query_by_label(VERDICT).is_some(), "what checking the change found");
+    assert!(w.h.query_by_label_contains("written as a reference").is_some(), "why");
+    assert_eq!(text(&w.h), BROKEN, "nothing changes until the person applies it");
+    assert_eq!(w.provider.requests().len(), 1);
+    click(&mut w.h, "Apply 1 change");
+    assert_eq!(text(&w.h), FIXED);
+    assert!(w.h.query_by_label(VERDICT).is_none(), "the window is gone");
+    assert!(w.h.state_mut().execute("edit.undo"));
+    assert_eq!(text(&w.h), BROKEN, "one undo step");
+}
+
+#[test]
+fn always_allow_is_remembered_and_the_warning_does_not_come_back() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut w = shell_with(None, ANSWER);
+    open(&mut w.h, dir.path());
+    assert!(w.h.state_mut().execute("edit.fix_with_ai"));
+    w.h.run_steps(3);
+    click(&mut w.h, "Always allow, don't ask again");
+    click(&mut w.h, "Send");
+    wait_for(&mut w.h, "Apply 1 change");
+    click(&mut w.h, "Discard");
+    assert!(w.h.state_mut().execute("edit.fix_with_ai"));
+    wait_for(&mut w.h, "Apply 1 change");
+    assert_eq!(w.provider.requests().len(), 2, "sent without asking");
+    // After a restart it is still allowed.
+    let mut again = shell_with(Some(saved(&mut w.h)), ANSWER);
+    open(&mut again.h, dir.path());
+    assert!(again.h.state_mut().execute("edit.fix_with_ai"));
+    wait_for(&mut again.h, "Apply 1 change");
+    assert_eq!(again.provider.requests().len(), 1);
+}
+
+#[test]
+fn nothing_is_applied_to_a_document_that_changed_in_the_meantime() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut w = shell_with(None, ANSWER);
+    open(&mut w.h, dir.path());
+    assert!(w.h.state_mut().execute("edit.fix_with_ai"));
+    w.h.run_steps(3);
+    click(&mut w.h, "Send");
+    wait_for(&mut w.h, "Apply 1 change");
+    let editor = w.h.state_mut().session.active_document_mut().expect("shown").editor_mut();
+    assert!(editor.apply_edits(&[xmlcraft_text::Edit::insert(0, "<!-- mine -->")]));
+    w.h.run_steps(2);
+    click(&mut w.h, "Apply 1 change");
+    assert!(w.h.query_by_label_contains("Nothing was applied").is_some());
+    assert_eq!(text(&w.h), format!("<!-- mine -->{BROKEN}"));
+}
+
+#[test]
+fn the_settings_page_saves_a_key_apart_from_the_settings_and_tries_the_provider() {
+    let mut w = shell_with(None, "OK");
+    assert!(w.h.state_mut().execute("app.ai_settings"));
+    w.h.run_steps(3);
+    w.h.get_by_role(egui::accesskit::Role::ComboBox).click();
+    w.h.run_steps(3);
+    click(&mut w.h, Provider::OpenRouter.label());
+    w.h.get_by_role(egui::accesskit::Role::PasswordInput).focus();
+    w.h.run_steps(1);
+    w.h.get_by_role(egui::accesskit::Role::PasswordInput).type_text("sk-test-0123456789");
+    w.h.run_steps(2);
+    click(&mut w.h, "Save key");
+    assert!(w.h.query_by_label("A key is saved.").is_some());
+    assert_eq!(w.keys.get(Provider::OpenRouter).expect("reads").expect("saved").expose(), "sk-test-0123456789");
+    let settings = saved(&mut w.h);
+    assert!(settings.contains("openrouter") && !settings.contains("sk-test-0123456789"), "the key is not in the settings: {settings}");
+    click(&mut w.h, "Send a test question");
+    let started = Instant::now();
+    while w.h.query_by_label_contains("answered in").is_none() {
+        assert!(started.elapsed() < Duration::from_secs(10), "waiting for the test");
+        w.h.run_steps(1);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // The answer made the window taller: let it come to rest before anything in it is clicked.
+    w.h.run_steps(3);
+    let requests = w.provider.requests();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].headers.iter().any(|(name, value)| *name == "authorization" && value == "Bearer sk-test-0123456789"));
+    click(&mut w.h, "Remove");
+    assert!(w.keys.get(Provider::OpenRouter).expect("reads").is_none());
+}

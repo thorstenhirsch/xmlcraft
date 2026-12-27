@@ -67,6 +67,8 @@ pub(crate) enum Dialog {
     Updates(Box<crate::updates::UpdateForm>),
     /// Preferences (drawn by `preferences.rs`; what it edits is the app's own state).
     Preferences,
+    /// What a model proposes (drawn by `ai/review.rs`; what it holds is in the app's AI state).
+    Review,
     /// The kinds of document to start from (drawn by `new_from_template.rs`).
     NewFromTemplate(Box<crate::new_from_template::TemplateForm>),
     /// The snippets to choose from (drawn by `snippets.rs`).
@@ -141,6 +143,7 @@ impl Dialog {
             | Dialog::About(_)
             | Dialog::Updates(_)
             | Dialog::Preferences
+            | Dialog::Review
             | Dialog::NewFromTemplate(_)
             | Dialog::InsertSnippet(_)
             | Dialog::GenerateSchema(_)
@@ -286,6 +289,7 @@ impl XmlCraftApp {
             | Dialog::About(_)
             | Dialog::Updates(_)
             | Dialog::Preferences
+            | Dialog::Review
             | Dialog::NewFromTemplate(_)
             | Dialog::InsertSnippet(_)
             | Dialog::GenerateSchema(_)
@@ -315,6 +319,14 @@ impl XmlCraftApp {
         }
         if matches!(self.dialog, Some(Dialog::Updates(_))) {
             self.show_updates(ctx);
+            return;
+        }
+        // A proposal under review comes back when another question that interrupted it is answered.
+        if self.dialog.is_none() && self.ai.review.is_some() {
+            self.dialog = Some(Dialog::Review);
+        }
+        if matches!(self.dialog, Some(Dialog::Review)) {
+            self.show_review(ctx);
             return;
         }
         if matches!(self.dialog, Some(Dialog::Preferences)) {

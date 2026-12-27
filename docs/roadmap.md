@@ -1,6 +1,6 @@
 # XmlCraft roadmap: milestones and what's next
 
-> **Last reviewed:** 2026-12-26 · **Last updated:** 2026-12-27 · **Change:** M2 row: five more bundled sets. · **Target:** the feature set of the leading commercial XML editors (public documentation)
+> **Last reviewed:** 2026-12-27 · **Last updated:** 2026-12-27 · **Change:** M22 added: AI help. · **Target:** the feature set of the leading commercial XML editors (public documentation)
 
 Each milestone is a series of one-PR tasks with ids like `M1.4`. A milestone is done when its **exit criteria** are met and measured, not when its tasks are merged. [ROADMAP.md](../ROADMAP.md) is the one-page summary.
 
@@ -27,6 +27,7 @@ Each milestone is a series of one-PR tasks with ids like `M1.4`. A milestone is 
 | **M19** Editing comfort | Whitespace and indentation guides, bookmarks, split editor | 0.6.0 | **done** (M19.1–M19.4; two panes, bookmarks not kept between sessions) |
 | **M20** Large-file validation | A document too large to be held as a tree is validated against its XML Schema or DTD as it is read | 0.6.0 | **done** (M20.1–M20.8; not Schematron, XBRL or invoice rules, nor JSON and YAML) |
 | **M21** RELAX NG | Validation against RELAX NG in the XML and compact syntax, in the window, the tools and the CLI | 0.6.0 | **done** (M21.1–M21.9; no completion, Entry Helpers, diagrams or generation from RELAX NG) |
+| **M22** AI help | Ask a model for help with XML, JSON, YAML and invoices, with every answer checked before it changes anything | 0.8.0 | **in progress** (M22.1: providers, Preferences → AI, the free-gateway warning, Fix with AI) |
 
 ## Exit criteria (MVP path)
 
@@ -54,6 +55,7 @@ Each milestone is a series of one-PR tasks with ids like `M1.4`. A milestone is 
 
 ## Revision history
 
+- 2026-12-27: M22 added: AI help.
 - 2026-12-26: M15 row: editing in the schema diagram.
 - 2026-12-26: M1 row: large-file mode for JSON.
 - 2026-12-26: M2 row: the download cache and the resolution trail.
