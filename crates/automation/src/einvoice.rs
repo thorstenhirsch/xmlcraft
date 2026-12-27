@@ -75,6 +75,19 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             handler: einvoice_model,
         },
         ToolDef {
+            name: "einvoice_create",
+            title: "Write a new e-invoice",
+            description: "Write a UN/CEFACT CII invoice (the XML of ZUGFeRD / Factur-X, profile EN 16931, or XRechnung) from what you say about it, and \
+                      check it. Give quantities, net prices and VAT rates: the line amounts, the VAT breakdown and the totals are computed, never taken \
+                      from you. The result says whether it passes the schema and the EN 16931 (and XRechnung) rules that ship with XmlCraft, and which \
+                      rules it breaks (a term left out is one). An existing file is replaced only with `overwrite: true`. Make a PDF of it with \
+                      `einvoice_render_pdf`.",
+            input_schema: create_schema(),
+            read_only: false,
+            destructive: false,
+            handler: einvoice_create,
+        },
+        ToolDef {
             name: "einvoice_check_pdf",
             title: "Check an invoice PDF against its XML",
             description: "Look for every value of an invoice's XML on the pages of its PDF, offline: number, dates, seller and buyer, VAT ids, IBAN, lines and \
@@ -355,6 +368,112 @@ fn einvoice_model(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
     json_result(value)
 }
 
+fn create_schema() -> Value {
+    let text = json!({ "type": "string" });
+    let number = json!({ "type": ["string", "number"], "description": "with a decimal point" });
+    let date = json!({ "type": "string", "description": "2026-11-30" });
+    let party = json!({
+        "type": "object",
+        "properties": {
+            "name": text, "trading_name": text, "id": text, "street": { "type": ["string", "array"] }, "postcode": text, "city": text,
+            "country": { "type": "string", "description": "ISO code, such as DE" }, "vat_id": text,
+            "tax_number": { "type": "string", "description": "Steuernummer" }, "legal_id": { "type": "string", "description": "register number" },
+            "contact_name": text, "phone": text, "email": text, "electronic_address": { "type": "string", "description": "e-mail invoices go to" }
+        },
+        "additionalProperties": false
+    });
+    json!({
+        "type": "object",
+        "properties": {
+            "invoice": {
+                "type": "object",
+                "properties": {
+                    "profile": { "type": "string", "enum": ["en16931", "xrechnung"] }, "number": text,
+                    "type_code": { "type": "string", "description": "380 invoice (default), 381 credit note, 384 corrected" },
+                    "issue_date": date, "delivery_date": date, "delivery_country": text, "due_date": date,
+                    "currency": { "type": "string", "description": "default EUR" }, "buyer_reference": { "type": "string", "description": "Leitweg-ID" },
+                    "order_reference": text, "notes": { "type": ["string", "array"] }, "seller": party, "buyer": party,
+                    "payment": {
+                        "type": "object",
+                        "properties": { "means_code": text, "iban": text, "bic": text, "account_name": text, "reference": text, "mandate": text },
+                        "additionalProperties": false
+                    },
+                    "payment_terms": text,
+                    "lines": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "name": text, "description": text, "seller_item_id": text, "quantity": number,
+                                "unit": { "type": "string", "description": "C62 piece (default), HUR hour, DAY day" }, "net_price": number,
+                                "vat_category": { "type": "string", "description": "S (default), Z, E, AE, K, G, O" }, "vat_rate": number
+                            },
+                            "required": ["net_price", "vat_rate"],
+                            "additionalProperties": false
+                        }
+                    },
+                    "charges": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "charge": { "type": "boolean", "description": "true adds, false (default) takes off" }, "amount": number,
+                                "reason": text, "vat_category": text, "vat_rate": number
+                            },
+                            "required": ["amount", "vat_rate"],
+                            "additionalProperties": false
+                        }
+                    },
+                    "exemption_reason": text, "prepaid": number
+                },
+                "additionalProperties": false
+            },
+            "output": { "type": "string", "description": "The XML file to write (inside the root)" },
+            "overwrite": { "type": "boolean" }
+        },
+        "required": ["invoice", "output"],
+        "additionalProperties": false
+    })
+}
+
+fn einvoice_create(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
+    let invoice = args.get("invoice").ok_or_else(|| ToolError::InvalidArgs("`invoice` is required".into()))?;
+    let out = args.get("output").and_then(Value::as_str).ok_or_else(|| ToolError::InvalidArgs("`output` (the file to write) is required".into()))?;
+    let overwrite = match args.get("overwrite") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(ToolError::InvalidArgs("overwrite is true or false".into())),
+    };
+    let draft = xmlcraft_engine::einvoice_draft::draft_from_json(invoice).map_err(ToolError::InvalidArgs)?;
+    let xml = xmlcraft_einvoice::write::cii(&draft).map_err(|e| ToolError::Failed(e.to_string()))?;
+    let totals = xmlcraft_einvoice::write::totals(&draft).map_err(|e| ToolError::Failed(e.to_string()))?;
+    let target = a.confinement.resolve_write(out)?;
+    if std::fs::symlink_metadata(&target).is_ok_and(|m| m.file_type().is_symlink()) {
+        return fail(format!("{} is a symbolic link, and is not written through", target.display()));
+    }
+    if target.exists() && !overwrite {
+        return fail(format!("{} exists: pass overwrite: true to replace it", target.display()));
+    }
+    xmlcraft_platform::files::write_file(&target, xml.as_bytes()).map_err(|e| ToolError::Failed(format!("{}: {e}", target.display())))?;
+    let location = target.to_string_lossy().into_owned();
+    let report = xmlcraft_engine::einvoice::einvoice_validate(&xml, &location, None, MAX_CREATE_FINDINGS).map_err(ToolError::Failed)?;
+    let findings: Vec<Value> =
+        report.findings.iter().map(|f| json!({ "rule": f.rule, "severity": f.severity.key(), "message": f.message })).collect();
+    json_result(json!({
+        "written": location,
+        "valid": report.valid(),
+        "findings": findings,
+        "not_evaluated": report.not_evaluated_total,
+        "totals": {
+            "lines": totals.line_total.to_string(), "without_vat": totals.tax_basis.to_string(), "vat": totals.tax_total.to_string(),
+            "with_vat": totals.grand_total.to_string(), "due": totals.payable.to_string(),
+        },
+    }))
+}
+
+/// The most rule findings `einvoice_create` answers with.
+const MAX_CREATE_FINDINGS: usize = 50;
+
 fn check_properties() -> Value {
     let mut properties = source_properties();
     if let Some(map) = properties.as_object_mut() {
@@ -460,12 +579,7 @@ fn einvoice_check_folder(a: &mut Automation, args: &Value) -> Result<Vec<Content
     let listed: Vec<Value> = rows
         .iter()
         .map(|r| {
-            let amount = r.amount.map(|d| {
-                let (whole, fraction) = d.digits();
-                let sign = if d.is_negative() { "-" } else { "" };
-                let point = if fraction.is_empty() { "" } else { "." };
-                format!("{sign}{whole}{point}{fraction}")
-            });
+            let amount = r.amount.map(|d| d.to_string());
             let mut row = json!({
                 "file": r.file, "result": r.verdict.name(), "seller": r.seller, "seller_id": r.seller_id, "number": r.number, "date": r.date,
                 "currency": r.currency, "amount": amount, "iban": r.iban, "flags": r.flags,
