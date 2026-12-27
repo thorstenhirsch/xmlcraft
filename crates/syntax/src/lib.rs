@@ -15,6 +15,7 @@
 //!   fails: broken markup is recovered from, and what was recovered is reported. [`Limits`] bounds the cost: a text over
 //!   [`Limits::max_bytes`] gets an empty tree and one [`Code::TooLarge`] diagnostic, and diagnostics past [`Limits::max_diagnostics`] are
 //!   dropped after one note saying so.
+//! - [`reparse`] reads again only the element around an edit, for a large document, with the result of [`parse`] or nothing.
 //! - [`read_events`] is the same reading for a text too large for a tree: it reports the nodes and tokens to an [`Events`] instead.
 //!   [`PieceReader`] reads a text given in pieces (a file too large for memory) the same way.
 //!
@@ -36,4 +37,4 @@ pub use highlight::{FarJump, HighlightClass, Highlighter, Span, highlight_line};
 pub use kinds::{SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, XmlLanguage};
 pub use lexer::{Checkpoint, Lexer, Mode, Quote, Return, Token, TokenKind};
 pub use ns::{NsScope, XML_NAMESPACE, XMLNS_NAMESPACE, is_ncname, repair_ncname, split_qname};
-pub use parser::{Events, Limits, Parse, PieceReader, PieceTooLong, char_ref_value, decode_references, parse, parse_with, read_events};
+pub use parser::{Events, Limits, Parse, PieceReader, PieceTooLong, char_ref_value, decode_references, parse, parse_with, read_events, reparse};

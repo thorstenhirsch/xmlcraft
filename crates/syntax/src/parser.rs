@@ -7,6 +7,10 @@
 //! It uses no recursion: open elements are a stack, so a document nested a million levels deep costs memory, not the call stack. Past
 //! [`Limits::max_depth`] elements stop nesting in the tree (their tags and content become siblings) but are still matched and checked.
 
+mod reparse;
+
+pub use reparse::reparse;
+
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::sync::Arc;

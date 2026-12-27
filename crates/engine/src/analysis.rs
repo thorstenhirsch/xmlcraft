@@ -5,7 +5,8 @@
 //! which version of the text it is about.
 
 use std::ops::Range;
-use xmlcraft_syntax::{Diagnostic, Limits, Severity, SyntaxKind, parse_with};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use xmlcraft_syntax::{Diagnostic, Limits, Parse, Severity, SyntaxKind, parse_with};
 use xmlcraft_validate::SchemaHint;
 
 use crate::folding::{FoldRange, fold_anchors, fold_ranges};
@@ -324,13 +325,18 @@ pub fn analyze(text: &str, version: u64) -> Analysis {
 
 /// [`analyze`] for a text of this language.
 pub fn analyze_as(language: Language, text: &str, version: u64) -> Analysis {
-    let mut analysis = read_as(language, text, version);
+    analyze_parsed(language, text, version, |text| parse_with(text, &Limits::default()))
+}
+
+/// [`analyze_as`], with an XML text parsed by `parse`.
+fn analyze_parsed(language: Language, text: &str, version: u64, parse: impl FnOnce(&str) -> Parse) -> Analysis {
+    let mut analysis = read_as(language, text, version, parse);
     analysis.fold_anchors = fold_anchors(text, &analysis.folds);
     analysis
 }
 
 /// The reading of [`analyze_as`], without the places of the folds.
-fn read_as(language: Language, text: &str, version: u64) -> Analysis {
+fn read_as(language: Language, text: &str, version: u64, parse: impl FnOnce(&str) -> Parse) -> Analysis {
     if text.len() > MAX_ANALYSED_BYTES {
         return match language {
             _ if !reads_large(language, text.len()) => Analysis::skipped(version, language, Skipped::TooLarge),
@@ -360,7 +366,7 @@ fn read_as(language: Language, text: &str, version: u64) -> Analysis {
     if language == Language::RelaxNgCompact {
         return Analysis { diagnostics: crate::relaxng::syntax_diagnostics(text), ..Analysis::empty(version, language) };
     }
-    let parsed = parse_with(text, &Limits::default());
+    let parsed = parse(text);
     // The problems of the text and of the declarations of its internal subset (which the DTD reader reads); the external parts of the
     // DTD are not read here.
     let mut diagnostics = xmlcraft_dtd::problems_in_text(&parsed.syntax(), text, parsed.diagnostics());
@@ -532,9 +538,23 @@ const INLINE_LIMIT: usize = 1024 * 1024;
 #[cfg(not(target_arch = "wasm32"))]
 const INLINE_LIMIT: usize = MAX_ANALYSED_BYTES;
 
+/// From this length on, the parse of the last XML document analysed is kept, so that after an edit only the element it is in is read
+/// again. A tree takes about eight times the memory of its text, and reading a smaller text whole is not felt.
+const REPARSED_FROM: usize = 4 * 1024 * 1024;
+
+/// The parse kept of one large document, with the text it is of.
+struct Kept {
+    document: u64,
+    text: String,
+    parsed: Parse,
+}
+
+type KeptParse = Arc<Mutex<Option<Kept>>>;
+
 /// Runs [`analyze`] on a worker thread. `submit` returns at once; `poll` collects what has finished.
 pub struct Analyzer {
-    worker: Worker<(u64, Buffer, Language), Analysis>,
+    worker: Worker<(u64, u64, Buffer, Language), Analysis>,
+    kept: KeptParse,
 }
 
 impl Default for Analyzer {
@@ -543,22 +563,52 @@ impl Default for Analyzer {
     }
 }
 
-fn run((version, text, language): (u64, Buffer, Language)) -> Analysis {
+fn run(kept: &KeptParse, (document, version, text, language): (u64, u64, Buffer, Language)) -> Analysis {
     // A text too large is not even copied out of the buffer: this is asked after every edit.
     if text.len() > MAX_ANALYSED_BYTES && !reads_large(language, text.len()) {
         return Analysis::skipped(version, language, Skipped::TooLarge);
     }
-    analyze_guarded_as(language, &text.text(), version)
+    let text = text.text();
+    if text.len() < REPARSED_FROM {
+        return analyze_guarded_as(language, &text, version);
+    }
+    // Taken out while it is used: the lock is not held while reading.
+    let before = lock(kept).take().filter(|k| k.document == document);
+    let mut read = None;
+    let analysis = guarded(language, version, || {
+        analyze_parsed(language, &text, version, |text| {
+            let limits = Limits::default();
+            let parsed = before
+                .as_ref()
+                .and_then(|k| xmlcraft_syntax::reparse(&k.parsed, &k.text, text, &limits))
+                .unwrap_or_else(|| parse_with(text, &limits));
+            read = Some(parsed.clone());
+            parsed
+        })
+    });
+    if let Some(parsed) = read {
+        *lock(kept) = Some(Kept { document, text, parsed });
+    }
+    analysis
+}
+
+/// A panic while the lock was held leaves nothing half done: the value is replaced whole.
+fn lock(kept: &KeptParse) -> MutexGuard<'_, Option<Kept>> {
+    kept.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Analyzer {
     pub fn new() -> Self {
-        Self { worker: Worker::new("analysis", run) }
+        let kept = KeptParse::default();
+        let shared = kept.clone();
+        Self { worker: Worker::new("analysis", move |request| run(&shared, request)), kept }
     }
 
     /// An analyzer with no thread: `submit` analyses in the caller's thread (what the web does, and handy for tests).
     pub fn inline() -> Self {
-        Self { worker: Worker::inline(run) }
+        let kept = KeptParse::default();
+        let shared = kept.clone();
+        Self { worker: Worker::inline(move |request| run(&shared, request)), kept }
     }
 
     /// Called whenever a result is ready (the app asks for a repaint).
@@ -573,7 +623,15 @@ impl Analyzer {
             self.worker.finish(document, Analysis::skipped(version, language, Skipped::TooLarge));
             return;
         }
-        self.worker.submit(document, (version, text.clone(), language));
+        self.worker.submit(document, (document, version, text.clone(), language));
+    }
+
+    /// The document is closed: give up what is kept of it.
+    pub fn forget(&self, document: u64) {
+        let mut kept = lock(&self.kept);
+        if kept.as_ref().is_some_and(|k| k.document == document) {
+            *kept = None;
+        }
     }
 
     /// The analyses that finished since the last call, oldest first.
@@ -589,7 +647,12 @@ pub fn analyze_guarded(text: &str, version: u64) -> Analysis {
 
 /// [`analyze_as`], guarded the same way.
 pub fn analyze_guarded_as(language: Language, text: &str, version: u64) -> Analysis {
-    crate::guard(|| analyze_as(language, text, version)).unwrap_or_else(|message| {
+    guarded(language, version, || analyze_as(language, text, version))
+}
+
+/// What `analysis` gives, or a failed result when it panics.
+fn guarded(language: Language, version: u64, analysis: impl FnOnce() -> Analysis) -> Analysis {
+    crate::guard(analysis).unwrap_or_else(|message| {
         log::error!("analysis failed: {message}");
         Analysis::skipped(version, language, Skipped::Failed)
     })
@@ -935,6 +998,35 @@ mod tests {
                 prop_assert_eq!((back.tag, back.partner), (m.partner, m.tag));
             }
         }
+    }
+
+    #[test]
+    fn a_large_document_is_read_again_only_where_it_was_edited_with_the_same_result() {
+        let item = |i: usize| format!("  <item id='i{i}'>\n    <name>part {i}</name>\n  </item>\n");
+        let body: String = (0..REPARSED_FROM / 48).map(item).collect();
+        let before = format!("<catalog>\n{body}</catalog>\n");
+        assert!(before.len() > REPARSED_FROM && before.len() < MAX_ANALYSED_BYTES);
+        let typed = before.replacen("part 700<", "part 700 and a half<", 1);
+        let broken = typed.replacen(" and a half", " & a half", 1);
+        let limits = Limits::default();
+        assert!(xmlcraft_syntax::reparse(&parse_with(&before, &limits), &before, &typed, &limits).is_some(), "the edit is one that is read alone");
+
+        let analyzer = Analyzer::inline();
+        let mut last = None;
+        for (version, text) in [(1, &before), (2, &typed), (3, &broken), (4, &typed)] {
+            analyzer.submit(7, version, &Buffer::from_text(text), Language::Xml);
+            let (_, analysis) = analyzer.poll().pop().expect("a result");
+            assert_eq!(analysis, analyze(text, version), "version {version}");
+            last = lock(&analyzer.kept).as_ref().map(|k| (k.document, k.text.len()));
+            assert_eq!(last, Some((7, text.len())));
+        }
+        // Another document's parse is not taken for this one's, and a closed document's is given up.
+        analyzer.forget(8);
+        assert_eq!(lock(&analyzer.kept).as_ref().map(|k| (k.document, k.text.len())), last);
+        analyzer.forget(7);
+        assert!(lock(&analyzer.kept).is_none());
+        analyzer.submit(9, 1, &Buffer::from_text("<a/>"), Language::Xml);
+        assert!(lock(&analyzer.kept).is_none(), "a small text is read whole every time");
     }
 
     #[test]
