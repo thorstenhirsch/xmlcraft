@@ -37,12 +37,16 @@ impl Transport for Answers {
 type Log = Arc<Mutex<Vec<String>>>;
 
 fn answering(variables: &'static [(&'static str, &'static str)], answers: Vec<String>) -> (Automation, Log, Log) {
+    answering_to(Automation::new(), variables, answers)
+}
+
+fn answering_to(automation: Automation, variables: &'static [(&'static str, &'static str)], answers: Vec<String>) -> (Automation, Log, Log) {
     let (asked, sent) = (Log::default(), Log::default());
     let access = AiAccess {
         transport: Box::new(Answers { answers: Mutex::new(answers), asked: Arc::clone(&asked), sent: Arc::clone(&sent) }),
         environment: Box::new(move |name| variables.iter().find(|(n, _)| *n == name).map(|(_, v)| (*v).to_owned())),
     };
-    (Automation::new().with_ai(access), asked, sent)
+    (automation.with_ai(access), asked, sent)
 }
 
 fn session(variables: &'static [(&'static str, &'static str)], answer: &str) -> (Automation, Log) {
@@ -107,6 +111,28 @@ fn a_fix_is_checked_before_it_is_offered_and_changes_nothing_until_asked_to() {
     assert!(sent.lock().expect("lock")[0].contains("2|  <b>one</c>"), "the document is what is sent");
     let applied = call(&mut a, "ai_fix", json!({ "text": text, "apply": true })).expect("runs");
     assert_eq!(applied["text"], "<a>\r\n <b>one</b>\r\n</a>\r\n", "{applied}");
+}
+
+#[test]
+fn a_second_opinion_on_an_invoice_pdf_quotes_the_page_and_the_quote_is_looked_for() {
+    let dir = tempfile::tempdir().expect("dir");
+    let invoice = include_str!("../../einvoice/tests/fixtures/xrechnung-cii.xml");
+    std::fs::write(dir.path().join("i.xml"), invoice).expect("writes");
+    let answer = says(
+        r#"{"summary":"One thing.","observations":[{"topic":"Number","note":"Seen.","page":1,"quote":"RE-2026-0001","serious":false},{"topic":"Skonto","note":"Made up.","page":1,"quote":"5 % Skonto","serious":true}]}"#,
+    );
+    let (mut a, asked, sent) = answering_to(Automation::with_root(dir.path()).expect("root"), &[], vec![answer]);
+    call(&mut a, "einvoice_render_pdf", json!({ "path": "i.xml", "out": "i.pdf" })).expect("a PDF");
+    let found = call(&mut a, "ai_check_invoice", json!({ "path": "i.pdf", "answer_in": "de", "show_sent": true })).expect("runs");
+    assert_eq!(found["summary"], "One thing.");
+    let seen: Vec<(Value, Value)> =
+        found["observations"].as_array().expect("list").iter().map(|o| (o["topic"].clone(), o["on_page"].clone())).collect();
+    assert_eq!(seen, [(json!("Skonto"), json!(false)), (json!("Number"), json!(true))], "{found}");
+    assert_eq!((found["pictures_sent"].clone(), asked.lock().expect("log").len()), (json!([]), 1));
+    let body = sent.lock().expect("log")[0].clone();
+    assert!(body.contains("German") && body.contains("RE-2026-0001") && found["sent"].as_str().is_some_and(|s| s.contains("on the pages")), "{body}");
+    assert!(call(&mut a, "ai_check_invoice", json!({ "text": "<a/>", "pdf": "i.pdf" })).is_err(), "no invoice, nobody asked");
+    assert_eq!(asked.lock().expect("log").len(), 1);
 }
 
 #[test]

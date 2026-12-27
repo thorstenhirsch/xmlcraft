@@ -3,6 +3,7 @@
 
 mod explain_view;
 mod fix_view;
+mod opinion_view;
 mod query_view;
 mod transform_view;
 mod values_view;
@@ -13,6 +14,7 @@ use xmlcraft_ai::{AiError, Config, Progress, Prompt};
 use xmlcraft_engine::ai::explain::{self, Explanation};
 use xmlcraft_engine::ai::fix::{self, Fix, Task};
 use xmlcraft_engine::ai::grammar::Grammar;
+use xmlcraft_engine::ai::opinion::{self, Opinion};
 use xmlcraft_engine::ai::query;
 use xmlcraft_engine::ai::transform;
 use xmlcraft_engine::ai::values::{self, Filled};
@@ -31,7 +33,7 @@ use crate::theme::{self, Tokens};
 use crate::widgets;
 
 /// What is wanted of the model.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 enum Kind {
     Fix,
     /// What a problem means, in the language with this code.
@@ -48,6 +50,11 @@ enum Kind {
         wish: String,
         grammar: Option<Arc<Grammar>>,
     },
+    /// A second opinion on an invoice PDF, written in the language with this code.
+    Opinion {
+        about: opinion_view::About,
+        language: &'static str,
+    },
 }
 
 impl Kind {
@@ -55,7 +62,7 @@ impl Kind {
     fn wish(&self) -> Option<&str> {
         match self {
             Kind::Query(wish) | Kind::Transform { wish, .. } | Kind::Values { wish, .. } => Some(wish),
-            Kind::Fix | Kind::Explain(_) => None,
+            Kind::Fix | Kind::Explain(_) | Kind::Opinion { .. } => None,
         }
     }
 
@@ -88,6 +95,8 @@ impl Question {
                 let fields = values::fields(self.language, &self.text).map(|(fields, _)| fields).unwrap_or_default();
                 values::prompt(&fields, wish)
             }
+            // (The pictures of pages without text are made as the question is sent; the dialog names them.)
+            (Kind::Opinion { about, language }, _) => opinion::prompt(&about.check, &about.pages, &[], explain::language_name(language)),
             _ => fix::prompt(self.language, &self.text, &self.asked),
         }
     }
@@ -100,6 +109,7 @@ enum Answer {
     Transform(transform::Proposed),
     /// The values, and whether they were checked against a grammar.
     Values(Box<Filled>, bool),
+    Opinion(Box<Opinion>),
 }
 
 pub(crate) struct Review {
@@ -126,6 +136,8 @@ enum Stage {
     Proposed(query::Proposed),
     Transformed(transform::Proposed),
     Filled(Box<Filled>, bool),
+    /// A second opinion is here: it is shown with the comparison, not in the dialog.
+    Opined(Box<Opinion>),
     Failed(String),
 }
 
@@ -277,6 +289,11 @@ impl XmlCraftApp {
                         }
                     }
                 }
+                (Kind::Opinion { about, language }, _) => {
+                    let pictures = opinion::pictures(&about.pdf, &about.pages, &watch.stop);
+                    opinion::second_opinion(&about.check, &about.pages, &pictures, explain::language_name(language), &mut ask)
+                        .map(|o| Answer::Opinion(Box::new(o)))
+                }
                 _ => {
                     let resolver = network.resolver(Arc::new(OpenDocuments::new(question.open.clone())));
                     let task = Task {
@@ -303,6 +320,7 @@ impl XmlCraftApp {
                         Ok(Ok(Answer::Query(proposed))) => Stage::Proposed(proposed),
                         Ok(Ok(Answer::Transform(proposed))) => Stage::Transformed(proposed),
                         Ok(Ok(Answer::Values(filled, grammar))) => Stage::Filled(filled, grammar),
+                        Ok(Ok(Answer::Opinion(opinion))) => Stage::Opined(opinion),
                         Ok(Err(e)) => Stage::Failed(e.to_string()),
                         Err(()) => Stage::Failed(tl!("Asking failed. This is a bug; the document is unchanged.").to_owned()),
                     };
@@ -315,6 +333,7 @@ impl XmlCraftApp {
             | Stage::Proposed(_)
             | Stage::Transformed(_)
             | Stage::Filled(..)
+            | Stage::Opined(_)
             | Stage::Failed(_) => {}
         }
     }
@@ -325,6 +344,13 @@ impl XmlCraftApp {
             return;
         };
         Self::collect_review(&mut review);
+        if let Stage::Opined(found) = &review.stage {
+            if let Kind::Opinion { about, .. } = &review.question.kind {
+                self.put_opinion(review.document, review.version, about.pdf.clone(), (**found).clone());
+            }
+            self.dialog = None;
+            return;
+        }
         let subtitle = review
             .config
             .as_ref()
@@ -336,6 +362,7 @@ impl XmlCraftApp {
             Kind::Query(_) => ("search", tl!("Write a query with AI")),
             Kind::Transform { .. } => ("wand-sparkles", tl!("Transform with AI")),
             Kind::Values { .. } => ("sparkles", tl!("Fill in realistic values")),
+            Kind::Opinion { .. } => ("sparkles", tl!("Second opinion on the invoice")),
         };
         let (act, closed) = kit::dialog(ctx, "xmlcraft-ai-review", 700.0, icon, title, &subtitle, |ui| review_ui(ui, &mut review));
         let act = if closed { Act::Close } else { act };
@@ -420,6 +447,8 @@ fn review_ui(ui: &mut egui::Ui, review: &mut Review) -> Act {
         Stage::Proposed(proposed) => query_view::proposed_ui(ui, proposed),
         Stage::Transformed(proposed) => transform_view::transformed_ui(ui, proposed),
         Stage::Filled(filled, grammar) => values_view::filled_ui(ui, &review.question, filled, *grammar),
+        // (Taken out of the dialog before it is drawn.)
+        Stage::Opined(_) => Act::Close,
         Stage::Ready(ready) => fix_view::ready_ui(ui, &review.question, ready),
         Stage::Asking(job) => {
             let t = Tokens::get(ui.ctx());
@@ -441,6 +470,7 @@ fn review_ui(ui: &mut egui::Ui, review: &mut Review) -> Act {
                     Kind::Query(_) => tl!("The expression is run here before you see it."),
                     Kind::Transform { .. } => tl!("The program is run here before you see it. It can read nothing but this document."),
                     Kind::Values { .. } => tl!("The values are checked before you see them. Nothing is changed until you say so."),
+                    Kind::Opinion { .. } => tl!("Each quote of the answer is looked for on the pages before you see it."),
                 },
             );
             if kit::close_footer(ui, tl!("Stop")) { Act::Close } else { Act::Nothing }
@@ -476,8 +506,15 @@ fn consent_ui(ui: &mut egui::Ui, question: &Question, remember: &mut bool) -> Ac
         Kind::Explain(_) => tl!("The problem and the part of the document around it are sent ({size})."),
         Kind::Query(_) | Kind::Transform { .. } => tl!("Your words and the outline of the document are sent ({size})."),
         Kind::Values { .. } => tl!("The values of the document with their paths are sent ({size})."),
+        Kind::Opinion { .. } => tl!("The values of the XML and the text of the pages are sent ({size})."),
     };
     kit::help(ui, &fmt(what, &[("size", &crate::preferences::human_size(sent.len() as u64))]));
+    if let Kind::Opinion { about, .. } = &question.kind {
+        let pictured: Vec<String> = opinion::picture_pages(&about.pages).iter().map(|p| (p + 1).to_string()).collect();
+        if !pictured.is_empty() {
+            kit::help(ui, &fmt(tl!("Pictures of the pages without text are sent too: page {pages}."), &[("pages", &pictured.join(", "))]));
+        }
+    }
     what_is_sent(ui, tl!("What will be sent"), &sent);
     ui.add_space(8.0);
     ui.add(widgets::checkbox(remember, tl!("Always allow, don't ask again")));

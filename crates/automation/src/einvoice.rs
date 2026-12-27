@@ -355,7 +355,7 @@ fn einvoice_model(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
     json_result(value)
 }
 
-fn check_properties() -> Value {
+pub(crate) fn check_properties() -> Value {
     let mut properties = source_properties();
     if let Some(map) = properties.as_object_mut() {
         map.insert(
@@ -366,10 +366,12 @@ fn check_properties() -> Value {
     properties
 }
 
-fn einvoice_check_pdf(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
+/// The XML of an invoice and the PDF it is held against: the XML as `id`, `path` or `text` and the PDF as `pdf`, or the PDF it came
+/// from (an open hybrid PDF, or a `path` that is one).
+pub(crate) fn xml_and_pdf(a: &mut Automation, args: &Value, tool: &str) -> Result<(String, Arc<Vec<u8>>)> {
     let s = source(a, args)?;
     if !s.language.is_xml() {
-        return Err(ToolError::InvalidArgs("einvoice_check_pdf reads XML documents and invoice PDFs".into()));
+        return Err(ToolError::InvalidArgs(format!("{tool} reads XML documents and invoice PDFs")));
     }
     let pdf = match args.get("pdf") {
         Some(Value::String(path)) => read_side_file_any(a, path)?,
@@ -383,11 +385,24 @@ fn einvoice_check_pdf(a: &mut Automation, args: &Value) -> Result<Vec<Content>> 
         },
         Some(_) => return Err(ToolError::InvalidArgs("pdf is the path of a PDF file".into())),
     };
-    let model = xmlcraft_engine::einvoice::einvoice_model(&s.text).map_err(|why| ToolError::Failed(format!("reading the invoice failed: {why}")))?;
-    let Some(invoice) = model else { return fail("the document is not a UBL Invoice or CreditNote or a CII CrossIndustryInvoice") };
-    let check = xmlcraft_engine::invoice_check::check_pdf(&s.text, &invoice, Arc::new(pdf), Arc::new(AtomicBool::new(false)))
+    Ok((s.text.to_string(), Arc::new(pdf)))
+}
+
+/// The invoice the XML holds.
+pub(crate) fn invoice_of(xml: &str) -> Result<xmlcraft_einvoice::model::Invoice> {
+    let model = xmlcraft_engine::einvoice::einvoice_model(xml).map_err(|why| ToolError::Failed(format!("reading the invoice failed: {why}")))?;
+    match model {
+        Some(invoice) => Ok(invoice),
+        None => fail("the document is not a UBL Invoice or CreditNote or a CII CrossIndustryInvoice"),
+    }
+}
+
+fn einvoice_check_pdf(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
+    let (xml, pdf) = xml_and_pdf(a, args, "einvoice_check_pdf")?;
+    let invoice = invoice_of(&xml)?;
+    let check = xmlcraft_engine::invoice_check::check_pdf(&xml, &invoice, pdf, Arc::new(AtomicBool::new(false)))
         .map_err(|why| ToolError::Failed(format!("comparing with the PDF failed: {why}")))?;
-    let buffer = Buffer::from_text(&s.text);
+    let buffer = Buffer::from_text(&xml);
     use xmlcraft_engine::invoice_check::Status as Verdict;
     let values: Vec<Value> = check
         .rows
