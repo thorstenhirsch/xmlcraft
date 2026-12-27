@@ -44,6 +44,8 @@ pub struct AllowedElement {
     pub empty: bool,
     /// Putting it here would leave what comes after the place with no room.
     pub blocked: bool,
+    /// What comes after the place can follow it.
+    pub leads_on: bool,
     /// The definition, for [`Schema::needs`].
     pub definition: usize,
 }
@@ -70,6 +72,8 @@ pub struct Allowed {
     pub attributes: Vec<AllowedAttribute>,
     /// The values the text of the element can be, where the schema lists them.
     pub values: Vec<String>,
+    /// The shortest run of elements that would complete the content from the place (none when it is complete as far as it goes).
+    pub to_finish: Vec<AllowedElement>,
 }
 
 /// What an element must have when it is written.
@@ -245,6 +249,7 @@ fn element_of(grammar: &Grammar, deriver: &Deriver<'_>, definition: u32) -> Opti
         mandatory: false,
         empty: holds_nothing(deriver, element.content, &mut HashSet::new()),
         blocked: false,
+        leads_on: false,
         definition: definition as usize,
     })
 }
@@ -279,9 +284,10 @@ fn elements(grammar: &Grammar, deriver: &mut Deriver<'_>, pattern: PatId, follow
         if !seen.insert(name.clone()) {
             continue;
         }
-        if room_needed {
+        if !following.is_empty() {
             let after = past(deriver, pattern, &name);
-            element.blocked = after == NOT_ALLOWED || !reads(deriver, after, following);
+            element.leads_on = after != NOT_ALLOWED && reads(deriver, after, following);
+            element.blocked = room_needed && !element.leads_on;
         }
         element.mandatory = !element.blocked && required.contains(&name);
         out.push(element);
@@ -320,6 +326,8 @@ impl Schema {
                 .filter_map(|c| element_name(&c, &found.context))
                 .collect();
             out.elements = elements(grammar, &mut deriver, found.pattern, &following);
+            out.to_finish =
+                shortest(&deriver, found.pattern, &mut HashMap::new()).into_iter().filter_map(|n| element_of(grammar, &deriver, n)).collect();
             if !target.children().any(|c| c.kind() == SyntaxKind::Element) {
                 out.values = enumerated(grammar, &deriver, found.pattern).0;
             }

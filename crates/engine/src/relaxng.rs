@@ -145,6 +145,18 @@ fn schema_problems(compiled: &Compiled, main: Option<&str>) -> Vec<ValidityProbl
         .collect()
 }
 
+/// The schema `href` of the document at `location`, compiled; or why there is none.
+pub fn schema(href: &str, compact: bool, location: &str, resolver: &Resolver) -> Result<xmlcraft_relaxng::Schema, String> {
+    let mut loader = ResolvingLoader::new(resolver);
+    let found = loader.fetch(href, location)?;
+    let syntax = if compact { Syntax::Compact } else { Syntax::of(&found.location, &found.text) };
+    let compiled = compile(&found.text, &found.location, syntax, &mut loader);
+    compiled.schema.ok_or_else(|| {
+        let first = compiled.errors.first().map_or_else(String::new, |e| e.message.clone());
+        format!("it is not a correct schema: {first}")
+    })
+}
+
 /// Validate the document `text` at `location` against the RELAX NG schemas it names (or against `explicit`, a schema given instead).
 /// `None` when there is none. The text is expected to be well-formed.
 pub fn check(text: &str, location: &str, resolver: &Resolver, explicit: Option<&str>) -> Option<Checked> {
@@ -169,7 +181,13 @@ pub fn check(text: &str, location: &str, resolver: &Resolver, explicit: Option<&
                 match &compiled.schema {
                     Some(compiled) => out
                         .problems
-                        .extend(compiled.validate(&root).into_iter().map(|p| problem(Code::RelaxNgValidity, p.span, vec![p.message], None))),
+                        // (The kind goes with the message, for the quick fixes.)
+                        .extend(
+                            compiled
+                                .validate(&root)
+                                .into_iter()
+                                .map(|p| problem(Code::RelaxNgValidity, p.span, vec![p.message, p.kind.key().to_owned()], None)),
+                        ),
                     None => {
                         let first = compiled.errors.first().map_or_else(String::new, |e| e.message.clone());
                         out.problems.push(unusable(format!("it is not a correct schema: {first}")));
@@ -261,7 +279,7 @@ pub fn check_document(text: &str, location: &str, resolver: &Resolver) -> Option
 }
 
 /// [`check_document`] added to `validation`.
-pub(crate) fn add_to(validation: Validation, version: u64, text: &str, location: &str, resolver: &Resolver) -> Validation {
+pub fn with_problems(validation: Validation, version: u64, text: &str, location: &str, resolver: &Resolver) -> Validation {
     match check_document(text, location, resolver) {
         Some(found) => extend(validation, version, found.problems),
         None => validation,

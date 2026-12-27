@@ -1,6 +1,6 @@
 # Where XmlCraft falls short of the leading commercial XML editors
 
-> **Last reviewed:** 2026-12-26 · **Last updated:** 2026-12-27 · **Change:** gap 23: invoices are checked against their pages and written by a tool.
+> **Last reviewed:** 2026-12-26 · **Last updated:** 2026-12-27 · **Change:** gap 25: RELAX NG completion, Entry Helpers and quick fixes.
 
 The ranked gaps. Prefer fixing these over adding new features. Every gap states what is missing, why it matters and how it will be measured. The first entries were "the MVP" when the application did not exist; at 0.1.0 they are what is left of it.
 
@@ -30,7 +30,7 @@ The ranked gaps. Prefer fixing these over adding new features. Every gap states 
 | 22 | HTML has completion, Entry Helpers, formatting and a preview (inside the app on macOS and Windows, in the system browser elsewhere); OpenAPI is validated and called; WSDL is read, SOAP sent and debugged. Missing: the page inside the app on Linux, sign-in flows, SOAP response validation and WS-* headers, breakpoints per operation | P2 | M8 |
 | 23 | XBRL: instances, Inline XBRL, taxonomies with calculations and dimensions are checked and shown (facts window, labels, presentation trees); the XBRL 2.1 conformance suite reports 79 of its 154 invalid instances; no formula linkbases, taxonomy packages or OIM; e-invoices: validated and rendered, measured on KoSIT's XRechnung tests (86 of 86 valid, with KoSIT's rule levels per XRechnung profile), Peppol and FatturaPA not bundled | P2 | M9 |
 | 24 | Closed 2026-12-26: rough edges found by using the tools (Schematron `let`, XPath syntax errors, JSON `format`, JSON samples, XQuery Update lines) | — | M4, M5, M7 |
-| 25 | RELAX NG (M21) validates in the XML and compact syntax (F8, while typing, tools, CLI). Missing: completion, Entry Helpers, the Info window, Go to Declaration from a problem, Find in Schemas, diagrams, sample and schema generation, conversion between the syntaxes, the DTD compatibility default values and restrictions, `xml-model` alternatives (`group`), Schematron rules embedded in the grammar (DocBook's, which the app says it does not check) and documents above 32 MB | P2 | M10 |
+| 25 | RELAX NG (M21) validates in the XML and compact syntax (F8, while typing, tools, CLI). It completes, fills the Entry Helpers and offers quick fixes (M21.10; for DocBook and OpenDocument documents that name no schema, from the shipped one, as an offer only). Missing: the documentation of elements (hover tips) from annotations, the Info window, Go to Declaration from a problem, Find in Schemas, diagrams, sample and schema generation, conversion between the syntaxes, the DTD compatibility default values and restrictions, `xml-model` alternatives (`group`), Schematron rules embedded in the grammar (DocBook's, which the app says it does not check) and documents above 32 MB | P2 | M10 |
 | 26 | Editing comfort (M19): no marks for zero-width characters; guides follow indentation, not the syntax tree; bookmarks have no names, are not kept between sessions and are not set from the gutter; the split editor has two panes, no dragging of a tab into a pane, no synchronized scrolling and no memory of the split across restarts | P3 | M19 |
 
 ## The gaps
@@ -64,6 +64,7 @@ Details are added here as each gap is worked, including known approximations (fo
 
 ## Revision history
 
+- 2026-12-27: gap 25 narrowed: RELAX NG completion, Entry Helpers and quick fixes.
 - 2026-12-27: gap 23: the XML of an invoice is checked against its pages (PDF check, a whole folder), and `einvoice_create` writes a CII invoice; no form yet.
 - 2026-12-27: gap 23: ZUGFeRD EXTENDED invoices are no longer failed for what the profile adds to EN 16931.
 - 2026-12-26: gap 7 narrowed: the schema is edited in the diagram, and components are renamed across its files.

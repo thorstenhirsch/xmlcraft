@@ -9,13 +9,13 @@ use rowan::api::SyntaxElementChildren;
 use xmlcraft_datatypes::{NamespaceContext, collapse};
 use xmlcraft_syntax::{SyntaxKind, SyntaxNode, XmlLanguage};
 
-use crate::Problem;
 use crate::datatype::{Context, IdType, tokens};
 use crate::derive::{Deriver, is_blank};
 use crate::entities::{Entities, normalize_line_ends};
 use crate::expect::{self, listed, short};
 use crate::simplify::{Grammar, Name};
 use crate::store::{NOT_ALLOWED, Node, PatId};
+use crate::{Problem, ProblemKind};
 
 /// No more problems than this are listed for one document.
 pub const MAX_PROBLEMS: usize = 1000;
@@ -116,13 +116,13 @@ struct Attribute {
 }
 
 impl<'g> Walker<'g> {
-    fn report(&mut self, span: Range<usize>, message: String) {
+    fn report(&mut self, kind: ProblemKind, span: Range<usize>, message: String) {
         // (A question about a place is not about what is wrong elsewhere, and no number of problems stops it.)
         if self.probe.is_some() {
             return;
         }
         if self.problems.len() < MAX_PROBLEMS {
-            self.problems.push(Problem { span, message });
+            self.problems.push(Problem { span, message, kind });
         }
         if self.problems.len() >= MAX_PROBLEMS {
             self.stopped = true;
@@ -131,7 +131,7 @@ impl<'g> Walker<'g> {
 
     fn give_up_if_needed(&mut self, at: &Range<usize>) {
         if !self.stopped && self.d.gave_up() {
-            self.report(at.clone(), "the document is too complex to check against this schema: checking stopped here".to_owned());
+            self.report(ProblemKind::Other, at.clone(), "the document is too complex to check against this schema: checking stopped here".to_owned());
             self.stopped = true;
         }
     }
@@ -260,7 +260,7 @@ impl<'g> Walker<'g> {
                 }
             }
         };
-        self.report(span, message);
+        self.report(ProblemKind::Element, span, message);
         if skipped != NOT_ALLOWED {
             return skipped;
         }
@@ -307,7 +307,7 @@ impl<'g> Walker<'g> {
             } else {
                 format!("the value '{}' of the attribute '{name}' is not valid; expected {expected}{why}", short(text))
             };
-            self.report(attribute.range.clone(), message);
+            self.report(ProblemKind::AttributeValue, attribute.range.clone(), message);
             self.pattern = ignoring;
             return;
         }
@@ -318,7 +318,7 @@ impl<'g> Walker<'g> {
         } else {
             format!("the attribute '{name}' is not allowed on <{element}>; allowed: {listed_names}")
         };
-        self.report(attribute.range.clone(), message);
+        self.report(ProblemKind::Attribute, attribute.range.clone(), message);
     }
 
     /// Why `text` is not a value of the one datatype `p` expects; nothing when there is not exactly one.
@@ -379,7 +379,7 @@ impl<'g> Walker<'g> {
             IdType::Id => {
                 let id = collapse(value);
                 if !id.is_empty() && !self.ids.insert(id.clone()) {
-                    self.report(attribute.range.clone(), format!("the ID '{}' is used on more than one element", short(&id)));
+                    self.report(ProblemKind::Other, attribute.range.clone(), format!("the ID '{}' is used on more than one element", short(&id)));
                 } else if let Some(probe) = self.probe.as_mut()
                     && !id.is_empty()
                     && probe.ids.len() < MAX_IDS
@@ -420,7 +420,7 @@ impl<'g> Walker<'g> {
         } else {
             format!("<{element}> lacks the required attributes {}", required.join(", "))
         };
-        self.report(span, message);
+        self.report(ProblemKind::MissingAttribute, span, message);
         self.pattern = self.d.start_tag_close(before, true);
     }
 
@@ -459,7 +459,7 @@ impl<'g> Walker<'g> {
             } else {
                 format!("text is not allowed in <{element}> here; expected {expected}")
             };
-            self.report(range, message);
+            self.report(ProblemKind::Other, range, message);
             return;
         }
         let why = self.why(before, text).map(|r| format!(" ({r})")).unwrap_or_default();
@@ -469,7 +469,7 @@ impl<'g> Walker<'g> {
         } else {
             format!("the text '{shown}' is not valid in <{element}>; expected {expected}{why}")
         };
-        self.report(range, message);
+        self.report(ProblemKind::Text, range, message);
         self.pattern = self.d.assume_matched(before);
     }
 
@@ -508,7 +508,8 @@ impl<'g> Walker<'g> {
                 } else {
                     format!("<{element}> is not complete")
                 };
-                self.report(close.clone(), message);
+                let kind = if expected.is_empty() && !next.values.is_empty() { ProblemKind::Text } else { ProblemKind::Incomplete };
+                self.report(kind, close.clone(), message);
                 self.pattern = self.d.assume_ended(before);
             }
         }
@@ -519,7 +520,7 @@ impl<'g> Walker<'g> {
     fn finish_references(&mut self) {
         for (id, range) in std::mem::take(&mut self.references) {
             if !self.ids.contains(&id) {
-                self.report(range, format!("no element has the ID '{}' that this refers to", short(&id)));
+                self.report(ProblemKind::AttributeValue, range, format!("no element has the ID '{}' that this refers to", short(&id)));
             }
         }
     }

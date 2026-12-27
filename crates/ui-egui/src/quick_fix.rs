@@ -39,8 +39,11 @@ fn rules_of(view: &DocView) -> Option<(OwnedRules, usize)> {
     if let Some(grammar) = &view.helpers.grammar {
         return Some((OwnedRules::Dtd(grammar.clone()), std::sync::Arc::as_ptr(grammar).cast::<u8>() as usize));
     }
-    let schema = view.helpers.xsd.as_ref()?;
-    Some((OwnedRules::Xsd(schema.clone()), std::sync::Arc::as_ptr(schema).cast::<u8>() as usize))
+    if let Some(schema) = &view.helpers.xsd {
+        return Some((OwnedRules::Xsd(schema.clone()), std::sync::Arc::as_ptr(schema).cast::<u8>() as usize));
+    }
+    let schema = view.helpers.rng.as_ref()?;
+    Some((OwnedRules::RelaxNg(schema.clone()), std::sync::Arc::as_ptr(schema).cast::<u8>() as usize))
 }
 
 fn version_of(view: &DocView, analysis: u64) -> Version {

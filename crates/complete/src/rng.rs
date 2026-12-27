@@ -4,6 +4,7 @@ use xmlcraft_relaxng::{AllowedElement, Schema, Spot};
 use xmlcraft_syntax::{SyntaxKind, SyntaxNode};
 
 use crate::choices::{AttributeChoice, Choices, ElementChoice, Place, attribute_end, locate, name_of, range_of};
+use crate::repair::{Insertions, MAX_WAYS};
 use crate::scope::{Declaration, Scope, declaration_text};
 use crate::snippet::{MAX_SNIPPET_BYTES, MAX_SNIPPET_DEPTH, Snippet, escape_attribute, first_value};
 
@@ -34,6 +35,38 @@ fn element_choice(allowed: &AllowedElement, scope: &Scope) -> ElementChoice {
         declare: written.declare,
         blocked: allowed.blocked,
     }
+}
+
+/// The ways to make the content of `parent` fit: one element put before its child `before`, or, with none, the shortest run that
+/// completes it at its end.
+pub(crate) fn insertions(parent: &SyntaxNode, before: Option<&SyntaxNode>, schema: &Schema) -> Insertions {
+    let Some(root) = parent.ancestors().last() else { return Insertions::default() };
+    let at = match before {
+        Some(child) => range_of(child).start,
+        // Before the end tag; an element with none takes its content at its end.
+        None => parent.children().find(|c| c.kind() == SyntaxKind::EndTag).map_or_else(|| range_of(parent).end, |end| range_of(&end).start),
+    };
+    let Some(allowed) = schema.at(&root, Spot::Content(parent, at)) else { return Insertions::default() };
+    let scope = scope_of(parent);
+    let choice = |allowed: &AllowedElement| {
+        let mut choice = element_choice(allowed, &scope);
+        choice.mandatory = true;
+        choice
+    };
+    let ways: Vec<Vec<ElementChoice>> = match before {
+        Some(_) => allowed.elements.iter().filter(|e| e.leads_on).map(|e| vec![choice(e)]).take(MAX_WAYS).collect(),
+        None if allowed.to_finish.is_empty() => Vec::new(),
+        None => vec![allowed.to_finish.iter().map(choice).collect()],
+    };
+    Insertions { ways, scope: scope.declarations().to_vec() }
+}
+
+/// The values the text of `element` can be.
+pub(crate) fn text_values(element: &SyntaxNode, schema: &Schema) -> Vec<String> {
+    let Some(root) = element.ancestors().last() else { return Vec::new() };
+    let Some(start) = element.children().find(|c| c.kind() == SyntaxKind::StartTag) else { return Vec::new() };
+    // (An element with children has no text of its own to set.)
+    schema.at(&root, Spot::Content(element, range_of(&start).end)).map(|allowed| allowed.values).unwrap_or_default()
 }
 
 /// What `schema` allows at `offset` of the document `root` is the tree of.

@@ -51,6 +51,7 @@ pub mod quickfix;
 pub mod recent;
 pub mod relaxng;
 pub mod rest;
+pub mod rng_schemas;
 mod rule_places;
 pub mod schema;
 pub mod schema_convert;

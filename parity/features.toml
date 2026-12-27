@@ -1207,6 +1207,18 @@ evidence = ["crates/schematron/tests/schematron.rs::an_assert_that_is_false_and_
 notes = "`xmlcraft-schematron` reads ISO Schematron (ns, let, phase, pattern, rule with abstract rules and extends, abstract patterns with is-a and param, assert and report with id, flag, role, messages with name and value-of, include) and fires it with XPath 3.1 on the `xee` engine: a rule's context is a match pattern, a node is matched by the first rule of a pattern, findings have their path and place in the text and a severity from flag or role; a rule whose XPath fails is a problem and the others still run. F8 runs the rules a document names with `<?xml-model href=… schematypens=…?>` after the DTD or schema check and lists the findings in Problems; the tool `schematron_validate` takes rules by id, path or text. Missing: diagnostics shown beyond their text, `queryBinding`-specific behaviour (XPath 3.1 for all), SVRL output, Quick Fix, Assign Rules in the dialog, a Schematron editor with completion."
 
 [[feature]]
+id = "edit.relaxng-assist"
+title = "Completion, Entry Helpers and quick fixes from a RELAX NG schema"
+area = "E"
+tier = "P2"
+milestone = "M21"
+status = "partial"
+commands = ["view.entry_helpers", "edit.complete", "xml.validate"]
+tools = ["xml_entry_helpers", "doc_quick_fix"]
+evidence = ["crates/automation/tests/relaxng.rs::entry_helpers_answer_from_a_relax_ng_schema_named_or_shipped", "crates/automation/tests/relaxng.rs::relax_ng_problems_get_quick_fixes", "crates/ui-egui/tests/entry_helpers.rs::a_relax_ng_schema_lists_what_may_come_and_a_double_click_puts_it_with_what_it_requires", "crates/ui-egui/tests/entry_helpers.rs::a_docbook_document_that_names_no_schema_is_offered_from_the_one_that_ships"]
+notes = "The schema a document names with xml-model (XML or compact syntax), or, for a DocBook or OpenDocument document that names none, the one that ships, answers what may stand at the caret: elements with the required ones marked and written with what they require, attributes, listed values. Problems have quick fixes: close names, a missing required attribute or element, a listed value. Nothing is validated against a schema the document does not name. Missing: documentation from the schema's annotations, values of data types beyond those listed, and help inside the schema documents themselves."
+
+[[feature]]
 id = "validate.relaxng"
 title = "RELAX NG validation (XML and compact syntax)"
 area = "E"

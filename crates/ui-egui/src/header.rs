@@ -185,8 +185,8 @@ pub(crate) fn grammar_chip(app: &XmlCraftApp) -> Option<GrammarChip> {
         };
         return Some(GrammarChip { kind: Some(GrammarKind::Xsd), label, tone, tip, clickable: true });
     }
-    if let Some(href) = &analysis.relaxng {
-        let label = schema_label(href, None);
+    if let Some(named) = &analysis.relaxng {
+        let label = schema_label(&named.href, None);
         // (A validation says when the schema cannot be used.)
         let unusable = app.active_validation().is_some_and(|v| v.problems.iter().any(|p| p.diagnostic.code == Code::RelaxNgUnavailable));
         let (tone, tip) = if unusable {
