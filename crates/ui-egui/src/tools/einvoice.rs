@@ -417,6 +417,13 @@ fn suggested_out(path: Option<&Path>, name: &str) -> String {
     }
 }
 
+/// Where the e-invoice made with the pages of `source` goes: beside it, under a name of its own.
+fn beside(source: &Path) -> String {
+    let name = source.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let stem = name.rsplit_once('.').map_or(name.as_str(), |(stem, _)| stem);
+    source.with_file_name(format!("{stem}-e-invoice.pdf")).to_string_lossy().into_owned()
+}
+
 /// A finding passes the filter when its rule or its message has the text (any case).
 fn admits(filter: &str, rule: Option<&str>, message: &str) -> bool {
     let wanted = filter.trim().to_lowercase();
@@ -518,17 +525,22 @@ impl XmlCraftApp {
 
     /// The PDF whose pages are kept, chosen with "Choose…".
     pub(crate) fn picked_invoice_own(&mut self, path: &Path) {
-        self.einvoice.pdf.own = Some(path.to_path_buf());
-        self.einvoice.pdf.from = PagesFrom::Own;
+        let form = &mut self.einvoice.pdf;
+        // `rechnung.xml` suggests `rechnung.pdf`, which is often the very file chosen here: that one is never written over.
+        if same_file(path, Path::new(form.out.trim())) {
+            form.out = beside(path);
+            form.confirm = None;
+        }
+        form.own = Some(path.to_path_buf());
+        form.from = PagesFrom::Own;
     }
 
     /// The XML of the document shown was just made from the pages of `source`: the PDF tab starts with those pages.
     pub(crate) fn invoice_made_from(&mut self, source: &Path) {
         let Some(doc) = self.session.active_document() else { return };
-        let (id, name) = (doc.id(), source.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+        let id = doc.id();
         let form = &mut self.einvoice.pdf;
-        let stem = name.rsplit_once('.').map_or(name.as_str(), |(stem, _)| stem);
-        form.out = source.with_file_name(format!("{stem}-e-invoice.pdf")).to_string_lossy().into_owned();
+        form.out = beside(source);
         form.out_for = Some(id);
         form.confirm = None;
         form.from = PagesFrom::Own;

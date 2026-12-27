@@ -716,13 +716,39 @@ fn the_pdf_whose_pages_are_kept_is_not_written_over() {
     h.run_steps(2);
     h.state_mut().pick_override = Some(vec![own.clone()]);
     h.get_by_label("Choose the PDF whose pages to keep").click();
+    // (The verdict arrives from a thread and moves what is below it: click only once it is there.)
+    wait_for(&mut h, 60, "the comparison", |h| h.query_by_label_contains("not found").is_some());
     h.run_steps(3);
     h.state_mut().pick_override = Some(vec![own.clone()]);
     h.get_by_label("Choose where to save the PDF").click();
     h.run_steps(3);
+    assert!(h.state().einvoice_state()["out"].as_str().is_some_and(|o| o.ends_with("sent.pdf")), "the choice was taken");
     h.get_by_label("Make hybrid PDF").click();
     h.run_steps(3);
     assert!(h.query_by_label_contains("That is the PDF whose pages are kept").is_some());
     assert!(h.query_by_label("Replace").is_none());
+    assert_eq!(std::fs::read(&own).expect("read"), original);
+}
+
+#[test]
+fn a_pdf_named_like_the_xml_gets_another_name_for_the_result() {
+    let dir = tempfile::tempdir().expect("dir");
+    let original = plain_pdf(&["Rechnung"]);
+    let own = dir.path().join("cii.pdf");
+    std::fs::write(&own, &original).expect("writes");
+    let mut h = shell();
+    open(&mut h, &file(dir.path(), "cii.xml", CII));
+    assert!(h.state_mut().execute("xml.einvoice"));
+    h.run_steps(2);
+    h.get_by_label("PDF").click();
+    h.run_steps(2);
+    h.get_by_label("My own PDF").click();
+    h.run_steps(2);
+    h.state_mut().pick_override = Some(vec![own.clone()]);
+    h.get_by_label("Choose the PDF whose pages to keep").click();
+    h.run_steps(3);
+    h.get_by_label("Make hybrid PDF").click();
+    wait_for(&mut h, 60, "the PDF", |h| h.query_by_label_contains("Wrote cii-e-invoice.pdf").is_some());
+    assert!(std::fs::read(dir.path().join("cii-e-invoice.pdf")).expect("written").starts_with(&original));
     assert_eq!(std::fs::read(&own).expect("read"), original);
 }
