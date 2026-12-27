@@ -114,22 +114,29 @@ pub fn pretty_print_settled(text: &str, options: &FormatOptions) -> Result<Vec<E
 
 /// [`pretty_print_settled`] with any formatter whose edits replace whole runs of white space.
 fn settle(text: &str, options: &FormatOptions, format: fn(&str, &FormatOptions) -> Result<Vec<Edit>, FormatError>) -> Result<Vec<Edit>, FormatError> {
+    settle_eol(text, options.eol, |eol| format(text, &FormatOptions { eol, ..*options }))
+}
+
+/// The edits of `format` with the line ending of `text` (`without_breaks` when it has none), chosen so that most of the line breaks of
+/// the result use it, and formatting the result again writes the same one.
+pub(crate) fn settle_eol(text: &str, without_breaks: Eol, format: impl Fn(Eol) -> Result<Vec<Edit>, FormatError>) -> Result<Vec<Edit>, FormatError> {
     use xmlcraft_text::eol::LineEndings;
     let own = LineEndings::count(text);
-    let mut options = *options;
-    if own.total() > 0 {
-        options.eol = own.dominant();
-    }
-    let edits = format(text, &options)?;
+    let mut eol = if own.total() > 0 { own.dominant() } else { without_breaks };
+    let mut edits = format(eol)?;
     // A text that uses one ending (or none) is written in it, so the result has the same: nothing to settle.
     if !own.is_mixed() {
         return Ok(edits);
     }
-    let result = endings_after(text, &edits, own);
-    // The ending most of the result's breaks use, when that is another one: write that one.
-    if result.total() > 0 && result.dominant() != options.eol {
-        options.eol = result.dominant();
-        return format(text, &options);
+    // Two corrections are always enough. Where the result has no single most common ending the count says LF, which the text may
+    // not have had; writing LF then gives it a break, and either that settles it or another ending is ahead and stays ahead.
+    for _ in 0..2 {
+        let result = endings_after(text, &edits, own);
+        if result.total() == 0 || result.dominant() == eol {
+            break;
+        }
+        eol = result.dominant();
+        edits = format(eol)?;
     }
     Ok(edits)
 }
@@ -518,6 +525,30 @@ mod tests {
         assert!(edits.iter().all(|e| sloppy[e.range.clone()].chars().all(is_space)), "only white space is replaced: {edits:?}");
         assert!(edits.windows(2).all(|w| w[0].range.end <= w[1].range.start), "ascending and disjoint");
         assert_eq!(apply(sloppy, &edits), src);
+    }
+
+    /// Every way of mixing the three endings inside an element and after it: the second pass finds nothing to do. (Where CR and CRLF
+    /// tie, the ending written has to be one of them: with LF, which the text has not, each pass wrote another one.)
+    #[test]
+    fn formatting_a_text_of_mixed_endings_twice_changes_nothing() {
+        const ENDINGS: [&str; 3] = ["\n", "\r\n", "\r"];
+        for n in 0..243usize {
+            let e: Vec<&str> = (0..5).map(|i| ENDINGS[n / 3usize.pow(i) % 3]).collect();
+            for src in [
+                format!("<doc>{}{}{}</doc>{}{}", e[0], e[1], e[2], e[3], e[4]),
+                format!("<a>{}<b/>{}<c/>{}</a>{}{}", e[0], e[1], e[2], e[3], e[4]),
+                format!("<a><t>{}{}{}</t><b/></a>{}{}", e[0], e[1], e[2], e[3], e[4]),
+            ] {
+                let once = apply(&src, &pretty_print_settled(&src, &FormatOptions::default()).expect("ok"));
+                assert_eq!(pretty_print_settled(&once, &FormatOptions::default()).expect("ok"), vec![], "{src:?} then {once:?}");
+            }
+            // (The line breaks in a comment stay as they are, as those in an element's text do.)
+            for data in [format!("[{}1,{}2{}]{}{}", e[0], e[1], e[2], e[3], e[4]), format!("[/*{}{}{}*/1]{}{}", e[0], e[1], e[2], e[3], e[4])] {
+                let settle = |text: &str| json::pretty_print(text, xmlcraft_json_syntax::Dialect::Jsonc, &FormatOptions::default()).expect("ok");
+                let once = apply(&data, &settle(&data));
+                assert_eq!(settle(&once), vec![], "{data:?} then {once:?}");
+            }
+        }
     }
 
     #[test]
