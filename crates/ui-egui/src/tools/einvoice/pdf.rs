@@ -2,6 +2,7 @@
 
 use super::overview::{caption, label_value, missing, rows};
 use super::*;
+use std::sync::atomic::AtomicBool;
 
 /// The least and the most height of the preview.
 const PREVIEW_HEIGHT: f32 = 440.0;
@@ -28,7 +29,10 @@ fn named(choice: &Choice) -> Result<Named, String> {
 }
 
 /// The PDF of `text` as `choice` says, in memory.
-fn made_of(text: &str, bytes: &[u8], choice: &Choice) -> Result<xmlcraft_invoice_pdf::Rendered, String> {
+fn made_of(text: &str, bytes: &[u8], choice: &Choice) -> Result<(xmlcraft_invoice_pdf::Rendered, Option<Kept>), String> {
+    if choice.from == PagesFrom::Own {
+        return added_to(text, bytes, choice).map(|(made, _, kept)| (made, Some(kept)));
+    }
     let named = named(choice)?;
     let template = match (choice.template, named.template.as_deref()) {
         (_, Some(t)) => xmlcraft_invoice_pdf::TemplateSource::Text(t),
@@ -40,12 +44,36 @@ fn made_of(text: &str, bytes: &[u8], choice: &Choice) -> Result<xmlcraft_invoice
     let options = xmlcraft_invoice_pdf::Options { template, time, icc_profile: None, branding };
     xmlcraft_engine::einvoice::einvoice_render_pdf(text, bytes, &options)
         .map_err(|why| fmt(tl!("Making the PDF failed: {why}"), &[("why", &why)]))?
+        .map(|made| (made, None))
         .map_err(|e| e.to_string())
 }
 
-/// The preview: the PDF and what the renderer said of it. Nothing is written.
-pub(super) fn preview(text: &str, bytes: &[u8], choice: &Choice) -> Result<(Vec<u8>, Vec<String>), String> {
-    made_of(text, bytes, choice).map(|r| (r.bytes, r.warnings))
+/// The person's own PDF with the XML added to it, the file as it was, and how its pages came through.
+fn added_to(text: &str, bytes: &[u8], choice: &Choice) -> Result<(xmlcraft_invoice_pdf::Rendered, Vec<u8>, Kept), String> {
+    let Some(path) = &choice.own else { return Err(tl!("Choose the PDF whose pages to keep.").to_owned()) };
+    let original = xmlcraft_platform::files::read_file(path).map_err(|e| format!("{}: {e}", path.display()))?.bytes;
+    let time = xmlcraft_resolve::Clock::now(&xmlcraft_platform::network::SystemClock);
+    let made = xmlcraft_engine::einvoice::einvoice_attach_pdf(&original, text, bytes, time)
+        .map_err(|why| fmt(tl!("Making the PDF failed: {why}"), &[("why", &why)]))?
+        .map_err(|e| e.to_string())?;
+    let xmlcraft_invoice_pdf::attach::Attached { bytes, pages, warnings, facturx, pdfa, pdfa_reason, repaired } = made;
+    let kept = if repaired { Kept::Repaired } else { Kept::AsTheyWere };
+    Ok((xmlcraft_invoice_pdf::Rendered { bytes, pages, warnings, facturx, pdfa, pdfa_reason }, original, kept))
+}
+
+/// The preview: the PDF and what was said in making it, and for a PDF of one's own how its pages agree with the XML. Nothing is
+/// written.
+pub(super) fn preview(text: &str, bytes: &[u8], choice: &Choice) -> PreviewResult {
+    if choice.from == PagesFrom::Template {
+        return made_of(text, bytes, choice).map(|(r, _)| Preview0 { pdf: r.bytes, warnings: r.warnings, own: None });
+    }
+    let (made, original, _) = added_to(text, bytes, choice)?;
+    let check = xmlcraft_einvoice::model::read(text)
+        .ok_or_else(|| tl!("The document could not be read as an invoice.").to_owned())
+        .and_then(|invoice| xmlcraft_engine::invoice_check::check_pdf(text, &invoice, Arc::new(original), Arc::new(AtomicBool::new(false))));
+    // (What keeps the file from being PDF/A-3 is said in the form, where the choice is made: not a second time above the page.)
+    let warnings = made.warnings.into_iter().filter(|w| made.pdfa_reason.as_ref().is_none_or(|why| !w.starts_with(why.as_str()))).collect();
+    Ok(Preview0 { pdf: made.bytes, warnings, own: Some(Own { check, not_pdfa: made.pdfa_reason }) })
 }
 
 /// Make the hybrid PDF of `text` (whose bytes `bytes` are embedded) and write it to `out` (a file that is there only when `replace`).
@@ -57,7 +85,7 @@ pub(super) fn render(text: &str, bytes: &[u8], choice: &Choice, out: &Path, repl
     if !replace && out.exists() {
         return Err(fmt(tl!("{path} is there already; nothing was written."), &[("path", &out.display().to_string())]));
     }
-    let rendered = made_of(text, bytes, choice)?;
+    let (rendered, kept) = made_of(text, bytes, choice)?;
     let written = xmlcraft_platform::files::write_file(out, &rendered.bytes).map_err(|e| format!("{}: {e}", out.display()))?;
     let mut warnings = rendered.warnings;
     // Written, but its folder could not be flushed: one more warning, not a failure.
@@ -75,6 +103,7 @@ pub(super) fn render(text: &str, bytes: &[u8], choice: &Choice, out: &Path, repl
         pdfa: rendered.pdfa,
         pdfa_reason: rendered.pdfa_reason,
         warnings,
+        kept,
         pdf: Arc::new(rendered.bytes),
     })
 }
@@ -148,7 +177,7 @@ pub(super) fn pages(ui: &mut egui::Ui, tool: &mut EInvoiceTool, key: Key, facts:
 pub(super) fn pdf(ui: &mut egui::Ui, tool: &mut EInvoiceTool, key: Key, facts: &DocFacts, asked: &mut Asked) {
     if ui.available_width() < tools::TWO_COLUMNS {
         egui::ScrollArea::vertical().id_salt("xmlcraft-einvoice-pdf").auto_shrink([false, false]).show(ui, |ui| {
-            pdf_form(ui, tool, facts, asked);
+            pdf_form(ui, tool, key, facts, asked);
             pdf_result(ui, tool, key, asked);
             live_view(ui, tool, key, asked);
         });
@@ -162,7 +191,7 @@ pub(super) fn pdf(ui: &mut egui::Ui, tool: &mut EInvoiceTool, key: Key, facts: &
             egui::ScrollArea::vertical()
                 .id_salt(("xmlcraft-einvoice-pdf", 0))
                 .auto_shrink([false, false])
-                .show(ui, |ui| pdf_form(ui, tool, facts, &mut asked.borrow_mut()));
+                .show(ui, |ui| pdf_form(ui, tool, key, facts, &mut asked.borrow_mut()));
         },
         |ui, tool| {
             egui::ScrollArea::vertical().id_salt(("xmlcraft-einvoice-pdf", 1)).auto_shrink([false, false]).show(ui, |ui| {
@@ -173,31 +202,83 @@ pub(super) fn pdf(ui: &mut egui::Ui, tool: &mut EInvoiceTool, key: Key, facts: &
     );
 }
 
-pub(super) fn pdf_form(ui: &mut egui::Ui, tool: &mut EInvoiceTool, facts: &DocFacts, asked: &mut Asked) {
+/// The PDF whose pages are kept, and what it is beside the XML.
+fn own_pdf(ui: &mut egui::Ui, form: &PdfForm, key: Key, asked: &mut Asked) {
+    ui.horizontal(|ui| {
+        let name =
+            form.own.as_ref().and_then(|p| p.file_name()).map_or_else(|| tl!("No file chosen").to_owned(), |n| n.to_string_lossy().into_owned());
+        ui.label(name);
+        let choose = ui.button(tl!("Choose…"));
+        widgets::name_for_assistive_technology(ui, &choose, tl!("Choose the PDF whose pages to keep"));
+        if choose.clicked() {
+            asked.pick_own = true;
+        }
+    });
+    kit::help(ui, tl!("Its pages stay as they are; the XML is added to a copy."));
+    // What is said of it is said of the file and the text as they are now.
+    let Some(((of, choice), shown)) = &form.live.shown else { return };
+    if *of != key || *choice != form.choice() {
+        if form.own.is_some() {
+            ui.spinner();
+        }
+        return;
+    }
+    let Ok(Page { own: Some(own), .. }) = shown else { return };
+    ui.add_space(4.0);
+    if let Some(why) = &own.not_pdfa {
+        let text = tl!("Not a ZUGFeRD / Factur-X file: {why}. Export your document as PDF/A, or use a template.");
+        kit::banner(ui, Tone::Warn, &fmt(text, &[("why", why)]));
+    }
+    match &own.check {
+        Ok(check) => {
+            against::summary(ui, check);
+            if ui.button(tl!("Compare value by value")).clicked() {
+                asked.compare_own = true;
+            }
+        }
+        Err(why) => kit::help(ui, &fmt(tl!("The pages were not compared with the XML: {why}"), &[("why", why)])),
+    }
+}
+
+pub(super) fn pdf_form(ui: &mut egui::Ui, tool: &mut EInvoiceTool, key: Key, facts: &DocFacts, asked: &mut Asked) {
     let form = &mut tool.pdf;
     kit::help(ui, tl!("Make a PDF that shows the invoice to people and carries its XML unchanged, byte for byte (ZUGFeRD / Factur-X for CII)."));
     ui.add_space(kit::GAP);
-    caption(ui, tl!("Template"));
-    kit::segmented(ui, &mut form.template, &[(Template::German, tl!("German")), (Template::English, tl!("English")), (Template::File, tl!("File"))]);
-    if form.template == Template::File {
-        ui.horizontal(|ui| {
-            let name = form
-                .template_file
-                .as_ref()
-                .and_then(|p| p.file_name())
-                .map_or_else(|| tl!("No file chosen").to_owned(), |n| n.to_string_lossy().into_owned());
-            ui.label(name);
-            if ui.button(tl!("Choose…")).clicked() {
-                asked.pick_template = true;
-            }
-        });
-        kit::help(ui, tl!("A template in the invoice-template format (blocks, columns, fields, tables and totals with {path|filter} placeholders)."));
+    caption(ui, tl!("Pages"));
+    kit::segmented(ui, &mut form.from, &[(PagesFrom::Template, tl!("From a template")), (PagesFrom::Own, tl!("My own PDF"))]);
+    ui.add_space(4.0);
+    if form.from == PagesFrom::Own {
+        own_pdf(ui, form, key, asked);
+    } else {
+        caption(ui, tl!("Template"));
+        kit::segmented(
+            ui,
+            &mut form.template,
+            &[(Template::German, tl!("German")), (Template::English, tl!("English")), (Template::File, tl!("File"))],
+        );
+        if form.template == Template::File {
+            ui.horizontal(|ui| {
+                let name = form
+                    .template_file
+                    .as_ref()
+                    .and_then(|p| p.file_name())
+                    .map_or_else(|| tl!("No file chosen").to_owned(), |n| n.to_string_lossy().into_owned());
+                ui.label(name);
+                if ui.button(tl!("Choose…")).clicked() {
+                    asked.pick_template = true;
+                }
+            });
+            kit::help(
+                ui,
+                tl!("A template in the invoice-template format (blocks, columns, fields, tables and totals with {path|filter} placeholders)."),
+            );
+        }
+        // Closed until something is set: most invoices are made as the template says.
+        egui::CollapsingHeader::new(tl!("Your branding"))
+            .id_salt("xmlcraft-invoice-branding")
+            .default_open(form.branding != BrandingForm::default())
+            .show(ui, |ui| branding::branding_form(ui, &mut form.branding, asked));
     }
-    // Closed until something is set: most invoices are made as the template says.
-    egui::CollapsingHeader::new(tl!("Your branding"))
-        .id_salt("xmlcraft-invoice-branding")
-        .default_open(form.branding != BrandingForm::default())
-        .show(ui, |ui| branding::branding_form(ui, &mut form.branding, asked));
     ui.add_space(kit::GAP);
     caption(ui, tl!("Save as"));
     ui.horizontal(|ui| {
@@ -274,7 +355,7 @@ fn live_view(ui: &mut egui::Ui, tool: &mut EInvoiceTool, key: Key, asked: &mut A
         }
         match shown {
             Err(why) => kit::banner(ui, Tone::Warn, &fmt(tl!("No preview: {why}"), &[("why", why)])),
-            Ok((pdf, warnings)) => {
+            Ok(Page { pdf, warnings, .. }) => {
                 for w in warnings {
                     kit::help(ui, &fmt(tl!("Warning: {what}"), &[("what", w)]));
                 }
@@ -341,9 +422,17 @@ pub(super) fn pdf_result(ui: &mut egui::Ui, tool: &EInvoiceTool, key: Key, asked
             ui.add_space(kit::GAP);
             kit::help(
                 ui,
-                tl!(
-                    "Not verified for this file. XmlCraft's PDFs of its test invoices pass veraPDF 1.30.4 (PDF/A-3b) and, as CII hybrids, Mustang 2.26.0: check a file that matters with a validator."
-                ),
+                match made.kept {
+                    Some(Kept::AsTheyWere) => tl!(
+                        "Your pages were kept as they were. Nothing checked the file for PDF/A conformance: check a file that matters with a validator."
+                    ),
+                    Some(Kept::Repaired) => tl!(
+                        "Your PDF was damaged, so it was repaired and written anew: look through its pages before you send it. Nothing checked the file for PDF/A conformance."
+                    ),
+                    None => tl!(
+                        "Not verified for this file. XmlCraft's PDFs of its test invoices pass veraPDF 1.30.4 (PDF/A-3b) and, as CII hybrids, Mustang 2.26.0: check a file that matters with a validator."
+                    ),
+                },
             );
         }
     }

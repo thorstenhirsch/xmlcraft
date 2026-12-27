@@ -192,3 +192,60 @@ fn a_broken_original_never_panics() {
     let e = attach(&looped, CII, CII.as_bytes(), TIME).expect_err("refused");
     assert!(e.to_string().contains("loops"), "{e}");
 }
+
+#[test]
+fn a_damaged_original_is_repaired_and_said_to_be() {
+    let sound = original(Some(&pdfa_xmp(3, "B")), &[]);
+    assert!(!attach(&sound, CII, CII.as_bytes(), TIME).expect("attaches").repaired);
+    // Without the start of its header nothing is where the file says it is.
+    let damaged = &sound[3..];
+    let made = attach(damaged, CII, CII.as_bytes(), TIME).expect("attaches");
+    assert!(made.repaired);
+    assert!(made.warnings.iter().any(|w| w.contains("written anew")), "{:?}", made.warnings);
+    assert!(Pdf::open(made.bytes).is_ok());
+}
+
+/// The PDF is somebody else's. Damaged in any way, the XML is added to it or it is refused; and what is added keeps its bytes.
+mod damaged {
+    use proptest::prelude::*;
+    use proptest::sample::Index;
+
+    use super::*;
+
+    /// Mostly where the file says what it is made of: names, dictionaries, arrays and numbers.
+    fn place(bytes: &[u8], at: &Index) -> usize {
+        let structural: Vec<usize> = bytes
+            .windows(2)
+            .enumerate()
+            .filter(|(_, pair)| matches!(pair, [b'/' | b'<' | b'[', _]) || matches!(pair, [b' ' | b'\n', d] if d.is_ascii_digit()))
+            .map(|(i, _)| i + 1)
+            .collect();
+        if at.index(10) == 0 || structural.is_empty() { at.index(bytes.len().max(1)) } else { structural[at.index(structural.len())] }
+    }
+
+    fn damage() -> impl Strategy<Value = (Index, usize, String)> {
+        // Where, how many bytes go, and what comes instead.
+        (any::<Index>(), 0usize..24, "(-1|0|1|999999999999| 0 R|<<|>>|\\[|\\]|\\(|/Kids|/Parent|/Names|/AF|null|.)?")
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        #[test]
+        fn a_damaged_original_gets_the_xml_or_is_refused(all in prop::collection::vec(damage(), 1..6), claims in any::<bool>()) {
+            let xmp = claims.then(|| pdfa_xmp(3, "B"));
+            let mut bytes = original(xmp.as_deref(), &[]);
+            for (at, gone, new) in &all {
+                let from = place(&bytes, at).min(bytes.len());
+                let to = from.saturating_add(*gone).min(bytes.len());
+                bytes.splice(from..to, new.bytes());
+            }
+            if let Ok(made) = attach(&bytes, CII, CII.as_bytes(), TIME) {
+                // A file that had to be repaired is written anew and says so; any other is only added to.
+                prop_assert_eq!(made.repaired, made.warnings.iter().any(|w| w.contains("written anew")));
+                prop_assert!(made.repaired || made.bytes.starts_with(&bytes), "the original bytes are not the start of the result");
+                prop_assert!(Pdf::open(made.bytes).is_ok(), "what was written does not open");
+            }
+        }
+    }
+}

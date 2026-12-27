@@ -200,6 +200,10 @@ fn a_pdf_is_read_by_a_model_after_the_warning_and_checked_against_its_pages() {
     click(&mut h, "Create XML");
     assert!(text(&h).contains("RE-2026-0001"));
     assert_eq!(h.state().session.active_document().expect("a document").name(), "sent.xml");
+    // Its PDF tab starts with the pages it was read from, and writes beside them.
+    let tool = h.state().einvoice_state();
+    assert!(tool["own_pdf"].as_str().is_some_and(|p| p.ends_with("sent.pdf")), "{tool}");
+    assert!(tool["out"].as_str().is_some_and(|p| p.ends_with("sent-e-invoice.pdf")), "{tool}");
     // The new invoice is compared with the PDF it was read from.
     click(&mut h, "PDF check");
     wait(&mut h, "the comparison", |h| h.query_by_label_contains("Compared with sent.pdf").is_some());
