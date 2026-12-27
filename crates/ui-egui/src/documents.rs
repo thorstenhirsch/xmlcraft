@@ -1265,6 +1265,7 @@ impl XmlCraftApp {
             self.recovery_forget(closed.id());
             self.validator.forget(closed.id());
             self.views.remove(&closed.id());
+            self.analyzer.forget(closed.id());
         }
     }
 
