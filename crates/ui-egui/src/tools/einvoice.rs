@@ -29,6 +29,7 @@ pub(crate) use branding::BrandingForm;
 use xmlcraft_einvoice::model::{Address, Field, Invoice, Party};
 use xmlcraft_einvoice::validate::{Report, Severity, Stage, Status};
 use xmlcraft_einvoice::{Detection, Standard, Syntax};
+use xmlcraft_engine::invoice_check::Check;
 
 use crate::http_pane::Outcome;
 use crate::i18n::{fmt, tl};
@@ -109,13 +110,27 @@ pub(crate) struct Made {
     pub pdfa: bool,
     pub pdfa_reason: Option<String>,
     pub warnings: Vec<String>,
+    /// The pages are those of the person's own PDF.
+    pub kept: bool,
     /// The PDF as written, for the Pages tab.
     pub pdf: Arc<Vec<u8>>,
+}
+
+/// Where the pages of the PDF to make come from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum PagesFrom {
+    #[default]
+    Template,
+    /// A PDF the person has already: its pages stay as they are.
+    Own,
 }
 
 /// The form of the PDF tab.
 #[derive(Debug, Default)]
 struct PdfForm {
+    from: PagesFrom,
+    /// That PDF. It belongs to one invoice: another document starts without it.
+    own: Option<PathBuf>,
     template: Template,
     template_file: Option<PathBuf>,
     /// The PDF to write, as typed or chosen.
@@ -134,19 +149,45 @@ struct PdfForm {
     live: Live,
 }
 
-/// A preview as its thread answers it: the PDF and the renderer's warnings.
-pub(crate) type PreviewResult = Result<(Vec<u8>, Vec<String>), String>;
+/// A preview as its thread answers it.
+pub(crate) type PreviewResult = Result<Preview0, String>;
+
+/// The PDF, what was said in making it, and for a PDF of the person's own what its pages say beside the XML.
+pub(crate) struct Preview0 {
+    pub(crate) pdf: Vec<u8>,
+    pub(crate) warnings: Vec<String>,
+    own: Option<Own>,
+}
 
 /// What a PDF is made with.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Choice {
+    from: PagesFrom,
+    own: Option<PathBuf>,
     template: Template,
     template_file: Option<PathBuf>,
     branding: BrandingForm,
 }
 
-/// A preview: the PDF and what the renderer said of it, or why there is none.
-type Previewed = Result<(Arc<Vec<u8>>, Vec<String>), String>;
+/// What a PDF of the person's own is, beside the XML that goes into it.
+#[derive(Debug)]
+struct Own {
+    /// Its pages held against the XML.
+    check: Result<Check, String>,
+    /// Why the result is not PDF/A-3, when it is not.
+    not_pdfa: Option<String>,
+}
+
+/// A preview as it is kept.
+#[derive(Debug)]
+struct Page {
+    pdf: Arc<Vec<u8>>,
+    warnings: Vec<String>,
+    own: Option<Arc<Own>>,
+}
+
+/// A preview, or why there is none.
+type Previewed = Result<Page, String>;
 
 /// The preview of the PDF the form would make: made in memory, written nowhere.
 #[derive(Debug, Default)]
@@ -163,7 +204,8 @@ struct Live {
 impl PdfForm {
     fn choice(&self) -> Choice {
         let template_file = self.template_file.clone().filter(|_| self.template == Template::File);
-        Choice { template: self.template, template_file, branding: self.branding.clone() }
+        let own = self.own.clone().filter(|_| self.from == PagesFrom::Own);
+        Choice { from: self.from, own, template: self.template, template_file, branding: self.branding.clone() }
     }
 }
 
@@ -219,6 +261,8 @@ impl EInvoiceTool {
             "validating": self.waiting.is_some(),
             "report": report,
             "rendering": self.pdf.waiting.is_some(),
+            "own_pdf": self.pdf.choice().own.map(|p| p.display().to_string()),
+            "out": self.pdf.out,
             "previewing": self.pdf.live.waiting.is_some(),
             "preview": self.live_pages.state(),
             "pages": self.preview.state(),
@@ -390,6 +434,11 @@ fn field_text(f: &Field) -> String {
 }
 
 impl XmlCraftApp {
+    /// What `ui.state` says of the E-Rechnung tool.
+    pub fn einvoice_state(&self) -> serde_json::Value {
+        self.einvoice.state()
+    }
+
     /// Whether the preview on the PDF tab shows the form and the text as they are now.
     pub fn pdf_preview_is_current(&self) -> bool {
         let Some(key) = self.session.active_document().map(|d| (d.id(), d.editor().version())) else { return false };
@@ -458,6 +507,25 @@ impl XmlCraftApp {
         model.shown = Some((key, result.map(|r| *r)));
     }
 
+    /// The PDF whose pages are kept, chosen with "Choose…".
+    pub(crate) fn picked_invoice_own(&mut self, path: &Path) {
+        self.einvoice.pdf.own = Some(path.to_path_buf());
+        self.einvoice.pdf.from = PagesFrom::Own;
+    }
+
+    /// The XML of the document shown was just made from the pages of `source`: the PDF tab starts with those pages.
+    pub(crate) fn invoice_made_from(&mut self, source: &Path) {
+        let Some(doc) = self.session.active_document() else { return };
+        let (id, name) = (doc.id(), source.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+        let form = &mut self.einvoice.pdf;
+        let stem = name.rsplit_once('.').map_or(name.as_str(), |(stem, _)| stem);
+        form.out = source.with_file_name(format!("{stem}-e-invoice.pdf")).to_string_lossy().into_owned();
+        form.out_for = Some(id);
+        form.confirm = None;
+        form.from = PagesFrom::Own;
+        form.own = Some(source.to_path_buf());
+    }
+
     /// A template file chosen with "Choose…".
     pub(crate) fn picked_invoice_template(&mut self, path: &Path) {
         self.einvoice.pdf.template_file = Some(path.to_path_buf());
@@ -498,8 +566,12 @@ impl XmlCraftApp {
             Some(tl!("That is the document itself: choose another file.").to_owned())
         } else if lossy {
             Some(tl!("The document has bytes that are not valid in its encoding; it would not be embedded unchanged.").to_owned())
-        } else if choice.template == Template::File && choice.template_file.is_none() {
+        } else if choice.from == PagesFrom::Template && choice.template == Template::File && choice.template_file.is_none() {
             Some(tl!("Choose a template file, or one of the built-in templates.").to_owned())
+        } else if choice.from == PagesFrom::Own && choice.own.is_none() {
+            Some(tl!("Choose the PDF whose pages to keep, or make them from a template.").to_owned())
+        } else if choice.own.as_deref().is_some_and(|own| same_file(own, &out)) {
+            Some(tl!("That is the PDF whose pages are kept: choose another file.").to_owned())
         } else {
             None
         };
@@ -545,7 +617,11 @@ impl XmlCraftApp {
             form.live.due = now + PREVIEW_WAIT;
         }
         let shown = form.live.shown.as_ref().is_some_and(|(of, _)| *of == wanted);
-        if shown || form.live.waiting.is_some() || (wanted.1.template == Template::File && wanted.1.template_file.is_none()) {
+        let unfinished = match wanted.1.from {
+            PagesFrom::Template => wanted.1.template == Template::File && wanted.1.template_file.is_none(),
+            PagesFrom::Own => wanted.1.own.is_none(),
+        };
+        if shown || form.live.waiting.is_some() || unfinished {
             return None;
         }
         if now < form.live.due {
@@ -562,7 +638,8 @@ impl XmlCraftApp {
         let bytes = doc.to_bytes().map_err(|e| e.to_string());
         let serial = self.next_http_serial();
         let choice = wanted.1.clone();
-        let started = self.spawn_worker("invoice-preview", None, move || {
+        // (The pages of a PDF of one's own are read, which takes a deep stack.)
+        let started = self.spawn_worker("invoice-preview", Some(xmlcraft_pdf_render::STACK_BYTES), move || {
             let result = bytes.and_then(|bytes| {
                 xmlcraft_engine::guard(|| pdf::preview(&text, &bytes, &choice))
                     .unwrap_or_else(|_| Err(tl!("Making the preview failed (a bug).").to_owned()))
@@ -580,7 +657,7 @@ impl XmlCraftApp {
     pub(crate) fn invoice_previewed(&mut self, serial: u64, result: PreviewResult) {
         let live = &mut self.einvoice.pdf.live;
         let Some((_, of)) = live.waiting.take_if(|(s, _)| *s == serial) else { return };
-        live.shown = Some((of, result.map(|(pdf, warnings)| (Arc::new(pdf), warnings))));
+        live.shown = Some((of, result.map(|p| Page { pdf: Arc::new(p.pdf), warnings: p.warnings, own: p.own.map(Arc::new) })));
     }
 
     /// The answer of a rendering thread, whatever is shown.
@@ -620,6 +697,11 @@ impl XmlCraftApp {
     }
 }
 
+/// Whether the two paths name one file.
+fn same_file(a: &Path, b: &Path) -> bool {
+    a == b || std::fs::canonicalize(a).ok().zip(std::fs::canonicalize(b).ok()).is_some_and(|(a, b)| a == b)
+}
+
 /// What a frame of the tool asked for.
 #[derive(Default)]
 struct Asked {
@@ -636,6 +718,9 @@ struct Asked {
     /// Choose the PDF to compare with.
     pick_check_pdf: bool,
     pick_logo: bool,
+    /// Choose the PDF whose pages are kept, or compare it value by value.
+    pick_own: bool,
+    compare_own: bool,
     /// A page of the preview to draw.
     draw_live: Option<einvoice_pages::Draw>,
     /// Ask a model for a second opinion on the PDF.
@@ -707,6 +792,8 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
     // A new document gets its own suggestion of where its PDF goes.
     if app.einvoice.pdf.out_for != Some(key.0) {
         app.einvoice.pdf.out_for = Some(key.0);
+        app.einvoice.pdf.from = PagesFrom::Template;
+        app.einvoice.pdf.own = None;
         app.einvoice.pdf.out = suggested_out(facts.path.as_deref(), &facts.name);
         app.einvoice.pdf.confirm = None;
     }
@@ -817,6 +904,15 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
     }
     if asked.pick_logo {
         app.pick_invoice_logo(ui.ctx());
+    }
+    if asked.pick_own {
+        app.pick_invoice_own(ui.ctx());
+    }
+    if asked.compare_own
+        && let Some(own) = app.einvoice.pdf.own.clone()
+    {
+        app.picked_invoice_check_pdf(&own);
+        app.einvoice.tab = Tab::Check;
     }
     if let Some(text) = asked.copy {
         ui.ctx().copy_text(text);

@@ -607,3 +607,92 @@ fn a_folder_of_invoices_is_checked_a_row_opens_its_file_and_the_table_is_saved()
     h.run_steps(3);
     assert!(h.query_by_label("2 valid").is_some());
 }
+
+/// A one-page PDF as another program might write it, with `lines` on the page.
+fn plain_pdf(lines: &[&str]) -> Vec<u8> {
+    let mut content = String::from("BT /F1 10 Tf 14 TL 50 800 Td\n");
+    for line in lines {
+        content.push_str(&format!("({line}) '\n"));
+    }
+    content.push_str("ET");
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_owned(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+    ];
+    let mut out = String::from("%PDF-1.7\n");
+    let mut offsets = Vec::new();
+    for (i, object) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        out.push_str(&format!("{} 0 obj\n{object}\nendobj\n", i + 1));
+    }
+    let xref = out.len();
+    out.push_str(&format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1));
+    for at in offsets {
+        out.push_str(&format!("{at:010} 00000 n \n"));
+    }
+    out.push_str(&format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1));
+    out.into_bytes()
+}
+
+#[test]
+fn a_pdf_of_ones_own_is_held_against_the_xml_and_gets_it_without_being_redrawn() {
+    let dir = tempfile::tempdir().expect("dir");
+    let original = plain_pdf(&["Rechnung RE-2026-0001 vom 01.11.2026", "Beispiel Lieferant GmbH"]);
+    let own = dir.path().join("sent.pdf");
+    std::fs::write(&own, &original).expect("writes");
+    let mut h = shell();
+    open(&mut h, &file(dir.path(), "cii.xml", CII));
+    assert!(h.state_mut().execute("xml.einvoice"));
+    h.run_steps(2);
+    h.get_by_label("PDF").click();
+    h.run_steps(2);
+    h.get_by_label("My own PDF").click();
+    h.run_steps(2);
+    // Nothing can be made until there is a file.
+    h.get_by_label("Make hybrid PDF").click();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("Choose the PDF whose pages to keep, or").is_some());
+    assert!(!dir.path().join("cii.pdf").exists());
+    h.state_mut().pick_override = Some(vec![own.clone()]);
+    h.get_by_label("Choose the PDF whose pages to keep").click();
+    // What the file is beside the XML is said before anything is written.
+    wait_for(&mut h, 60, "the comparison", |h| h.query_by_label_contains("not found").is_some());
+    assert!(h.query_by_label_contains("Not a ZUGFeRD / Factur-X file").is_some());
+    assert!(!dir.path().join("cii.pdf").exists(), "a preview writes nothing");
+    h.get_by_label("Make hybrid PDF").click();
+    wait_for(&mut h, 60, "the PDF", |h| h.query_by_label_contains("Wrote cii.pdf").is_some());
+    let made = std::fs::read(dir.path().join("cii.pdf")).expect("written");
+    assert!(made.starts_with(&original), "the pages are the file's own, byte for byte");
+    assert!(made.windows(CII.len()).any(|w| w == CII.as_bytes()) || made.len() > original.len() + 100, "the XML is in it");
+    assert_eq!(std::fs::read(&own).expect("read"), original);
+}
+
+#[test]
+fn the_pdf_whose_pages_are_kept_is_not_written_over() {
+    let dir = tempfile::tempdir().expect("dir");
+    let original = plain_pdf(&["Rechnung"]);
+    let own = dir.path().join("sent.pdf");
+    std::fs::write(&own, &original).expect("writes");
+    let mut h = shell();
+    open(&mut h, &file(dir.path(), "cii.xml", CII));
+    assert!(h.state_mut().execute("xml.einvoice"));
+    h.run_steps(2);
+    h.get_by_label("PDF").click();
+    h.run_steps(2);
+    h.get_by_label("My own PDF").click();
+    h.run_steps(2);
+    h.state_mut().pick_override = Some(vec![own.clone()]);
+    h.get_by_label("Choose the PDF whose pages to keep").click();
+    h.run_steps(3);
+    h.state_mut().pick_override = Some(vec![own.clone()]);
+    h.get_by_label("Choose where to save the PDF").click();
+    h.run_steps(3);
+    h.get_by_label("Make hybrid PDF").click();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("That is the PDF whose pages are kept").is_some());
+    assert!(h.query_by_label("Replace").is_none());
+    assert_eq!(std::fs::read(&own).expect("read"), original);
+}

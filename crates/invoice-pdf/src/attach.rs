@@ -35,6 +35,8 @@ const INVOICE_NAMES: [&str; 4] = ["factur-x.xml", "xrechnung.xml", "zugferd-invo
 #[derive(Debug)]
 pub struct Attached {
     pub bytes: Vec<u8>,
+    /// How many pages the file has, as its page tree says.
+    pub pages: usize,
     pub warnings: Vec<String>,
     pub facturx: FacturX,
     /// Whether the file identifies itself as PDF/A-3. No validator checks this file at run time.
@@ -84,6 +86,12 @@ pub fn attach(original: &[u8], xml: &str, bytes: &[u8], time: i64) -> Result<Att
     if doc.reconstructed() {
         warnings.push("the PDF was damaged; it is written anew, repaired".to_owned());
     }
+    let pages = catalog
+        .get(b"Pages")
+        .and_then(|p| doc.dict(p))
+        .and_then(|p| p.get(b"Count").and_then(|c| doc.resolve(c).as_int()))
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or(0);
     let previous = metadata_text(&doc, &catalog);
     let claim = previous.as_deref().and_then(pdfa_claim);
     let conformance = match claim {
@@ -159,6 +167,7 @@ pub fn attach(original: &[u8], xml: &str, bytes: &[u8], time: i64) -> Result<Att
     check(&out, file_name, bytes)?;
     Ok(Attached {
         bytes: out,
+        pages,
         warnings,
         facturx: FacturX {
             hybrid: level.is_some() && conformance.is_some(),
@@ -273,7 +282,8 @@ fn pdfa_claim(xmp: &str) -> Option<(u8, char)> {
 
 /// The prefixes of the metadata's namespaces that the rewritten packet does not keep.
 fn other_namespaces(xmp: &str) -> Vec<String> {
-    const KEPT: [&str; 11] = [
+    // (The last is a mark of the toolkit that wrote a packet, not something said of the document.)
+    const KEPT: [&str; 12] = [
         "adobe:ns:meta/",
         "http://www.w3.org/1999/02/22-rdf-syntax-ns#",
         "http://purl.org/dc/elements/1.1/",
@@ -285,6 +295,7 @@ fn other_namespaces(xmp: &str) -> Vec<String> {
         "http://www.aiim.org/pdfa/ns/property#",
         "http://ns.adobe.com/xap/1.0/mm/",
         "http://ns.adobe.com/xap/1.0/sType/ResourceRef#",
+        "http://ns.adobe.com/iX/1.0/",
     ];
     let mut out: Vec<String> = Vec::new();
     for (at, _) in xmp.match_indices("xmlns:").take(200) {
@@ -353,6 +364,7 @@ mod tests {
         let xmp =
             r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><a xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:acme='urn:acme' xmlns:acme="urn:acme"/>"#;
         assert_eq!(other_namespaces(xmp), ["acme"]);
+        assert_eq!(other_namespaces(r#"<x:xmpmeta xmlns:iX="http://ns.adobe.com/iX/1.0/">"#), Vec::<String>::new());
         assert_eq!(other_namespaces("xmlns: xmlns:=\" xmlns:a b=\"u\" xmlns:e=\"\""), Vec::<String>::new());
     }
 }

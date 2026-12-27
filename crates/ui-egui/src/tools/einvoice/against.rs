@@ -247,7 +247,7 @@ pub(super) fn show(ui: &mut egui::Ui, tool: &mut EInvoiceTool, key: Key, facts: 
     }
 }
 
-fn summary(ui: &mut egui::Ui, check: &Check) {
+pub(super) fn summary(ui: &mut egui::Ui, check: &Check) {
     let (found, different, missing) = (check.count(Verdict::Found), check.count(Verdict::Different), check.count(Verdict::Missing));
     if check.agrees() {
         kit::banner(ui, Tone::Good, &fmt(tl!("All {count} values of the XML are on the pages."), &[("count", &found.to_string())]));
