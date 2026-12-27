@@ -255,6 +255,20 @@ fn out_dir(args: &[String], default: &str) -> Result<PathBuf> {
     Ok(out)
 }
 
+/// A small RGBA logo with see-through pixels, so the soft mask is checked too.
+fn oracle_logo() -> Result<Vec<u8>> {
+    let (width, height) = (48u32, 16u32);
+    let data: Vec<u8> = (0..height).flat_map(|_| (0..width).flat_map(|x| [26, 95, 180, if x % 3 == 0 { 0 } else { 255 }])).collect();
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header()?;
+    writer.write_image_data(&data)?;
+    writer.finish()?;
+    Ok(out)
+}
+
 // --- pdf-oracle --------------------------------------------------------------------------------------------------------------
 
 /// What veraPDF says of one file: compliant or not, the profile it used, and the rules that failed (clause-test: description).
@@ -343,9 +357,26 @@ pub fn pdf(args: &[String]) -> Result<()> {
         text: replace_first(&en16931, "<ram:Name>Fachbuch</ram:Name>", "<ram:Name>Fachbuch 漢字 😀</ram:Name>")?,
     });
     let mut files: Vec<(String, bool)> = Vec::new();
+    // One invoice with everything a sender can add: a see-through logo, a colour, a footer of their own and the payment code.
+    let logo = oracle_logo()?;
+    let branding = xmlcraft_invoice_pdf::Branding {
+        logo: Some(&logo),
+        accent: Some(xmlcraft_invoice_pdf::Rgb(0x1a, 0x5f, 0xb4)),
+        footer: "Geschäftsführung: Erika Muster",
+        payment_code: true,
+    };
+    for (template, source) in [("de", xmlcraft_invoice_pdf::TemplateSource::De), ("en", xmlcraft_invoice_pdf::TemplateSource::En)] {
+        let options = xmlcraft_invoice_pdf::Options { template: source, time: TIME, icc_profile: None, branding };
+        let rendered = xmlcraft_engine::einvoice::einvoice_render_pdf(&en16931, en16931.as_bytes(), &options)
+            .map_err(anyhow::Error::msg)?
+            .map_err(|e| anyhow::anyhow!("rendering the branded invoice ({template}): {e}"))?;
+        let name = format!("branded-{template}.pdf");
+        fs::write(out.join(&name), &rendered.bytes).with_context(|| format!("writing {name}"))?;
+        files.push((name, rendered.facturx.hybrid));
+    }
     for invoice in &set {
         for (template, source) in [("de", xmlcraft_invoice_pdf::TemplateSource::De), ("en", xmlcraft_invoice_pdf::TemplateSource::En)] {
-            let options = xmlcraft_invoice_pdf::Options { template: source, time: TIME, icc_profile: None };
+            let options = xmlcraft_invoice_pdf::Options { template: source, time: TIME, icc_profile: None, branding: Default::default() };
             let rendered = xmlcraft_engine::einvoice::einvoice_render_pdf(&invoice.text, invoice.text.as_bytes(), &options)
                 .map_err(anyhow::Error::msg)?
                 .map_err(|e| anyhow::anyhow!("rendering {} ({template}): {e}", invoice.name))?;

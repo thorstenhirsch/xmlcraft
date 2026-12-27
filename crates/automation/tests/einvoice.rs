@@ -258,6 +258,27 @@ fn render(a: &mut Automation, args: Value) -> Value {
 }
 
 #[test]
+fn einvoice_render_pdf_takes_the_senders_colour_footer_and_payment_code() {
+    let dir = tempfile::tempdir().expect("dir");
+    std::fs::write(dir.path().join("i.xml"), CII_INVOICE).expect("writes");
+    std::fs::write(dir.path().join("logo.gif"), b"GIF89a").expect("writes");
+    let mut a = Automation::with_root(dir.path()).expect("root");
+    let r = render(&mut a, json!({ "path": "i.xml", "out": "i.pdf", "accent": "#1a5fb4", "footer": "HRB 0", "payment_code": true }));
+    assert_eq!((r["warnings"].clone(), r["pdfa"].clone()), (json!([]), json!(true)), "{r}");
+    for bad in [
+        json!({ "path": "i.xml", "out": "b.pdf", "accent": "blue" }),
+        json!({ "path": "i.xml", "out": "b.pdf", "footer": 1 }),
+        json!({ "path": "i.xml", "out": "b.pdf", "payment_code": "yes" }),
+        json!({ "path": "i.xml", "out": "b.pdf", "logo": "logo.gif" }),
+        json!({ "path": "i.xml", "out": "b.pdf", "logo": "../logo.png" }),
+        json!({ "path": "i.xml", "out": "b.pdf", "logo": 3 }),
+    ] {
+        assert!(a.call("einvoice_render_pdf", &bad).is_err(), "{bad}");
+        assert!(!dir.path().join("b.pdf").exists(), "{bad}");
+    }
+}
+
+#[test]
 fn einvoice_render_pdf_writes_a_hybrid_that_carries_the_file_byte_for_byte() {
     let dir = tempfile::tempdir().expect("dir");
     std::fs::write(dir.path().join("i.xml"), CII_INVOICE).expect("writes");

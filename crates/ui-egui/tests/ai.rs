@@ -419,7 +419,12 @@ fn a_transformation_can_be_described_from_the_xslt_and_xquery_tabs() {
 fn a_second_opinion_on_an_invoice_pdf_is_shown_beside_the_comparison_and_marks_the_quote() {
     let dir = tempfile::tempdir().expect("dir");
     let invoice = include_str!("../../einvoice/tests/fixtures/xrechnung-cii.xml");
-    let options = xmlcraft_invoice_pdf::Options { template: xmlcraft_invoice_pdf::TemplateSource::De, time: 1_794_441_600, icc_profile: None };
+    let options = xmlcraft_invoice_pdf::Options {
+        template: xmlcraft_invoice_pdf::TemplateSource::De,
+        time: 1_794_441_600,
+        icc_profile: None,
+        branding: Default::default(),
+    };
     let made = xmlcraft_invoice_pdf::render(invoice, invoice.as_bytes(), &options).expect("renders");
     let pdf = dir.path().join("rechnung.pdf");
     std::fs::write(&pdf, made.bytes).expect("writes");

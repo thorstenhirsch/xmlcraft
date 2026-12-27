@@ -639,6 +639,13 @@ fn render_properties() -> Value {
             "icc_profile".into(),
             json!({ "type": "string", "description": "The path of an ICC output or display profile for the PDF/A-3 output intent" }),
         );
+        map.insert("logo".into(), json!({ "type": "string", "description": "The path of a PNG or JPEG logo inside the root" }));
+        map.insert("accent".into(), json!({ "type": "string", "description": "The colour of titles, headings and their rules (`#1a5fb4`)" }));
+        map.insert("footer".into(), json!({ "type": "string", "description": "Up to six lines of your own in the footer of every page" }));
+        map.insert(
+            "payment_code".into(),
+            json!({ "type": "boolean", "description": "Show the SEPA payment QR code (GiroCode) when the invoice is paid by credit transfer in euros" }),
+        );
     }
     properties
 }
@@ -681,6 +688,29 @@ fn einvoice_render_pdf(a: &mut Automation, args: &Value) -> Result<Vec<Content>>
         Some(Value::String(path)) => Some(read_side_file(a, path, "the ICC profile")?),
         Some(_) => return Err(ToolError::InvalidArgs("icc_profile is the path of an ICC profile".into())),
     };
+    let logo = match args.get("logo") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(path)) => Some(read_side_file(a, path, "the logo")?),
+        Some(_) => return Err(ToolError::InvalidArgs("logo is the path of a PNG or JPEG file".into())),
+    };
+    let accent = match args.get("accent") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(
+            v.as_str()
+                .and_then(xmlcraft_invoice_pdf::Rgb::parse)
+                .ok_or_else(|| ToolError::InvalidArgs("accent is a colour such as `#1a5fb4`".into()))?,
+        ),
+    };
+    let footer = match args.get("footer") {
+        None | Some(Value::Null) => "",
+        Some(Value::String(t)) => t,
+        Some(_) => return Err(ToolError::InvalidArgs("footer is text".into())),
+    };
+    let payment_code = match args.get("payment_code") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(ToolError::InvalidArgs("payment_code is true or false".into())),
+    };
     let target = a.confinement.resolve_write(out)?;
     if std::fs::symlink_metadata(&target).is_ok_and(|m| m.file_type().is_symlink()) {
         return fail(format!("{} is a symbolic link, and is not written through", target.display()));
@@ -715,7 +745,8 @@ fn einvoice_render_pdf(a: &mut Automation, args: &Value) -> Result<Vec<Content>>
         }
     };
     let time = xmlcraft_resolve::Clock::now(&xmlcraft_platform::network::SystemClock);
-    let options = xmlcraft_invoice_pdf::Options { template, time, icc_profile: icc.as_deref() };
+    let branding = xmlcraft_invoice_pdf::Branding { logo: logo.as_deref(), accent, footer, payment_code };
+    let options = xmlcraft_invoice_pdf::Options { template, time, icc_profile: icc.as_deref(), branding };
     let rendered = xmlcraft_engine::einvoice::einvoice_render_pdf(&s.text, &bytes, &options)
         .map_err(|why| ToolError::Failed(format!("rendering the invoice failed: {why}")))?
         .map_err(|e| match e {

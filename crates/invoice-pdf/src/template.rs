@@ -8,7 +8,10 @@
 //!
 //! Blocks: `<block>` (text with placeholders; `style` title, heading, normal, small or bold; `align` left, center or right; `if`),
 //! `<columns widths="55% 45%">` with `<column>`s, `<fields>` with `<field label="…" value="…"/>` (a label and value list), `<table
-//! rows="lines" widths="…">` with `<col title="…" value="…" sub="…" align="…"/>`, and `<totals/>`. Every block takes `if="path"`
+//! rows="lines" widths="…">` with `<col title="…" value="…" sub="…" align="…"/>`, `<totals/>`, `<logo height="18mm"/>` (the
+//! sender's logo, when the caller gives one) and `<payment-code size="30mm"/>` (the SEPA payment QR code, when the caller asks for it
+//! and the invoice is paid that way). The root takes `accent="#1a5fb4"`, the colour of titles, headings and their rules. Every block
+//! takes `if="path"`
 //! (hidden when the model has no value there) and `top="45mm"` (the block starts no higher than that distance from the top of the
 //! page: how the address of the built-in German template sits in the window of a DIN 5008 envelope).
 //!
@@ -20,6 +23,8 @@ use std::ops::Range;
 use xmlcraft_syntax::{Severity, parse};
 use xmlcraft_text::Buffer;
 use xmlcraft_xsd::dom::{self, Dom, El};
+
+use crate::branding::Rgb;
 
 /// The largest template read.
 pub const MAX_TEMPLATE_BYTES: usize = 1024 * 1024;
@@ -102,11 +107,35 @@ pub struct FieldItem {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
-    Text { style: Style, align: Align, text: Text },
-    Columns { widths: Vec<f64>, columns: Vec<Vec<Block>> },
-    Fields { items: Vec<FieldItem> },
-    Table { rows: String, widths: Vec<f64>, cols: Vec<Col>, range: Range<usize> },
+    Text {
+        style: Style,
+        align: Align,
+        text: Text,
+    },
+    Columns {
+        widths: Vec<f64>,
+        columns: Vec<Vec<Block>>,
+    },
+    Fields {
+        items: Vec<FieldItem>,
+    },
+    Table {
+        rows: String,
+        widths: Vec<f64>,
+        cols: Vec<Col>,
+        range: Range<usize>,
+    },
     Totals,
+    /// The sender's logo, at most `height` points high and as wide as the block.
+    Logo {
+        height: f64,
+        align: Align,
+    },
+    /// The payment QR code, `size` points wide, with a line under it.
+    PaymentCode {
+        size: f64,
+        align: Align,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -125,6 +154,8 @@ pub struct Template {
     pub margin: f64,
     pub font_size: f64,
     pub lang: Lang,
+    /// The colour of titles, headings and their rules; black without one.
+    pub accent: Option<Rgb>,
     pub header: Vec<Block>,
     pub body: Vec<Block>,
     pub footer: Vec<Block>,
@@ -210,7 +241,7 @@ pub fn read(text: &str) -> Result<Template, TemplateError> {
     if root.local != "invoice-template" || root.namespace.is_some() {
         return Err(r.error(root.name_range.start, format!("the root element is <invoice-template>, not <{}>", root.qname)));
     }
-    r.only(root, &["version", "page", "margin", "font-size", "lang"])?;
+    r.only(root, &["version", "page", "margin", "font-size", "lang", "accent"])?;
     match r.attr(root, "version").map(|a| a.value.trim()) {
         Some("1") => {}
         Some(v) => return Err(r.error(root.name_range.start, format!("version {v} is not known; this XmlCraft reads version 1"))),
@@ -242,6 +273,10 @@ pub fn read(text: &str) -> Result<Template, TemplateError> {
         Some(("en", _)) => Lang::En,
         Some((v, at)) => return Err(r.error(at, format!("lang {v} is not known (de or en)"))),
     };
+    let accent = match r.attr(root, "accent") {
+        Some(a) => Some(Rgb::parse(&a.value).ok_or_else(|| r.error(a.value_range.start, format!("accent {} is no colour (#1a5fb4)", a.value)))?),
+        None => None,
+    };
     r.no_text(root)?;
     let mut sections: [Option<Vec<Block>>; 3] = [None, None, None];
     let children: Vec<&El> = root.children.iter().filter_map(|i| tree.elements.get(*i)).collect();
@@ -267,6 +302,7 @@ pub fn read(text: &str) -> Result<Template, TemplateError> {
         margin,
         font_size,
         lang,
+        accent,
         header: header.unwrap_or_default(),
         body: body.ok_or_else(|| r.error(root.name_range.start, "the template has no <body>"))?,
         footer: footer.unwrap_or_default(),
@@ -457,8 +493,26 @@ fn block(r: &mut Reader<'_>, el: &El, depth: usize) -> Result<Block, TemplateErr
             }
             Kind::Totals
         }
+        "logo" | "payment-code" => {
+            let (size_name, default) = if el.local == "logo" { ("height", 18.0 * MM) } else { ("size", 30.0 * MM) };
+            r.only(el, &[size_name, "align", "if", "top"])?;
+            r.no_text(el)?;
+            if let Some(child) = el.children.iter().filter_map(|i| r.tree.elements.get(*i)).next() {
+                return Err(r.error(child.name_range.start, format!("<{}/> is empty", el.local)));
+            }
+            // A code under 20 mm is hard to scan; neither is larger than a third of a page.
+            let least = if el.local == "logo" { 4.0 * MM } else { 20.0 * MM };
+            let size = match r.attr(el, size_name) {
+                Some(a) => length(&a.value)
+                    .filter(|s| (least..=100.0 * MM).contains(s))
+                    .ok_or_else(|| r.error(a.value_range.start, format!("{size_name} {} is no length from {:.0}mm to 100mm", a.value, least / MM)))?,
+                None => default,
+            };
+            let align = align(r, el)?;
+            if el.local == "logo" { Kind::Logo { height: size, align } } else { Kind::PaymentCode { size, align } }
+        }
         other => {
-            return Err(r.error(el.name_range.start, format!("<{other}> is not a block (block, columns, fields, table, totals)")));
+            return Err(r.error(el.name_range.start, format!("<{other}> is not a block (block, columns, fields, table, totals, logo, payment-code)")));
         }
     };
     Ok(Block { kind, cond: cond(r, el)?, top: top(r, el)? })
