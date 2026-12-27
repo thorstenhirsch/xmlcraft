@@ -1,6 +1,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
-//! One page of a PDF as pixels, within limits: what the preview of an invoice PDF draws.
+//! One page of a PDF as pixels, within limits: what the preview of an invoice PDF draws. And the text of the pages as they are
+//! drawn ([`text`]), which the XML of a hybrid invoice is held against.
 //!
 //! - **Layer:** L4, no UI, no threads and no I/O, so it compiles for the web. A caller that must not wait renders on a thread of its
 //!   own ([`STACK_BYTES`]) and sets the `cancel` flag when it gives up.
@@ -8,6 +9,8 @@
 //! - **The file is a stranger's.** Its size, its pages, the size of a page and the pixels drawn are capped before anything is
 //!   allocated for them; a failure, and a panic inside the renderer, is an [`Error`]. The renderer's own limits (decoded streams and
 //!   images, nesting) apply inside it.
+
+pub mod text;
 
 use std::io::Cursor;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -207,8 +210,9 @@ fn holds(haystack: &[u8], needle: &[u8]) -> bool {
     haystack.windows(needle.len().max(1)).any(|w| w == needle)
 }
 
-fn draw(bytes: Arc<Vec<u8>>, request: &Request, cancel: Arc<AtomicBool>) -> Result<Page, Error> {
-    cancelled(&cancel)?;
+/// Read the structure of the file, within the limits.
+fn open(bytes: Arc<Vec<u8>>, cancel: &Arc<AtomicBool>) -> Result<craft_pdf::syntax::Pdf, Error> {
+    cancelled(cancel)?;
     let length = bytes.len();
     if length > MAX_FILE_BYTES {
         return Err(Error::FileTooLarge { bytes: length });
@@ -216,8 +220,6 @@ fn draw(bytes: Arc<Vec<u8>>, request: &Request, cancel: Arc<AtomicBool>) -> Resu
     if !holds(bytes.get(..length.min(SLACK)).unwrap_or_default(), b"%PDF-") {
         return Err(Error::NotAPdf);
     }
-    let cut_off = !holds(bytes.get(length.saturating_sub(SLACK)..).unwrap_or_default(), b"%%EOF");
-
     let limits = DecodeLimits::default()
         .with_max_decoded_stream(MAX_STREAM_BYTES)
         .with_max_decoded_image(MAX_IMAGE_BYTES)
@@ -225,7 +227,13 @@ fn draw(bytes: Arc<Vec<u8>>, request: &Request, cancel: Arc<AtomicBool>) -> Resu
     let options = OpenOptions { max_input_bytes: MAX_FILE_BYTES, decode_limits: limits };
     let stop = cancel.clone();
     let opening = Cancellation::new(move || stop.load(Ordering::Relaxed));
-    let pdf = craft_pdf::open_with_options_and_cancel(bytes, None, &options, &opening).map_err(open_error)?;
+    craft_pdf::open_with_options_and_cancel(bytes, None, &options, &opening).map_err(open_error)
+}
+
+fn draw(bytes: Arc<Vec<u8>>, request: &Request, cancel: Arc<AtomicBool>) -> Result<Page, Error> {
+    let length = bytes.len();
+    let cut_off = !holds(bytes.get(length.saturating_sub(SLACK)..).unwrap_or_default(), b"%%EOF");
+    let pdf = open(bytes, &cancel)?;
 
     let all = pdf.pages();
     let pages = all.len();

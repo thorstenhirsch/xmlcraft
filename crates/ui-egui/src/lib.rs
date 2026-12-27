@@ -34,6 +34,7 @@ mod http_pane;
 mod i18n;
 mod icon_data;
 mod icons;
+mod invoice_folder;
 mod kit;
 mod load_schema;
 mod motion;
@@ -275,7 +276,10 @@ pub struct XmlCraftApp {
     json_schema_waiting: Option<u64>,
     /// Makes a sample from a JSON Schema in the background (Generate Sample JSON…), and the request it waits for.
     json_sample_generator: xmlcraft_engine::json_sample::JsonSampleGenerator,
-    json_sample_waiting: Option<u64>,
+    /// The request being waited for, and the schema it is made from.
+    json_sample_waiting: Option<(u64, xmlcraft_engine::ai::grammar::Grammar)>,
+    /// What the samples that are open were made from, so that values filled into them can be held against it.
+    sample_grammars: std::collections::HashMap<u64, std::sync::Arc<xmlcraft_engine::ai::grammar::Grammar>>,
     /// Compares the documents of the Compare window.
     comparer: xmlcraft_engine::compare::Comparer,
     /// Evaluates the expressions of the XPath window.
@@ -300,6 +304,7 @@ pub struct XmlCraftApp {
     search: tools::search::SearchTool,
     /// The E-Rechnung tool window: its tab, the invoice model, the validation report and the PDF it made.
     einvoice: tools::einvoice::EInvoiceTool,
+    folder_check: invoice_folder::FolderCheck,
     /// The Preview tool window: the page, the browser view and the copy for the system browser.
     preview: tools::preview::PreviewTool,
     /// The XBRL tool window: the facts, contexts, units and findings of an instance.
@@ -566,6 +571,7 @@ impl XmlCraftApp {
             json_schema_waiting: None,
             json_sample_generator: xmlcraft_engine::json_sample::JsonSampleGenerator::new(resolvers()),
             json_sample_waiting: None,
+            sample_grammars: std::collections::HashMap::new(),
             comparer: xmlcraft_engine::compare::Comparer::new(),
             xpath: xmlcraft_engine::xpath::XPathRunner::new(),
             xslt: xmlcraft_engine::xslt::XsltRunner::new(),
@@ -585,6 +591,7 @@ impl XmlCraftApp {
             soap_tool: tools::soap::SoapTool::default(),
             search: tools::search::SearchTool::default(),
             einvoice: tools::einvoice::EInvoiceTool::default(),
+            folder_check: invoice_folder::FolderCheck::default(),
             preview: tools::preview::PreviewTool::default(),
             xbrl: tools::xbrl::XbrlTool::default(),
             schema_tool: tools::schema::SchemaTool::new(resolvers()),

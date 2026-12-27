@@ -386,6 +386,8 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
     let mut step = 0isize;
     // The problem a model is to fix: all of them, or the one that starts here.
     let mut fix_with_ai: Option<Option<(usize, &'static str)>> = None;
+    // The problem a model is to explain.
+    let mut explain_with_ai: Option<(usize, &'static str)> = None;
     egui::Frame::NONE.inner_margin(egui::Margin { left: 12, right: 10, top: 0, bottom: 6 }).show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
@@ -575,11 +577,15 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
                         t.text,
                     );
                     response.context_menu(|ui| {
-                        if let Some(jump) = &problem.jump
-                            && ui.button(tl!("Fix with AI…")).clicked()
-                        {
-                            fix_with_ai = Some(Some((jump.start, problem.code)));
-                            ui.close();
+                        if let Some(jump) = &problem.jump {
+                            if ui.button(tl!("Explain this problem…")).clicked() {
+                                explain_with_ai = Some((jump.start, problem.code));
+                                ui.close();
+                            }
+                            if ui.button(tl!("Fix with AI…")).clicked() {
+                                fix_with_ai = Some(Some((jump.start, problem.code)));
+                                ui.close();
+                            }
                         }
                         let go = egui::Button::new(tl!("Go to declaration"));
                         if ui.add_enabled(problem.declaration.is_some(), go).clicked() {
@@ -605,6 +611,10 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
     }
     if let Some(at) = fix_with_ai {
         app.fix_with_ai(at);
+        return;
+    }
+    if let Some(at) = explain_with_ai {
+        app.explain_with_ai(Some(at));
         return;
     }
     if let Some(row) = moved {

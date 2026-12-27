@@ -7,6 +7,7 @@
 //!     [--activate problems] [--project DIR] [--also FILE]... [--type LABEL=TEXT]... [--click LABEL]... [--right-click LABEL]... [--hover LINE:COL] [--rest LABEL] [--wait TEXT [--wait-secs N]] [--wait-before TEXT]...
 //! ```
 //! `--bookmarks 3,8` bookmarks those lines (from 1) of the `--open` file before the commands run.
+//! `--pick PATH` (repeatable) is what the first file panel a command opens answers with (no panel is shown).
 //! `--activate PANEL` makes that panel the shown tab of its group; `--click LABEL` (repeatable) clicks the widget with that accessible
 //! name once everything else is done (`--click "Collapse book b1"` collapses a row of the Outline), and `--right-click LABEL` opens its
 //! menu (the two run in the order given). `--until LABEL::TEXT` (repeatable, after
@@ -61,6 +62,7 @@ fn main() -> Result<(), String> {
     let mut find: Option<String> = None;
     let mut goto: Option<(usize, usize)> = None;
     let mut commands: Vec<String> = Vec::new();
+    let mut picks: Vec<std::path::PathBuf> = Vec::new();
     let mut bookmarks: Vec<usize> = Vec::new();
     let mut panes: Option<Vec<Panel>> = None;
     let mut right: Vec<Panel> = Vec::new();
@@ -91,6 +93,7 @@ fn main() -> Result<(), String> {
             Some("panes") => panes = Some(panels(&args.next().unwrap_or_default())?),
             Some("right") => right = panels(&args.next().ok_or("--right needs panels")?)?,
             Some("command") => commands.push(args.next().ok_or("--command needs a command id")?),
+            Some("pick") => picks.push(args.next().ok_or("--pick needs a path")?.into()),
             Some("bookmarks") => {
                 for line in args.next().ok_or("--bookmarks needs lines")?.split(',') {
                     bookmarks.push(line.trim().parse().map_err(|_| format!("--bookmarks: {line:?} is not a line number"))?);
@@ -231,6 +234,9 @@ fn main() -> Result<(), String> {
             for line in &bookmarks {
                 doc.editor_mut().add_bookmark(line.saturating_sub(1)).map_err(|e| e.to_string())?;
             }
+        }
+        if !picks.is_empty() {
+            harness.state_mut().pick_override = Some(picks);
         }
         for id in &commands {
             if !harness.state_mut().execute(id) {
