@@ -59,6 +59,11 @@ ignore = [
     # with `xmlcraft-json-syntax`, and `xot` can move on.
     { id = "RUSTSEC-2022-0081", reason = "json unmaintained; xee's fn:parse-json" },
     { id = "RUSTSEC-2024-0370", reason = "proc-macro-error unmaintained; build-time, via genawaiter in xot" },
+    # A vulnerability (2026-12-26), accepted for now: zbus before 6.9 stops reading from D-Bus at a header field it does not know, so
+    # another program on the bus can cut XmlCraft off from it (on Linux: accessibility and the system keychain stop answering until a
+    # restart; nothing is read or changed). Only zbus >= 6.9 is fixed, and `accesskit_unix` (through eframe) and `secret-service`
+    # (through `keyring`) require zbus 5. Revisit with every egui or keyring upgrade, and remove this as soon as both take zbus 6.9.
+    { id = "RUSTSEC-2026-0724", reason = "zbus denial of service on Linux D-Bus; no fixed 5.x, held by accesskit_unix and secret-service" },
 ]
 
 # MPL-2.0 (file-level copyleft) is allowed only for these crates, linked unmodified as libraries (owner decision 2026-11-18: widening
