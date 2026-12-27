@@ -89,12 +89,18 @@ fn the_bundled_schemas_are_listed_set_by_set_with_their_licences_and_files() {
     h.get_by_label("Bundled schemas").click();
     h.run_steps(3);
     let w3c = xmlcraft_engine::about::schema_sets().iter().find(|set| set.name == "w3c").expect("the W3C set");
-    let heading = format!("W3C: W3C-20150513, {} files", w3c.files.len());
+    // Some files of this set are under the licence before the set's own: the heading names both, and each has its text.
+    let heading = format!("W3C: W3C-20150513, W3C-19980720, {} files", w3c.files.len());
     h.get_by_label(&heading).click();
     h.run_steps(12);
     assert!(h.query_by_label("w3c/xmlschema/XMLSchema.xsd").is_some(), "its files by name");
-    h.get_by_label("Licence text").click();
+    h.get_by_label("Licence text: W3C-20150513").click();
     h.run_steps(12);
     assert!(h.query_by_label_contains("By obtaining and/or copying this work").is_some(), "the licence itself, as words");
     assert!(h.query_by_label_contains("<h").is_none(), "without its markup");
+    h.get_by_label("Licence text: W3C-19980720").scroll_to_me();
+    h.run_steps(4);
+    h.get_by_label("Licence text: W3C-19980720").click();
+    h.run_steps(12);
+    assert!(h.query_by_label_contains("SOFTWARE NOTICE AND LICENSE").is_some(), "the older licence's text too");
 }
