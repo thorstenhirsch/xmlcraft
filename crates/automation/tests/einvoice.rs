@@ -286,3 +286,37 @@ fn einvoice_render_pdf_writes_a_hybrid_that_carries_the_file_byte_for_byte() {
     assert_eq!((r["facturx"]["file_name"].clone(), r["facturx"]["hybrid"].clone()), (json!("invoice.xml"), json!(false)), "{r}");
     assert!(a.call("einvoice_render_pdf", &json!({ "text": "<a/>", "out": "x.pdf" })).is_err(), "no invoice");
 }
+
+#[test]
+fn einvoice_create_writes_an_invoice_checks_it_and_never_replaces_a_file_unasked() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut a = Automation::with_root(dir.path()).expect("root");
+    let invoice = json!({
+        "number": "RE-1", "issue_date": "2026-11-01", "due_date": "2026-12-01",
+        "seller": { "name": "Beispiel GmbH", "street": "Weg 1", "postcode": "10115", "city": "Berlin", "country": "DE", "vat_id": "DE123456789" },
+        "buyer": { "name": "Kunde AG", "city": "Hamburg", "country": "DE" },
+        "payment": { "iban": "DE02120300000000202051" },
+        "lines": [{ "name": "Beratung", "quantity": 2, "unit": "HUR", "net_price": "50.00", "vat_rate": 19 }]
+    });
+    let create = |a: &mut Automation, args: Value| a.call("einvoice_create", &args);
+    let made = match create(&mut a, json!({ "invoice": invoice, "output": "re-1.xml" })).expect("runs").into_iter().next() {
+        Some(Content::Json(v)) => v,
+        other => panic!("JSON, not {other:?}"),
+    };
+    assert_eq!((made["valid"].clone(), made["totals"]["due"].clone()), (json!(true), json!("119.00")), "{made}");
+    let xml = std::fs::read_to_string(dir.path().join("re-1.xml")).expect("written");
+    assert!(xml.contains("<ram:DuePayableAmount>119.00</ram:DuePayableAmount>"), "{xml}");
+    // A file is replaced only when asked; the root confines the output; a wrong term writes nothing.
+    assert!(create(&mut a, json!({ "invoice": invoice, "output": "re-1.xml" })).is_err());
+    assert!(create(&mut a, json!({ "invoice": invoice, "output": "re-1.xml", "overwrite": true })).is_ok());
+    assert!(create(&mut a, json!({ "invoice": invoice, "output": "../out.xml" })).is_err());
+    assert!(create(&mut a, json!({ "invoice": { "numbr": "1" }, "output": "n.xml" })).is_err());
+    assert!(!dir.path().join("n.xml").exists());
+    // What is missing is written as it is and named by its rules.
+    let thin = match create(&mut a, json!({ "invoice": {}, "output": "thin.xml" })).expect("runs").into_iter().next() {
+        Some(Content::Json(v)) => v,
+        other => panic!("JSON, not {other:?}"),
+    };
+    assert_eq!(thin["valid"], json!(false));
+    assert!(thin["findings"].as_array().is_some_and(|f| f.iter().any(|f| f["rule"] == json!("BR-02"))), "{thin}");
+}
