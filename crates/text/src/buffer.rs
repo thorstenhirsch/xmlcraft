@@ -4,6 +4,8 @@ use std::ops::Range;
 
 use crop::Rope;
 
+use crate::eol::LineEndings;
+
 /// Why an offset or range was refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TextError {
@@ -83,6 +85,9 @@ pub struct Position {
 #[derive(Clone, Debug, Default)]
 pub struct Buffer {
     rope: Rope,
+    /// How many line breaks of each kind the text has, kept up with every edit: counting them reads the whole text, which a
+    /// keystroke in a large file cannot afford.
+    endings: LineEndings,
 }
 
 impl Buffer {
@@ -91,7 +96,7 @@ impl Buffer {
     }
 
     pub fn from_text(text: &str) -> Self {
-        Self { rope: Rope::from(text) }
+        Self { rope: Rope::from(text), endings: LineEndings::count(text) }
     }
 
     /// Length in bytes.
@@ -106,6 +111,16 @@ impl Buffer {
     /// The whole text. Copies it: prefer [`Self::chunks`] or [`Self::slice`] for big documents.
     pub fn text(&self) -> String {
         self.rope.to_string()
+    }
+
+    /// The line breaks in the text, by kind. Costs nothing: they are counted as the text is edited.
+    pub fn line_endings(&self) -> LineEndings {
+        self.endings
+    }
+
+    /// The line breaks of `range`, which must be on character boundaries.
+    fn endings_in(&self, range: Range<usize>) -> LineEndings {
+        LineEndings::count_chunks(self.rope.byte_slice(range).chunks())
     }
 
     /// The text in pieces, in order.
@@ -316,7 +331,21 @@ impl Buffer {
     pub fn apply(&mut self, edit: &Edit) -> Result<Edit, TextError> {
         self.check_range(&edit.range)?;
         let old = self.rope.byte_slice(edit.range.clone()).to_string();
+        // Only the breaks near the edit can change: those of its range, widened so that no `\r\n` is cut at either side, before or
+        // after (an edit can join a `\r` to a `\n` or part them).
+        let start = match edit.range.start.checked_sub(1) {
+            Some(before) if self.byte(before) == Some(b'\r') => before,
+            _ => edit.range.start,
+        };
+        let end = if self.byte(edit.range.end) == Some(b'\n') { edit.range.end + 1 } else { edit.range.end };
+        let gone = self.endings_in(start..end);
         self.rope.replace(edit.range.clone(), &edit.text);
+        let come = self.endings_in(start..end - old.len() + edit.text.len());
+        self.endings = LineEndings {
+            lf: self.endings.lf.saturating_sub(gone.lf).saturating_add(come.lf),
+            crlf: self.endings.crlf.saturating_sub(gone.crlf).saturating_add(come.crlf),
+            cr: self.endings.cr.saturating_sub(gone.cr).saturating_add(come.cr),
+        };
         Ok(Edit { range: edit.range.start..edit.range.start + edit.text.len(), text: old })
     }
 
@@ -540,5 +569,50 @@ mod tests {
         let buf = b(&text);
         assert_eq!(buf.chunks().collect::<String>(), text);
         assert_eq!(buf.text(), text);
+    }
+
+    #[test]
+    fn an_edit_that_joins_or_parts_a_crlf_is_counted() {
+        let mut buf = b("a\rb\nc");
+        // The `b` goes: its `\r` and `\n` are one break now.
+        buf.apply(&Edit::delete(2..3)).expect("applies");
+        assert_eq!(buf.line_endings(), LineEndings { lf: 0, crlf: 1, cr: 0 });
+        // And something typed between them makes two again.
+        buf.apply(&Edit::insert(2, "x")).expect("applies");
+        assert_eq!(buf.line_endings(), LineEndings { lf: 1, crlf: 0, cr: 1 });
+        // A `\n` typed after a `\r` joins it; a `\r` typed before a `\n` joins that.
+        buf.apply(&Edit::insert(2, "\n")).expect("applies");
+        assert_eq!(buf.line_endings(), LineEndings { lf: 1, crlf: 1, cr: 0 });
+        let mut before = b("a\nz");
+        before.apply(&Edit::insert(1, "\r")).expect("applies");
+        assert_eq!(before.line_endings(), LineEndings { lf: 0, crlf: 1, cr: 0 });
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn the_kept_line_endings_are_those_of_the_text(
+            text in "[a\r\né]{0,40}",
+            edits in proptest::collection::vec((0usize..64, 0usize..8, "[a\r\né]{0,6}"), 0..12),
+        ) {
+            let mut buf = Buffer::from_text(&text);
+            let mut undo = Vec::new();
+            for (at, length, put) in edits {
+                let mut start = at.min(buf.len());
+                while !buf.is_boundary(start) {
+                    start -= 1;
+                }
+                let mut end = (start + length).min(buf.len());
+                while !buf.is_boundary(end) {
+                    end += 1;
+                }
+                undo.push(buf.apply(&Edit::replace(start..end, put)).expect("a range of the text"));
+                proptest::prop_assert_eq!(buf.line_endings(), LineEndings::count(&buf.text()));
+            }
+            for edit in undo.iter().rev() {
+                buf.apply(edit).expect("undoes");
+                proptest::prop_assert_eq!(buf.line_endings(), LineEndings::count(&buf.text()));
+            }
+            proptest::prop_assert_eq!(buf.text(), text);
+        }
     }
 }

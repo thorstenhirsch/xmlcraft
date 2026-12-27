@@ -4,7 +4,6 @@
 //! order mark and line endings. Where reading had to replace something (bytes that are not valid in the encoding), the document says so
 //! and refuses to overwrite the file it came from, so nothing is lost without the user choosing it.
 
-use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -123,8 +122,6 @@ pub struct Document {
     /// The encoding and byte-order mark the file has: another one makes the document dirty until it is the same again.
     saved_encoding: (Encoding, bool),
     stamp: Option<FileStamp>,
-    /// The line endings of the text, counted for the editor version in the first part (counting reads the whole text).
-    endings: Cell<Option<(u64, LineEndings)>>,
     /// A BSON file: its documents as they were read (or last saved) with the bytes of each, so that a document that is not edited is
     /// written back as the exact bytes it came from.
     bson: Option<Vec<(xmlcraft_bson::Document, Vec<u8>)>>,
@@ -213,7 +210,6 @@ impl Document {
             encoding,
             lossy: false,
             stamp: None,
-            endings: Cell::new(None),
             bson: None,
             avro: None,
             pdf: None,
@@ -253,7 +249,6 @@ impl Document {
             encoding,
             lossy: decoded.lossy,
             stamp,
-            endings: Cell::new(None),
             bson: None,
             avro: None,
             pdf: None,
@@ -279,7 +274,6 @@ impl Document {
             encoding,
             lossy: false,
             stamp,
-            endings: Cell::new(None),
             bson: None,
             avro: Some(container),
             pdf: None,
@@ -314,7 +308,6 @@ impl Document {
             encoding,
             lossy: false,
             stamp,
-            endings: Cell::new(None),
             bson: Some(originals),
             avro: None,
             pdf: None,
@@ -363,7 +356,6 @@ impl Document {
             encoding,
             lossy: decoded.lossy,
             stamp,
-            endings: Cell::new(None),
             bson: None,
             avro: None,
             pdf: Some(source),
@@ -569,18 +561,9 @@ impl Document {
         self.editor.restore_text(held.as_deref().unwrap_or(written), eol)
     }
 
-    /// The line endings in the text now. Counted once per version of the text, so asking every frame costs nothing while it does not
-    /// change.
+    /// The line endings in the text now. They are kept by the buffer, so asking every frame costs nothing.
     pub fn line_endings(&self) -> LineEndings {
-        let version = self.editor.version();
-        let counted = match self.endings.get() {
-            Some((counted_for, endings)) if counted_for == version => endings,
-            _ => {
-                let endings = LineEndings::count_chunks(self.editor.buffer().chunks());
-                self.endings.set(Some((version, endings)));
-                endings
-            }
-        };
+        let counted = self.editor.buffer().line_endings();
         // The `\n` in the buffer of a CR document are CR in the file.
         match self.editor.settings().eol {
             Eol::Cr => LineEndings { lf: 0, crlf: counted.crlf, cr: counted.cr.saturating_add(counted.lf) },
