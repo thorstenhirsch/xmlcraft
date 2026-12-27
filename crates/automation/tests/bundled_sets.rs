@@ -98,6 +98,26 @@ fn a_saml_response() {
     checked(&response, " ID=\"_1\"", "", "'ID'");
 }
 
+/// The assertion schema imports XML Encryption, which imports XML Signature: all three ship, so a message with an encrypted part is
+/// checked with no download, whether the location it names is the publisher's address or a file that is not there (the namespace then
+/// finds the schema).
+#[test]
+fn a_saml_response_with_an_encrypted_assertion() {
+    let cipher = "<xenc:CipherData><xenc:CipherValue>QUJD</xenc:CipherValue></xenc:CipherData>";
+    for location in [format!("{OASIS}/security/saml/v2.0/saml-schema-protocol-2.0.xsd"), "no-such-folder/protocol.xsd".to_owned()] {
+        let response = format!(
+            "<samlp:Response xmlns:samlp=\"urn:oasis:names:tc:SAML:2.0:protocol\" xmlns:saml=\"urn:oasis:names:tc:SAML:2.0:assertion\" \
+             xmlns:xenc=\"http://www.w3.org/2001/04/xmlenc#\" {XSI} \
+             xsi:schemaLocation=\"urn:oasis:names:tc:SAML:2.0:protocol {location}\" \
+             ID=\"_1\" Version=\"2.0\" IssueInstant=\"2026-12-27T00:00:00Z\">\n\
+             <samlp:Status><samlp:StatusCode Value=\"urn:oasis:names:tc:SAML:2.0:status:Success\"/></samlp:Status>\n\
+             <saml:EncryptedAssertion><xenc:EncryptedData>{cipher}</xenc:EncryptedData></saml:EncryptedAssertion>\n\
+             </samlp:Response>\n"
+        );
+        checked(&response, cipher, "", "CipherData");
+    }
+}
+
 #[test]
 fn a_bundled_relax_ng_schema_is_listed_and_assigned_by_its_public_address() {
     let mut a = Automation::new();

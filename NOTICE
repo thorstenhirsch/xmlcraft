@@ -39,6 +39,9 @@ e-invoice rules:
 - UN/CEFACT Cross Industry Invoice D16B schemas (schemas/cii/) — Copyright (C) UN/CEFACT (2016), copied
   unmodified under its notice. See schemas/cii/LICENSE-UNCEFACT-Notice.txt.
 And the standard schemas of these publishers:
+- W3C schemas and DTDs (schemas/w3c/) — Copyright (C) World Wide Web Consortium, copied unmodified under the W3C Software and Document
+  License (schemas/w3c/LICENSE-W3C-20150513.html); the XML Signature, XML Encryption and SOAP 1.2 schemas under the W3C Software
+  Notice and License of 1998 (schemas/w3c/LICENSE-W3C-19980720.html).
 - DocBook 5.1, OpenDocument 1.3, XLIFF 2.1 core and SAML 2.0 schemas (schemas/docbook/, opendocument/, xliff/, saml/) — Copyright
   (C) OASIS Open, copied unmodified under OASIS's notice. See LICENSE-OASIS-Notice.txt in each folder.
 - Apache Maven POM 4.0.0 and settings 1.0.0 schemas (schemas/maven/) — Apache-2.0, see schemas/maven/LICENSE-Apache-2.0. Apache

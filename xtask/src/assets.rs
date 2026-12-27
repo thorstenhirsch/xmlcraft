@@ -42,6 +42,9 @@ pub const ALLOWED_LICENCES: &[&str] = &[
 /// [`ALLOWED_LICENCES`] in what it adds and in what it leaves out: no CC-BY-SA, EPL or Ecma terms without the owner's approval.
 pub const SCHEMA_LICENCES: &[&str] = &[
     "W3C-20150513",
+    // Approved by the owner on 2026-12-27 for the XML Encryption schema, whose Recommendation is under it; the XML Signature and
+    // SOAP 1.2 schemas cite it in their own headers.
+    "W3C-19980720",
     "LicenseRef-OASIS-Verbatim",
     "LicenseRef-DocBook",
     "Apache-2.0",
@@ -410,7 +413,7 @@ mod tests {
             let p = check_assets(vec![asset("schemas/x.xsd", "someone", "schema", licence)]);
             assert!(p.iter().any(|p| p.contains("not on the allowlist for schema")), "{licence}: {p:?}");
         }
-        for licence in ["W3C-20150513", "LicenseRef-OASIS-Verbatim", "LicenseRef-DocBook", "Apache-2.0", "MIT"] {
+        for licence in ["W3C-20150513", "W3C-19980720", "LicenseRef-OASIS-Verbatim", "LicenseRef-DocBook", "Apache-2.0", "MIT"] {
             let p = check_assets(vec![asset("schemas/x.xsd", "someone", "schema", licence)]);
             assert!(p.iter().all(|p| !p.contains("allowlist")), "{licence}: {p:?}");
         }

@@ -122,13 +122,19 @@
   <rewriteURI uriStartString="https://www.w3.org/Math/XMLSchema/mathml3/" rewritePrefix="mathml3/"/>
   <uri name="http://www.w3.org/1998/Math/MathML" uri="mathml3/mathml3.xsd"/>
 
-  <!-- XLink (the attributes), XML Signature, SOAP 1.2 and WSDL 2.0 -->
+  <!-- XLink (the attributes), XML Signature, XML Encryption, SOAP 1.2 and WSDL 2.0 -->
   <uri name="http://www.w3.org/1999/xlink" uri="xlink/xlink.xsd"/>
   <uri name="http://www.w3.org/1999/xlink.xsd" uri="xlink/xlink.xsd"/>
   <uri name="https://www.w3.org/1999/xlink.xsd" uri="xlink/xlink.xsd"/>
   <uri name="http://www.w3.org/2000/09/xmldsig#" uri="xmldsig/xmldsig-core-schema.xsd"/>
   <uri name="http://www.w3.org/TR/xmldsig-core/xmldsig-core-schema.xsd" uri="xmldsig/xmldsig-core-schema.xsd"/>
   <uri name="https://www.w3.org/TR/xmldsig-core/xmldsig-core-schema.xsd" uri="xmldsig/xmldsig-core-schema.xsd"/>
+  <!-- The address of the 2002 Recommendation, which XML Encryption and SAML import -->
+  <uri name="http://www.w3.org/TR/2002/REC-xmldsig-core-20020212/xmldsig-core-schema.xsd" uri="xmldsig/xmldsig-core-schema.xsd"/>
+  <uri name="https://www.w3.org/TR/2002/REC-xmldsig-core-20020212/xmldsig-core-schema.xsd" uri="xmldsig/xmldsig-core-schema.xsd"/>
+  <uri name="http://www.w3.org/2001/04/xmlenc#" uri="xmlenc/xenc-schema.xsd"/>
+  <uri name="http://www.w3.org/TR/2002/REC-xmlenc-core-20021210/xenc-schema.xsd" uri="xmlenc/xenc-schema.xsd"/>
+  <uri name="https://www.w3.org/TR/2002/REC-xmlenc-core-20021210/xenc-schema.xsd" uri="xmlenc/xenc-schema.xsd"/>
   <uri name="http://www.w3.org/2003/05/soap-envelope" uri="soap12/soap-envelope.xsd"/>
   <uri name="http://www.w3.org/2003/05/soap-envelope/" uri="soap12/soap-envelope.xsd"/>
   <uri name="https://www.w3.org/2003/05/soap-envelope/" uri="soap12/soap-envelope.xsd"/>

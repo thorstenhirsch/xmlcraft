@@ -68,10 +68,21 @@ fn schema_set(set: &SchemaSet, files: bool) -> Value {
         "author": set.author,
         "licence": set.licence,
         "licence_file": set.licence_file,
+        "licences": xmlcraft_engine::about::set_licences(set)
+            .iter()
+            .map(|l| json!({ "licence": l.licence, "licence_file": l.licence_file }))
+            .collect::<Vec<_>>(),
         "files": set.files.len(),
     });
     if files {
-        out["file_list"] = set.files.iter().map(|f| json!({ "path": f.path, "title": f.title, "url": f.url })).collect();
+        out["file_list"] = set
+            .files
+            .iter()
+            .map(|f| {
+                let licence = f.own_licence.map_or(set.licence, |own| own.licence);
+                json!({ "path": f.path, "title": f.title, "url": f.url, "licence": licence })
+            })
+            .collect();
     }
     out
 }

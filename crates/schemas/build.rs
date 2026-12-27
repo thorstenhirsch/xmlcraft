@@ -30,8 +30,16 @@ fn sets(manifest: &str) -> Result<String, Box<dyn Error>> {
         ));
         for file in tables("file") {
             if text(file, "set")? == name {
+                // A file its publisher releases under another licence than the rest of the set says so.
+                let own = if file.contains_key("licence") {
+                    let licence_file = text(file, "licence_file")?;
+                    let licence_file = licence_file.strip_prefix("schemas/").ok_or("manifest.toml: a licence file is outside schemas/")?;
+                    format!("Some(FileLicence {{ licence: {:?}, licence_file: {licence_file:?} }})", text(file, "licence")?)
+                } else {
+                    "None".to_owned()
+                };
                 out.push_str(&format!(
-                    "BundledFile {{ path: {:?}, title: {:?}, url: {:?} }},\n",
+                    "BundledFile {{ path: {:?}, title: {:?}, url: {:?}, own_licence: {own} }},\n",
                     text(file, "path")?,
                     text(file, "title")?,
                     text(file, "url")?,

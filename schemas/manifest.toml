@@ -870,6 +870,18 @@ title = "XML Signature: the core schema"
 url = "https://www.w3.org/TR/xmldsig-core/xmldsig-core-schema.xsd"
 sha256 = "d102ad3df7664c307e0c2c776ba4a90513b1969974d8a940bae1a77f9f21e15d"
 retrieved = "2026-10-30"
+licence = "W3C-19980720"
+licence_file = "schemas/w3c/LICENSE-W3C-19980720.html"
+
+[[file]]
+set = "w3c"
+path = "w3c/xmlenc/xenc-schema.xsd"
+title = "XML Encryption: the schema"
+url = "https://www.w3.org/TR/2002/REC-xmlenc-core-20021210/xenc-schema.xsd"
+sha256 = "5dd57f074870e1d91f7eb814aa92967cefcce9011a86adf5e12a769fcf2a237e"
+retrieved = "2026-12-27"
+licence = "W3C-19980720"
+licence_file = "schemas/w3c/LICENSE-W3C-19980720.html"
 
 [[file]]
 set = "w3c"
@@ -878,6 +890,8 @@ title = "SOAP 1.2: the envelope"
 url = "https://www.w3.org/2003/05/soap-envelope/"
 sha256 = "3ae8caa9a74e83528cc0e1a59fc12784435e8e0086e890d0e1b04d881c079bec"
 retrieved = "2026-10-30"
+licence = "W3C-19980720"
+licence_file = "schemas/w3c/LICENSE-W3C-19980720.html"
 
 [[file]]
 set = "w3c"

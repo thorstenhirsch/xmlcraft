@@ -2,7 +2,9 @@
 //! (`xmlcraft_engine::about`): nothing is read at run time, and the links open only when clicked.
 
 use egui::vec2;
-use xmlcraft_engine::about::{CONTRIBUTORS_JSON, Credits, NOTICE, REPOSITORY, SchemaSet, credits_from, licence_text, schema_sets, shown_name};
+use xmlcraft_engine::about::{
+    CONTRIBUTORS_JSON, Credits, NOTICE, REPOSITORY, SchemaSet, credits_from, licence_text, schema_sets, set_licences, shown_name,
+};
 
 use crate::dialog::Dialog;
 use crate::i18n::{fmt, tl};
@@ -149,25 +151,41 @@ fn bundled(ui: &mut egui::Ui, t: &Tokens) {
 
 fn set_heading(set: &SchemaSet) -> String {
     let count = set.files.len().to_string();
-    // A `LicenseRef-` name says nothing to a reader: the licence is the publisher's own notice, whose text is below.
-    let licence = if set.licence.starts_with("LicenseRef-") { tl!("publisher's own notice") } else { set.licence };
-    fmt(tl!("{title}: {licence}, {count} files"), &[("title", set.title), ("licence", licence), ("count", &count)])
+    let licences: Vec<&str> = set_licences(set).iter().map(|l| licence_name(l.licence)).collect();
+    let licence = licences.join(", ");
+    fmt(tl!("{title}: {licence}, {count} files"), &[("title", set.title), ("licence", &licence), ("count", &count)])
+}
+
+/// A licence as a reader is shown it. A `LicenseRef-` name says nothing to a reader: the licence is the publisher's own notice, whose
+/// text is below.
+fn licence_name(licence: &'static str) -> &'static str {
+    if licence.starts_with("LicenseRef-") { tl!("publisher's own notice") } else { licence }
 }
 
 fn set_ui(ui: &mut egui::Ui, t: &Tokens, set: &SchemaSet) {
     ui.add(egui::Label::new(egui::RichText::new(set.author).font(theme::regular(11.5)).color(t.text_muted)).wrap());
-    egui::CollapsingHeader::new(tl!("Licence text")).id_salt(("xmlcraft-about-licence", set.name)).show(ui, |ui| {
-        // Read when it is asked for: the bundle is inflated one file at a time.
-        let id = egui::Id::unique("xmlcraft-about-licence-text").with(set.name);
-        let text = ui.data_mut(|d| d.get_temp::<std::sync::Arc<String>>(id)).unwrap_or_else(|| {
-            let text = std::sync::Arc::new(licence_text(set).unwrap_or_default());
-            ui.data_mut(|d| d.insert_temp(id, std::sync::Arc::clone(&text)));
-            text
+    let licences = set_licences(set);
+    for licence in &licences {
+        // With more than one licence in a set, each text says which it is.
+        let heading = if licences.len() > 1 {
+            fmt(tl!("Licence text: {licence}"), &[("licence", licence_name(licence.licence))])
+        } else {
+            tl!("Licence text").to_owned()
+        };
+        egui::CollapsingHeader::new(heading).id_salt(("xmlcraft-about-licence", set.name, licence.licence_file)).show(ui, |ui| {
+            // Read when it is asked for: the bundle is inflated one file at a time.
+            let id = egui::Id::unique("xmlcraft-about-licence-text").with(licence.licence_file);
+            let text = ui.data_mut(|d| d.get_temp::<std::sync::Arc<String>>(id)).unwrap_or_else(|| {
+                let text = std::sync::Arc::new(licence_text(licence.licence_file).unwrap_or_default());
+                ui.data_mut(|d| d.insert_temp(id, std::sync::Arc::clone(&text)));
+                text
+            });
+            ui.add(egui::Label::new(egui::RichText::new(text.as_str()).font(theme::mono(10.5)).color(t.text_muted)).wrap());
         });
-        ui.add(egui::Label::new(egui::RichText::new(text.as_str()).font(theme::mono(10.5)).color(t.text_muted)).wrap());
-    });
+    }
     for file in set.files {
         let row = ui.label(egui::RichText::new(file.path).font(theme::mono(10.5)).color(t.text_muted));
-        row.on_hover_text(format!("{}\n{}", file.title, file.url));
+        let licence = file.own_licence.map_or(set.licence, |own| own.licence);
+        row.on_hover_text(format!("{}\n{}\n{}", file.title, file.url, licence_name(licence)));
     }
 }
