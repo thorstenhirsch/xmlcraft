@@ -1,6 +1,6 @@
 # XmlCraft parity with the leading commercial XML editors
 
-> **Last reviewed:** 2026-12-27 · **Last updated:** 2026-12-27 · **Change:** ZUGFeRD EXTENDED measured. · **Target:** the leading commercial XML editors, 2026 (public documentation)
+> **Last reviewed:** 2026-12-27 · **Last updated:** 2026-12-27 · **Change:** 0.8.0's features are counted. · **Target:** the leading commercial XML editors, 2026 (public documentation)
 
 The authoritative assessment of how close XmlCraft is to the leading commercial XML editors. [ROADMAP.md](../ROADMAP.md) summarizes it and [gaps.md](gaps.md) lists every shortfall.
 
@@ -10,7 +10,7 @@ The authoritative assessment of how close XmlCraft is to the leading commercial 
 
 | | Value | Kind |
 |---|---|---|
-| **Feature breadth**, unweighted | **75.8%** shipped, 85.3% with partial counted half (147 shipped + 37 partial of 194 counted; 63 P0, 65 P1, 57 P2, 9 P3) | measured (`cargo xtask parity` arithmetic, 2026-12-26) |
+| **Feature breadth**, unweighted | **77.3%** shipped, 86.2% with partial counted half (160 shipped + 37 partial of 207 counted; 63 P0, 65 P1, 70 P2, 9 P3) | measured (`cargo xtask parity` arithmetic, 2026-12-27) |
 | Must-have (P0) features | 95.2% shipped, 97.6% weighted (60 shipped + 3 partial of 63) | measured |
 | W3C xmlconf, not-well-formed | **100%** (1017 of 1017 applicable tests) | measured (`cargo xtask conformance xmlconf`, 2026-10-28) |
 | W3C xmlconf, valid and invalid | **100%** (721 of 721 valid, 227 of 227 invalid): a valid document has no well-formedness or validity error, an invalid one is well-formed and has at least one validity error (which one is not compared; 73 of the 227 are documents with no DOCTYPE, invalid because there is nothing to validate against) | measured (same run) |
@@ -209,6 +209,7 @@ The baseline is empty. How the 359 not-well-formed tests that needed the DTD clo
 
 ## Revision history
 
+- 2026-12-27: 0.8.0: 13 features added to the checklist (AI help, e-invoice checking and creation, RELAX NG assistance): 160 shipped and 37 partial of 207 counted, 86.2% weighted.
 - 2026-12-27: ZUGFeRD EXTENDED: FeRD's examples, 52 of 53 without an error.
 - 2026-12-26: editing in the schema diagram: 145 shipped and 39 partial of 194 counted, 84.8% weighted.
 - 2026-12-26: rename in XML Schemas: 144 shipped and 40 partial of 194 counted, 84.5% weighted.
