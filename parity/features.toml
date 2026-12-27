@@ -1295,6 +1295,18 @@ evidence = ["crates/sample/tests/sample.rs::a_dtd_gives_a_valid_document", "crat
 notes = "A document from a DTD: content models, mixed content, attributes (required ones; defaults and fixed values used, enumerations walked through, ID numbered and IDREF pointing at the first, NMTOKEN), prefixed names as written with their `xmlns` attributes, recursion cut at the depth. The tool reads a `.dtd` file or text as the external subset of a document, with its parameter entities read through the root confinement. In the app, Generate Sample XML… (Schema menu) reads the schema or DTD being shown (as it is being edited, not as saved) on a worker thread, offers the elements a document can start with, and asks for the content options; the result is a new document (`sample.xml`). Also the tool `xml_sample` and `xmlcraft-cli sample`. For a document that names its DTD or schema, the sample is made from that one. Missing: choosing a schema by a catalog name."
 
 [[feature]]
+id = "generate.ai-values"
+title = "Realistic sample data filled in by AI"
+area = "F"
+tier = "P2"
+milestone = "M22"
+status = "partial"
+commands = ["edit.fill_values_with_ai"]
+tools = ["ai_fill_values"]
+evidence = ["crates/engine/src/ai/values.rs::the_values_of_xml_and_json_are_found_with_their_paths", "crates/engine/src/ai/values.rs::a_value_that_does_not_fit_is_given_back_and_asked_about_once_more", "crates/engine/src/ai/values.rs::a_problem_shown_at_a_name_takes_back_that_value_only", "crates/engine/src/ai/grammar.rs::a_document_is_held_against_a_grammar_it_does_not_name", "crates/engine/src/ai/grammar.rs::a_sample_is_held_against_what_the_document_it_was_made_for_names", "crates/automation/tests/ai.rs::values_are_filled_in_and_those_the_grammar_refuses_stay", "crates/automation/tests/ai.rs::values_are_held_against_a_schema_the_document_does_not_name", "crates/ui-egui/tests/ai.rs::a_generated_sample_is_filled_with_values_its_schema_still_accepts"]
+notes = "Fill in Realistic Values… (Edit menu and palette) and \"Then fill in realistic values with AI\" in Generate Sample XML: for XML and JSON, the model is sent each value with its path (and what the person says the document is about), not the document; the proposed values are written as minimal edits and checked against the grammar (the one the sample was made from, else the one the document names, else well-formedness), a value that brings a new problem is asked about once more and else left as it was, and the changes are listed before they are applied as one undo step. `ai_fill_values` does the same headlessly, with `schema_path` for a grammar the document does not name. Missing: YAML, JSON Lines and BSON; element text mixed with comments or CDATA sections is not replaced; more than 300 values (the first 300 are filled)."
+
+[[feature]]
 id = "generate.sample-options"
 title = "Sample options: root, optional parts, repeats, recursion depth, values"
 area = "F"
@@ -1495,6 +1507,30 @@ commands = ["xml.xpath"]
 tools = ["xpath_eval"]
 evidence = ["crates/query/tests/xpath.rs::nodes_say_what_they_are_where_they_are_and_their_path", "crates/query/tests/xpath.rs::values_have_types_and_xpath_representations", "crates/query/tests/xpath.rs::errors_have_codes_phases_and_places", "crates/query/tests/xpath.rs::every_node_of_a_document_is_at_the_place_its_text_says", "crates/automation/tests/xpath.rs::nodes_and_values_are_listed_with_places", "crates/ui-egui/tests/xpath.rs::an_expression_is_evaluated_and_its_items_are_listed", "crates/ui-egui/tests/xpath.rs::a_node_is_selected_in_the_text_when_clicked", "crates/engine/src/xpath.rs::a_threaded_runner_delivers_and_asks_for_a_repaint", "crates/query/tests/regex_time.rs::catastrophic_patterns_finish_at_once_in_xpath", "crates/pattern/tests/xpath_differential.rs::translated_patterns_agree_with_the_backtracking_engine"]
 notes = "The fields of the Query tool keep a history of what was run from them (the History menu; ↑ at the start of a one-line field, ↓ back; at most 50 of 8 KiB each, saved with the preferences, never document content) and complete while typing. The `xmlcraft-query` crate and the `xpath_eval` tool evaluate XPath 3.1 (the `xee` engine, MIT) over a document: each node of a result has its kind, name, `fn:path`-style path and its place in the text, a value has its type and XPath representation, errors have their W3C code, the phase (document, compile, run) and the place in the expression; namespace bindings and result limits are options. XPath 1.0, 2.0 and 3.0 run as subsets of 3.1 (no 1.0 compatibility mode). A DOCTYPE is blanked before the engine reads the document (it does not support DTDs: internal entities are not expanded). Evaluate XPath… (Ctrl/⌘+Alt+X) shows the XPath tab of the Query tool window, a docked panel (right, rail icon, View ▸ Query): an expression is evaluated on a worker thread with the prefixes of the root element, the items fill the panel and a click on a node selects it in the text while the panel stays open; the panel follows the document in front (a result belongs to the document and text it was asked on, and stops pointing after an edit) and keeps the expression while hidden. The XPath tab has three modes: Result (the items), Profile and Debug (see `query.xpath-xquery-profiler` and `query.xpath-xquery-debugger`). Missing: history, variables, the version-specific modes, and documents given as collections. Regular expressions (`matches`, `replace`, `tokenize`, `analyze-string`) run on a linear-time translation (#216; `^(a+)+$` on 28 characters hung the engine before); a back-reference pattern backtracks and is given up after a number of steps (XPDY0130); with the `i` flag the case variants are those of F&O 3.1 §5.6.1.1."
+
+[[feature]]
+id = "query.ai-xpath"
+title = "An XPath expression written by AI from a description"
+area = "H"
+tier = "P2"
+milestone = "M22"
+status = "partial"
+commands = ["xml.xpath_with_ai"]
+tools = ["ai_query"]
+evidence = ["crates/engine/src/ai/query.rs::an_expression_is_run_and_counted", "crates/engine/src/ai/query.rs::a_wrong_or_empty_one_is_asked_about_once_more", "crates/engine/src/ai/query.rs::an_expression_that_runs_without_end_is_stopped", "crates/automation/tests/ai.rs::a_query_is_written_from_the_outline_and_run", "crates/ui-egui/tests/ai.rs::a_query_is_asked_for_in_words_checked_and_put_into_the_query_panel"]
+notes = "Write a Query with AI… (the Tools menu, the palette and \"Describe it in words…\" on the XPath tab): what is looked for is typed in words, the model is told the outline of the document (each path, how often it occurs, one value; at most 200 paths) and not the document, its expression is run here with a step limit and shown with how many items it finds, and it is asked once more when the expression cannot be run or finds nothing. Use this query puts it into the Query panel. `ai_query` does the same headlessly. Missing: XQuery and JSON, and the outline of a very large document is cut."
+
+[[feature]]
+id = "query.ai-transform"
+title = "A transformation written by AI from a description of its result"
+area = "H"
+tier = "P2"
+milestone = "M22"
+status = "partial"
+commands = ["xml.transform_with_ai"]
+tools = ["ai_transform"]
+evidence = ["crates/engine/src/ai/transform.rs::a_program_is_run_on_the_document_and_its_output_given", "crates/engine/src/ai/transform.rs::json_and_yaml_come_in_as_json", "crates/engine/src/ai/transform.rs::a_program_that_fails_is_asked_about_once_more_and_nothing_else_can_be_read", "crates/automation/tests/ai.rs::a_transformation_is_written_from_the_outline_and_run_here", "crates/ui-egui/tests/ai.rs::a_transformation_is_described_checked_and_its_result_opened"]
+notes = "Transform with AI… (the Tools menu, the palette and \"Describe the result in words…\" on the XSLT and XQuery tabs): what should come out of an XML, JSON or YAML document is typed in words, the model is told the outline of the document and not the document, its XQuery 3.1 program is run here with a step limit and an output limit and nothing to read but the document, shown with what it writes, and asked about once more when it fails or writes nothing. The result or the program opens as a new document. `ai_transform` does the same headlessly. Missing: XSLT as the language, HTML output as its own method, and the Query tool does not fill in a JSON program's `$input` when the opened program is run again."
 
 [[feature]]
 id = "query.xpath-copy"
@@ -2524,3 +2560,14 @@ tools = ["ai_fix"]
 evidence = ["crates/automation/tests/ai.rs::an_answer_that_does_not_do_is_asked_about_once_more_and_a_schema_has_the_last_word", "crates/engine/src/ai/fix.rs::what_could_not_be_looked_for_is_not_taken_as_fixed_or_as_added", "crates/ui-egui/tests/ai.rs::a_problem_is_fixed_after_the_person_saw_the_checked_change"]
 notes = "Fix with AI in the Problems panel (all problems, or one from its menu), the Edit menu and the palette. The engine asks for the smallest changes, places them in the text, checks the changed text with the same grammar and rules (syntax, DTD, XML Schema, RELAX NG, Schematron, JSON Schema, e-invoice rules) and asks once more when it does not do; a window shows each change with what the check found, and applies the chosen ones as one undo step. `ai_fix` does the same headlessly. Missing: documents too large to check, and more than 20 problems at once."
 
+[[feature]]
+id = "validation.ai-explain"
+title = "A problem explained by AI in the person's language"
+area = "E"
+tier = "P2"
+milestone = "M22"
+status = "partial"
+commands = ["edit.explain_with_ai"]
+tools = ["ai_explain"]
+evidence = ["crates/automation/tests/ai.rs::a_problem_is_explained_in_the_language_asked_for_and_nothing_changes", "crates/engine/src/ai/explain.rs::the_question_names_the_line_the_problem_and_the_language", "crates/ui-egui/tests/ai.rs::a_problem_is_explained_in_the_persons_language_and_can_then_be_fixed"]
+notes = "Explain this problem in the Problems panel (from a problem's menu), the Edit menu and the palette: what is wrong, why, and how to put it right, in one of eight languages (the locale's at first), with one step to having it fixed. `ai_explain` does the same headlessly. Missing: the declaration of the rule is not part of the question, so why a rule exists is the model's knowledge only."

@@ -1,34 +1,105 @@
-//! Fix with AI in the window: the warning before the free gateway, the wait, the changes with what checking them found, and
-//! applying the ones the person chooses as one undo step.
+//! Asking a model, in the window: what is wanted (for the features that are asked in words), the warning before the free
+//! gateway, the wait, and then what the feature shows of the answer. One flow; each feature's own part is in a module of this one.
+
+mod explain_view;
+mod fix_view;
+mod query_view;
+mod transform_view;
+mod values_view;
 
 use std::sync::Arc;
 
-use xmlcraft_ai::{AiError, Config, Progress};
-use xmlcraft_engine::ai::fix::{self, Fix, Outcome, Task};
-use xmlcraft_engine::analysis::{MAX_ANALYSED_BYTES, analyze_as};
+use xmlcraft_ai::{AiError, Config, Progress, Prompt};
+use xmlcraft_engine::ai::explain::{self, Explanation};
+use xmlcraft_engine::ai::fix::{self, Fix, Task};
+use xmlcraft_engine::ai::grammar::Grammar;
+use xmlcraft_engine::ai::query;
+use xmlcraft_engine::ai::transform;
+use xmlcraft_engine::ai::values::{self, Filled};
 use xmlcraft_engine::language::Language;
 use xmlcraft_engine::validation::OpenDocuments;
-use xmlcraft_syntax::{Code, Diagnostic, Severity};
-use xmlcraft_text::{Buffer, apply_edits};
+use xmlcraft_syntax::Diagnostic;
+use xmlcraft_text::Buffer;
 
+use self::fix_view::Ready;
 use super::Job;
 use crate::XmlCraftApp;
 use crate::dialog::Dialog;
-use crate::i18n::{fmt, plural, tl};
+use crate::i18n::{fmt, tl};
 use crate::kit::{self, Footer, PillKind, Tone};
 use crate::theme::{self, Tokens};
 use crate::widgets;
 
-/// The most lines shown of one side of a change.
-const SHOWN_LINES: usize = 12;
+/// What is wanted of the model.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Kind {
+    Fix,
+    /// What a problem means, in the language with this code.
+    Explain(&'static str),
+    /// An expression for what these words say.
+    Query(String),
+    /// A program that makes what these words say of this input.
+    Transform {
+        wish: String,
+        input: Arc<transform::Input>,
+    },
+    /// Realistic values, for a document about what these words say, held against this grammar (else the one it names).
+    Values {
+        wish: String,
+        grammar: Option<Arc<Grammar>>,
+    },
+}
+
+impl Kind {
+    /// What was typed, for the features that are asked in words.
+    fn wish(&self) -> Option<&str> {
+        match self {
+            Kind::Query(wish) | Kind::Transform { wish, .. } | Kind::Values { wish, .. } => Some(wish),
+            Kind::Fix | Kind::Explain(_) => None,
+        }
+    }
+
+    fn set_wish(&mut self, words: String) {
+        if let Kind::Query(wish) | Kind::Transform { wish, .. } | Kind::Values { wish, .. } = self {
+            *wish = words;
+        }
+    }
+}
 
 /// What was asked: the text as it was then, and what was wrong with it.
+#[derive(Clone)]
 struct Question {
+    kind: Kind,
     language: Language,
     text: String,
     location: String,
     asked: Vec<Diagnostic>,
     open: Vec<(String, Buffer)>,
+}
+
+impl Question {
+    /// What the first request will say.
+    fn prompt(&self) -> Prompt {
+        match (&self.kind, self.asked.first()) {
+            (Kind::Explain(code), Some(problem)) => explain::prompt(self.language, &self.text, problem, explain::language_name(code)),
+            (Kind::Query(wish), _) => query::prompt(&self.text, wish),
+            (Kind::Transform { wish, input }, _) => transform::prompt(input, wish),
+            (Kind::Values { wish, .. }, _) => {
+                let fields = values::fields(self.language, &self.text).map(|(fields, _)| fields).unwrap_or_default();
+                values::prompt(&fields, wish)
+            }
+            _ => fix::prompt(self.language, &self.text, &self.asked),
+        }
+    }
+}
+
+enum Answer {
+    Fix(Box<Fix>),
+    Explanation(Explanation),
+    Query(query::Proposed),
+    Transform(transform::Proposed),
+    /// The values, and whether they were checked against a grammar.
+    Values(Box<Filled>, bool),
 }
 
 pub(crate) struct Review {
@@ -42,24 +113,28 @@ pub(crate) struct Review {
 }
 
 enum Stage {
+    /// What is wanted is being typed.
+    Wish {
+        wish: String,
+        focus: bool,
+    },
     /// The free gateway is about to be sent something.
     Consent,
-    Asking(Job<Result<Fix, AiError>>),
+    Asking(Job<Result<Answer, AiError>>),
     Ready(Box<Ready>),
+    Explained(Explanation),
+    Proposed(query::Proposed),
+    Transformed(transform::Proposed),
+    Filled(Box<Filled>, bool),
     Failed(String),
-}
-
-struct Ready {
-    fix: Fix,
-    /// Which of the changes are wanted.
-    chosen: Vec<bool>,
-    /// What checking the chosen ones found; `None` while they are checked.
-    outcome: Option<Outcome>,
-    checking: Option<Job<Outcome>>,
 }
 
 enum Act {
     Nothing,
+    /// The words are typed.
+    Submit,
+    /// Back to the words.
+    Reword,
     Send,
     Close,
     Apply,
@@ -67,102 +142,108 @@ enum Act {
     Settings,
     /// Other changes are chosen: what they do is checked again.
     Recheck,
+    /// Ask to have the explained problem put right.
+    FixIt,
+    /// Explain again, in the language with this code.
+    AnswerIn(&'static str),
+    /// Put the proposed expression into the Query panel and run it.
+    UseQuery,
+    /// Open what the proposed program made.
+    OpenResult,
+    /// Open the proposed program.
+    OpenProgram,
 }
 
-/// "Fixes 2 of 3 problems · adds none · checked against the grammar"
-fn summary(outcome: &Outcome, asked: usize, grammar: bool) -> String {
-    let fixes = if asked == 1 {
-        fmt(tl!("Fixes {fixed} of 1 problem"), &[("fixed", &outcome.fixed.to_string())])
-    } else {
-        fmt(tl!("Fixes {fixed} of {asked} problems"), &[("fixed", &outcome.fixed.to_string()), ("asked", &asked.to_string())])
-    };
-    let adds = if outcome.added.is_empty() {
-        tl!("adds none").to_owned()
-    } else {
-        plural(outcome.added.len(), tl!("adds {count} new one"), tl!("adds {count} new ones"))
-    };
-    let mut parts = vec![fixes, adds];
-    if !outcome.revealed.is_empty() {
-        parts.push(plural(outcome.revealed.len(), tl!("{count} more can be found now"), tl!("{count} more can be found now")));
-    }
-    parts.push(if grammar { tl!("checked against its grammar").to_owned() } else { tl!("checked as text").to_owned() });
-    parts.join(" · ")
+/// How a feature that is asked in words asks for them.
+struct Wording {
+    question: &'static str,
+    hint: &'static str,
+    help: &'static str,
+    missing: &'static str,
+    /// The words may be left out.
+    optional: bool,
 }
 
-/// Lines of one side of a change, the first few of a long one.
-fn shown(side: &str) -> String {
-    let mut lines: Vec<&str> = side.lines().take(SHOWN_LINES + 1).collect();
-    if lines.len() > SHOWN_LINES {
-        lines.truncate(SHOWN_LINES);
-        lines.push("…");
+fn wording(kind: &Kind) -> Wording {
+    let help = tl!("The model is told the outline of the document (its names, how often each occurs and one value of each), not the document.");
+    match kind {
+        Kind::Transform { .. } => Wording {
+            question: tl!("What should come out?"),
+            hint: tl!("For example: a CSV with the id and price of every item"),
+            help,
+            missing: tl!("Say what should come out."),
+            optional: false,
+        },
+        Kind::Values { .. } => Wording {
+            question: tl!("What is the document about? (optional)"),
+            hint: tl!("For example: an order of office supplies from a shop in Vienna"),
+            help: tl!("The model is sent each value with its path, not the rest of the document."),
+            missing: "",
+            optional: true,
+        },
+        _ => Wording {
+            question: tl!("What are you looking for?"),
+            hint: tl!("For example: the names of all buyers with more than ten items"),
+            help,
+            missing: tl!("Say what you are looking for."),
+            optional: false,
+        },
     }
-    lines.join("\n")
-}
-
-/// One side of a change, on the colour that says which.
-fn side(ui: &mut egui::Ui, tone: Tone, mark: &str, text: &str) {
-    if text.is_empty() {
-        return;
-    }
-    let t = Tokens::get(ui.ctx());
-    let (_, background) = kit::tone_colors(&t, tone);
-    egui::Frame::NONE.fill(background).corner_radius(egui::CornerRadius::same(5)).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.horizontal_top(|ui| {
-            ui.label(egui::RichText::new(mark).font(theme::mono(12.0)).color(t.text_muted));
-            ui.add(egui::Label::new(egui::RichText::new(shown(text)).font(theme::mono(12.0)).color(t.text)).wrap());
-        });
-    });
 }
 
 impl XmlCraftApp {
-    /// Fix with AI: what is wrong with the document being shown, or the one problem that starts at the byte `at.0` and has the
-    /// code `at.1` (as `doc_problems` names it).
-    pub fn fix_with_ai(&mut self, at: Option<(usize, &str)>) {
-        let Some(doc) = self.session.active_document() else { return };
-        if doc.editor().buffer().len() > MAX_ANALYSED_BYTES {
-            self.status = tl!("The document is too large to be checked, so a fix could not be verified.").to_owned();
-            return;
+    /// Open the dialog for `question`, which is sent at once unless the free gateway has to be allowed first.
+    fn ask_ai(&mut self, id: u64, version: u64, question: Question) {
+        let (mut review, usable) = self.review_of(id, version, question);
+        if usable {
+            self.send_or_warn(&mut review);
         }
-        let (id, version, language) = (doc.id(), doc.editor().version(), doc.language());
-        let text = doc.editor().text();
-        let location = doc.path().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-        let found = self.problems_of_document(id, version, &text, language);
-        let wanted = |d: &&Diagnostic| d.code != Code::VcNoDtd && at.is_none_or(|(start, code)| d.span.start == start && d.code.key() == code);
-        let mut asked: Vec<Diagnostic> = found.iter().filter(wanted).cloned().collect();
-        if at.is_none() && asked.iter().any(|d| d.severity() == Severity::Error) {
-            asked.retain(|d| d.severity() == Severity::Error);
-        }
-        asked.truncate(fix::MAX_PROBLEMS_ASKED);
-        if asked.is_empty() {
-            self.status = tl!("There is nothing to fix.").to_owned();
-            return;
-        }
-        let question = Arc::new(Question { language, text, location, asked, open: self.open_documents() });
+        self.show_in_dialog(review);
+    }
+
+    /// A review of `question`, and whether there is a provider to send it to (when not, it says why).
+    fn review_of(&self, id: u64, version: u64, question: Question) -> (Box<Review>, bool) {
         let (config, stage) = match self.ai.backend.config(&self.ai.prefs) {
             Ok(config) => (Some(config), Stage::Consent),
             Err(e) => (None, Stage::Failed(e.to_string())),
         };
-        let mut review = Box::new(Review { document: id, version, question, config, stage, remember: false });
-        let allowed = review.config.as_ref().is_some_and(|c| !c.is_free_gateway() || self.ai.prefs.free_gateway_allowed);
-        if allowed {
-            self.send_question(&mut review);
-        }
+        let usable = config.is_some();
+        (Box::new(Review { document: id, version, question: Arc::new(question), config, stage, remember: false }), usable)
+    }
+
+    fn show_in_dialog(&mut self, review: Box<Review>) {
         self.ai.review = Some(review);
         self.dialog = Some(Dialog::Review);
     }
 
-    /// What the Problems panel lists for this text: the reading of it, and what the grammar was last found to say about it.
-    fn problems_of_document(&self, id: u64, version: u64, text: &str, language: Language) -> Vec<Diagnostic> {
-        let view = self.views.get(&id);
-        let mut found = match view.and_then(|v| v.analysis.as_ref()).filter(|a| a.version == version) {
-            Some(analysis) => analysis.diagnostics.clone(),
-            None => analyze_as(language, text, version).diagnostics,
-        };
-        if let Some(validation) = view.and_then(|v| v.validation.as_ref()).filter(|v| v.version == version) {
-            found.extend(validation.in_document().cloned());
+    /// Open the dialog that asks what is wanted, for `question`.
+    fn ask_for_wish(&mut self, id: u64, version: u64, question: Question) {
+        let (mut review, usable) = self.review_of(id, version, question);
+        if usable {
+            review.stage = Stage::Wish { wish: String::new(), focus: true };
         }
-        found
+        self.show_in_dialog(review);
+    }
+
+    /// The words are typed: ask (after the warning, for the free gateway).
+    fn submit_wish(&mut self, review: &mut Review) {
+        let Stage::Wish { wish, .. } = &review.stage else { return };
+        let wish = wish.trim().to_owned();
+        if wish.is_empty() && !wording(&review.question.kind).optional {
+            return;
+        }
+        Arc::make_mut(&mut review.question).kind.set_wish(wish);
+        self.send_or_warn(review);
+    }
+
+    /// Send the question, or show the warning that comes first.
+    fn send_or_warn(&mut self, review: &mut Review) {
+        let allowed = review.config.as_ref().is_some_and(|c| !c.is_free_gateway() || self.ai.prefs.free_gateway_allowed);
+        if allowed {
+            self.send_question(review);
+        } else {
+            review.stage = Stage::Consent;
+        }
     }
 
     fn send_question(&mut self, review: &mut Review) {
@@ -171,38 +252,43 @@ impl XmlCraftApp {
         let network = self.network.clone();
         let transport = self.ai.backend.transport.clone();
         review.stage = Stage::Asking(Job::start(self.ctx.clone(), move |watch| {
-            let resolver = network.resolver(Arc::new(OpenDocuments::new(question.open.clone())));
-            let task =
-                Task { language: question.language, text: &question.text, location: &question.location, invoice_rules: true, asked: &question.asked };
-            fix::fix(&resolver, &task, &mut |prompt| {
+            let mut ask = |prompt: &Prompt| {
                 xmlcraft_ai::complete(&*transport, &config, prompt, &watch.stop, &mut |progress| {
                     if let Progress::Text(piece) = progress {
                         watch.arrived(piece.len());
                     }
                 })
-            })
-        }));
-    }
-
-    /// Check the text with only the chosen changes.
-    fn recheck(&mut self, review: &mut Review) {
-        let Stage::Ready(ready) = &mut review.stage else { return };
-        if ready.chosen.iter().all(|c| *c) {
-            ready.outcome = Some(ready.fix.outcome.clone());
-            ready.checking = None;
-            return;
-        }
-        let chosen = ready.chosen.clone();
-        let edits = ready.fix.proposal.edits(|i| chosen.get(i).copied().unwrap_or(false));
-        let before = ready.fix.before.clone();
-        let question = review.question.clone();
-        let network = self.network.clone();
-        ready.outcome = None;
-        ready.checking = Some(Job::start(self.ctx.clone(), move |_| {
-            let resolver = network.resolver(Arc::new(OpenDocuments::new(question.open.clone())));
-            let text = apply_edits(&question.text, &edits);
-            let after = fix::check(&resolver, question.language, &text, &question.location, true);
-            fix::compare(&question.asked, &before, &after)
+            };
+            match (&question.kind, question.asked.first()) {
+                (Kind::Explain(code), Some(problem)) => {
+                    explain::explain(question.language, &question.text, problem, explain::language_name(code), &mut ask).map(Answer::Explanation)
+                }
+                (Kind::Query(wish), _) => query::propose(&question.text, wish, &mut ask).map(Answer::Query),
+                (Kind::Transform { wish, input }, _) => transform::propose(input, wish, &mut ask).map(Answer::Transform),
+                (Kind::Values { wish, grammar }, _) => {
+                    let resolver = network.resolver(Arc::new(OpenDocuments::new(question.open.clone())));
+                    let (language, text, location) = (question.language, question.text.as_str(), question.location.as_str());
+                    match grammar.as_deref().and_then(|g| g.checker(&resolver).ok()) {
+                        Some(mut check) => values::fill(language, text, wish, &mut ask, &mut *check).map(|f| Answer::Values(Box::new(f), true)),
+                        None => {
+                            let named = fix::check(&resolver, language, text, location, false).validity.is_some();
+                            let mut check = |text: &str| fix::check(&resolver, language, text, location, false).all().cloned().collect();
+                            values::fill(language, text, wish, &mut ask, &mut check).map(|f| Answer::Values(Box::new(f), named))
+                        }
+                    }
+                }
+                _ => {
+                    let resolver = network.resolver(Arc::new(OpenDocuments::new(question.open.clone())));
+                    let task = Task {
+                        language: question.language,
+                        text: &question.text,
+                        location: &question.location,
+                        invoice_rules: true,
+                        asked: &question.asked,
+                    };
+                    fix::fix(&resolver, &task, &mut ask).map(|fix| Answer::Fix(Box::new(fix)))
+                }
+            }
         }));
     }
 
@@ -212,23 +298,24 @@ impl XmlCraftApp {
             Stage::Asking(job) => {
                 if let Some(result) = job.poll() {
                     review.stage = match result {
-                        Ok(Ok(fix)) => {
-                            let chosen = vec![true; fix.proposal.changes.len()];
-                            let outcome = Some(fix.outcome.clone());
-                            Stage::Ready(Box::new(Ready { fix, chosen, outcome, checking: None }))
-                        }
+                        Ok(Ok(Answer::Fix(fix))) => Stage::Ready(Box::new(Ready::new(*fix))),
+                        Ok(Ok(Answer::Explanation(explanation))) => Stage::Explained(explanation),
+                        Ok(Ok(Answer::Query(proposed))) => Stage::Proposed(proposed),
+                        Ok(Ok(Answer::Transform(proposed))) => Stage::Transformed(proposed),
+                        Ok(Ok(Answer::Values(filled, grammar))) => Stage::Filled(filled, grammar),
                         Ok(Err(e)) => Stage::Failed(e.to_string()),
                         Err(()) => Stage::Failed(tl!("Asking failed. This is a bug; the document is unchanged.").to_owned()),
                     };
                 }
             }
-            Stage::Ready(ready) => {
-                if let Some(result) = ready.checking.as_ref().and_then(Job::poll) {
-                    ready.checking = None;
-                    ready.outcome = result.ok();
-                }
-            }
-            Stage::Consent | Stage::Failed(_) => {}
+            Stage::Ready(ready) => ready.collect(),
+            Stage::Wish { .. }
+            | Stage::Consent
+            | Stage::Explained(_)
+            | Stage::Proposed(_)
+            | Stage::Transformed(_)
+            | Stage::Filled(..)
+            | Stage::Failed(_) => {}
         }
     }
 
@@ -243,11 +330,27 @@ impl XmlCraftApp {
             .as_ref()
             .map(|c| fmt(tl!("{provider}, {model}"), &[("provider", c.provider.label()), ("model", &c.model)]))
             .unwrap_or_default();
-        let (act, closed) =
-            kit::dialog(ctx, "xmlcraft-ai-review", 700.0, "wand-sparkles", tl!("Fix with AI"), &subtitle, |ui| review_ui(ui, &mut review));
+        let (icon, title) = match review.question.kind {
+            Kind::Fix => ("wand-sparkles", tl!("Fix with AI")),
+            Kind::Explain(_) => ("circle-help", tl!("Explain this problem")),
+            Kind::Query(_) => ("search", tl!("Write a query with AI")),
+            Kind::Transform { .. } => ("wand-sparkles", tl!("Transform with AI")),
+            Kind::Values { .. } => ("sparkles", tl!("Fill in realistic values")),
+        };
+        let (act, closed) = kit::dialog(ctx, "xmlcraft-ai-review", 700.0, icon, title, &subtitle, |ui| review_ui(ui, &mut review));
         let act = if closed { Act::Close } else { act };
         let keep = match act {
             Act::Nothing => true,
+            Act::Submit => {
+                self.submit_wish(&mut review);
+                true
+            }
+            Act::Reword => {
+                if let Some(wish) = review.question.kind.wish() {
+                    review.stage = Stage::Wish { wish: wish.to_owned(), focus: true };
+                }
+                true
+            }
             Act::Send => {
                 if review.remember {
                     self.ai.prefs.free_gateway_allowed = true;
@@ -264,12 +367,40 @@ impl XmlCraftApp {
                 true
             }
             Act::Apply => {
-                self.apply_review(&mut review);
+                if matches!(review.stage, Stage::Filled(..)) {
+                    self.apply_filled(&mut review);
+                } else {
+                    self.apply_review(&mut review);
+                }
                 matches!(review.stage, Stage::Failed(_))
             }
             Act::Settings => {
                 self.open_ai_settings();
                 return;
+            }
+            Act::FixIt => {
+                let problem = review.question.asked.first().map(|d| (d.span.start, d.code.key()));
+                self.dialog = None;
+                self.fix_with_ai(problem);
+                return;
+            }
+            Act::AnswerIn(code) => {
+                self.ai.prefs.answer_language = Some(code.to_owned());
+                Arc::make_mut(&mut review.question).kind = Kind::Explain(code);
+                self.send_question(&mut review);
+                true
+            }
+            Act::UseQuery => {
+                self.use_proposed(&review);
+                false
+            }
+            Act::OpenResult => {
+                self.open_transformed(&review.stage, false);
+                false
+            }
+            Act::OpenProgram => {
+                self.open_transformed(&review.stage, true);
+                false
             }
             Act::Close => false,
         };
@@ -279,30 +410,17 @@ impl XmlCraftApp {
             self.dialog = None;
         }
     }
-
-    fn apply_review(&mut self, review: &mut Review) {
-        let Stage::Ready(ready) = &review.stage else { return };
-        let edits = ready.fix.proposal.edits(|i| ready.chosen.get(i).copied().unwrap_or(false));
-        let Some(index) = self.session.position_of(review.document) else {
-            review.stage = Stage::Failed(tl!("The document was closed.").to_owned());
-            return;
-        };
-        let Some(doc) = self.session.document_mut(index) else { return };
-        if doc.editor().version() != review.version || !doc.editor_mut().apply_edits(&edits) {
-            review.stage = Stage::Failed(tl!("The document changed after the question was asked. Nothing was applied; ask again.").to_owned());
-            return;
-        }
-        if let Some(first) = edits.first() {
-            let at = first.range.start.min(doc.editor().buffer().len());
-            doc.editor_mut().set_selection(at, at);
-        }
-        self.status = plural(edits.len(), tl!("Applied {count} change. Undo takes it back."), tl!("Applied {count} changes. Undo takes them back."));
-    }
 }
 
 fn review_ui(ui: &mut egui::Ui, review: &mut Review) -> Act {
     match &mut review.stage {
+        Stage::Wish { wish, focus } => wish_ui(ui, &wording(&review.question.kind), wish, focus),
         Stage::Consent => consent_ui(ui, &review.question, &mut review.remember),
+        Stage::Explained(explanation) => explain_view::explained_ui(ui, &review.question, explanation),
+        Stage::Proposed(proposed) => query_view::proposed_ui(ui, proposed),
+        Stage::Transformed(proposed) => transform_view::transformed_ui(ui, proposed),
+        Stage::Filled(filled, grammar) => values_view::filled_ui(ui, &review.question, filled, *grammar),
+        Stage::Ready(ready) => fix_view::ready_ui(ui, &review.question, ready),
         Stage::Asking(job) => {
             let t = Tokens::get(ui.ctx());
             ui.horizontal(|ui| {
@@ -315,7 +433,16 @@ fn review_ui(ui: &mut egui::Ui, review: &mut Review) -> Act {
                 };
                 ui.label(egui::RichText::new(text).font(theme::regular(13.0)).color(t.text));
             });
-            kit::help(ui, tl!("The changes are checked before you see them. Nothing is applied until you say so."));
+            kit::help(
+                ui,
+                match review.question.kind {
+                    Kind::Fix => tl!("The changes are checked before you see them. Nothing is applied until you say so."),
+                    Kind::Explain(_) => tl!("An explanation is a model's opinion; the problem's own message is what was checked."),
+                    Kind::Query(_) => tl!("The expression is run here before you see it."),
+                    Kind::Transform { .. } => tl!("The program is run here before you see it. It can read nothing but this document."),
+                    Kind::Values { .. } => tl!("The values are checked before you see them. Nothing is changed until you say so."),
+                },
+            );
             if kit::close_footer(ui, tl!("Stop")) { Act::Close } else { Act::Nothing }
         }
         Stage::Failed(why) => {
@@ -331,7 +458,6 @@ fn review_ui(ui: &mut egui::Ui, review: &mut Review) -> Act {
                 Footer::Nothing => act,
             }
         }
-        Stage::Ready(ready) => ready_ui(ui, &review.question, ready),
     }
 }
 
@@ -344,14 +470,14 @@ fn consent_ui(ui: &mut egui::Ui, question: &Question, remember: &mut bool) -> Ac
         ),
     );
     ui.add_space(8.0);
-    let sent = fix::prompt(question.language, &question.text, &question.asked).shown();
-    kit::help(
-        ui,
-        &fmt(
-            tl!("The problems and the parts of the document around them are sent ({size})."),
-            &[("size", &crate::preferences::human_size(sent.len() as u64))],
-        ),
-    );
+    let sent = question.prompt().shown();
+    let what = match question.kind {
+        Kind::Fix => tl!("The problems and the parts of the document around them are sent ({size})."),
+        Kind::Explain(_) => tl!("The problem and the part of the document around it are sent ({size})."),
+        Kind::Query(_) | Kind::Transform { .. } => tl!("Your words and the outline of the document are sent ({size})."),
+        Kind::Values { .. } => tl!("The values of the document with their paths are sent ({size})."),
+    };
+    kit::help(ui, &fmt(what, &[("size", &crate::preferences::human_size(sent.len() as u64))]));
     what_is_sent(ui, tl!("What will be sent"), &sent);
     ui.add_space(8.0);
     ui.add(widgets::checkbox(remember, tl!("Always allow, don't ask again")));
@@ -366,6 +492,27 @@ fn consent_ui(ui: &mut egui::Ui, question: &Question, remember: &mut bool) -> Ac
     }
 }
 
+/// The words are asked for.
+fn wish_ui(ui: &mut egui::Ui, wording: &Wording, wish: &mut String, focus: &mut bool) -> Act {
+    let t = Tokens::get(ui.ctx());
+    ui.label(egui::RichText::new(wording.question).font(theme::regular(13.0)).color(t.text));
+    ui.add_space(4.0);
+    let field = ui.add(egui::TextEdit::multiline(wish).desired_rows(3).desired_width(f32::INFINITY).hint_text(wording.hint));
+    widgets::name_for_assistive_technology(ui, &field, wording.question);
+    if std::mem::take(focus) {
+        field.request_focus();
+    }
+    let entered = field.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.command);
+    kit::help(ui, wording.help);
+    let typed = wording.optional || !wish.trim().is_empty();
+    match kit::footer(ui, tl!("Cancel"), tl!("Ask"), Some("wand-sparkles"), typed, wording.missing) {
+        Footer::Primary => Act::Submit,
+        Footer::Cancel => Act::Close,
+        Footer::Nothing if entered && typed => Act::Submit,
+        Footer::Nothing => Act::Nothing,
+    }
+}
+
 fn what_is_sent(ui: &mut egui::Ui, heading: &str, sent: &str) {
     let t = Tokens::get(ui.ctx());
     egui::CollapsingHeader::new(heading).id_salt("xmlcraft-ai-sent").show(ui, |ui| {
@@ -375,81 +522,10 @@ fn what_is_sent(ui: &mut egui::Ui, heading: &str, sent: &str) {
     });
 }
 
-fn ready_ui(ui: &mut egui::Ui, question: &Question, ready: &mut Ready) -> Act {
-    let t = Tokens::get(ui.ctx());
-    let grammar = ready.fix.before.validity.is_some() || ready.outcome.as_ref().is_some_and(|o| !o.revealed.is_empty());
-    match &ready.outcome {
-        Some(outcome) => {
-            let tone = if outcome.is_clean() { Tone::Good } else { Tone::Warn };
-            kit::banner(ui, tone, &summary(outcome, question.asked.len(), grammar));
-            for problem in outcome.added.iter().take(3) {
-                kit::help(ui, &fmt(tl!("New: {problem}"), &[("problem", &problem.message())]));
-            }
-        }
-        None => {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(tl!("Checking…"));
-            });
-        }
-    }
-    ui.add_space(8.0);
-    let mut toggled = false;
-    // The buttons stay in reach however many changes there are.
-    let height = (ui.ctx().content_rect().height() - 360.0).max(160.0);
-    egui::ScrollArea::vertical().id_salt("xmlcraft-ai-changes").max_height(height).show(ui, |ui| {
-        for (change, chosen) in ready.fix.proposal.changes.iter().zip(ready.chosen.iter_mut()) {
-            let line = fmt(tl!("Line {line}"), &[("line", &change.line.to_string())]);
-            ui.horizontal(|ui| {
-                toggled |= ui.add(widgets::checkbox(chosen, line)).changed();
-                ui.add(egui::Label::new(egui::RichText::new(&change.why).font(theme::regular(12.0)).color(t.text_muted)).wrap());
-            });
-            let (before, after) = fix::lines_of(&question.text, &change.edit);
-            side(ui, Tone::Bad, "−", &before);
-            side(ui, Tone::Good, "+", &after);
-            ui.add_space(8.0);
-        }
-        for why in &ready.fix.proposal.left_out {
-            kit::help(ui, why);
-        }
-    });
-    let mut act = Act::Nothing;
-    ui.horizontal(|ui| {
-        if kit::pill(ui, PillKind::Ghost, Some("redo-2"), tl!("Ask again")).clicked() {
-            act = Act::Retry;
-        }
-        if !ready.fix.model.is_empty() {
-            ui.label(egui::RichText::new(fmt(tl!("Answered by {model}"), &[("model", &ready.fix.model)])).small().color(t.text_faint));
-        }
-    });
-    what_is_sent(ui, tl!("What was sent"), &ready.fix.sent);
-    let wanted = ready.chosen.iter().filter(|c| **c).count();
-    let apply = plural(wanted, tl!("Apply {count} change"), tl!("Apply {count} changes"));
-    let pressed = kit::footer(ui, tl!("Discard"), &apply, Some("check"), wanted > 0 && ready.outcome.is_some(), tl!("Choose at least one change."));
-    match pressed {
-        Footer::Primary => Act::Apply,
-        Footer::Cancel => Act::Close,
-        Footer::Nothing if toggled => Act::Recheck,
-        Footer::Nothing => act,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_long_side_of_a_change_is_cut() {
-        let long = "x\n".repeat(40);
-        assert_eq!(shown(&long).lines().count(), SHOWN_LINES + 1);
-        assert_eq!(shown("a\nb"), "a\nb");
-    }
-
-    #[test]
-    fn the_summary_says_what_was_found() {
-        let outcome = Outcome { fixed: 1, left: 0, added: Vec::new(), revealed: Vec::new() };
-        assert_eq!(summary(&outcome, 1, false), "Fixes 1 of 1 problem · adds none · checked as text");
-        let outcome = Outcome { fixed: 2, left: 1, added: vec![Diagnostic::new(Code::VcNoDtd, 0..0, Vec::new())], revealed: Vec::new() };
-        assert_eq!(summary(&outcome, 3, true), "Fixes 2 of 3 problems · adds 1 new one · checked against its grammar");
+/// "Answered by …", when the answer says which model it was.
+fn answered_by(ui: &mut egui::Ui, model: &str) {
+    if !model.is_empty() {
+        let t = Tokens::get(ui.ctx());
+        ui.label(egui::RichText::new(fmt(tl!("Answered by {model}"), &[("model", model)])).small().color(t.text_faint));
     }
 }

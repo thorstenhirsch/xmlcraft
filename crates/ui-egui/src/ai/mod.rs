@@ -29,6 +29,8 @@ pub(crate) struct AiPrefs {
     pub free_gateway_allowed: bool,
     /// The providers whose key is in the system keychain (only these are asked of it).
     pub saved_keys: Vec<String>,
+    /// The language explanations are asked in, by its code; none while the locale decides.
+    pub answer_language: Option<String>,
 }
 
 /// Reads an environment variable.

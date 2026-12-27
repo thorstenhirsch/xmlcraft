@@ -231,6 +231,8 @@ pub(crate) struct Asked {
     /// Choose a file as the context of the shown query document.
     pub(crate) pick_context: bool,
     pub(crate) open_result: bool,
+    /// "Describe the result in words…" was clicked.
+    pub(crate) describe: bool,
     /// Apply the previewed changes of an updating query.
     pub(crate) apply: bool,
     /// What the Debug mode asked for (its buttons; the keys are added by the panel).
@@ -858,6 +860,13 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut XmlCraftApp) -> Asked {
         }
         if response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.command) {
             asked.run = true;
+        }
+        let described = shown.as_ref().is_some_and(|s| s.2.is_xml() || s.2.is_data());
+        if tab.mode == Mode::Evaluate
+            && described
+            && kit::pill(ui, kit::PillKind::Ghost, Some("wand-sparkles"), tl!("Describe the result in words…")).clicked()
+        {
+            asked.describe = true;
         }
     }
     ui.add_space(kit::GAP);

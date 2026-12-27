@@ -81,9 +81,15 @@ struct World {
 }
 
 fn shell_with(saved: Option<String>, says: &str) -> World {
+    shell_in("", saved, says)
+}
+
+/// The shell for a person whose `LANG` is `locale`.
+fn shell_in(locale: &'static str, saved: Option<String>, says: &str) -> World {
     let provider = Arc::new(Fake { says: says.to_owned(), requests: Mutex::new(Vec::new()) });
     let keys = Arc::new(Keys::default());
-    let backend = AiBackend { transport: provider.clone(), keys: keys.clone(), environment: Arc::new(|_| None) };
+    let environment = move |name: &str| (name == "LANG").then(|| locale.to_owned());
+    let backend = AiBackend { transport: provider.clone(), keys: keys.clone(), environment: Arc::new(environment) };
     let mut h = Harness::builder().with_size(egui::vec2(1280.0, 900.0)).build_eframe(move |cc| {
         let mut app = XmlCraftApp::with_saved_preferences(cc, Network::none(), saved.as_deref());
         app.set_ai_backend(backend);
@@ -232,4 +238,179 @@ fn the_settings_page_saves_a_key_apart_from_the_settings_and_tries_the_provider(
     assert!(requests[0].headers.iter().any(|(name, value)| *name == "authorization" && value == "Bearer sk-test-0123456789"));
     click(&mut w.h, "Remove");
     assert!(w.keys.get(Provider::OpenRouter).expect("reads").is_none());
+}
+
+/// What the request at `index` says.
+fn sent(provider: &Fake, index: usize) -> String {
+    provider.requests().get(index).map(|r| String::from_utf8_lossy(&r.body).into_owned()).unwrap_or_default()
+}
+
+#[test]
+fn a_problem_is_explained_in_the_persons_language_and_can_then_be_fixed() {
+    let dir = tempfile::tempdir().expect("dir");
+    let says = "Das Zeichen muss als Referenz geschrieben werden.";
+    let mut w = shell_in("de_DE.UTF-8", None, says);
+    open(&mut w.h, dir.path());
+    assert!(w.h.state_mut().execute("edit.explain_with_ai"));
+    w.h.run_steps(3);
+    assert!(w.h.query_by_label_contains("The problem and the part of the document around it").is_some());
+    assert!(w.provider.requests().is_empty(), "nothing is sent before the person says so");
+    click(&mut w.h, "Always allow, don't ask again");
+    click(&mut w.h, "Send");
+    wait_for(&mut w.h, says);
+    assert!(sent(&w.provider, 0).contains("Answer in German"), "{}", sent(&w.provider, 0));
+    assert_eq!(text(&w.h), BROKEN);
+
+    // Another language is chosen: asked again at once, and remembered.
+    w.h.get_by_role(egui::accesskit::Role::ComboBox).click();
+    w.h.run_steps(3);
+    click(&mut w.h, "English");
+    wait_for(&mut w.h, says);
+    assert!(sent(&w.provider, 1).contains("Answer in English"), "{}", sent(&w.provider, 1));
+    let mut again = shell_in("de_DE.UTF-8", Some(saved(&mut w.h)), says);
+    open(&mut again.h, dir.path());
+    assert!(again.h.state_mut().execute("edit.explain_with_ai"));
+    wait_for(&mut again.h, says);
+    assert!(sent(&again.provider, 0).contains("Answer in English"), "{}", sent(&again.provider, 0));
+
+    // From the explanation to the fix of the same problem.
+    click(&mut again.h, "Fix it with AI…");
+    let started = Instant::now();
+    while again.provider.requests().len() < 2 {
+        assert!(started.elapsed() < Duration::from_secs(10), "waiting for the fix to be asked");
+        again.h.run_steps(1);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(sent(&again.provider, 1).contains("You repair"), "{}", sent(&again.provider, 1));
+}
+
+#[test]
+fn a_query_is_asked_for_in_words_checked_and_put_into_the_query_panel() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut w = shell_with(None, r#"{"expression":"//item[qty > 10]","why":"the items of more than ten"}"#);
+    let path = dir.path().join("order.xml");
+    std::fs::write(&path, "<order>\n  <item><qty>2</qty></item>\n  <item><qty>12</qty></item>\n</order>\n").expect("writes");
+    assert!(w.h.state_mut().open_path(&path));
+    w.h.run_steps(5);
+    assert!(w.h.state_mut().execute("xml.xpath"));
+    w.h.run_steps(3);
+    click(&mut w.h, "Describe it in words…");
+    assert!(w.h.query_by_label_contains("one value of each").is_some(), "what is told is said before anything is typed");
+    w.h.get_all_by_label("What are you looking for?").last().expect("the field").type_text("items of more than ten");
+    w.h.run_steps(3);
+    assert!(w.provider.requests().is_empty());
+    click(&mut w.h, "Ask");
+    // The warning, with what would go.
+    assert!(w.h.query_by_label_contains("outline of the document are sent").is_some());
+    assert!(w.provider.requests().is_empty(), "nothing is sent before the person says so");
+    click(&mut w.h, "Send");
+    wait_for(&mut w.h, "It finds 1 item.");
+    assert!(sent(&w.provider, 0).contains("items of more than ten") && sent(&w.provider, 0).contains("/order/item/qty (2)"));
+
+    // Other words can be tried, starting from the ones there.
+    click(&mut w.h, "Change the wording");
+    click(&mut w.h, "Ask");
+    wait_for(&mut w.h, "Send");
+    click(&mut w.h, "Send");
+    wait_for(&mut w.h, "It finds 1 item.");
+    assert_eq!(w.provider.requests().len(), 2);
+
+    click(&mut w.h, "Use this query");
+    assert!(w.h.query_by_label("It finds 1 item.").is_none(), "the window is gone");
+    let started = Instant::now();
+    while w.h.query_by_label_contains("<item><qty>12</qty></item>").is_none() {
+        assert!(started.elapsed() < Duration::from_secs(10), "waiting for the Query panel's result");
+        w.h.run_steps(1);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_transformation_is_described_checked_and_its_result_opened() {
+    let dir = tempfile::tempdir().expect("dir");
+    let answer =
+        "output: text\nOne id to a line.\n```xquery\ndeclare variable $input external;\nstring-join(parse-json($input)?items?*?id, '&#10;')\n```";
+    let mut w = shell_with(None, answer);
+    let path = dir.path().join("items.json");
+    std::fs::write(&path, "{\"items\": [{\"id\": \"A-1\"}, {\"id\": \"B-2\"}]}\n").expect("writes");
+    assert!(w.h.state_mut().open_path(&path));
+    w.h.run_steps(5);
+    assert!(w.h.state_mut().execute("xml.transform_with_ai"));
+    w.h.run_steps(3);
+    w.h.get_all_by_label("What should come out?").last().expect("the field").type_text("the ids, one to a line");
+    w.h.run_steps(3);
+    click(&mut w.h, "Ask");
+    assert!(w.h.query_by_label_contains("outline of the document are sent").is_some());
+    assert!(w.provider.requests().is_empty(), "nothing is sent before the person says so");
+    click(&mut w.h, "Send");
+    wait_for(&mut w.h, "Open the result");
+    assert!(w.h.query_by_label_contains("The program ran here").is_some());
+    assert!(w.h.query_by_label("A-1\nB-2").is_some(), "what it writes, before anything is opened");
+    assert!(sent(&w.provider, 0).contains("$.items[].id (2)"), "{}", sent(&w.provider, 0));
+    click(&mut w.h, "Open the result");
+    assert_eq!(text(&w.h), "A-1\nB-2");
+    assert!(w.h.query_by_label("Open the result").is_none(), "the window is gone");
+}
+
+#[test]
+fn a_generated_sample_is_filled_with_values_its_schema_still_accepts() {
+    let dir = tempfile::tempdir().expect("dir");
+    // The first value is no number: it is asked about once more, and then stays as it was.
+    let mut w = shell_with(None, r#"{"values":{"1":"seven","2":"Tea"}}"#);
+    let path = dir.path().join("order.xsd");
+    std::fs::write(
+        &path,
+        "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\"><xs:element name=\"order\"><xs:complexType><xs:sequence><xs:element name=\"id\" type=\"xs:int\"/><xs:element name=\"item\" type=\"xs:string\"/></xs:sequence></xs:complexType></xs:element></xs:schema>",
+    )
+    .expect("writes");
+    assert!(w.h.state_mut().open_path(&path));
+    w.h.run_steps(5);
+    assert!(w.h.state_mut().execute("xml.generate_sample"));
+    w.h.run_steps(3);
+    let started = Instant::now();
+    while w.h.query_by_label("Reading the schema…").is_some() {
+        assert!(started.elapsed() < Duration::from_secs(10), "waiting for the schema");
+        w.h.run_steps(1);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    w.h.run_steps(2);
+    click(&mut w.h, "Then fill in realistic values with AI");
+    w.h.get_by_label("Generate").click();
+    wait_for(&mut w.h, "Ask");
+    let sample = text(&w.h);
+    assert!(sample.contains("<item>string</item>") && !sample.contains("schemaLocation"), "{sample}");
+    // The description may be left out.
+    click(&mut w.h, "Ask");
+    assert!(w.h.query_by_label_contains("values of the document with their paths").is_some());
+    assert!(w.provider.requests().is_empty(), "nothing is sent before the person says so");
+    click(&mut w.h, "Send");
+    wait_for(&mut w.h, "Fill in 1 value");
+    assert!(w.h.query_by_label("1 value to fill in · 1 kept: the new one did not fit · checked against its grammar").is_some());
+    assert_eq!(text(&w.h), sample, "nothing changes until the person says so");
+    assert_eq!(w.provider.requests().len(), 2);
+    click(&mut w.h, "Fill in 1 value");
+    assert_eq!(text(&w.h), sample.replace("<item>string</item>", "<item>Tea</item>"));
+    assert!(w.h.state_mut().execute("edit.undo"));
+    assert_eq!(text(&w.h), sample, "one undo step");
+}
+
+#[test]
+fn a_transformation_can_be_described_from_the_xslt_and_xquery_tabs() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut w = shell_with(None, "unused");
+    let path = dir.path().join("order.xml");
+    std::fs::write(&path, "<order><item/></order>\n").expect("writes");
+    assert!(w.h.state_mut().open_path(&path));
+    w.h.run_steps(5);
+    assert!(w.h.state_mut().execute("xml.xpath"));
+    w.h.run_steps(3);
+    for tab in ["XSLT", "XQuery"] {
+        click(&mut w.h, tab);
+        click(&mut w.h, "Describe the result in words…");
+        assert!(w.h.query_by_label("Transform with AI").is_some(), "from the {tab} tab");
+        w.h.key_press(egui::Key::Escape);
+        w.h.run_steps(3);
+        assert!(w.h.query_by_label("Transform with AI").is_none());
+    }
+    assert!(w.provider.requests().is_empty());
 }

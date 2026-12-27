@@ -275,7 +275,10 @@ pub struct XmlCraftApp {
     json_schema_waiting: Option<u64>,
     /// Makes a sample from a JSON Schema in the background (Generate Sample JSON…), and the request it waits for.
     json_sample_generator: xmlcraft_engine::json_sample::JsonSampleGenerator,
-    json_sample_waiting: Option<u64>,
+    /// The request being waited for, and the schema it is made from.
+    json_sample_waiting: Option<(u64, xmlcraft_engine::ai::grammar::Grammar)>,
+    /// What the samples that are open were made from, so that values filled into them can be held against it.
+    sample_grammars: std::collections::HashMap<u64, std::sync::Arc<xmlcraft_engine::ai::grammar::Grammar>>,
     /// Compares the documents of the Compare window.
     comparer: xmlcraft_engine::compare::Comparer,
     /// Evaluates the expressions of the XPath window.
@@ -566,6 +569,7 @@ impl XmlCraftApp {
             json_schema_waiting: None,
             json_sample_generator: xmlcraft_engine::json_sample::JsonSampleGenerator::new(resolvers()),
             json_sample_waiting: None,
+            sample_grammars: std::collections::HashMap::new(),
             comparer: xmlcraft_engine::compare::Comparer::new(),
             xpath: xmlcraft_engine::xpath::XPathRunner::new(),
             xslt: xmlcraft_engine::xslt::XsltRunner::new(),
