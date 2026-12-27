@@ -462,9 +462,9 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             title: "List or apply the quick fixes of an open document",
             description: "The fixes for the problems of an open document. Of the syntax: renaming a mismatched end tag, closing unclosed elements, quoting an \
                           attribute value, giving a value-less attribute `=\"\"`, escaping & and < and writing `]]&gt;`, removing a duplicate attribute or a stray end tag. \
-                          Of a well-formed XML document that its DTD or XML Schema finds fault with (read as `xml_validate` reads it): renaming an element or an attribute \
-                          to a close name that is allowed there, removing an attribute, changing a value to one of the enumeration or to the fixed one, and putting in \
-                          a required element that is missing. Without `apply` it lists them (their `title`, `problem`, \
+                          Of a well-formed XML document that its DTD, XML Schema or RELAX NG schema finds fault with (read as `xml_validate` reads it): renaming an element or an attribute \
+                          to a close name that is allowed there, removing an attribute, changing a value to one of the enumeration or to the fixed one, adding a \
+                          required attribute, and putting in a required element that is missing. Without `apply` it lists them (their `title`, `problem`, \
                           `line` and `column`) and changes nothing. With `apply` (a whole number, from 0, the position in that list) it puts that fix in the text as one \
                           undoable edit and returns where the caret is. `line` and `column` (from 1) keep only the fixes of the problems at that place.",
             input_schema: object(
@@ -1448,9 +1448,17 @@ fn doc_quick_fix(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
         let resolver = crate::validate::schema_resolver(a);
         let mut loader = xmlcraft_dtd::ResolvingSubsetLoader::new(&resolver);
         let mut schemas = xmlcraft_xsd::ResolvingLoader::new(&resolver);
-        let validation = xmlcraft_engine::validation::validate(&text, 0, &location, &mut loader, &mut schemas);
+        let mut validation = xmlcraft_engine::validation::validate(&text, 0, &location, &mut loader, &mut schemas);
+        if text.contains("xml-model") {
+            validation = xmlcraft_engine::relaxng::with_problems(validation, 0, &text, &location, &resolver);
+        }
         let problems: Vec<&Diagnostic> = validation.in_document().filter(|d| there(d)).take(MAX_FIXED_PROBLEMS).collect();
-        let rules = (!problems.is_empty()).then(|| xmlcraft_engine::validity_fix::rules_of(&text, &location, &mut loader, &mut schemas)).flatten();
+        let rules = (!problems.is_empty())
+            .then(|| {
+                xmlcraft_engine::validity_fix::rules_of(&text, &location, &mut loader, &mut schemas)
+                    .or_else(|| xmlcraft_engine::validity_fix::relaxng_rules(&text, &location, &resolver))
+            })
+            .flatten();
         let indent = if settings.use_tabs { "\t".to_owned() } else { " ".repeat(settings.indent_size.clamp(1, 16)) };
         let fixer = rules.and_then(|rules| Some((ValidityFixer::new(text.clone(), &indent, settings.eol.in_buffer().as_str())?, rules)));
         if let Some((fixer, rules)) = fixer {

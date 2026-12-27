@@ -5,6 +5,7 @@ pub mod excerpt;
 pub mod explain;
 pub mod fix;
 pub mod grammar;
+pub mod opinion;
 pub mod query;
 pub mod shape;
 pub mod transform;

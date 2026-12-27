@@ -12,6 +12,7 @@ use crate::XmlCraftApp;
 pub(crate) enum Source {
     Dtd,
     Xsd,
+    RelaxNg,
     Json,
     Validation,
 }
@@ -31,7 +32,7 @@ struct Slot {
 /// What a document's grammar, helpers and validation were made from.
 #[derive(Default)]
 pub(crate) struct GrammarSources {
-    slots: [Slot; 4],
+    slots: [Slot; 5],
 }
 
 fn state_of<'a>(open: &'a [OpenState], path: &str) -> Option<&'a OpenState> {
@@ -40,10 +41,11 @@ fn state_of<'a>(open: &'a [OpenState], path: &str) -> Option<&'a OpenState> {
 
 impl GrammarSources {
     fn slot(&mut self, source: Source) -> &mut Slot {
-        let [dtd, xsd, json, validation] = &mut self.slots;
+        let [dtd, xsd, relaxng, json, validation] = &mut self.slots;
         match source {
             Source::Dtd => dtd,
             Source::Xsd => xsd,
+            Source::RelaxNg => relaxng,
             Source::Json => json,
             Source::Validation => validation,
         }
@@ -70,7 +72,7 @@ impl GrammarSources {
 
     /// Nothing is held: what there was is being asked for again.
     pub(crate) fn clear(&mut self) {
-        for source in [Source::Dtd, Source::Xsd, Source::Json, Source::Validation] {
+        for source in [Source::Dtd, Source::Xsd, Source::RelaxNg, Source::Json, Source::Validation] {
             self.forget(source);
         }
     }
@@ -88,8 +90,11 @@ impl GrammarSources {
 
     /// Whether `fresh` (read just now) saw a file in another state than the grammar or the schema held for the helpers was read in.
     fn helpers_differ(&self, fresh: &[Consulted]) -> bool {
-        let [dtd, xsd, json, _] = &self.slots;
-        [dtd, xsd, json].iter().flat_map(|s| &s.read).any(|held| fresh.iter().any(|f| f.path == held.path && f.fingerprint != held.fingerprint))
+        let [dtd, xsd, relaxng, json, _] = &self.slots;
+        [dtd, xsd, relaxng, json]
+            .iter()
+            .flat_map(|s| &s.read)
+            .any(|held| fresh.iter().any(|f| f.path == held.path && f.fingerprint != held.fingerprint))
     }
 
     /// Every file that was read, for the watch of the disk.
@@ -135,7 +140,7 @@ impl XmlCraftApp {
         if view.sources.helpers_differ(read) {
             view.helpers.forget_requests();
             view.data_schema.forget_request();
-            for source in [Source::Dtd, Source::Xsd, Source::Json] {
+            for source in [Source::Dtd, Source::Xsd, Source::RelaxNg, Source::Json] {
                 view.sources.forget(source);
             }
         }

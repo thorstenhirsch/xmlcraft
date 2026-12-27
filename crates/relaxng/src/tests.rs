@@ -403,3 +403,97 @@ fn a_problem_of_a_schema_never_cuts_a_character_in_two() {
         }
     }
 }
+
+/// What is allowed where `|` stands in `document` (which is well-formed without it): in the deepest element around it.
+fn at(schema: &Schema, document: &str) -> Allowed {
+    let offset = document.find('|').expect("a place");
+    let text = document.replacen('|', "", 1);
+    let parsed = parse(&text);
+    let root = parsed.syntax();
+    let element = root
+        .descendants()
+        .filter(|n| n.kind() == xmlcraft_syntax::SyntaxKind::Element)
+        .filter(|n| usize::from(n.text_range().start()) < offset && offset < usize::from(n.text_range().end()))
+        .last()
+        .expect("an element around the place");
+    let start = element.children().find(|c| c.kind() == xmlcraft_syntax::SyntaxKind::StartTag).expect("a start tag");
+    let spot = if offset < usize::from(start.text_range().end()) { Spot::StartTag(&element) } else { Spot::Content(&element, offset) };
+    schema.at(&root, spot).expect("an answer")
+}
+
+fn names(allowed: &Allowed) -> Vec<String> {
+    allowed
+        .elements
+        .iter()
+        .map(|e| format!("{}{}{}", e.local, if e.mandatory { "!" } else { "" }, if e.blocked { " (blocked)" } else { "" }))
+        .collect()
+}
+
+#[test]
+fn the_elements_that_may_come_next_are_those_the_pattern_takes() {
+    let schema = compiled(&rng(BOOK), Syntax::Xml);
+    let start = r#"<book isbn="123-4">"#;
+    assert_eq!(names(&at(&schema, &format!("{start}|</book>"))), ["title!"]);
+    assert_eq!(names(&at(&schema, &format!("{start}<title/>|</book>"))), ["author!"]);
+    assert_eq!(names(&at(&schema, &format!("{start}<title/><author/>|</book>"))), ["author", "year"]);
+    assert_eq!(names(&at(&schema, &format!("{start}<title/><author/><year>2026</year>|</book>"))), Vec::<String>::new());
+    // Between what is there: a second title has no room. (Whether it must come is said of the place, as for a DTD: what follows is
+    // looked at only for what would be left without room.)
+    assert_eq!(names(&at(&schema, &format!("{start}<title/>|<author/></book>"))), ["author!"]);
+    // A year before the author would leave the author no room.
+    assert_eq!(names(&at(&schema, &format!("{start}<title/><author/>|<author/></book>"))), ["author", "year (blocked)"]);
+    // A mistake before the place is recovered from.
+    assert_eq!(names(&at(&schema, &format!("{start}<nonsense/><title/>|</book>"))), ["author!"]);
+}
+
+#[test]
+fn a_start_tag_is_offered_its_attributes_and_their_values() {
+    let schema = compiled(&rng(BOOK), Syntax::Xml);
+    let allowed = at(&schema, "<book |><title/><author/></book>");
+    let attributes: Vec<(&str, bool, bool, Vec<String>)> =
+        allowed.attributes.iter().map(|a| (a.local.as_str(), a.required, a.used, a.values.clone())).collect();
+    assert_eq!(attributes, [("isbn", true, false, vec![]), ("lang", false, false, vec!["en".to_owned(), "de".to_owned()])]);
+    let allowed = at(&schema, r#"<book lang="en" |><title/><author/></book>"#);
+    assert!(allowed.attributes.iter().any(|a| a.local == "lang" && a.used));
+    assert!(allowed.attributes.iter().any(|a| a.local == "isbn" && !a.used && a.required));
+}
+
+#[test]
+fn a_choice_of_attributes_offers_only_what_still_fits() {
+    let schema = compiled(
+        &rng(r#"<choice><attribute name="url"/><attribute name="file"/></choice><optional><element name="note"><empty/></element></optional>"#),
+        Syntax::Xml,
+    );
+    let offered = |document: &str| at(&schema, document).attributes.iter().map(|a| (a.local.clone(), a.required, a.used)).collect::<Vec<_>>();
+    assert_eq!(offered("<book |></book>"), [("url".to_owned(), false, false), ("file".to_owned(), false, false)]);
+    assert_eq!(offered(r#"<book url="x" |></book>"#), [("url".to_owned(), false, true)]);
+    let empty = at(&schema, r#"<book url="x">|</book>"#);
+    assert!(empty.elements.first().is_some_and(|e| e.local == "note" && e.empty));
+}
+
+#[test]
+fn text_is_offered_the_values_listed_and_references_the_ids_there_are() {
+    let body = r#"<oneOrMore><element name="item"><attribute name="id"><data type="ID" datatypeLibrary="http://relaxng.org/ns/compatibility/datatypes/1.0"/></attribute>
+        <element name="open"><data type="boolean"/></element></element></oneOrMore>
+        <element name="see"><attribute name="ref"><data type="IDREF" datatypeLibrary="http://relaxng.org/ns/compatibility/datatypes/1.0"/></attribute><empty/></element>"#;
+    let schema = compiled(&rng(body), Syntax::Xml);
+    let document = r#"<book><item id="a1"><open>|</open></item><see ref=""/></book>"#;
+    assert_eq!(at(&schema, document).values, ["true", "false"]);
+    let document = r#"<book><item id="a1"><open>true</open></item><see ref="" |/><item id="b2"><open>true</open></item></book>"#;
+    let allowed = at(&schema, document);
+    assert_eq!(allowed.attributes.first().map(|a| a.values.clone()), Some(vec!["a1".to_owned(), "b2".to_owned()]), "also the later one");
+}
+
+#[test]
+fn what_an_element_must_have_comes_in_its_order_and_the_shortest_way() {
+    let body = r#"<element name="entry"><attribute name="kind"><choice><value>a</value><value>b</value></choice></attribute>
+        <element name="key"><text/></element>
+        <choice><group><element name="low"><empty/></element><element name="high"><empty/></element></group><element name="exact"><text/></element></choice>
+        <optional><element name="note"><text/></element></optional></element>"#;
+    let schema = compiled(&rng(body), Syntax::Xml);
+    let entry = at(&schema, "<book>|</book>").elements.into_iter().next().expect("entry");
+    let needs = schema.needs(entry.definition);
+    assert_eq!(needs.attributes, [(String::new(), "kind".to_owned(), "a".to_owned())]);
+    assert_eq!(needs.children.iter().map(|c| c.local.as_str()).collect::<Vec<_>>(), ["key", "exact"]);
+    assert!(!needs.empty);
+}

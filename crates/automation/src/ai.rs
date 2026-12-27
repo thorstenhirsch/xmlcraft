@@ -1,10 +1,12 @@
 //! The AI tools: what would answer (`ai_status`), which models a provider has (`ai_models`), what a problem means (`ai_explain`),
 //! putting problems right (`ai_fix`), an XPath expression for a question in words (`ai_query`), a transformation for a
-//! result described in words (`ai_transform`) and realistic values for a sample (`ai_fill_values`).
+//! result described in words (`ai_transform`), realistic values for a sample (`ai_fill_values`) and a second opinion on an
+//! invoice PDF (`ai_check_invoice`).
 //!
 //! Nothing is sent to a provider unless the program gave the session [`AiAccess`] (`xmlcraft-cli … --allow-ai`): the person who
 //! starts the tools decides that text may leave the computer, as `AGENTS.md` §4 says.
 
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use serde_json::{Value, json};
@@ -12,10 +14,12 @@ use xmlcraft_ai::{Choice, Config, Provider, Transport};
 use xmlcraft_engine::ai::explain;
 use xmlcraft_engine::ai::fix;
 use xmlcraft_engine::ai::grammar::{Check, Grammar, Kind as GrammarKindGiven};
+use xmlcraft_engine::ai::opinion;
 use xmlcraft_engine::ai::query;
 use xmlcraft_engine::ai::transform;
 use xmlcraft_engine::ai::values;
 use xmlcraft_engine::generate::{GrammarKind, grammar_kind};
+use xmlcraft_engine::invoice_check;
 use xmlcraft_engine::language::Language;
 use xmlcraft_syntax::{Diagnostic, Severity};
 use xmlcraft_text::{Buffer, apply_edits};
@@ -97,7 +101,26 @@ pub(crate) fn tools() -> Vec<ToolDef> {
         map.insert("provider".into(), provider.clone());
         map.insert("model".into(), json!({ "type": "string", "description": "The model to ask instead of the provider's default" }));
     }
+    let mut check_properties = crate::einvoice::check_properties();
+    if let Some(map) = check_properties.as_object_mut() {
+        map.insert(
+            "answer_in".into(),
+            json!({ "type": "string", "enum": explain::ANSWER_LANGUAGES.iter().map(|(code, ..)| *code).collect::<Vec<_>>(), "description": "The language of the observations (default: en)" }),
+        );
+        map.insert("show_sent".into(), json!({ "type": "boolean", "description": "Also return everything that was sent to the provider" }));
+        map.insert("provider".into(), provider.clone());
+        map.insert("model".into(), json!({ "type": "string", "description": "The model to ask instead of the provider's default" }));
+    }
     vec![
+        ToolDef {
+            name: "ai_check_invoice",
+            title: "A second opinion on an invoice PDF with AI",
+            description: "Ask a model where the pages of an invoice PDF disagree with its XML, or show something that matters and the XML lacks (a discount, other payment terms, another account). The values of the XML, the text of the pages, and pictures of pages that have no text are sent to the provider; needs --allow-ai. Every quote of the answer is looked for on the pages (`on_page`; null where the page is a picture). Give the hybrid PDF as `path`, or the XML as `id`, `path` or `text` and the PDF as `pdf`. An opinion, not a check: `einvoice_check_pdf` compares the values offline.",
+            input_schema: json!({ "type": "object", "properties": check_properties, "required": [], "additionalProperties": false }),
+            read_only: true,
+            destructive: false,
+            handler: ai_check_invoice,
+        },
         ToolDef {
             name: "ai_fill_values",
             title: "Fill in realistic values with AI",
@@ -309,6 +332,47 @@ fn ai_transform(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
     }
     if args.get("show_sent").and_then(Value::as_bool).unwrap_or(false) {
         out["sent"] = json!(made.sent);
+    }
+    json_result(out)
+}
+
+fn ai_check_invoice(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
+    let config = config(access(a)?, args)?;
+    let (xml, pdf) = crate::einvoice::xml_and_pdf(a, args, "ai_check_invoice")?;
+    let invoice = crate::einvoice::invoice_of(&xml)?;
+    let cancel = Arc::new(AtomicBool::new(false));
+    let (check, pages) = invoice_check::check_pdf_with_text(&xml, &invoice, pdf.clone(), cancel.clone())
+        .map_err(|why| ToolError::Failed(format!("reading the PDF failed: {why}")))?;
+    let pictures = opinion::pictures(&pdf, &pages, &cancel);
+    let answer_in = explain::language_name(text_arg(args, "answer_in").unwrap_or("en"));
+    let access = access(a)?;
+    let stop = AtomicBool::new(false);
+    let found = opinion::second_opinion(&check, &pages, &pictures, answer_in, &mut |prompt| {
+        xmlcraft_ai::complete(&*access.transport, &config, prompt, &stop, &mut |_| {})
+    })
+    .map_err(|e| ToolError::Failed(e.to_string()))?;
+    let observations: Vec<Value> = found
+        .observations
+        .iter()
+        .map(|o| {
+            let on_page = match o.quoted {
+                opinion::Quote::On(_) => Some(true),
+                opinion::Quote::Missing => Some(false),
+                opinion::Quote::Unchecked | opinion::Quote::None => None,
+            };
+            json!({ "topic": o.topic, "note": o.note, "quote": o.quote, "on_page": on_page, "page": o.page.map(|p| p + 1), "serious": o.serious })
+        })
+        .collect();
+    let mut out = json!({
+        "provider": config.provider.id(),
+        "model": if found.model.is_empty() { config.model.as_str() } else { found.model.as_str() },
+        "summary": found.summary,
+        "observations": observations,
+        "left_out": found.left_out,
+        "pictures_sent": pictures.iter().map(|(p, _)| p + 1).collect::<Vec<_>>(),
+    });
+    if args.get("show_sent").and_then(Value::as_bool).unwrap_or(false) {
+        out["sent"] = json!(found.sent);
     }
     json_result(out)
 }

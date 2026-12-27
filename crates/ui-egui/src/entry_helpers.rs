@@ -6,12 +6,13 @@ use std::sync::Arc;
 use egui::{Sense, vec2};
 use xmlcraft_complete::{
     AttributeChoice, Choices, Declaration, ElementChoice, EntityChoice, attribute_snippet, choices_at, element_snippet, entity_snippet,
-    xsd_attribute_snippet, xsd_choices_at, xsd_element_snippet,
+    rng_choices_at, rng_element_snippet, xsd_attribute_snippet, xsd_choices_at, xsd_element_snippet,
 };
 use xmlcraft_engine::doc_kind::DocKind;
 use xmlcraft_engine::hover::Hover;
 use xmlcraft_engine::html_choices;
 use xmlcraft_engine::language::{JsonFlavor, Language};
+use xmlcraft_engine::rng_schemas::{RngAnswer, RngSchema};
 use xmlcraft_engine::schema::Schema;
 use xmlcraft_engine::xsd_schemas::{XsdAnswer, XsdSchema};
 use xmlcraft_grammar::Grammar;
@@ -49,6 +50,14 @@ pub(crate) struct HelperState {
     pub(crate) requested_xsd_key: Option<u64>,
     /// How many requests for a schema were made for this document (what tests count).
     pub(crate) xsd_requests: usize,
+    /// The RELAX NG schema the document names (or the one that ships for its root element's namespace), compiled; and why there is
+    /// none. It answers when there is neither a DTD nor an XML Schema.
+    pub(crate) rng: Option<Arc<RngSchema>>,
+    pub(crate) rng_error: Option<String>,
+    pub(crate) rng_key: Option<u64>,
+    pub(crate) requested_rng_key: Option<u64>,
+    /// The schema asked for last is one that ships with the app, which the document does not name.
+    pub(crate) rng_shipped: bool,
     /// The choices at the last few places (the panel asks about the caret and completion about the `<` just typed: one entry would be
     /// evicted by the other and the text parsed again each time).
     cache: Vec<Cached>,
@@ -60,6 +69,7 @@ struct Cached {
     offset: usize,
     grammar_key: Option<u64>,
     xsd_key: Option<u64>,
+    rng_key: Option<u64>,
     html: bool,
     choices: Option<Choices>,
 }
@@ -70,6 +80,7 @@ impl HelperState {
     pub(crate) fn forget_requests(&mut self) {
         self.requested_key = None;
         self.requested_xsd_key = None;
+        self.requested_rng_key = None;
         self.checked_version = None;
         // The same key may now answer with other content (a catalog was added, the downloads were deleted).
         self.cache.clear();
@@ -108,6 +119,34 @@ impl HelperState {
         true
     }
 
+    /// Take the answer to a request for a RELAX NG schema, on the same terms.
+    pub(crate) fn accept_rng(&mut self, answer: RngAnswer) -> bool {
+        if self.requested_rng_key != Some(answer.key) {
+            return false;
+        }
+        self.rng_key = Some(answer.key);
+        self.cache.clear();
+        match answer.schema {
+            Ok(schema) => {
+                self.rng = Some(schema);
+                self.rng_error = None;
+            }
+            Err(why) => {
+                self.rng = None;
+                self.rng_error = Some(why);
+            }
+        }
+        true
+    }
+
+    /// No RELAX NG schema applies (any more): none is held.
+    pub(crate) fn forget_rng(&mut self) {
+        self.rng = None;
+        self.rng_error = None;
+        self.rng_key = None;
+        self.requested_rng_key = None;
+    }
+
     /// The document names no schema (any more): none is held.
     pub(crate) fn forget_xsd(&mut self) {
         self.xsd = None;
@@ -120,25 +159,26 @@ impl HelperState {
     /// what a document with a DOCTYPE is answered from; a schema, when there is none; HTML itself for a page that names neither
     /// (`html`, see [`plain_page`]).
     fn choices(&mut self, version: u64, offset: usize, html: bool, text: impl FnOnce() -> String) -> Option<&Choices> {
-        let key = (version, offset, self.grammar_key, self.xsd_key, html);
-        let found = self.cache.iter().position(|c| (c.version, c.offset, c.grammar_key, c.xsd_key, c.html) == key);
+        let key = (version, offset, self.grammar_key, self.xsd_key, self.rng_key, html);
+        let found = self.cache.iter().position(|c| (c.version, c.offset, c.grammar_key, c.xsd_key, c.rng_key, c.html) == key);
         let index = match found {
             Some(i) => i,
             None => {
-                let choices = match (&self.grammar, &self.xsd) {
+                let choices = match (&self.grammar, &self.xsd, &self.rng) {
                     _ if html => {
                         let text = text();
                         (text.len() <= MAX_TEXT_BYTES).then(|| html_choices::choices_at(&text, offset))
                     }
-                    (None, None) => None,
-                    (grammar, xsd) => {
+                    (None, None, None) => None,
+                    (grammar, xsd, rng) => {
                         let text = text();
                         (text.len() <= MAX_TEXT_BYTES).then(|| {
                             let root = xmlcraft_syntax::parse(&text).syntax();
-                            match (grammar, xsd) {
-                                (Some(grammar), _) => choices_at(&root, offset, grammar),
-                                (None, Some(schema)) => xsd_choices_at(&root, offset, schema),
-                                (None, None) => Choices::default(),
+                            match (grammar, xsd, rng) {
+                                (Some(grammar), ..) => choices_at(&root, offset, grammar),
+                                (None, Some(schema), _) => xsd_choices_at(&root, offset, schema),
+                                (None, None, Some(schema)) => rng_choices_at(&root, offset, schema),
+                                (None, None, None) => Choices::default(),
                             }
                         })
                     }
@@ -146,7 +186,15 @@ impl HelperState {
                 if self.cache.len() >= CACHED_PLACES {
                     self.cache.remove(0);
                 }
-                self.cache.push(Cached { version, offset, grammar_key: self.grammar_key, xsd_key: self.xsd_key, html, choices });
+                self.cache.push(Cached {
+                    version,
+                    offset,
+                    grammar_key: self.grammar_key,
+                    xsd_key: self.xsd_key,
+                    rng_key: self.rng_key,
+                    html,
+                    choices,
+                });
                 self.cache.len() - 1
             }
         };
@@ -238,6 +286,7 @@ impl XmlCraftApp {
         match (self.active_grammar(), self.active_xsd()) {
             (Some(grammar), _) => Some(element_snippet(&grammar, &choice.name, self.entry_mandatory)),
             (None, Some(schema)) => Some(xsd_element_snippet(&schema, scope, choice, self.entry_mandatory)),
+            (None, None) if self.active_rng().is_some() => Some(rng_element_snippet(&*self.active_rng()?, scope, choice, self.entry_mandatory)),
             (None, None) => None,
         }
     }
@@ -281,6 +330,11 @@ impl XmlCraftApp {
     pub(crate) fn active_grammar(&self) -> Option<Arc<Grammar>> {
         let id = self.session.active_document()?.id();
         self.views.get(&id)?.helpers.grammar.clone()
+    }
+
+    fn active_rng(&self) -> Option<Arc<RngSchema>> {
+        let id = self.session.active_document()?.id();
+        self.views.get(&id)?.helpers.rng.clone()
     }
 
     fn active_xsd(&self) -> Option<Arc<XsdSchema>> {
@@ -459,13 +513,15 @@ fn waiting(ui: &mut egui::Ui, app: &XmlCraftApp, id: u64) -> bool {
         }
         return true;
     }
+    if helpers.rng.is_some() {
+        return false;
+    }
     if view.analysis.as_ref().is_some_and(|a| a.relaxng.is_some()) {
-        widgets::empty_state(
-            ui,
-            24.0,
-            tl!("Not for RELAX NG yet"),
-            tl!("This document is checked against a RELAX NG schema. This panel lists what a DTD or an XML Schema allows."),
-        );
+        if helpers.rng_key.is_some() && helpers.rng_key == helpers.requested_rng_key {
+            widgets::empty_state(ui, 24.0, tl!("No schema to show"), helpers.rng_error.as_deref().unwrap_or_default());
+        } else {
+            widgets::empty_state(ui, 24.0, tl!("Reading the schema…"), "");
+        }
         return true;
     }
     widgets::empty_state(
@@ -643,6 +699,17 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
     if !app.on_plain_page() {
         egui::Frame::NONE.inner_margin(egui::Margin::symmetric(MARGIN as i8, 4)).show(ui, |ui| {
             ui.add(widgets::checkbox(&mut app.entry_mandatory, tl!("Insert required content")));
+        });
+    }
+    // (Said, so that an offer is not taken for a check: nothing is validated against a schema the document does not name.)
+    let shipped = app
+        .views
+        .get(&id)
+        .is_some_and(|v| v.helpers.rng.is_some() && v.helpers.rng_shipped && v.helpers.grammar.is_none() && v.helpers.xsd.is_none());
+    if shipped {
+        egui::Frame::NONE.inner_margin(egui::Margin::symmetric(MARGIN as i8, 2)).show(ui, |ui| {
+            let note = tl!("From the schema that ships with XmlCraft. The document names none, so it is not checked against it.");
+            ui.add(egui::Label::new(egui::RichText::new(note).small().weak()).wrap());
         });
     }
     let Some(choices) = app.helper_choices() else {

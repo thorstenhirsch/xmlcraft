@@ -154,3 +154,68 @@ fn a_project_check_reads_relax_ng_schemas_and_the_documents_that_name_them() {
     assert!(text.contains("there is no definition of 'b'"), "{result}");
     assert!(text.contains("the value 'x' of the attribute 'n' is not valid"), "{result}");
 }
+
+#[test]
+fn entry_helpers_answer_from_a_relax_ng_schema_named_or_shipped() {
+    let dir = tempfile::tempdir().expect("dir");
+    write(dir.path(), "list.rnc", LIST_RNC);
+    let text = "<?xml-model href=\"list.rnc\" type=\"application/relax-ng-compact-syntax\"?>\n<list>\n</list>\n";
+    let doc = write(dir.path(), "doc.xml", text);
+    let mut a = Automation::with_root(dir.path()).expect("root");
+    let found = call(&mut a, "xml_entry_helpers", json!({ "path": doc, "line": 3, "column": 1 })).expect("runs");
+    assert_eq!((found["grammar"].clone(), found["kind"].clone()), (json!(true), json!("relaxng")), "{found}");
+    assert_eq!(found["elements"][0]["name"], json!("item"), "{found}");
+    assert_eq!(found["elements"][0]["required"], json!(true), "{found}");
+    assert_eq!(found["elements"][0]["text"], json!("<item n=\"\"></item>"), "{found}");
+    // DocBook names no schema: the one that ships is read from the bundle.
+    let book = "<article xmlns=\"http://docbook.org/ns/docbook\" version=\"5.1\">\n  <title>T</title>\n  \n</article>\n";
+    let found = call(&mut a, "xml_entry_helpers", json!({ "text": book, "line": 3, "column": 3 })).expect("runs");
+    assert_eq!(found["kind"], json!("relaxng"), "{found}");
+    let names: Vec<&str> = found["elements"].as_array().into_iter().flatten().filter_map(|e| e["name"].as_str()).collect();
+    assert!(names.contains(&"para") && names.contains(&"section"), "{names:?}");
+    // A start tag: the attributes, with the values the schema lists.
+    let found = call(&mut a, "xml_entry_helpers", json!({ "text": book, "line": 1, "column": 10 })).expect("runs");
+    let attributes: Vec<&str> = found["attributes"].as_array().into_iter().flatten().filter_map(|e| e["name"].as_str()).collect();
+    assert!(attributes.contains(&"xml:id") && attributes.contains(&"role"), "{attributes:?}");
+}
+
+/// The fixes of the problem on `line`, and the text after applying the first.
+fn first_fix(a: &mut Automation, path: &str, line: u64) -> (Vec<String>, String) {
+    let id = call(a, "doc_open", json!({ "path": path })).expect("opens")["id"].clone();
+    let listed = call(a, "doc_quick_fix", json!({ "id": id })).expect("runs");
+    let titles: Vec<String> = listed["fixes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|f| f["line"].as_u64() == Some(line))
+        .filter_map(|f| f["title"].as_str().map(str::to_owned))
+        .collect();
+    let index = listed["fixes"].as_array().into_iter().flatten().position(|f| f["line"].as_u64() == Some(line)).expect("a fix");
+    call(a, "doc_quick_fix", json!({ "id": id, "apply": index })).expect("applies");
+    let text = call(a, "doc_text", json!({ "id": id })).expect("text")["text"].as_str().unwrap_or_default().to_owned();
+    (titles, text)
+}
+
+#[test]
+fn relax_ng_problems_get_quick_fixes() {
+    let dir = tempfile::tempdir().expect("dir");
+    write(
+        dir.path(),
+        "list.rnc",
+        "start = element list { item+, element end { empty } }\nitem = element item { attribute n { \"1\" | \"2\" }, text }\n",
+    );
+    let head = "<?xml-model href=\"list.rnc\" type=\"application/relax-ng-compact-syntax\"?>\n";
+    let mut a = Automation::with_root(dir.path()).expect("root");
+    let cases: [(&str, &str, &str); 4] = [
+        ("name.xml", "<list><itme n=\"1\">a</itme><end/></list>", "<list><item n=\"1\">a</item><end/></list>"),
+        ("value.xml", "<list><item n=\"3\">a</item><end/></list>", "<list><item n=\"1\">a</item><end/></list>"),
+        ("attribute.xml", "<list><item>a</item><end/></list>", "<list><item n=\"1\">a</item><end/></list>"),
+        ("incomplete.xml", "<list><item n=\"1\">a</item></list>", "<list><item n=\"1\">a</item><end/></list>"),
+    ];
+    for (name, before, after) in cases {
+        let path = write(dir.path(), name, &format!("{head}{before}\n"));
+        let (titles, text) = first_fix(&mut a, &path, 2);
+        assert!(!titles.is_empty(), "{name}");
+        assert_eq!(text, format!("{head}{after}\n"), "{name}: {titles:?}");
+    }
+}

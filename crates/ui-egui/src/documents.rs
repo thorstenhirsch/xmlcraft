@@ -329,6 +329,14 @@ impl XmlCraftApp {
                 }
             }
         }
+        for (id, mut answer) in self.rng_schemas.poll() {
+            if let Some(view) = self.views.get_mut(&id) {
+                let consulted = std::mem::take(&mut answer.consulted);
+                if view.helpers.accept_rng(answer) {
+                    view.sources.answered(Source::RelaxNg, consulted);
+                }
+            }
+        }
         self.pump_json_schemas();
         for (id, analysis) in self.analyzer.poll() {
             if self.session.position_of(id).is_none() {
@@ -375,6 +383,7 @@ impl XmlCraftApp {
         self.pump_grammar_sources();
         self.request_schema();
         self.request_xsd();
+        self.request_rng();
         self.request_json_schema();
         self.auto_validate();
         self.report_check();
@@ -403,7 +412,8 @@ impl XmlCraftApp {
         // known, the answer is that there is none, which the pane does not show as a problem).
         let hints = match view.analysis.as_ref() {
             Some(analysis) if analysis.doctype.is_none() && !analysis.schema_hints.is_empty() => analysis.schema_hints.clone(),
-            Some(analysis) if analysis.doctype.is_none() => {
+            // (A RELAX NG schema that is named comes before what a namespace alone leads to.)
+            Some(analysis) if analysis.doctype.is_none() && analysis.relaxng.is_none() => {
                 analysis.root_namespace.as_deref().map(xmlcraft_engine::xsd_schemas::implicit_hints).unwrap_or_default()
             }
             _ => Vec::new(),
@@ -430,6 +440,45 @@ impl XmlCraftApp {
         let path = doc.path().map(Path::to_path_buf);
         self.note_grammar_request(id, Source::Xsd);
         self.xsd_schemas.submit(id, key, hints, path.as_deref(), open);
+    }
+
+    /// Ask for the RELAX NG schema of the document being shown, on the terms of [`Self::request_xsd`]: the one it names with
+    /// `xml-model`, else (when it names no DTD and no XML Schema) the one that ships for the namespace of its root element.
+    fn request_rng(&mut self) {
+        let Some(doc) = self.session.active_document() else { return };
+        let id = doc.id();
+        let Some(view) = self.views.get_mut(&id) else { return };
+        let wanted = match view.analysis.as_ref() {
+            Some(analysis) if analysis.doctype.is_none() && analysis.schema_hints.is_empty() => match &analysis.relaxng {
+                Some(named) => Some((named.href.clone(), named.compact)),
+                None => {
+                    analysis.root_namespace.as_deref().and_then(xmlcraft_engine::rng_schemas::implicit_schema).map(|href| (href.to_owned(), false))
+                }
+            },
+            _ => None,
+        };
+        view.helpers.rng_shipped = view.analysis.as_ref().is_some_and(|a| a.relaxng.is_none());
+        let Some((href, compact)) = wanted else {
+            view.helpers.forget_rng();
+            view.sources.forget(Source::RelaxNg);
+            return;
+        };
+        let versions: Vec<(String, u64)> = self
+            .session
+            .documents()
+            .iter()
+            .filter(|d| d.id() != id)
+            .filter_map(|d| d.path().map(|p| (p.to_string_lossy().into_owned(), d.editor().version())))
+            .collect();
+        let key = xmlcraft_engine::rng_schemas::rng_key(&href, compact, doc.path(), &versions);
+        if view.helpers.requested_rng_key == Some(key) {
+            return;
+        }
+        view.helpers.requested_rng_key = Some(key);
+        let open = self.open_documents();
+        let path = doc.path().map(Path::to_path_buf);
+        self.note_grammar_request(id, Source::RelaxNg);
+        self.rng_schemas.submit(id, key, href, compact, path.as_deref(), open);
     }
 
     /// Ask for the grammar of the DOCTYPE of the document being shown when the DOCTYPE (or the place the document is at) is not the one
@@ -747,7 +796,7 @@ impl XmlCraftApp {
     /// Entry Helpers offer comes from it).
     pub fn has_grammar(&self) -> bool {
         let Some(id) = self.session.active_document().map(Document::id) else { return false };
-        self.views.get(&id).is_some_and(|v| v.helpers.grammar.is_some() || v.helpers.xsd.is_some())
+        self.views.get(&id).is_some_and(|v| v.helpers.grammar.is_some() || v.helpers.xsd.is_some() || v.helpers.rng.is_some())
     }
 
     /// The places in the text of the document being shown that are underlined as wrong: the ranges and how serious each is.
