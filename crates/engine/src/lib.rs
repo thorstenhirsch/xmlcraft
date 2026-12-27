@@ -31,6 +31,8 @@ mod html_analysis;
 pub mod html_choices;
 pub mod html_complete;
 pub mod http_auth;
+pub mod invoice_check;
+pub mod invoice_folder;
 mod json_analysis;
 pub mod json_assist;
 pub mod json_definition;

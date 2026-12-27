@@ -4,6 +4,9 @@
 //! The document is an open document (`id`), a file (`path`, through the root confinement) or `text`. Nothing is changed, and nothing is
 //! fetched: the validation needs no network by construction.
 
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
 use serde_json::{Value, json};
 use xmlcraft_einvoice::{Detection, Standard, Syntax, detect};
 
@@ -70,6 +73,44 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             read_only: true,
             destructive: false,
             handler: einvoice_model,
+        },
+        ToolDef {
+            name: "einvoice_check_pdf",
+            title: "Check an invoice PDF against its XML",
+            description: "Look for every value of an invoice's XML on the pages of its PDF, offline: number, dates, seller and buyer, VAT ids, IBAN, lines and \
+                      totals, in the ways a page writes them (1.190,00 and 1,190.00, 01.11.2026 and 1. November 2026). Give the hybrid PDF as `path` (its \
+                      embedded XML is compared with its pages), or the XML as `id`, `path` or `text` and the PDF as `pdf`. Each of `values` has `label`, \
+                      `path` in the invoice model, `value` as the XML has it, `status` (found, different, missing), `on_page` (what the page has where it is \
+                      different), `page` and `line` and `column` in the XML. `extra_accounts` are bank accounts the pages name and the XML does not. `agrees` \
+                      is true when all values were found and there is no extra account. A page that is a picture has no text to compare (`notes` says so); \
+                      a value found somewhere on a page is not shown to stand in the right place.",
+            input_schema: json!({ "type": "object", "properties": check_properties(), "additionalProperties": false }),
+            read_only: true,
+            destructive: false,
+            handler: einvoice_check_pdf,
+        },
+        ToolDef {
+            name: "einvoice_check_folder",
+            title: "Check every invoice in a folder",
+            description: "Read every `.xml` and `.pdf` below a folder (inside the root; links, hidden folders, `target` and `node_modules` are not entered) and \
+                      give one row per file: `file`, `result` (valid, invalid, no invoice, unreadable), `findings` or `why`, `seller`, `seller_id`, `number`, \
+                      `date`, `currency`, `amount` (due), `iban` and `flags` (the same number of one seller in two files; a seller with more than one bank \
+                      account). `csv` also writes the table (`;` and decimal commas, or `,` and points with `english: true`); an existing file is replaced only \
+                      with `overwrite: true`. Offline: the schemas and rules that ship with XmlCraft. At most 2000 files of at most 32 MB.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "The folder (inside the root)" },
+                    "csv": { "type": "string", "description": "Where to write the table as CSV (inside the root)" },
+                    "english": { "type": "boolean", "description": "CSV with commas and decimal points instead of semicolons and decimal commas" },
+                    "overwrite": { "type": "boolean", "description": "Replace `csv` if it exists (default false)" }
+                },
+                "required": ["path"],
+                "additionalProperties": false
+            }),
+            read_only: false,
+            destructive: false,
+            handler: einvoice_check_folder,
         },
         ToolDef {
             name: "einvoice_render_pdf",
@@ -312,6 +353,137 @@ fn einvoice_model(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
     value["cut"] = json!(invoice.cut);
     value["lossy"] = json!(s.lossy);
     json_result(value)
+}
+
+fn check_properties() -> Value {
+    let mut properties = source_properties();
+    if let Some(map) = properties.as_object_mut() {
+        map.insert(
+            "pdf".into(),
+            json!({ "type": "string", "description": "The PDF to compare with (inside the root), when the XML is given separately" }),
+        );
+    }
+    properties
+}
+
+fn einvoice_check_pdf(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
+    let s = source(a, args)?;
+    if !s.language.is_xml() {
+        return Err(ToolError::InvalidArgs("einvoice_check_pdf reads XML documents and invoice PDFs".into()));
+    }
+    let pdf = match args.get("pdf") {
+        Some(Value::String(path)) => read_side_file_any(a, path)?,
+        Some(Value::Null) | None => match (s.id.and_then(|id| a.session.documents().iter().find(|d| d.id() == id)), s.path.as_deref()) {
+            (Some(document), _) if document.pdf_file().is_some() => document.pdf_file().map(|f| f.to_vec()).unwrap_or_default(),
+            // (A `path` that is a PDF was read as its XML; its bytes are the pages.)
+            (None, Some(path)) if args.get("path").is_some() && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")) => {
+                xmlcraft_platform::files::read_file(path).map_err(|e| ToolError::Failed(format!("{}: {e}", path.display())))?.bytes
+            }
+            _ => return Err(ToolError::InvalidArgs("the XML did not come from a PDF: give the PDF as `pdf`".into())),
+        },
+        Some(_) => return Err(ToolError::InvalidArgs("pdf is the path of a PDF file".into())),
+    };
+    let model = xmlcraft_engine::einvoice::einvoice_model(&s.text).map_err(|why| ToolError::Failed(format!("reading the invoice failed: {why}")))?;
+    let Some(invoice) = model else { return fail("the document is not a UBL Invoice or CreditNote or a CII CrossIndustryInvoice") };
+    let check = xmlcraft_engine::invoice_check::check_pdf(&s.text, &invoice, Arc::new(pdf), Arc::new(AtomicBool::new(false)))
+        .map_err(|why| ToolError::Failed(format!("comparing with the PDF failed: {why}")))?;
+    let buffer = Buffer::from_text(&s.text);
+    use xmlcraft_engine::invoice_check::Status as Verdict;
+    let values: Vec<Value> = check
+        .rows
+        .iter()
+        .map(|r| {
+            let at = buffer.position(r.range.start);
+            json!({
+                "label": r.label, "path": r.path, "value": r.value, "status": r.status.name(), "on_page": r.page_value,
+                "page": r.place.map(|p| p.page + 1), "line": at.line + 1, "column": at.col + 1,
+            })
+        })
+        .collect();
+    json_result(json!({
+        "agrees": check.agrees(),
+        "found": check.count(Verdict::Found),
+        "different": check.count(Verdict::Different),
+        "missing": check.count(Verdict::Missing),
+        "values": values,
+        "extra_accounts": check.extra.iter().map(|e| json!({ "value": e.value, "page": e.place.page + 1 })).collect::<Vec<_>>(),
+        "notes": check.notes,
+    }))
+}
+
+fn flag_arg(args: &Value, name: &str) -> Result<bool> {
+    match args.get(name) {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(_) => Err(ToolError::InvalidArgs(format!("{name} is true or false"))),
+    }
+}
+
+fn einvoice_check_folder(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
+    use xmlcraft_engine::invoice_folder as folder;
+    let path = args.get("path").and_then(Value::as_str).ok_or_else(|| ToolError::InvalidArgs("`path` (the folder) is required".into()))?;
+    let root = a.confinement.resolve_read(path)?;
+    if !root.is_dir() {
+        return fail(format!("{} is not a folder", root.display()));
+    }
+    let (english, overwrite) = (flag_arg(args, "english")?, flag_arg(args, "overwrite")?);
+    // (The table's place is settled before the work of reading the folder.)
+    let out = match args.get("csv") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(out)) => {
+            let target = a.confinement.resolve_write(out)?;
+            if std::fs::symlink_metadata(&target).is_ok_and(|m| m.file_type().is_symlink()) {
+                return fail(format!("{} is a symbolic link, and is not written through", target.display()));
+            }
+            if target.exists() && !overwrite {
+                return fail(format!("{} exists: pass overwrite: true to replace it", target.display()));
+            }
+            Some(target)
+        }
+        Some(_) => return Err(ToolError::InvalidArgs("csv is the path of the file to write".into())),
+    };
+    let walked = xmlcraft_platform::walk::files(&root, &folder::is_candidate, folder::MAX_FILES);
+    let read = |path: &std::path::Path| -> std::result::Result<Vec<u8>, String> {
+        let size = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
+        if size > folder::MAX_FILE_BYTES {
+            return Err(format!("over {} MB", folder::MAX_FILE_BYTES / (1024 * 1024)));
+        }
+        xmlcraft_platform::files::read_file(path).map(|l| l.bytes).map_err(|e| e.to_string())
+    };
+    let mut rows = Vec::new();
+    folder::check(&root, &walked.files, &read, &AtomicBool::new(false), &mut |row| rows.push(row));
+    folder::flag(&mut rows);
+    if let Some(target) = &out {
+        xmlcraft_platform::files::write_file(target, folder::csv(&rows, !english).as_bytes())
+            .map_err(|e| ToolError::Failed(format!("{}: {e}", target.display())))?;
+    }
+    let listed: Vec<Value> = rows
+        .iter()
+        .map(|r| {
+            let amount = r.amount.map(|d| {
+                let (whole, fraction) = d.digits();
+                let sign = if d.is_negative() { "-" } else { "" };
+                let point = if fraction.is_empty() { "" } else { "." };
+                format!("{sign}{whole}{point}{fraction}")
+            });
+            let mut row = json!({
+                "file": r.file, "result": r.verdict.name(), "seller": r.seller, "seller_id": r.seller_id, "number": r.number, "date": r.date,
+                "currency": r.currency, "amount": amount, "iban": r.iban, "flags": r.flags,
+            });
+            match &r.verdict {
+                folder::Verdict::Invalid(n) => row["findings"] = json!(n),
+                folder::Verdict::Unreadable(why) => row["why"] = json!(why),
+                _ => {}
+            }
+            row
+        })
+        .collect();
+    json_result(json!({
+        "files": listed,
+        "truncated": walked.truncated,
+        "unreadable_folders": walked.unreadable,
+        "written": out.map(|p| p.display().to_string()),
+    }))
 }
 
 fn render_properties() -> Value {

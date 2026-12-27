@@ -69,6 +69,8 @@ pub(crate) enum Dialog {
     Preferences,
     /// What a model proposes (drawn by `ai/review.rs`; what it holds is in the app's AI state).
     Review,
+    /// Check a Folder of Invoices (drawn by `invoice_folder.rs`; what it holds is the app's own state).
+    InvoiceFolder,
     /// The kinds of document to start from (drawn by `new_from_template.rs`).
     NewFromTemplate(Box<crate::new_from_template::TemplateForm>),
     /// The snippets to choose from (drawn by `snippets.rs`).
@@ -144,6 +146,7 @@ impl Dialog {
             | Dialog::Updates(_)
             | Dialog::Preferences
             | Dialog::Review
+            | Dialog::InvoiceFolder
             | Dialog::NewFromTemplate(_)
             | Dialog::InsertSnippet(_)
             | Dialog::GenerateSchema(_)
@@ -290,6 +293,7 @@ impl XmlCraftApp {
             | Dialog::Updates(_)
             | Dialog::Preferences
             | Dialog::Review
+            | Dialog::InvoiceFolder
             | Dialog::NewFromTemplate(_)
             | Dialog::InsertSnippet(_)
             | Dialog::GenerateSchema(_)
@@ -327,6 +331,10 @@ impl XmlCraftApp {
         }
         if matches!(self.dialog, Some(Dialog::Review)) {
             self.show_review(ctx);
+            return;
+        }
+        if matches!(self.dialog, Some(Dialog::InvoiceFolder)) {
+            self.show_invoice_folder(ctx);
             return;
         }
         if matches!(self.dialog, Some(Dialog::Preferences)) {
