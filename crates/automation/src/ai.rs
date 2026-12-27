@@ -407,13 +407,15 @@ fn ai_read_invoice(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
     let (pages, pictures) = read_invoice::pages(&pdf, &cancel).map_err(|why| ToolError::Failed(format!("reading the PDF failed: {why}")))?;
     let access = access(a)?;
     let stop = AtomicBool::new(false);
-    let mut found =
+    let found =
         read_invoice::read_invoice(&pages, &pictures, &mut |prompt| xmlcraft_ai::complete(&*access.transport, &config, prompt, &stop, &mut |_| {}))
             .map_err(|e| ToolError::Failed(e.to_string()))?;
+    let mut draft = xmlcraft_engine::einvoice_draft::draft_from_json(&found.terms)
+        .map_err(|why| ToolError::Failed(format!("the model's answer is not complete: {why}. It read: {}", found.terms)))?;
     if profile == Some("xrechnung") {
-        found.draft.profile = xmlcraft_einvoice::write::Profile::XRechnung;
+        draft.profile = xmlcraft_einvoice::write::Profile::XRechnung;
     }
-    let made = read_invoice::against_pages(&found.draft, &pages).map_err(ToolError::Failed)?;
+    let made = read_invoice::against_pages(&draft, &pages).map_err(ToolError::Failed)?;
     let values: Vec<Value> = made
         .check
         .rows

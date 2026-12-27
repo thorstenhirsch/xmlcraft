@@ -66,13 +66,15 @@ pub enum OpenError {
     },
     /// The bytes are not what the name says they are (a `.bson` file that is not BSON).
     Invalid(String),
+    /// A PDF with no XML in it: the reason. An invoice may still be made from its pages.
+    NoXml(String),
 }
 
 impl std::fmt::Display for OpenError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             OpenError::TooLarge { len, max } => write!(f, "the file is {len} bytes, more than the {max} bytes XmlCraft opens"),
-            OpenError::Invalid(why) => f.write_str(why),
+            OpenError::Invalid(why) | OpenError::NoXml(why) => f.write_str(why),
         }
     }
 }
@@ -333,7 +335,7 @@ impl Document {
             .copied()
             .ok_or_else(|| {
                 let names: Vec<&str> = files.iter().map(|f| f.name.as_str()).collect();
-                OpenError::Invalid(if names.is_empty() {
+                OpenError::NoXml(if names.is_empty() {
                     "this PDF has no embedded file, so there is no XML to show".to_owned()
                 } else {
                     format!("this PDF has no embedded XML file (it has: {})", names.join(", "))
@@ -1677,11 +1679,11 @@ mod tests {
         let plain = pdf_with(&[("a.xml", "text#2Fxml", b"<a/>"), ("b.xml", "text#2Fxml", b"<b/>")]);
         assert_eq!(pdf_document(&plain).pdf_embedded_name(), Some("a.xml"));
         let no_xml = pdf_with(&[("logo.png", "image#2Fpng", &[1, 2, 3])]);
-        let Err(OpenError::Invalid(why)) = Document::from_bytes(1, Some(PathBuf::from("/d/x.pdf")), &no_xml, None) else { panic!("refused") };
+        let Err(OpenError::NoXml(why)) = Document::from_bytes(1, Some(PathBuf::from("/d/x.pdf")), &no_xml, None) else { panic!("refused") };
         assert!(why.contains("no embedded XML") && why.contains("logo.png"), "{why}");
         let Err(OpenError::Invalid(why)) = Document::from_bytes(1, Some(PathBuf::from("/d/x.pdf")), b"not a pdf", None) else { panic!("refused") };
         assert!(why.contains("cannot be opened"), "{why}");
-        let Err(OpenError::Invalid(why)) = Document::from_bytes(1, Some(PathBuf::from("/d/x.pdf")), &pdf_with(&[]), None) else { panic!("refused") };
+        let Err(OpenError::NoXml(why)) = Document::from_bytes(1, Some(PathBuf::from("/d/x.pdf")), &pdf_with(&[]), None) else { panic!("refused") };
         assert!(why.contains("no embedded file"), "{why}");
     }
 

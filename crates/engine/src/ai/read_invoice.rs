@@ -1,18 +1,21 @@
 //! Reading the terms of an invoice from the pages of a PDF: a model is sent their text (and a picture of a page that has none) and
-//! answers with the terms as an invoice draft takes them. The answer is not trusted: it is read strictly, the sums are computed by
-//! the writer and never taken from the model, and the XML made of it is held against the pages again (see
-//! [`crate::invoice_check`]), so that a person sees what the pages do not say.
+//! answers with the terms as an invoice draft takes them. The answer is not trusted: it is read strictly and asked about once, a
+//! value that is not of its kind is left out and named as unsure, the sums are computed by the writer and never taken from the
+//! model, and the XML made of it is held against the pages again (see [`crate::invoice_check`]), so that a person sees what the
+//! pages do not say.
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use serde_json::Value;
+use chrono::NaiveDate;
+use serde_json::{Map, Value};
 use xmlcraft_ai::{AiError, Prompt, Reply};
+use xmlcraft_einvoice::model::Decimal;
 use xmlcraft_einvoice::write::{Draft, DraftTotals};
 use xmlcraft_pdf_render::text::DocumentText;
 
 use super::opinion::{self, pages_text};
-use crate::einvoice_draft::draft_from_json;
+use crate::einvoice_draft::{draft_from_json, iso_date, plain_number};
 use crate::invoice_check::{self, Check};
 
 /// The most fields the model may name as unsure that are kept, and the longest name kept.
@@ -22,10 +25,11 @@ const MAX_PATH: usize = 80;
 /// The terms of an invoice as a model read them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Reading {
-    /// The terms, as [`draft_from_json`] takes them.
+    /// The terms, under the names [`draft_from_json`] takes. Something needed may still be missing (a line without a price):
+    /// `draft_from_json` says what, and a person fills it in.
     pub terms: Value,
-    pub draft: Draft,
-    /// The fields the model was not sure of, such as `seller.vat_id` or `lines.2.net_price` (lines counted from 1).
+    /// The fields the model was not sure of, or gave a value that could not be used, such as `seller.vat_id` or
+    /// `lines.2.net_price` (lines counted from 1).
     pub unsure: Vec<String>,
     /// The model that answered, where the provider says.
     pub model: String,
@@ -94,7 +98,155 @@ pub fn prompt(document: &DocumentText, pictures: &[(usize, Vec<u8>)]) -> Prompt 
     question
 }
 
-fn read(reply: &str) -> Result<(Value, Draft, Vec<String>), String> {
+/// What a value of the terms has to be.
+#[derive(Clone, Copy)]
+enum Want {
+    Text,
+    Date,
+    Number,
+    /// One text or a list of them.
+    Texts,
+    /// True or false.
+    Flag,
+    Object(&'static [(&'static str, Want)]),
+    Objects(&'static [(&'static str, Want)]),
+}
+
+const PARTY: &[(&str, Want)] = &[
+    ("name", Want::Text),
+    ("trading_name", Want::Text),
+    ("id", Want::Text),
+    ("street", Want::Texts),
+    ("postcode", Want::Text),
+    ("city", Want::Text),
+    ("country", Want::Text),
+    ("vat_id", Want::Text),
+    ("tax_number", Want::Text),
+    ("legal_id", Want::Text),
+    ("contact_name", Want::Text),
+    ("phone", Want::Text),
+    ("email", Want::Text),
+    ("electronic_address", Want::Text),
+];
+const PAYMENT: &[(&str, Want)] = &[
+    ("means_code", Want::Text),
+    ("iban", Want::Text),
+    ("bic", Want::Text),
+    ("account_name", Want::Text),
+    ("reference", Want::Text),
+    ("mandate", Want::Text),
+];
+const LINE: &[(&str, Want)] = &[
+    ("name", Want::Text),
+    ("description", Want::Text),
+    ("seller_item_id", Want::Text),
+    ("quantity", Want::Number),
+    ("unit", Want::Text),
+    ("net_price", Want::Number),
+    ("vat_category", Want::Text),
+    ("vat_rate", Want::Number),
+];
+const CHARGE: &[(&str, Want)] =
+    &[("charge", Want::Flag), ("amount", Want::Number), ("reason", Want::Text), ("vat_category", Want::Text), ("vat_rate", Want::Number)];
+const INVOICE: &[(&str, Want)] = &[
+    ("profile", Want::Text),
+    ("number", Want::Text),
+    ("type_code", Want::Text),
+    ("issue_date", Want::Date),
+    ("delivery_date", Want::Date),
+    ("delivery_country", Want::Text),
+    ("due_date", Want::Date),
+    ("currency", Want::Text),
+    ("buyer_reference", Want::Text),
+    ("order_reference", Want::Text),
+    ("notes", Want::Texts),
+    ("seller", Want::Object(PARTY)),
+    ("buyer", Want::Object(PARTY)),
+    ("payment_terms", Want::Text),
+    ("exemption_reason", Want::Text),
+    ("prepaid", Want::Number),
+    ("payment", Want::Object(PAYMENT)),
+    ("lines", Want::Objects(LINE)),
+    ("charges", Want::Objects(CHARGE)),
+];
+
+/// Puts the values of an answer into the shape a draft takes.
+struct Tidy {
+    /// Keys that mean nothing are left out too (else they stay, for [`draft_from_json`] to complain about).
+    drop_unknown: bool,
+    /// The paths of the values that were left out.
+    dropped: Vec<String>,
+}
+
+impl Tidy {
+    fn object(&mut self, map: &Map<String, Value>, keys: &[(&str, Want)], prefix: &str) -> Value {
+        let mut out = Map::new();
+        for (key, value) in map {
+            match keys.iter().find(|(k, _)| k == key) {
+                Some((_, want)) => {
+                    let path = if prefix.is_empty() { key.clone() } else { format!("{prefix}.{key}") };
+                    if let Some(value) = self.value(value, *want, &path) {
+                        out.insert(key.clone(), value);
+                    }
+                }
+                None if self.drop_unknown => {}
+                None => {
+                    out.insert(key.clone(), value.clone());
+                }
+            }
+        }
+        Value::Object(out)
+    }
+
+    /// `value` as `want`, or nothing. A `null` or an empty text is simply absent; anything else left out is noted.
+    fn value(&mut self, value: &Value, want: Want, path: &str) -> Option<Value> {
+        if value.is_null() || value.as_str().is_some_and(|s| s.trim().is_empty()) {
+            return None;
+        }
+        let usable = match (want, value) {
+            (Want::Text, Value::String(_) | Value::Number(_)) => Some(value.clone()),
+            (Want::Date, Value::String(text)) => {
+                let date = iso_date(text);
+                NaiveDate::parse_from_str(&date, "%Y-%m-%d").is_ok().then_some(Value::String(date))
+            }
+            (Want::Number, Value::Number(_)) => Some(value.clone()),
+            (Want::Number, Value::String(text)) => {
+                let number = plain_number(text);
+                Decimal::parse(&number).is_some().then_some(Value::String(number))
+            }
+            (Want::Texts, Value::String(_)) => Some(value.clone()),
+            (Want::Texts, Value::Array(list)) => {
+                let texts: Vec<Value> = list.iter().filter_map(|v| v.as_str().map(|s| Value::String(s.to_owned()))).collect();
+                Some(Value::Array(texts))
+            }
+            (Want::Flag, Value::Bool(_)) => Some(value.clone()),
+            (Want::Flag, Value::String(text)) => text.trim().parse::<bool>().ok().map(Value::Bool),
+            (Want::Object(keys), Value::Object(map)) => Some(self.object(map, keys, path)),
+            (Want::Objects(keys), Value::Array(list)) => {
+                let mut out = Vec::new();
+                for (index, item) in list.iter().enumerate() {
+                    if let Some(map) = item.as_object() {
+                        out.push(self.object(map, keys, &format!("{path}.{}", index.saturating_add(1))));
+                    }
+                }
+                Some(Value::Array(out))
+            }
+            _ => None,
+        };
+        if usable.is_none() {
+            self.dropped.push(path.to_owned());
+        }
+        usable
+    }
+}
+
+/// An answer, read.
+struct Answer {
+    terms: Value,
+    unsure: Vec<String>,
+}
+
+fn read(reply: &str, drop_unknown: bool) -> Result<Answer, String> {
     let answer = xmlcraft_ai::extract::json(reply).ok_or("it is not a JSON object")?;
     // (Some models leave the wrapper out and answer with the terms themselves.)
     let terms = match answer.get("invoice") {
@@ -108,16 +260,30 @@ fn read(reply: &str) -> Result<(Value, Draft, Vec<String>), String> {
         }
         None => return Err("it has no \"invoice\"".to_owned()),
     };
-    let draft = draft_from_json(&terms)?;
-    let unsure = answer
-        .get("unsure")
-        .and_then(Value::as_array)
-        .map(|list| list.iter().filter_map(Value::as_str).take(MAX_UNSURE).map(|path| path.chars().take(MAX_PATH).collect()).collect())
-        .unwrap_or_default();
-    Ok((terms, draft, unsure))
+    let map = terms.as_object().ok_or("\"invoice\" is an object")?;
+    let mut tidy = Tidy { drop_unknown, dropped: Vec::new() };
+    let terms = tidy.object(map, INVOICE, "");
+    let said = answer.get("unsure").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str);
+    let mut unsure: Vec<String> = Vec::new();
+    for path in tidy.dropped.iter().map(String::as_str).chain(said).take(MAX_UNSURE) {
+        let path: String = path.chars().take(MAX_PATH).collect();
+        if !unsure.contains(&path) {
+            unsure.push(path);
+        }
+    }
+    Ok(Answer { terms, unsure })
 }
 
-/// Ask for the terms; an answer that cannot be used is said so once and asked again.
+/// Why `read` gave nothing a draft takes, if so.
+fn problem(read: &Result<Answer, String>) -> Option<String> {
+    match read {
+        Ok(answer) => draft_from_json(&answer.terms).err(),
+        Err(why) => Some(why.clone()),
+    }
+}
+
+/// Ask for the terms; an answer that cannot be used as it is is said so once and asked again. What the second answer (or else the
+/// first) holds of an invoice is returned, without the parts that mean nothing.
 pub fn read_invoice(
     document: &DocumentText,
     pictures: &[(usize, Vec<u8>)],
@@ -125,15 +291,23 @@ pub fn read_invoice(
 ) -> Result<Reading, AiError> {
     let mut question = prompt(document, pictures);
     let mut reply = ask(&question)?;
-    let mut answer = read(&reply.text);
-    if let Err(why) = &answer {
-        let problem = format!("That could not be used: {why}. Reply with the corrected JSON object only.");
-        question.ask_again(reply.text, problem);
+    let mut earlier = None;
+    if let Some(why) = problem(&read(&reply.text, false)) {
+        let again = format!("That could not be used: {why}. Reply with the corrected JSON object only.");
+        earlier = Some(reply.text.clone());
+        question.ask_again(reply.text, again);
         reply = ask(&question)?;
-        answer = read(&reply.text);
     }
-    let (terms, draft, unsure) = answer.map_err(|why| AiError::Unusable(format!("the answer is not an invoice: {why}")))?;
-    Ok(Reading { terms, draft, unsure, model: reply.model, sent: question.shown() })
+    let holds = |answer: &Answer| answer.terms.as_object().is_some_and(|m| !m.is_empty());
+    let answer = read(&reply.text, true).and_then(|a| if holds(&a) { Ok(a) } else { Err("it holds no term of an invoice".to_owned()) });
+    let answer = match (answer, earlier) {
+        (Ok(answer), _) => answer,
+        (Err(why), Some(first)) => {
+            read(&first, true).ok().filter(holds).ok_or_else(|| AiError::Unusable(format!("the answer is not an invoice: {why}")))?
+        }
+        (Err(why), None) => return Err(AiError::Unusable(format!("the answer is not an invoice: {why}"))),
+    };
+    Ok(Reading { terms: answer.terms, unsure: answer.unsure, model: reply.model, sent: question.shown() })
 }
 
 #[cfg(test)]
@@ -168,20 +342,21 @@ mod tests {
     fn the_pages_are_sent_and_the_terms_read_strictly() {
         let pages = document(&["Rechnung RE-7", "2 x Arbeit 80,50"]);
         let found = read_invoice(&pages, &[], &mut answers(&[GOOD])).expect("read");
-        assert_eq!((found.draft.number.as_str(), found.draft.lines.len()), ("RE-7", 1));
+        let draft = draft_from_json(&found.terms).expect("a draft");
+        assert_eq!((draft.number.as_str(), draft.lines.len()), ("RE-7", 1));
         assert_eq!(found.unsure, ["seller.country"]);
         assert!(found.sent.contains("2 x Arbeit 80,50") && found.sent.contains("Totals are not asked for"), "{}", found.sent);
         // Without the wrapper.
         let bare = r#"{"number":"RE-8","lines":[],"unsure":["number"]}"#;
         let found = read_invoice(&pages, &[], &mut answers(&[bare])).expect("read");
-        assert_eq!((found.draft.number.as_str(), found.unsure.len()), ("RE-8", 1));
+        assert_eq!((found.terms["number"].as_str(), found.unsure.len()), (Some("RE-8"), 1));
     }
 
     #[test]
     fn the_sums_are_computed_and_held_against_the_pages() {
         let pages = document(&["Rechnung RE-7 vom 01.11.2026", "A GmbH", "Arbeit 2 80,50 161,00", "Summe 161,00", "Gesamtbetrag 999,00 EUR"]);
         let found = read_invoice(&pages, &[], &mut answers(&[GOOD])).expect("read");
-        let made = against_pages(&found.draft, &pages).expect("written");
+        let made = against_pages(&draft_from_json(&found.terms).expect("a draft"), &pages).expect("written");
         assert_eq!((made.totals.tax_basis.to_string(), made.totals.grand_total.to_string()), ("161.00".to_owned(), "191.59".to_owned()));
         let row = |path: &str| made.check.rows.iter().find(|r| r.path == path).unwrap_or_else(|| panic!("no {path}: {:?}", made.check.rows));
         assert_eq!(row("number").status, invoice_check::Status::Found);
@@ -195,9 +370,36 @@ mod tests {
         let pages = document(&["Rechnung RE-7"]);
         let wrong = r#"{"invoice":{"number":"RE-7","total":"999.00"}}"#;
         let found = read_invoice(&pages, &[], &mut answers(&[wrong, GOOD])).expect("read the second time");
-        assert_eq!(found.draft.number, "RE-7");
+        assert_eq!(found.terms["number"], "RE-7");
         assert!(found.sent.contains("has no `total`"), "{}", found.sent);
-        let failed = read_invoice(&pages, &[], &mut answers(&["no", wrong]));
-        assert!(matches!(&failed, Err(AiError::Unusable(why)) if why.contains("total")), "{failed:?}");
+        // Asked twice and still no better: what is of an invoice is taken, the rest left out.
+        for answers_given in [["no", wrong], [wrong, "no"]] {
+            let found = read_invoice(&pages, &[], &mut answers(&answers_given)).expect("read");
+            assert_eq!(found.terms, serde_json::json!({ "number": "RE-7" }), "{answers_given:?}");
+        }
+        for answers_given in [["no", "no"], [r#"{"invoice":{}}"#, r#"{"invoice":{"total":"1"}}"#]] {
+            let failed = read_invoice(&pages, &[], &mut answers(&answers_given));
+            assert!(matches!(&failed, Err(AiError::Unusable(_))), "{failed:?}");
+        }
+    }
+
+    #[test]
+    fn a_value_of_the_wrong_kind_is_left_out_and_named_and_a_german_one_is_taken() {
+        let pages = document(&["Rechnung RE-9"]);
+        let odd = r#"{"invoice":{"number":"RE-9","issue_date":"14.12.2026","due_date":"bald","prepaid":false,"payment":null,
+            "seller":{"name":"A","vat_id":{}},"lines":[{"name":"x","quantity":"2","net_price":"1.234,50","vat_rate":19},"noise"]}}"#;
+        // One answer is enough: nothing here needs the model to be asked again.
+        let found = read_invoice(&pages, &[], &mut answers(&[odd])).expect("read");
+        assert!(!found.sent.contains("That could not be used"), "{}", found.sent);
+        assert_eq!((found.terms["issue_date"].as_str(), found.terms["lines"][0]["net_price"].as_str()), (Some("2026-12-14"), Some("1234.50")));
+        let mut unsure = found.unsure.clone();
+        unsure.sort();
+        assert_eq!(unsure, ["due_date", "prepaid", "seller.vat_id"]);
+        assert_eq!(found.terms["lines"].as_array().map(Vec::len), Some(1));
+        draft_from_json(&found.terms).expect("a draft");
+        // A line without a price stays, for a person to fill in; the draft says what is missing.
+        let unpriced = r#"{"invoice":{"number":"RE-9","lines":[{"name":"x","vat_rate":19}]}}"#;
+        let found = read_invoice(&pages, &[], &mut answers(&[unpriced, unpriced])).expect("read");
+        assert!(draft_from_json(&found.terms).is_err_and(|why| why.contains("net_price is needed")));
     }
 }

@@ -2494,10 +2494,10 @@ area = "E"
 tier = "P2"
 milestone = "M9"
 status = "partial"
-commands = []
+commands = ["xml.einvoice_new"]
 tools = ["einvoice_create"]
-evidence = ["crates/einvoice/tests/write.rs::the_sums_are_exact_and_one_row_per_rate", "crates/einvoice/tests/write.rs::what_is_written_is_read_back_and_passes_the_rules", "crates/einvoice/tests/write.rs::every_way_of_charging_no_vat_passes_the_rules", "crates/engine/src/einvoice_draft.rs::an_invoice_is_read_from_json_and_nothing_is_passed_over", "crates/automation/tests/einvoice.rs::einvoice_create_writes_an_invoice_checks_it_and_never_replaces_a_file_unasked"]
-notes = "Line amounts, the VAT breakdown and the totals are computed in exact decimals; allowances, charges, prepaid amounts and every VAT category are written; the result is checked with the shipped schema and rules. Missing: a form in the app (only `einvoice_create` writes one), allowances on a line, price base quantities, invoicing periods, a payee or a different delivery address, attachments, and UBL."
+evidence = ["crates/ui-egui/tests/invoice_form.rs::an_invoice_is_typed_the_sums_are_computed_and_the_xml_opens", "crates/ui-egui/tests/invoice_form.rs::the_e_rechnung_tool_leads_to_a_new_invoice_when_there_is_none", "crates/einvoice/tests/write.rs::the_sums_are_exact_and_one_row_per_rate", "crates/einvoice/tests/write.rs::what_is_written_is_read_back_and_passes_the_rules", "crates/einvoice/tests/write.rs::every_way_of_charging_no_vat_passes_the_rules", "crates/engine/src/einvoice_draft.rs::an_invoice_is_read_from_json_and_nothing_is_passed_over", "crates/automation/tests/einvoice.rs::einvoice_create_writes_an_invoice_checks_it_and_never_replaces_a_file_unasked"]
+notes = "Line amounts, the VAT breakdown and the totals are computed in exact decimals; allowances, charges, prepaid amounts and every VAT category are written; the result is checked with the shipped schema and rules. Tools ▸ New E-Invoice opens a form that computes the sums and checks the rules as the terms are typed (numbers and dates as written in German or English) and opens the XML as a new document. Missing: a way to keep your own company data for the next invoice, allowances on a line, price base quantities, invoicing periods, a payee or a different delivery address, attachments, and UBL."
 
 [[feature]]
 id = "einvoice.window"
@@ -2579,10 +2579,10 @@ area = "E"
 tier = "P2"
 milestone = "M22"
 status = "partial"
-commands = []
+commands = ["xml.einvoice_from_pdf"]
 tools = ["ai_read_invoice"]
-evidence = ["crates/engine/src/ai/read_invoice.rs::the_sums_are_computed_and_held_against_the_pages", "crates/automation/tests/ai.rs::an_invoice_pdf_is_read_into_xml_with_sums_of_our_own_that_are_held_against_the_pages"]
-notes = "A model is sent the text of the pages (pictures of pages without text) and answers with the terms; they are read strictly, the sums are computed by the writer, and each value of the XML is looked for on the pages. A tool only so far: the window has no review of the values yet. A value found on the page is not proof that it stands in the right field."
+evidence = ["crates/engine/src/ai/read_invoice.rs::the_sums_are_computed_and_held_against_the_pages", "crates/engine/src/ai/read_invoice.rs::a_value_of_the_wrong_kind_is_left_out_and_named_and_a_german_one_is_taken", "crates/automation/tests/ai.rs::an_invoice_pdf_is_read_into_xml_with_sums_of_our_own_that_are_held_against_the_pages", "crates/ui-egui/tests/invoice_form.rs::a_pdf_is_read_by_a_model_after_the_warning_and_checked_against_its_pages", "crates/ui-egui/tests/invoice_form.rs::a_pdf_without_xml_is_offered_for_an_invoice", "crates/ui-egui/tests/invoice_form.rs::always_allow_sends_without_the_warning_the_next_time"]
+notes = "A model is sent the text of the pages (pictures of pages without text) and answers with the terms; an answer that cannot be used is asked about once and a value not of its kind is left out and named. The sums are computed by the writer, and each value of the XML is looked for on the pages. Tools ▸ E-Invoice from a PDF (also offered when a PDF without XML is opened) shows the pages beside the form, marks each value as found, different, missing or unsure, and a click shows its place. One run against the free gateway with a synthetic one-page invoice read every value right; scanned pages and real-world layouts are unmeasured. A value found on the page is not proof that it stands in the right field. The XML is not attached to the original PDF yet."
 
 [[feature]]
 id = "einvoice.ai-second-opinion"
