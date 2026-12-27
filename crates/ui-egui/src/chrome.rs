@@ -436,7 +436,7 @@ fn schema_button(app: &mut XmlCraftApp, ui: &mut egui::Ui, compact: bool, ids: &
                 let enabled = app.command_enabled(spec);
                 let mut item = ui.add_enabled(enabled, egui::Button::new(crate::i18n::t(spec.label)));
                 if (id == "xml.load_schema" || id == "xml.schema_resolution") && !enabled {
-                    item = item.on_disabled_hover_text(tl!("This document names no schema."));
+                    item = item.on_disabled_hover_text(app.no_schema_link());
                 }
                 if item.clicked() {
                     app.execute(id);

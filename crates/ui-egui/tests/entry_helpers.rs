@@ -133,6 +133,17 @@ fn an_entity_is_put_as_a_reference() {
 }
 
 #[test]
+fn a_document_checked_against_relax_ng_is_not_said_to_have_no_schema() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut h = shell();
+    let path = file(dir.path(), "a.xml", "<?xml-model href=\"r.rng\" schematypens=\"http://relaxng.org/ns/structure/1.0\"?>\n<r/>");
+    assert!(h.state_mut().open_path(&path));
+    h.run_steps(8);
+    assert!(h.query_by_label("Not for RELAX NG yet").is_some());
+    assert!(h.query_by_label("No DTD or schema").is_none());
+}
+
+#[test]
 fn a_document_without_a_doctype_says_so() {
     let dir = tempfile::tempdir().expect("dir");
     let mut h = shell();

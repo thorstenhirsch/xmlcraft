@@ -198,6 +198,8 @@ fn is_sch(el: &El, local: &str) -> bool {
 /// The Schematron namespace.
 pub const SCHEMATRON_NS: &str = "http://purl.oclc.org/dsdl/schematron";
 
+const RELAX_NG_NS: &str = "http://relaxng.org/ns/structure/1.0";
+
 /// `href` taken from the file at `base` (both as the root schema names them): a relative reference is joined to the folder of `base`,
 /// with `.` and `..` steps worked out. A reference with a scheme or an absolute path is itself.
 fn relative_to(base: &str, href: &str) -> String {
@@ -314,10 +316,13 @@ impl Schema {
         let tree = dom::build(&parsed.syntax());
         let Some(root) = tree.elements.first().cloned() else { return fail("the schema has no root element", None) };
         if !is_sch(&root, "schema") {
-            return fail(
-                "this is not a Schematron schema (the root element is not `schema` in the Schematron namespace)",
-                Some(root.name_range.clone()),
-            );
+            // (DocBook's header names its grammar a second time as the rules: they are annotations inside it.)
+            let why = if root.namespace.as_deref() == Some(RELAX_NG_NS) {
+                "rules inside a RELAX NG schema are not checked yet"
+            } else {
+                "this is not a Schematron schema (the root element is not `schema` in the Schematron namespace)"
+            };
+            return fail(why, Some(root.name_range.clone()));
         }
         let declared = root.declarations.iter().filter_map(|(p, uri)| Some((p.clone()?, uri.clone()))).collect();
         let reader = Reader { text, tree, base: base.to_owned() };
@@ -1524,6 +1529,14 @@ fn unquote(representation: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// DocBook's header names its RELAX NG schema a second time, as the Schematron rules: they are annotations inside the grammar.
+    #[test]
+    fn rules_embedded_in_a_relax_ng_schema_are_said_not_to_be_checked() {
+        let rng = "<grammar xmlns=\"http://relaxng.org/ns/structure/1.0\" xmlns:s=\"http://purl.oclc.org/dsdl/schematron\"><start><element name=\"r\"><s:pattern><s:rule context=\"r\"><s:assert test=\"@v\">v</s:assert></s:rule></s:pattern><empty/></element></start></grammar>";
+        let error = Schema::parse(rng, &|_| None).expect_err("not read");
+        assert_eq!(error.message, "rules inside a RELAX NG schema are not checked yet");
+    }
 
     #[test]
     fn an_href_is_taken_from_the_file_that_names_it() {
