@@ -124,10 +124,22 @@ pub fn prompt(check: &Check, document: &DocumentText, pictures: &[(usize, Vec<u8
         let _ = writeln!(user, "A bank account on page {} that the XML does not have: {}", extra.place.page + 1, extra.value);
     }
     user.push_str("\nThe pages:\n");
+    pages_text(&mut user, document, pictures);
+    let mut question = Prompt::new(system, user);
+    for (_, png) in pictures {
+        question.attach_png(png.clone());
+    }
+    question
+}
+
+/// At most `most` characters of the text of `value`, trimmed.
+/// The text of the pages as a model is sent it, added to `out`; a page whose picture is attached is only named.
+pub(super) fn pages_text(out: &mut String, document: &DocumentText, pictures: &[(usize, Vec<u8>)]) {
     for (index, page) in document.pages.iter().take(MAX_PAGES).enumerate() {
-        let _ = writeln!(user, "--- page {} ---", index + 1);
+        // Writing to a String does not fail.
+        let _ = writeln!(out, "--- page {} ---", index + 1);
         if pictures.iter().any(|(p, _)| *p == index) {
-            user.push_str("(no text; its picture is attached)\n");
+            out.push_str("(no text; its picture is attached)\n");
             continue;
         }
         let mut text = page.lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n");
@@ -139,20 +151,14 @@ pub fn prompt(check: &Check, document: &DocumentText, pictures: &[(usize, Vec<u8
         if text.is_empty() {
             text.push_str("(no text)");
         }
-        user.push_str(&text);
-        user.push('\n');
+        out.push_str(&text);
+        out.push('\n');
     }
     if document.pages.len() > MAX_PAGES {
-        let _ = writeln!(user, "(and {} more pages, which are not sent)", document.pages.len() - MAX_PAGES);
+        let _ = writeln!(out, "(and {} more pages, which are not sent)", document.pages.len() - MAX_PAGES);
     }
-    let mut question = Prompt::new(system, user);
-    for (_, png) in pictures {
-        question.attach_png(png.clone());
-    }
-    question
 }
 
-/// At most `most` characters of the text of `value`, trimmed.
 fn short(value: Option<&Value>, most: usize) -> String {
     let text = value.and_then(Value::as_str).unwrap_or_default().trim();
     let mut out: String = text.chars().take(most).collect();

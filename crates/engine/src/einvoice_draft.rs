@@ -42,18 +42,20 @@ impl<'a> Object<'a> {
     }
 
     fn date(&mut self, key: &'static str) -> Result<Option<NaiveDate>, String> {
-        let text = self.text(key)?;
+        let wrong = format!("{} is a date written 2026-11-30", self.name(key));
+        let text = self.text(key).map_err(|_| wrong.clone())?;
         match text.trim() {
             "" => Ok(None),
-            t => NaiveDate::parse_from_str(t, "%Y-%m-%d").map(Some).map_err(|_| format!("{} is a date written 2026-11-30", self.name(key))),
+            t => NaiveDate::parse_from_str(t, "%Y-%m-%d").map(Some).map_err(|_| wrong),
         }
     }
 
     fn decimal(&mut self, key: &'static str) -> Result<Option<Decimal>, String> {
-        let text = self.text(key)?;
+        let wrong = format!("{} is a number with a decimal point, such as 1234.50", self.name(key));
+        let text = self.text(key).map_err(|_| wrong.clone())?;
         match text.trim() {
             "" => Ok(None),
-            t => Decimal::parse(t).map(Some).ok_or_else(|| format!("{} is a number with a decimal point, such as 1234.50", self.name(key))),
+            t => Decimal::parse(t).map(Some).ok_or(wrong),
         }
     }
 
@@ -185,10 +187,39 @@ pub fn draft_from_json(value: &Value) -> Result<Draft, String> {
     Ok(draft)
 }
 
+/// A date as a draft takes it: `30.11.2026` becomes `2026-11-30`. Anything else stays, for [`draft_from_json`] to say what is wrong.
+pub fn iso_date(text: &str) -> String {
+    let text = text.trim();
+    NaiveDate::parse_from_str(text, "%d.%m.%Y").map_or_else(|_| text.to_owned(), |date| date.format("%Y-%m-%d").to_string())
+}
+
+/// A number as a draft takes it: `1.234,50` and `1,234.50` become `1234.50`. Where both signs are there, the last one is the
+/// decimal one; a single comma is a decimal comma.
+pub fn plain_number(text: &str) -> String {
+    let text: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    match (text.rfind(','), text.rfind('.')) {
+        (Some(comma), Some(point)) if comma > point => text.replace('.', "").replace(',', "."),
+        (Some(_), Some(_)) => text.replace(',', ""),
+        (Some(_), None) if text.matches(',').count() == 1 => text.replace(',', "."),
+        _ => text,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn numbers_and_dates_are_taken_as_they_are_written() {
+        for (typed, plain) in
+            [("1.234,50", "1234.50"), ("1,234.50", "1234.50"), ("12,5", "12.5"), ("19", "19"), ("-3,00", "-3.00"), ("1 000", "1000")]
+        {
+            assert_eq!(plain_number(typed), plain, "{typed}");
+        }
+        assert_eq!((iso_date("30.11.2026").as_str(), iso_date(" 2026-11-30 ").as_str()), ("2026-11-30", "2026-11-30"));
+        assert_eq!(iso_date("31.02.2026"), "31.02.2026", "kept, so that the draft says it is no date");
+    }
 
     #[test]
     fn an_invoice_is_read_from_json_and_nothing_is_passed_over() {

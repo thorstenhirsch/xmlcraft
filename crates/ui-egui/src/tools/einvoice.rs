@@ -537,6 +537,20 @@ struct DocFacts {
 }
 
 /// The body of the E-Rechnung panel.
+/// The two ways to an invoice when there is none to work on.
+fn starting(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
+    egui::Frame::NONE.inner_margin(egui::Margin::symmetric(16, 8)).show(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            if kit::pill(ui, kit::PillKind::Primary, Some("receipt-text"), tl!("New E-Invoice…")).clicked() {
+                app.new_invoice();
+            }
+            if kit::pill(ui, kit::PillKind::Secondary, Some("file-text"), tl!("From a PDF…")).clicked() {
+                app.pick_invoice_read(ui.ctx());
+            }
+        });
+    });
+}
+
 pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
     let bound = tools::bound(app);
     let invoice = app.active_bar_kind(ui.ctx()) == Some(crate::bar_actions::BarKind::Invoice);
@@ -554,7 +568,8 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
                 ui,
                 tl!("E-Rechnung needs an invoice"),
                 tl!("Open an XRechnung, ZUGFeRD / Factur-X, Peppol, UBL or CII invoice, or a PDF that carries one."),
-            )
+            );
+            starting(ui, app);
         });
         return;
     };
@@ -566,6 +581,7 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
                 tl!("This document is no e-invoice"),
                 tl!("E-Rechnung works on UBL and CII invoices and credit notes, FatturaPA, and PDFs that carry one."),
             );
+            starting(ui, app);
         });
         return;
     }

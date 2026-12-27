@@ -1,7 +1,7 @@
 //! The AI tools: what would answer (`ai_status`), which models a provider has (`ai_models`), what a problem means (`ai_explain`),
 //! putting problems right (`ai_fix`), an XPath expression for a question in words (`ai_query`), a transformation for a
-//! result described in words (`ai_transform`), realistic values for a sample (`ai_fill_values`) and a second opinion on an
-//! invoice PDF (`ai_check_invoice`).
+//! result described in words (`ai_transform`), realistic values for a sample (`ai_fill_values`), a second opinion on an
+//! invoice PDF (`ai_check_invoice`) and the terms of an invoice read from its PDF (`ai_read_invoice`).
 //!
 //! Nothing is sent to a provider unless the program gave the session [`AiAccess`] (`xmlcraft-cli … --allow-ai`): the person who
 //! starts the tools decides that text may leave the computer, as `AGENTS.md` §4 says.
@@ -16,6 +16,7 @@ use xmlcraft_engine::ai::fix;
 use xmlcraft_engine::ai::grammar::{Check, Grammar, Kind as GrammarKindGiven};
 use xmlcraft_engine::ai::opinion;
 use xmlcraft_engine::ai::query;
+use xmlcraft_engine::ai::read_invoice;
 use xmlcraft_engine::ai::transform;
 use xmlcraft_engine::ai::values;
 use xmlcraft_engine::generate::{GrammarKind, grammar_kind};
@@ -111,7 +112,25 @@ pub(crate) fn tools() -> Vec<ToolDef> {
         map.insert("provider".into(), provider.clone());
         map.insert("model".into(), json!({ "type": "string", "description": "The model to ask instead of the provider's default" }));
     }
+    let read_properties = json!({
+        "pdf": { "type": "string", "description": "The invoice to read, a PDF (inside the root)" },
+        "output": { "type": "string", "description": "Also write the invoice as CII XML to this file" },
+        "overwrite": { "type": "boolean" },
+        "profile": { "type": "string", "enum": ["en16931", "xrechnung"] },
+        "show_sent": { "type": "boolean", "description": "Also return everything that was sent to the provider" },
+        "provider": provider.clone(),
+        "model": { "type": "string", "description": "The model to ask instead of the provider's default" }
+    });
     vec![
+        ToolDef {
+            name: "ai_read_invoice",
+            title: "Read an invoice PDF into an e-invoice with AI",
+            description: "Ask a model for the terms of an invoice from its PDF (the text of its pages, and pictures of pages that have no text, are sent to the provider; needs --allow-ai). The answer is read strictly, the sums are computed by XmlCraft and never taken from the model, and every value of the XML made of it is looked for on the pages (`values`: found, different or missing), so check what is not found before using it. With `output`, the CII XML is written and held against the rules. `einvoice_create` writes an invoice from terms you give yourself.",
+            input_schema: json!({ "type": "object", "properties": read_properties, "required": ["pdf"], "additionalProperties": false }),
+            read_only: false,
+            destructive: false,
+            handler: ai_read_invoice,
+        },
         ToolDef {
             name: "ai_check_invoice",
             title: "A second opinion on an invoice PDF with AI",
@@ -371,6 +390,55 @@ fn ai_check_invoice(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
         "left_out": found.left_out,
         "pictures_sent": pictures.iter().map(|(p, _)| p + 1).collect::<Vec<_>>(),
     });
+    if args.get("show_sent").and_then(Value::as_bool).unwrap_or(false) {
+        out["sent"] = json!(found.sent);
+    }
+    json_result(out)
+}
+
+fn ai_read_invoice(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
+    let config = config(access(a)?, args)?;
+    let Some(path) = text_arg(args, "pdf") else { return Err(ToolError::InvalidArgs("pdf is the path of the invoice to read".into())) };
+    let output = text_arg(args, "output");
+    let overwrite = crate::einvoice::overwrite_arg(args)?;
+    let profile = text_arg(args, "profile");
+    let pdf = Arc::new(crate::einvoice::read_side_file_any(a, path)?);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let (pages, pictures) = read_invoice::pages(&pdf, &cancel).map_err(|why| ToolError::Failed(format!("reading the PDF failed: {why}")))?;
+    let access = access(a)?;
+    let stop = AtomicBool::new(false);
+    let found =
+        read_invoice::read_invoice(&pages, &pictures, &mut |prompt| xmlcraft_ai::complete(&*access.transport, &config, prompt, &stop, &mut |_| {}))
+            .map_err(|e| ToolError::Failed(e.to_string()))?;
+    let mut draft = xmlcraft_engine::einvoice_draft::draft_from_json(&found.terms)
+        .map_err(|why| ToolError::Failed(format!("the model's answer is not complete: {why}. It read: {}", found.terms)))?;
+    if profile == Some("xrechnung") {
+        draft.profile = xmlcraft_einvoice::write::Profile::XRechnung;
+    }
+    let made = read_invoice::against_pages(&draft, &pages).map_err(ToolError::Failed)?;
+    let values: Vec<Value> = made
+        .check
+        .rows
+        .iter()
+        .map(|r| {
+            json!({ "label": r.label, "path": r.path, "value": r.value, "status": r.status.name(), "on_page": r.page_value, "page": r.place.map(|p| p.page + 1) })
+        })
+        .collect();
+    let mut out = json!({
+        "provider": config.provider.id(),
+        "model": if found.model.is_empty() { config.model.as_str() } else { found.model.as_str() },
+        "invoice": found.terms,
+        "unsure": found.unsure,
+        "totals": crate::einvoice::draft_totals_json(&made.totals),
+        "values": values,
+        "pictures_sent": pictures.iter().map(|(p, _)| p + 1).collect::<Vec<_>>(),
+    });
+    if let Some(output) = output {
+        let written = crate::einvoice::write_invoice(a, &made.xml, output, overwrite)?;
+        if let (Some(out), Some(written)) = (out.as_object_mut(), written.as_object()) {
+            out.extend(written.clone());
+        }
+    }
     if args.get("show_sent").and_then(Value::as_bool).unwrap_or(false) {
         out["sent"] = json!(found.sent);
     }

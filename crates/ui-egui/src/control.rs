@@ -656,6 +656,8 @@ impl Host for crate::XmlCraftApp {
             // The E-Rechnung tool: its tab, whether it waits for a validation or a PDF, and the last report of an invoice.
             "einvoice": self.einvoice.state(),
             "invoice_folder": self.folder_check.state(),
+            // New E-Invoice; null when it is closed.
+            "invoice_form": self.invoice_form_state(),
             // The Preview tool: how the page is shown, whether the browser view is up.
             "preview": self.preview.state(),
             // The XBRL tool: its tab, whether it is reading, and what it shows (counts of facts, contexts, units, findings, rows listed).

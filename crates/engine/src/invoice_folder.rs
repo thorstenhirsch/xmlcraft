@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use xmlcraft_einvoice::model::Decimal;
 
-use crate::Document;
+use crate::{Document, OpenError};
 
 /// The most files of one check.
 pub const MAX_FILES: usize = 2_000;
@@ -99,12 +99,16 @@ impl Entry {
 
 /// Read one file: the XML itself, or the XML embedded in a PDF.
 pub fn entry(path: PathBuf, file: String, bytes: &[u8]) -> Entry {
-    let read = crate::guard(|| Document::from_bytes(0, Some(path.clone()), bytes, None).map(|d| d.editor().text()).map_err(|e| e.to_string()));
+    let read = crate::guard(|| {
+        Document::from_bytes(0, Some(path.clone()), bytes, None)
+            .map(|d| d.editor().text())
+            .map_err(|e| (matches!(e, OpenError::NoXml(_)), e.to_string()))
+    });
     let text = match read {
         Ok(Ok(text)) => text,
         // (A PDF with no XML in it is no invoice of ours, and not a damaged file.)
-        Ok(Err(why)) if why.contains("no embedded") => return Entry::new(path, file, Verdict::NoInvoice),
-        Ok(Err(why)) | Err(why) => return Entry::unreadable(path, file, why),
+        Ok(Err((true, _))) => return Entry::new(path, file, Verdict::NoInvoice),
+        Ok(Err((false, why))) | Err(why) => return Entry::unreadable(path, file, why),
     };
     if crate::einvoice::detect_einvoice(&text).is_none() {
         return Entry::new(path, file, Verdict::NoInvoice);
