@@ -25,6 +25,15 @@ impl XmlCraftApp {
         schema_link(self.active_analysis()?)
     }
 
+    /// Why there is no [`SchemaLink`] for the document in front.
+    pub(crate) fn no_schema_link(&self) -> &'static str {
+        if self.active_analysis().is_some_and(|a| a.relaxng.is_some()) {
+            tl!("This is for a DTD or an XML Schema, and the document names a RELAX NG schema.")
+        } else {
+            tl!("This document names no schema.")
+        }
+    }
+
     /// Ask for the schema the document in front names, and open it when it has been found.
     pub(crate) fn load_schema(&mut self) {
         let Some(doc) = self.session.active_document() else { return };
@@ -32,7 +41,7 @@ impl XmlCraftApp {
         let base = doc.path().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
         let current = self.active_analysis().is_some_and(|a| a.version == version);
         let Some(link) = self.active_schema_link() else {
-            self.status = tl!("This document names no schema.").to_owned();
+            self.status = self.no_schema_link().to_owned();
             return;
         };
         if !current {
@@ -56,7 +65,7 @@ impl XmlCraftApp {
         let base = doc.path().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
         let current = self.active_analysis().is_some_and(|a| a.version == version);
         let Some(link) = self.active_schema_link() else {
-            self.status = tl!("This document names no schema.").to_owned();
+            self.status = self.no_schema_link().to_owned();
             return;
         };
         if !current {

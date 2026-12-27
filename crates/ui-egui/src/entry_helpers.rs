@@ -459,6 +459,15 @@ fn waiting(ui: &mut egui::Ui, app: &XmlCraftApp, id: u64) -> bool {
         }
         return true;
     }
+    if view.analysis.as_ref().is_some_and(|a| a.relaxng.is_some()) {
+        widgets::empty_state(
+            ui,
+            24.0,
+            tl!("Not for RELAX NG yet"),
+            tl!("This document is checked against a RELAX NG schema. This panel lists what a DTD or an XML Schema allows."),
+        );
+        return true;
+    }
     widgets::empty_state(
         ui,
         24.0,
