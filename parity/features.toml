@@ -1497,6 +1497,18 @@ evidence = ["crates/query/tests/xpath.rs::nodes_say_what_they_are_where_they_are
 notes = "The fields of the Query tool keep a history of what was run from them (the History menu; ↑ at the start of a one-line field, ↓ back; at most 50 of 8 KiB each, saved with the preferences, never document content) and complete while typing. The `xmlcraft-query` crate and the `xpath_eval` tool evaluate XPath 3.1 (the `xee` engine, MIT) over a document: each node of a result has its kind, name, `fn:path`-style path and its place in the text, a value has its type and XPath representation, errors have their W3C code, the phase (document, compile, run) and the place in the expression; namespace bindings and result limits are options. XPath 1.0, 2.0 and 3.0 run as subsets of 3.1 (no 1.0 compatibility mode). A DOCTYPE is blanked before the engine reads the document (it does not support DTDs: internal entities are not expanded). Evaluate XPath… (Ctrl/⌘+Alt+X) shows the XPath tab of the Query tool window, a docked panel (right, rail icon, View ▸ Query): an expression is evaluated on a worker thread with the prefixes of the root element, the items fill the panel and a click on a node selects it in the text while the panel stays open; the panel follows the document in front (a result belongs to the document and text it was asked on, and stops pointing after an edit) and keeps the expression while hidden. The XPath tab has three modes: Result (the items), Profile and Debug (see `query.xpath-xquery-profiler` and `query.xpath-xquery-debugger`). Missing: history, variables, the version-specific modes, and documents given as collections. Regular expressions (`matches`, `replace`, `tokenize`, `analyze-string`) run on a linear-time translation (#216; `^(a+)+$` on 28 characters hung the engine before); a back-reference pattern backtracks and is given up after a number of steps (XPDY0130); with the `i` flag the case variants are those of F&O 3.1 §5.6.1.1."
 
 [[feature]]
+id = "query.ai-xpath"
+title = "An XPath expression written by AI from a description"
+area = "H"
+tier = "P2"
+milestone = "M22"
+status = "partial"
+commands = ["xml.xpath_with_ai"]
+tools = ["ai_query"]
+evidence = ["crates/engine/src/ai/query.rs::an_expression_is_run_and_counted", "crates/engine/src/ai/query.rs::a_wrong_or_empty_one_is_asked_about_once_more", "crates/engine/src/ai/query.rs::an_expression_that_runs_without_end_is_stopped", "crates/automation/tests/ai.rs::a_query_is_written_from_the_outline_and_run", "crates/ui-egui/tests/ai.rs::a_query_is_asked_for_in_words_checked_and_put_into_the_query_panel"]
+notes = "Write a Query with AI… (the Tools menu, the palette and \"Describe it in words…\" on the XPath tab): what is looked for is typed in words, the model is told the outline of the document (each path, how often it occurs, one value; at most 200 paths) and not the document, its expression is run here with a step limit and shown with how many items it finds, and it is asked once more when the expression cannot be run or finds nothing. Use this query puts it into the Query panel. `ai_query` does the same headlessly. Missing: XQuery and JSON, and the outline of a very large document is cut."
+
+[[feature]]
 id = "query.xpath-copy"
 title = "Copy the XPath of a node"
 area = "H"

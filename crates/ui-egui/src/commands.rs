@@ -255,6 +255,7 @@ impl XmlCraftApp {
             "project.validate" => return self.validate_project(),
             "project.find_in_schemas" => return self.find_in_schemas(),
             "xml.xpath" => self.open_xpath(),
+            "xml.xpath_with_ai" if self.dialog.is_none() => self.query_with_ai(),
             "xml.transform" => self.open_transform(),
             "xml.xquery" => self.open_xquery(),
             "xml.soap" => self.open_soap(),

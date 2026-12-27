@@ -127,6 +127,18 @@ fn a_problem_is_explained_in_the_language_asked_for_and_nothing_changes() {
 }
 
 #[test]
+fn a_query_is_written_from_the_outline_and_run() {
+    let (mut a, _, sent) = answering(&[], vec![says(r#"{"expression":"//item[qty > 10]","why":"big ones"}"#)]);
+    let text = "<order note=\"secret-word-in-a-long-document\"><item><qty>2</qty></item><item><qty>12</qty></item></order>";
+    let found = call(&mut a, "ai_query", json!({ "text": text, "wish": "items of more than ten" })).expect("runs");
+    assert_eq!((found["expression"].as_str(), found["count"].as_u64()), (Some("//item[qty > 10]"), Some(1)), "{found}");
+    let sent = sent.lock().expect("log").join("\n");
+    assert!(sent.contains("items of more than ten") && sent.contains("/order/item/qty (2)"), "{sent}");
+    let refused = call(&mut a, "ai_query", json!({ "text": "{}", "language": "json", "wish": "x" })).expect_err("not XML");
+    assert!(refused.to_string().contains("XML"), "{refused}");
+}
+
+#[test]
 fn an_answer_that_does_not_do_is_asked_about_once_more_and_a_schema_has_the_last_word() {
     let folder = tempfile::tempdir().expect("folder");
     std::fs::write(

@@ -332,6 +332,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("xml.schema_export_svg", "Export Schema Diagram as SVG…", SCHEMA, None, Needs::Document, "file-code"),
     c("xml.schema_documentation", "Generate Schema Documentation…", SCHEMA, None, Needs::Document, "file-text"),
     c("xml.xpath", "Evaluate XPath…", TOOLS, Some(Shortcut::cmd_alt("X")), Needs::Document, "search"),
+    c("xml.xpath_with_ai", "Write a Query with AI…", TOOLS, None, Needs::Document, "wand-sparkles"),
     c("xml.transform", "Transform with XSLT…", TOOLS, Some(Shortcut::key("F10")), Needs::Document, "chevron-right"),
     c("xml.xquery", "Run XQuery…", TOOLS, None, Needs::Document, "chevron-right"),
     c("xml.preview", "Preview in Browser View", TOOLS, None, Needs::Document, "globe"),
@@ -606,6 +607,7 @@ mod tests {
             in_menu("Tools").map(|c| c.id).collect::<Vec<_>>(),
             [
                 "xml.xpath",
+                "xml.xpath_with_ai",
                 "xml.transform",
                 "xml.xquery",
                 "xml.preview",

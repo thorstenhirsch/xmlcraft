@@ -190,6 +190,16 @@ impl Prepared {
         Ok(collect(&sequence, query.program(), self.documents.xot(), &self.map, options, &self.source, self.root()))
     }
 
+    /// [`Prepared::evaluate`] stopped after `max_steps` engine instructions: for an expression from somewhere it may not be trusted
+    /// to come to an end.
+    pub fn evaluate_bounded(&mut self, expression: &str, options: &Options, max_steps: u64) -> Result<Evaluated, QueryError> {
+        let (result, hook) = self.run_hooked(expression, options, |_, _, _, _| Steps { left: max_steps })?;
+        match result {
+            Err(e) if hook.left == 0 => Err(QueryError { message: format!("stopped after {max_steps} steps"), ..e }),
+            done => done,
+        }
+    }
+
     /// Compile `expression`, then run it with the document as the context item and the hook `make` builds from the compiled program
     /// (it may read the map of the document and its text while the run goes on). The outer error is a compile error; the result of
     /// the run comes back with the hook.
@@ -215,6 +225,23 @@ impl Prepared {
             Err(e) => Err(error_of(Phase::Run, &e)),
         };
         Ok((result, hook))
+    }
+}
+
+/// Counts the instructions of a run and stops it after a number of them.
+pub(crate) struct Steps {
+    pub(crate) left: u64,
+}
+
+impl xee_interpreter::interpreter::hook::Hook for Steps {
+    fn before(&mut self, _at: &xee_interpreter::interpreter::hook::At<'_, '_>) -> xee_interpreter::error::Result<()> {
+        match self.left.checked_sub(1) {
+            Some(left) => {
+                self.left = left;
+                Ok(())
+            }
+            None => Err(xee_interpreter::error::Error::XPDY0130),
+        }
     }
 }
 

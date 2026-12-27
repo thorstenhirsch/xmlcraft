@@ -283,3 +283,44 @@ fn a_problem_is_explained_in_the_persons_language_and_can_then_be_fixed() {
     }
     assert!(sent(&again.provider, 1).contains("You repair"), "{}", sent(&again.provider, 1));
 }
+
+#[test]
+fn a_query_is_asked_for_in_words_checked_and_put_into_the_query_panel() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut w = shell_with(None, r#"{"expression":"//item[qty > 10]","why":"the items of more than ten"}"#);
+    let path = dir.path().join("order.xml");
+    std::fs::write(&path, "<order>\n  <item><qty>2</qty></item>\n  <item><qty>12</qty></item>\n</order>\n").expect("writes");
+    assert!(w.h.state_mut().open_path(&path));
+    w.h.run_steps(5);
+    assert!(w.h.state_mut().execute("xml.xpath"));
+    w.h.run_steps(3);
+    click(&mut w.h, "Describe it in words…");
+    assert!(w.h.query_by_label_contains("one value of each").is_some(), "what is told is said before anything is typed");
+    w.h.get_all_by_label("What are you looking for?").last().expect("the field").type_text("items of more than ten");
+    w.h.run_steps(3);
+    assert!(w.provider.requests().is_empty());
+    click(&mut w.h, "Ask");
+    // The warning, with what would go.
+    assert!(w.h.query_by_label_contains("outline of the document are sent").is_some());
+    assert!(w.provider.requests().is_empty(), "nothing is sent before the person says so");
+    click(&mut w.h, "Send");
+    wait_for(&mut w.h, "It finds 1 item.");
+    assert!(sent(&w.provider, 0).contains("items of more than ten") && sent(&w.provider, 0).contains("/order/item/qty (2)"));
+
+    // Other words can be tried, starting from the ones there.
+    click(&mut w.h, "Change the wording");
+    click(&mut w.h, "Ask");
+    wait_for(&mut w.h, "Send");
+    click(&mut w.h, "Send");
+    wait_for(&mut w.h, "It finds 1 item.");
+    assert_eq!(w.provider.requests().len(), 2);
+
+    click(&mut w.h, "Use this query");
+    assert!(w.h.query_by_label("It finds 1 item.").is_none(), "the window is gone");
+    let started = Instant::now();
+    while w.h.query_by_label_contains("<item><qty>12</qty></item>").is_none() {
+        assert!(started.elapsed() < Duration::from_secs(10), "waiting for the Query panel's result");
+        w.h.run_steps(1);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
