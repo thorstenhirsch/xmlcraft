@@ -1,6 +1,6 @@
 # Where XmlCraft falls short of the leading commercial XML editors
 
-> **Last reviewed:** 2026-12-26 · **Last updated:** 2026-12-27 · **Change:** gap 25: RELAX NG completion, Entry Helpers and quick fixes.
+> **Last reviewed:** 2026-12-26 · **Last updated:** 2026-12-27 · **Change:** gap 23: invoices are made in the window, also from a PDF; gap 25: RELAX NG help.
 
 The ranked gaps. Prefer fixing these over adding new features. Every gap states what is missing, why it matters and how it will be measured. The first entries were "the MVP" when the application did not exist; at 0.1.0 they are what is left of it.
 
@@ -66,6 +66,7 @@ Details are added here as each gap is worked, including known approximations (fo
 
 - 2026-12-27: gap 25 narrowed: RELAX NG completion, Entry Helpers and quick fixes.
 - 2026-12-27: gap 23: the XML of an invoice is checked against its pages (PDF check, a whole folder), and `einvoice_create` writes a CII invoice; no form yet.
+- 2026-12-27: gap 23: a CII invoice is made in the window, typed or read from a PDF by AI with each value held against the pages.
 - 2026-12-27: gap 23: ZUGFeRD EXTENDED invoices are no longer failed for what the profile adds to EN 16931.
 - 2026-12-26: gap 7 narrowed: the schema is edited in the diagram, and components are renamed across its files.
 - 2026-12-26: gap 17 narrowed: large-file mode for JSON and JSON Lines.

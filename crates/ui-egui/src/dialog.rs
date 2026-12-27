@@ -71,6 +71,12 @@ pub(crate) enum Dialog {
     Review,
     /// Check a Folder of Invoices (drawn by `invoice_folder.rs`; what it holds is the app's own state).
     InvoiceFolder,
+    /// New E-Invoice (drawn by `invoice_form.rs`; what it holds is the app's own state).
+    InvoiceForm,
+    /// A PDF without XML was opened: make an e-invoice from it?
+    PlainPdf {
+        path: PathBuf,
+    },
     /// The kinds of document to start from (drawn by `new_from_template.rs`).
     NewFromTemplate(Box<crate::new_from_template::TemplateForm>),
     /// The snippets to choose from (drawn by `snippets.rs`).
@@ -113,6 +119,7 @@ fn icon_of(dialog: &Dialog) -> (&'static str, Tone) {
         Dialog::GoToLine => ("text-cursor-input", Tone::Accent),
         Dialog::Recover { .. } => ("file-check", Tone::Accent),
         Dialog::Reload { .. } => ("info", Tone::Accent),
+        Dialog::PlainPdf { .. } => ("receipt-text", Tone::Accent),
         Dialog::OfferAssign { .. } => ("book-open", Tone::Accent),
         // Messages report a failure (a file that could not be saved or read).
         Dialog::Message { .. } => ("circle-x", Tone::Bad),
@@ -147,6 +154,8 @@ impl Dialog {
             | Dialog::Preferences
             | Dialog::Review
             | Dialog::InvoiceFolder
+            | Dialog::InvoiceForm
+            | Dialog::PlainPdf { .. }
             | Dialog::NewFromTemplate(_)
             | Dialog::InsertSnippet(_)
             | Dialog::GenerateSchema(_)
@@ -177,6 +186,7 @@ enum Choice {
     Assign,
     Delete,
     Move,
+    Invoice,
     Ok,
 }
 
@@ -248,6 +258,12 @@ impl XmlCraftApp {
                 buttons: vec![(tl!("Cancel"), Choice::Cancel), (tl!("Revert"), Choice::Revert)],
                 input: false,
             },
+            Dialog::PlainPdf { path } => Describe {
+                title: fmt(tl!("{name} has no XML inside"), &[("name", &path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())]),
+                text: tl!("XmlCraft can make an e-invoice from its pages: type the values beside them, or have AI read them first and check each one.").to_owned(),
+                buttons: vec![(tl!("Make an E-Invoice…"), Choice::Invoice), (tl!("Cancel"), Choice::Cancel)],
+                input: false,
+            },
             Dialog::OfferAssign { offer, location } => Describe {
                 title: fmt(tl!("Assign {location} to {name}?"), &[("location", location), ("name", &self.document_name(offer.document()))]),
                 text: fmt(
@@ -294,6 +310,7 @@ impl XmlCraftApp {
             | Dialog::Preferences
             | Dialog::Review
             | Dialog::InvoiceFolder
+            | Dialog::InvoiceForm
             | Dialog::NewFromTemplate(_)
             | Dialog::InsertSnippet(_)
             | Dialog::GenerateSchema(_)
@@ -335,6 +352,16 @@ impl XmlCraftApp {
         }
         if matches!(self.dialog, Some(Dialog::InvoiceFolder)) {
             self.show_invoice_folder(ctx);
+            return;
+        }
+        if matches!(self.dialog, Some(Dialog::InvoiceForm)) {
+            self.show_invoice_form(ctx);
+            return;
+        }
+        // A form that another question interrupted comes back when that is answered.
+        if self.dialog.is_none() && self.invoice_form.is_some() {
+            self.dialog = Some(Dialog::InvoiceForm);
+            self.show_invoice_form(ctx);
             return;
         }
         if matches!(self.dialog, Some(Dialog::Preferences)) {
@@ -438,6 +465,7 @@ impl XmlCraftApp {
             (Dialog::Reload { id }, Choice::Keep) => self.keep_version(id),
             (Dialog::Recover { .. }, Choice::Recover) => self.recover_found(),
             (Dialog::OfferAssign { offer, .. }, Choice::Assign) => self.accept_assignment(offer),
+            (Dialog::PlainPdf { path }, Choice::Invoice) => self.invoice_from_pdf(&path),
             (Dialog::Recover { .. }, Choice::Discard) => self.discard_found(),
             (Dialog::ProjectDelete(form), Choice::Delete) => {
                 self.delete_in_project(&form);

@@ -346,6 +346,8 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("xml.soap_debugger", "SOAP Debugger…", TOOLS, None, Needs::Nothing, "cloud"),
     c("xml.einvoice", "E-Rechnung…", TOOLS, None, Needs::Document, "receipt-text").sep(),
     c("xml.einvoice_folder", "Check a Folder of Invoices…", TOOLS, None, Nothing, "folder"),
+    c("xml.einvoice_new", "New E-Invoice…", TOOLS, None, Nothing, "receipt-text"),
+    c("xml.einvoice_from_pdf", "E-Invoice from a PDF…", TOOLS, None, Nothing, "file-text"),
     c("xml.xbrl", "XBRL Facts…", TOOLS, None, Needs::Document, "rows-3"),
     c("edit.find_in_files", "Find in Files…", TOOLS, Some(Shortcut::cmd_shift("F")), Nothing, "search").sep(),
     c("edit.replace_in_files", "Replace in Files…", TOOLS, None, Nothing, "replace"),
@@ -624,6 +626,8 @@ mod tests {
                 "xml.soap_debugger",
                 "xml.einvoice",
                 "xml.einvoice_folder",
+                "xml.einvoice_new",
+                "xml.einvoice_from_pdf",
                 "xml.xbrl",
                 "edit.find_in_files",
                 "edit.replace_in_files"

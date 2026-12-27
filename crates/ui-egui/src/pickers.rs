@@ -44,6 +44,8 @@ pub(crate) enum PickFor {
     /// The folder whose invoices are checked, and the table saved of them.
     InvoiceFolder,
     InvoiceCsv,
+    /// The PDF a new e-invoice is read from.
+    InvoiceRead,
     /// Where the Schema tool writes the diagram (SVG) or the schema documentation.
     SchemaExport {
         what: crate::tools::schema::Export,
@@ -156,6 +158,12 @@ impl XmlCraftApp {
     pub(crate) fn pick_invoice_logo(&mut self, ctx: &egui::Context) -> bool {
         let dialog = rfd::AsyncFileDialog::new().set_title(crate::i18n::tl!("Choose a logo")).add_filter("PNG, JPEG", &["png", "jpg", "jpeg"]);
         self.ask(ctx, PickFor::InvoiceLogo, Ask::Open(dialog))
+    }
+
+    /// Choose the PDF a new e-invoice is read from.
+    pub(crate) fn pick_invoice_read(&mut self, ctx: &egui::Context) -> bool {
+        let dialog = rfd::AsyncFileDialog::new().set_title(crate::i18n::tl!("Choose an invoice PDF")).add_filter("PDF", &["pdf"]);
+        self.ask(ctx, PickFor::InvoiceRead, Ask::Open(dialog))
     }
 
     /// Choose the folder whose invoices are checked.
@@ -399,6 +407,11 @@ impl XmlCraftApp {
         false
     }
 
+    pub(crate) fn pick_invoice_read(&mut self, _ctx: &egui::Context) -> bool {
+        self.status = crate::i18n::tl!("Opening files is not available in the browser yet").to_owned();
+        false
+    }
+
     pub(crate) fn pick_invoice_folder(&mut self, _ctx: &egui::Context) -> bool {
         self.status = crate::i18n::tl!("Folders are not available in the browser yet").to_owned();
         false
@@ -484,6 +497,11 @@ impl XmlCraftApp {
                         self.picked_invoice_folder(path);
                     }
                 }
+                (PickFor::InvoiceRead, false) => {
+                    if let Some(path) = paths.first() {
+                        self.invoice_from_pdf(path);
+                    }
+                }
                 (PickFor::InvoiceCsv, false) => {
                     if let Some(path) = paths.first() {
                         self.save_invoice_csv(path);
@@ -567,6 +585,7 @@ impl XmlCraftApp {
                     | PickFor::InvoiceCheckPdf
                     | PickFor::InvoiceFolder
                     | PickFor::InvoiceCsv
+                    | PickFor::InvoiceRead
                     | PickFor::SchemaExport { .. }
                     | PickFor::CompareFile
                     | PickFor::ProjectFolder

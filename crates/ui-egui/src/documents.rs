@@ -10,7 +10,7 @@ use xmlcraft_engine::analysis::{Analysis, Skipped};
 use xmlcraft_engine::doc_kind::{DocKind, doc_kind};
 use xmlcraft_engine::validation::{Progress, Validation, Verdict};
 use xmlcraft_engine::xsd_definition::{Answer, Definition, Subject};
-use xmlcraft_engine::{Document, FileStamp, SaveError};
+use xmlcraft_engine::{Document, FileStamp, OpenError, SaveError};
 use xmlcraft_platform::files::{self, DiskChange};
 use xmlcraft_text::encoding::Encoding;
 
@@ -183,6 +183,14 @@ impl DocView {
     }
 }
 
+/// A file that was not opened.
+struct Unopened {
+    /// The line to show: the file and why.
+    reason: String,
+    /// The file, when it is a PDF without XML: an invoice can be made from its pages.
+    plain_pdf: Option<PathBuf>,
+}
+
 impl XmlCraftApp {
     /// The files opened or saved lately, newest first (what the home view lists).
     pub fn recent_files(&self) -> &[PathBuf] {
@@ -225,8 +233,8 @@ impl XmlCraftApp {
     pub fn open_path(&mut self, path: &Path) -> bool {
         match self.try_open(path) {
             Ok(()) => true,
-            Err(reason) => {
-                self.message(tl!("Couldn't open the file"), reason);
+            Err(failure) => {
+                self.report_unopened(vec![failure]);
                 false
             }
         }
@@ -235,17 +243,24 @@ impl XmlCraftApp {
     /// Open several files (the command line, the Open panel, a drop), each in its own tab. The ones that fail are reported together, in
     /// one message, instead of each replacing the one before.
     pub fn open_paths<'p>(&mut self, paths: impl IntoIterator<Item = &'p Path>) {
-        let failures: Vec<String> = paths.into_iter().filter_map(|path| self.try_open(path).err()).collect();
+        let failures: Vec<Unopened> = paths.into_iter().filter_map(|path| self.try_open(path).err()).collect();
+        self.report_unopened(failures);
+    }
+
+    /// Say why files were not opened. A single PDF without XML is offered for reading as an invoice.
+    fn report_unopened(&mut self, failures: Vec<Unopened>) {
         match failures.as_slice() {
             [] => {}
-            [only] => self.message(tl!("Couldn't open the file"), only.clone()),
-            many => self.message(tl!("Couldn't open some of the files"), many.join("\n")),
+            [Unopened { plain_pdf: Some(path), .. }] => self.dialog = Some(Dialog::PlainPdf { path: path.clone() }),
+            [only] => self.message(tl!("Couldn't open the file"), only.reason.clone()),
+            many => self.message(tl!("Couldn't open some of the files"), many.iter().map(|f| f.reason.as_str()).collect::<Vec<_>>().join("\n")),
         }
     }
 
-    /// Open one file; the error is the line to show for it.
-    fn try_open(&mut self, path: &Path) -> Result<(), String> {
-        let failed = |e: &dyn std::fmt::Display| fmt(tl!("{path}: {error}"), &[("path", &path.display().to_string()), ("error", &e.to_string())]);
+    /// Open one file.
+    fn try_open(&mut self, path: &Path) -> Result<(), Unopened> {
+        let line = |e: &dyn std::fmt::Display| fmt(tl!("{path}: {error}"), &[("path", &path.display().to_string()), ("error", &e.to_string())]);
+        let failed = |e: &dyn std::fmt::Display| Unopened { reason: line(e), plain_pdf: None };
         let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         // A folder (dropped on the window, or named on the command line) is opened as the project.
         if canonical.is_dir() {
@@ -253,7 +268,9 @@ impl XmlCraftApp {
             return Ok(());
         }
         let loaded = files::read_file(&canonical).inspect_err(|_| self.session.forget_recent(&canonical)).map_err(|e| failed(&e))?;
-        self.session.open(Some(canonical), &loaded.bytes, Some(loaded.stamp)).map_err(|e| failed(&e))?;
+        self.session
+            .open(Some(canonical.clone()), &loaded.bytes, Some(loaded.stamp))
+            .map_err(|e| Unopened { reason: line(&e), plain_pdf: matches!(e, OpenError::NoXml(_)).then(|| canonical.clone()) })?;
         self.focus_editor = true;
         if let Some(doc) = self.session.active_document()
             && let Some(embedded) = doc.pdf_embedded_name()
