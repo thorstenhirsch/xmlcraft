@@ -469,13 +469,15 @@ fn ai_fix(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
         .map(|c| json!({ "line": c.line, "replaces": source.text.get(c.edit.range.clone()), "with": c.edit.text, "why": c.why }))
         .collect();
     let after = Buffer::from_text(&found.text);
-    let apply = args.get("apply").and_then(Value::as_bool).unwrap_or(false) && !found.proposal.changes.is_empty();
+    // Changes that drop the document's own schema are never applied unasked: nothing has verified them.
+    let apply = args.get("apply").and_then(Value::as_bool).unwrap_or(false) && !found.proposal.changes.is_empty() && !found.outcome.grammar_changed;
     let mut out = json!({
         "provider": config.provider.id(),
         "model": if found.model.is_empty() { config.model.as_str() } else { found.model.as_str() },
         "asked": asked.len(),
         "fixed": found.outcome.fixed,
         "still_there": found.outcome.left,
+        "grammar_changed": found.outcome.grammar_changed,
         "added": listed(&after, &found.outcome.added),
         "newly_checked": listed(&after, &found.outcome.revealed),
         "changes": changes,
