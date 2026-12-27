@@ -519,7 +519,7 @@ fn render(text: &str, bytes: &[u8], template: Template, template_file: Option<&P
         return Err(fmt(tl!("{path} is there already; nothing was written."), &[("path", &out.display().to_string())]));
     }
     let time = xmlcraft_resolve::Clock::now(&xmlcraft_platform::network::SystemClock);
-    let options = xmlcraft_invoice_pdf::Options { template: source, time, icc_profile: None };
+    let options = xmlcraft_invoice_pdf::Options { template: source, time, icc_profile: None, branding: Default::default() };
     let rendered = xmlcraft_engine::einvoice::einvoice_render_pdf(text, bytes, &options)
         .map_err(|why| fmt(tl!("Making the PDF failed: {why}"), &[("why", &why)]))?
         .map_err(|e| e.to_string())?;

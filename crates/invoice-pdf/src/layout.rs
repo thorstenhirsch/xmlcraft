@@ -11,8 +11,10 @@ use std::collections::BTreeSet;
 
 use xmlcraft_einvoice::model::{Field, Invoice, Node};
 
+use crate::branding::{Branding, Logo, MAX_FOOTER_LINES, Rgb};
 use crate::font::{Face, Font};
 use crate::format::apply;
+use crate::girocode::{self, Modules};
 use crate::template::{Align, Block, Col, Filter, Kind, Lang, Piece, Style, Template, Text};
 
 /// The most pages of an invoice.
@@ -24,11 +26,47 @@ const MM: f64 = 72.0 / 25.4;
 /// The padding inside a table cell, on each side.
 const PAD: f64 = 2.0;
 
-/// A positioned item of a page. `y` counts down from the top of the page, in points; for text it is the baseline.
+/// What an item is painted with: a gray from 0 (black) to 1, or the accent colour.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Ink {
+    Gray(f64),
+    Accent(Rgb),
+}
+
+/// A positioned item of a page. `y` counts down from the top of the page, in points; for text it is the baseline, for a box and the
+/// logo the upper edge.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Item {
-    Text { x: f64, y: f64, size: f64, face: Face, gray: f64, text: String },
-    Rule { x1: f64, y1: f64, x2: f64, y2: f64, width: f64, gray: f64 },
+    Text {
+        x: f64,
+        y: f64,
+        size: f64,
+        face: Face,
+        ink: Ink,
+        text: String,
+    },
+    Rule {
+        x1: f64,
+        y1: f64,
+        x2: f64,
+        y2: f64,
+        width: f64,
+        ink: Ink,
+    },
+    /// A filled black rectangle (a module of the payment code).
+    Box {
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+    },
+    /// The logo, scaled into this rectangle.
+    Logo {
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+    },
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -59,8 +97,10 @@ struct Frag {
 
 fn shift(items: &[Item], dx: f64, dy: f64) -> impl Iterator<Item = Item> + '_ {
     items.iter().map(move |i| match i {
-        Item::Text { x, y, size, face, gray, text } => Item::Text { x: x + dx, y: y + dy, size: *size, face: *face, gray: *gray, text: text.clone() },
-        Item::Rule { x1, y1, x2, y2, width, gray } => Item::Rule { x1: x1 + dx, y1: y1 + dy, x2: x2 + dx, y2: y2 + dy, width: *width, gray: *gray },
+        Item::Text { x, y, size, face, ink, text } => Item::Text { x: x + dx, y: y + dy, size: *size, face: *face, ink: *ink, text: text.clone() },
+        Item::Rule { x1, y1, x2, y2, width, ink } => Item::Rule { x1: x1 + dx, y1: y1 + dy, x2: x2 + dx, y2: y2 + dy, width: *width, ink: *ink },
+        Item::Box { x, y, width, height } => Item::Box { x: x + dx, y: y + dy, width: *width, height: *height },
+        Item::Logo { x, y, width, height } => Item::Logo { x: x + dx, y: y + dy, width: *width, height: *height },
     })
 }
 
@@ -167,9 +207,18 @@ struct Ctx<'a> {
     bold: &'a Font,
     warnings: BTreeSet<String>,
     currency: Option<String>,
+    accent: Option<Rgb>,
+    logo: Option<&'a Logo>,
+    /// The payment code, when one was asked for and the invoice can be paid with one.
+    code: Option<Modules>,
 }
 
 impl<'a> Ctx<'a> {
+    /// The accent colour, or black.
+    fn ink(&self) -> Ink {
+        self.accent.map_or(Ink::Gray(0.0), Ink::Accent)
+    }
+
     fn font(&self, face: Face) -> &Font {
         match face {
             Face::Regular => self.regular,
@@ -359,6 +408,7 @@ impl<'a> Ctx<'a> {
     /// The lines of a text, one fragment each.
     fn text_frags(&mut self, text: &str, s: Style, align: Align, x: f64, width: f64) -> Vec<Frag> {
         let (size, face, gray, before, after) = style(s, self.t.font_size);
+        let ink = if matches!(s, Style::Title | Style::Heading) && self.accent.is_some() { self.ink() } else { Ink::Gray(gray) };
         let lh = line_height(size);
         let lines = self.wrap(text, size, face, width);
         let count = lines.len();
@@ -371,7 +421,7 @@ impl<'a> Ctx<'a> {
                 let lx = self.x_for(&line, size, face, x, width, align);
                 Frag {
                     height: top_pad + lh + bottom_pad,
-                    items: vec![Item::Text { x: lx, y: top_pad + size, size, face, gray, text: line }],
+                    items: vec![Item::Text { x: lx, y: top_pad + size, size, face, ink, text: line }],
                     keep_with_next: matches!(s, Style::Title | Style::Heading) || i + 1 < count && count <= 3,
                     ..Frag::default()
                 }
@@ -412,7 +462,84 @@ impl<'a> Ctx<'a> {
             Kind::Fields { items } => self.fields(items, x, width),
             Kind::Table { rows, widths, cols, .. } => self.table(rows, widths, cols, x, width),
             Kind::Totals => self.totals(x, width),
+            Kind::Logo { height, align } => self.logo_frags(x, width, *height, *align),
+            Kind::PaymentCode { size, align } => self.code_frags(x, width, *size, *align),
         }
+    }
+
+    /// The logo, as high as the block allows and no wider than it.
+    fn logo_frags(&mut self, x: f64, width: f64, most: f64, align: Align) -> Vec<Frag> {
+        let Some(logo) = self.logo else { return Vec::new() };
+        let ratio = f64::from(logo.width.max(1)) / f64::from(logo.height.max(1));
+        let (mut w, mut h) = (most * ratio, most);
+        if w > width {
+            (w, h) = (width, width / ratio);
+        }
+        let at = match align {
+            Align::Left => x,
+            Align::Center => x + (width - w) / 2.0,
+            Align::Right => x + width - w,
+        };
+        vec![Frag { height: h, items: vec![Item::Logo { x: at, y: 0.0, width: w, height: h }], ..Frag::default() }]
+    }
+
+    /// The payment code with the quiet zone of four modules around it (ISO/IEC 18004), and a line under it that says what it is for.
+    fn code_frags(&mut self, x: f64, width: f64, size: f64, align: Align) -> Vec<Frag> {
+        let Some(code) = &self.code else { return Vec::new() };
+        let size = size.min(width);
+        let module = size / (code.size.saturating_add(8)) as f64;
+        let at = match align {
+            Align::Left => x,
+            Align::Center => x + (width - size) / 2.0,
+            Align::Right => x + width - size,
+        };
+        let mut items = Vec::new();
+        for row in 0..code.size {
+            // One box for each run of dark modules of a row.
+            let mut column = 0;
+            while column < code.size {
+                if !code.get(column, row) {
+                    column += 1;
+                    continue;
+                }
+                let start = column;
+                while code.get(column, row) {
+                    column += 1;
+                }
+                items.push(Item::Box {
+                    x: at + module * (start + 4) as f64,
+                    y: module * (row + 4) as f64,
+                    width: module * (column - start) as f64,
+                    height: module,
+                });
+            }
+        }
+        let small = self.t.font_size * 0.75;
+        let caption = match self.t.lang {
+            Lang::De => "Mit der Banking-App bezahlen",
+            Lang::En => "Scan to pay (SEPA)",
+        };
+        let mut height = size;
+        for line in self.wrap(caption, small, Face::Regular, size) {
+            let lx = self.x_for(&line, small, Face::Regular, at, size, Align::Center);
+            items.push(Item::Text { x: lx, y: height + small, size: small, face: Face::Regular, ink: Ink::Gray(0.35), text: line });
+            height += line_height(small);
+        }
+        vec![Frag { height, items, ..Frag::default() }]
+    }
+
+    /// The lines of the sender's own footer text, centered and small.
+    fn own_footer(&mut self, text: &str, x: f64, width: f64) -> Vec<Frag> {
+        let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+        if lines.len() > MAX_FOOTER_LINES {
+            self.warn(format!("only the first {MAX_FOOTER_LINES} lines of the footer text are shown"));
+        }
+        let mut out = Vec::new();
+        for line in lines.into_iter().take(MAX_FOOTER_LINES) {
+            let short: String = line.chars().take(300).collect();
+            out.append(&mut self.text_frags(&short, Style::Small, Align::Center, x, width));
+        }
+        out
     }
 
     /// Columns side by side, as one fragment; when that is taller than a page, one after the other.
@@ -471,10 +598,10 @@ impl<'a> Ctx<'a> {
             let values = self.wrap(&value, size, Face::Regular, value_w);
             let mut items = Vec::new();
             for (i, l) in labels.iter().enumerate() {
-                items.push(Item::Text { x, y: size + lh * i as f64, size, face: Face::Regular, gray: 0.35, text: l.clone() });
+                items.push(Item::Text { x, y: size + lh * i as f64, size, face: Face::Regular, ink: Ink::Gray(0.35), text: l.clone() });
             }
             for (i, v) in values.iter().enumerate() {
-                items.push(Item::Text { x: x + label_w, y: size + lh * i as f64, size, face: Face::Regular, gray: 0.0, text: v.clone() });
+                items.push(Item::Text { x: x + label_w, y: size + lh * i as f64, size, face: Face::Regular, ink: Ink::Gray(0.0), text: v.clone() });
             }
             let n = labels.len().max(values.len()).max(1);
             out.push(Frag { height: lh * n as f64, items, ..Frag::default() });
@@ -520,11 +647,11 @@ impl<'a> Ctx<'a> {
             head_lines = head_lines.max(lines.len());
             for (i, l) in lines.into_iter().enumerate() {
                 let lx = self.x_for(&l, size, Face::Bold, *cx, *cw, col.align);
-                head_items.push(Item::Text { x: lx, y: PAD + size + lh * i as f64, size, face: Face::Bold, gray: 0.0, text: l });
+                head_items.push(Item::Text { x: lx, y: PAD + size + lh * i as f64, size, face: Face::Bold, ink: Ink::Gray(0.0), text: l });
             }
         }
         let head_h = PAD * 2.0 + lh * head_lines as f64;
-        head_items.push(Item::Rule { x1: x, y1: head_h, x2: right, y2: head_h, width: 0.8, gray: 0.0 });
+        head_items.push(Item::Rule { x1: x, y1: head_h, x2: right, y2: head_h, width: 0.8, ink: self.ink() });
         let header = Frag { height: head_h, items: head_items, keep_with_next: true, ..Frag::default() };
         let mut out = vec![header.clone()];
         let max_row = self.body_height() - head_h - lh;
@@ -537,7 +664,7 @@ impl<'a> Ctx<'a> {
                 let mut y = PAD;
                 for l in lines {
                     let lx = self.x_for(&l, size, Face::Regular, *cx, *cw, col.align);
-                    items.push(Item::Text { x: lx, y: y + size, size, face: Face::Regular, gray: 0.0, text: l });
+                    items.push(Item::Text { x: lx, y: y + size, size, face: Face::Regular, ink: Ink::Gray(0.0), text: l });
                     y += lh;
                 }
                 if let Some(sub) = &col.sub
@@ -545,7 +672,7 @@ impl<'a> Ctx<'a> {
                 {
                     for l in self.wrap(sub.trim(), small, Face::Regular, *cw) {
                         let lx = self.x_for(&l, small, Face::Regular, *cx, *cw, col.align);
-                        items.push(Item::Text { x: lx, y: y + small, size: small, face: Face::Regular, gray: 0.35, text: l });
+                        items.push(Item::Text { x: lx, y: y + small, size: small, face: Face::Regular, ink: Ink::Gray(0.35), text: l });
                         y += lhs;
                     }
                 }
@@ -557,7 +684,7 @@ impl<'a> Ctx<'a> {
                 height = max_row;
                 self.warn("a table row is taller than a page and was cut".into());
             }
-            items.push(Item::Rule { x1: x, y1: height, x2: right, y2: height, width: 0.3, gray: 0.75 });
+            items.push(Item::Rule { x1: x, y1: height, x2: right, y2: height, width: 0.3, ink: Ink::Gray(0.75) });
             out.push(Frag { height, items, repeat: Some(Box::new(header.clone())), ..Frag::default() });
         }
         out
@@ -595,14 +722,14 @@ impl<'a> Ctx<'a> {
             let gap = if payable { 2.0 } else { 0.0 };
             let mut items = Vec::new();
             if payable {
-                items.push(Item::Rule { x1: x, y1: 1.0, x2: x + width, y2: 1.0, width: 0.8, gray: 0.0 });
+                items.push(Item::Rule { x1: x, y1: 1.0, x2: x + width, y2: 1.0, width: 0.8, ink: self.ink() });
             }
             let label_lines = self.wrap(&label, size, face, width * 0.55);
             for (i, l) in label_lines.iter().enumerate() {
-                items.push(Item::Text { x, y: gap + size + lh * i as f64, size, face, gray: 0.0, text: l.clone() });
+                items.push(Item::Text { x, y: gap + size + lh * i as f64, size, face, ink: Ink::Gray(0.0), text: l.clone() });
             }
             let ax = self.x_for(&amount, size, face, x, width, Align::Right);
-            items.push(Item::Text { x: ax, y: gap + size, size, face, gray: 0.0, text: amount });
+            items.push(Item::Text { x: ax, y: gap + size, size, face, ink: Ink::Gray(0.0), text: amount });
             out.push(Frag { height: gap + lh * label_lines.len().max(1) as f64, items, ..Frag::default() });
         }
         out
@@ -648,23 +775,55 @@ fn paginate(frags: Vec<Frag>, top: f64, bottom: f64, warnings: &mut BTreeSet<Str
     Ok(pages)
 }
 
-/// Lay out `invoice` with `template`, measuring with the two faces.
-pub fn lay_out(t: &Template, invoice: &Invoice, regular: &Font, bold: &Font) -> Result<Laid, String> {
+/// Whether a block of `kind` (or of a column of it) is in the template.
+fn has(blocks: &[Block], wanted: &dyn Fn(&Kind) -> bool) -> bool {
+    blocks.iter().any(|b| wanted(&b.kind) || matches!(&b.kind, Kind::Columns { columns, .. } if columns.iter().any(|c| has(c, wanted))))
+}
+
+/// Lay out `invoice` with `template`, measuring with the two faces. `logo` is the read logo of `branding` (the caller reads it, to
+/// say what is wrong with a file before anything is laid out).
+pub fn lay_out(t: &Template, invoice: &Invoice, regular: &Font, bold: &Font, branding: &Branding<'_>, logo: Option<&Logo>) -> Result<Laid, String> {
+    let anywhere = |wanted: &dyn Fn(&Kind) -> bool| has(&t.header, wanted) || has(&t.body, wanted) || has(&t.footer, wanted);
+    let mut warnings = BTreeSet::new();
+    if logo.is_some() && !anywhere(&|k| matches!(k, Kind::Logo { .. })) {
+        warnings.insert("the template has no <logo/>, so the logo is not shown".to_owned());
+    }
+    let mut code = None;
+    if branding.payment_code {
+        if !anywhere(&|k| matches!(k, Kind::PaymentCode { .. })) {
+            warnings.insert("the template has no <payment-code/>, so no payment code is shown".to_owned());
+        } else {
+            match girocode::payload(invoice).and_then(|p| girocode::encode(&p)) {
+                Ok(modules) => code = Some(modules),
+                Err(why) => {
+                    warnings.insert(format!("no payment code: {why}"));
+                }
+            }
+        }
+    }
+    let accent = branding.accent.or(t.accent);
+    if accent.is_some_and(|a| a.lightness() > 0.7) {
+        warnings.insert("the accent colour is light; titles may be hard to read on paper".to_owned());
+    }
     let mut ctx = Ctx {
         t,
         invoice,
         tree: invoice.tree(),
         regular,
         bold,
-        warnings: BTreeSet::new(),
+        warnings,
         currency: invoice.currency.as_ref().map(|c| c.text.clone()),
+        accent,
+        logo,
+        code,
     };
     let width = t.page.0 - 2.0 * t.margin;
     let x = t.margin;
     // The header and footer with page numbers as wide as the largest they can be, for their heights.
     let probe = Some((MAX_PAGES, MAX_PAGES));
     let header_h: f64 = ctx.blocks(&t.header, x, width, probe).iter().map(|f| f.height).sum();
-    let footer_h: f64 = ctx.blocks(&t.footer, x, width, probe).iter().map(|f| f.height).sum();
+    let own: Vec<Frag> = ctx.own_footer(branding.footer, x, width);
+    let footer_h: f64 = own.iter().chain(&ctx.blocks(&t.footer, x, width, probe)).map(|f| f.height).sum();
     let gap = 4.0 * MM;
     let top = t.margin + if header_h > 0.0 { header_h + gap } else { 0.0 };
     let bottom = t.page.1 - t.margin - if footer_h > 0.0 { footer_h + gap } else { 0.0 };
@@ -683,7 +842,7 @@ pub fn lay_out(t: &Template, invoice: &Invoice, regular: &Font, bold: &Font) -> 
             y += f.height;
         }
         let mut y = t.page.1 - t.margin - footer_h;
-        for f in ctx.blocks(&t.footer, x, width, numbers) {
+        for f in own.iter().cloned().chain(ctx.blocks(&t.footer, x, width, numbers)) {
             page.items.extend(shift(&f.items, 0.0, y));
             y += f.height;
         }

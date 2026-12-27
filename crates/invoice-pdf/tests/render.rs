@@ -2,7 +2,7 @@
 //! Factur-X says, the XMP carries the Factur-X fields, and the pages show the invoice; a long invoice flows over pages with its header.
 
 use xmlcraft_invoice_pdf::layout::{Item, lay_out};
-use xmlcraft_invoice_pdf::{Options, RenderError, TemplateSource, font, render, template};
+use xmlcraft_invoice_pdf::{Branding, Options, RenderError, Rgb, TemplateSource, branding, font, girocode, render, template};
 use xmlcraft_pdf::{Object, Pdf};
 
 const CII: &str = include_str!("../../einvoice/tests/fixtures/xrechnung-cii.xml");
@@ -11,7 +11,7 @@ const UBL: &str = include_str!("../../einvoice/tests/fixtures/xrechnung-ubl.xml"
 const TIME: i64 = 1_794_441_600;
 
 fn options(template: TemplateSource<'_>) -> Options<'_> {
-    Options { template, time: TIME, icc_profile: None }
+    Options { template, time: TIME, icc_profile: None, branding: Default::default() }
 }
 
 /// The catalog's `/Metadata` as text, and the decoded content streams of the pages.
@@ -105,7 +105,7 @@ fn with_an_output_profile_the_file_says_it_is_pdf_a_3b() {
     icc[12..16].copy_from_slice(b"mntr");
     icc[16..20].copy_from_slice(b"GRAY");
     icc[36..40].copy_from_slice(b"acsp");
-    let out = render(CII, CII.as_bytes(), &Options { template: TemplateSource::En, time: TIME, icc_profile: Some(&icc) }).expect("renders");
+    let out = render(CII, CII.as_bytes(), &Options { icc_profile: Some(&icc), ..options(TemplateSource::En) }).expect("renders");
     assert!(out.pdfa && out.facturx.hybrid && out.facturx.reason.is_none());
     let pdf = Pdf::open(out.bytes).expect("reads");
     let (meta, pages) = metadata_and_pages(&pdf);
@@ -115,7 +115,7 @@ fn with_an_output_profile_the_file_says_it_is_pdf_a_3b() {
     assert!(root.as_dict().and_then(|d| d.get("OutputIntents")).is_some());
     // A scanner profile is no output intent.
     icc[12..16].copy_from_slice(b"scnr");
-    let e = render(CII, CII.as_bytes(), &Options { template: TemplateSource::En, time: TIME, icc_profile: Some(&icc) }).expect_err("refused");
+    let e = render(CII, CII.as_bytes(), &Options { icc_profile: Some(&icc), ..options(TemplateSource::En) }).expect_err("refused");
     assert!(matches!(&e, RenderError::Icc(why) if why.contains("scnr")), "{e:?}");
 }
 
@@ -157,7 +157,7 @@ fn three_hundred_lines_flow_over_pages_with_the_table_header_and_the_page_header
     let t = template::read(template::DE).expect("the template");
     let regular = font::Font::load(font::Face::Regular).expect("font");
     let bold = font::Font::load(font::Face::Bold).expect("font");
-    let laid = lay_out(&t, &invoice, &regular, &bold).expect("laid out");
+    let laid = lay_out(&t, &invoice, &regular, &bold, &Branding::default(), None).expect("laid out");
     assert_eq!(laid.pages.len(), 8, "a stable page count");
     let texts = |page: &xmlcraft_invoice_pdf::layout::Page| -> Vec<String> {
         page.items.iter().filter_map(|i| if let Item::Text { text, .. } = i { Some(text.clone()) } else { None }).collect()
@@ -284,4 +284,161 @@ fn a_sample_is_written_when_asked() {
     let Ok(path) = std::env::var("XMLCRAFT_INVOICE_PDF_SAMPLE") else { return };
     let out = render(CII, CII.as_bytes(), &options(TemplateSource::De)).expect("renders");
     std::fs::write(path, out.bytes).expect("written");
+}
+
+/// A PNG of `width`×`height` red pixels, the left column see-through.
+fn logo_png(width: u32, height: u32) -> Vec<u8> {
+    let mut data = Vec::new();
+    for _ in 0..height {
+        for x in 0..width {
+            data.extend_from_slice(&[200, 0, 0, if x == 0 { 0 } else { 255 }]);
+        }
+    }
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().expect("header");
+    writer.write_image_data(&data).expect("data");
+    writer.finish().expect("done");
+    out
+}
+
+fn lay(template_text: &str, branding: &Branding<'_>, logo: Option<&branding::Logo>) -> xmlcraft_invoice_pdf::layout::Laid {
+    let invoice = xmlcraft_einvoice::model::read(CII).expect("an invoice");
+    let t = template::read(template_text).expect("a template");
+    let regular = font::Font::load(font::Face::Regular).expect("font");
+    let bold = font::Font::load(font::Face::Bold).expect("font");
+    lay_out(&t, &invoice, &regular, &bold, branding, logo).expect("laid out")
+}
+
+fn place_of(laid: &xmlcraft_invoice_pdf::layout::Laid, wanted: &str) -> (f64, f64) {
+    laid.pages[0]
+        .items
+        .iter()
+        .find_map(|i| match i {
+            Item::Text { x, y, text, .. } if text == wanted => Some((*x, *y)),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("{wanted} is not drawn"))
+}
+
+#[test]
+fn a_logo_an_accent_a_footer_and_a_payment_code_are_added_without_moving_the_address() {
+    let png = logo_png(60, 20);
+    let logo = branding::logo(&png).expect("a logo");
+    let plain = lay(template::DE, &Branding::default(), None);
+    let branding = Branding {
+        logo: Some(&png),
+        accent: Some(Rgb(0x1a, 0x5f, 0xb4)),
+        footer: "Geschäftsführung: Erika Muster\nAmtsgericht Berlin HRB 0",
+        payment_code: true,
+    };
+    let own = lay(template::DE, &branding, Some(&logo));
+    assert!(own.warnings.is_empty(), "{:?}", own.warnings);
+    // The recipient stays in the window of the envelope.
+    let buyer = "Beispiel Amt";
+    assert_eq!(place_of(&own, buyer), place_of(&plain, buyer));
+    let boxes: Vec<(f64, f64, f64, f64)> = own.pages[0]
+        .items
+        .iter()
+        .filter_map(|i| if let Item::Box { x, y, width, height } = i { Some((*x, *y, *width, *height)) } else { None })
+        .collect();
+    assert!(!boxes.is_empty(), "the code");
+    assert!(own.pages[0].items.iter().any(|i| matches!(i, Item::Logo { height, width, .. } if (width / height - 3.0).abs() < 0.01)));
+    assert!(plain.pages[0].items.iter().all(|i| !matches!(i, Item::Box { .. } | Item::Logo { .. })));
+    // The footer is the sender's lines above the template's, inside the page.
+    let (_, register) = place_of(&own, "Amtsgericht Berlin HRB 0");
+    let (_, number) = place_of(&own, "Seite 1 von 1");
+    assert!(register < number && number < 297.0 * 72.0 / 25.4);
+    // The boxes are the modules of the code of this invoice, row by row, inside a quiet zone.
+    let invoice = xmlcraft_einvoice::model::read(CII).expect("an invoice");
+    let code = girocode::encode(&girocode::payload(&invoice).expect("payable")).expect("a code");
+    let module = boxes.iter().map(|b| b.3).fold(f64::MAX, f64::min);
+    let left = boxes.iter().map(|b| b.0).fold(f64::MAX, f64::min);
+    let top = boxes.iter().map(|b| b.1).fold(f64::MAX, f64::min);
+    let mut drawn = vec![false; code.size * code.size];
+    for (x, y, width, _) in &boxes {
+        let (column, row) = (((x - left) / module).round() as usize, ((y - top) / module).round() as usize);
+        for i in 0..(width / module).round() as usize {
+            drawn[row * code.size + column + i] = true;
+        }
+    }
+    assert_eq!(drawn, code.dark);
+}
+
+#[test]
+fn the_branded_pdf_holds_the_logo_and_stays_pdf_a() {
+    let png = logo_png(60, 20);
+    let branding = Branding { logo: Some(&png), accent: Some(Rgb(0x1a, 0x5f, 0xb4)), footer: "", payment_code: true };
+    let out = render(CII, CII.as_bytes(), &Options { branding, ..options(TemplateSource::De) }).expect("renders");
+    assert!(out.pdfa && out.warnings.is_empty(), "{:?}", out.warnings);
+    let pdf = Pdf::open(out.bytes.clone()).expect("XmlCraft reads it");
+    let (_, pages) = metadata_and_pages(&pdf);
+    let first = String::from_utf8_lossy(&pages[0]);
+    assert!(first.contains("/Im1 Do") && first.contains(" re f"), "the logo and the code");
+    assert!(first.contains(" rg /F2 ") && first.contains(" RG "), "the accent fills headings and strokes rules");
+    let root = pdf.resolve(pdf.trailer().get("Root").expect("a root"));
+    let tree = pdf.resolve(root.as_dict().and_then(|d| d.get("Pages")).expect("pages"));
+    let page = pdf.resolve(&tree.as_dict().and_then(|d| d.get("Kids")).and_then(Object::as_array).expect("kids")[0]);
+    let page = page.as_dict().expect("a page");
+    assert!(page.get("Group").is_some(), "a soft mask needs the page's transparency group");
+    let resources = pdf.resolve(page.get("Resources").expect("resources"));
+    let images = pdf.resolve(resources.as_dict().and_then(|d| d.get("XObject")).expect("XObject"));
+    let image = match pdf.resolve(images.as_dict().and_then(|d| d.get("Im1")).expect("Im1")) {
+        Object::Stream(s) => s,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(pdf.stream_data(&image).expect("decoded").len(), 60 * 20 * 3);
+}
+
+#[test]
+fn a_gray_output_intent_gets_no_colour() {
+    let mut icc = vec![0u8; 128];
+    icc[..4].copy_from_slice(&128u32.to_be_bytes());
+    icc[8] = 2;
+    icc[12..16].copy_from_slice(b"mntr");
+    icc[16..20].copy_from_slice(b"GRAY");
+    icc[36..40].copy_from_slice(b"acsp");
+    let png = logo_png(6, 2);
+    let branding = Branding { logo: Some(&png), accent: Some(Rgb(255, 0, 0)), ..Branding::default() };
+    let out = render(CII, CII.as_bytes(), &Options { icc_profile: Some(&icc), branding, ..options(TemplateSource::En) }).expect("renders");
+    let pdf = Pdf::open(out.bytes.clone()).expect("XmlCraft reads it");
+    let (_, pages) = metadata_and_pages(&pdf);
+    let first = String::from_utf8_lossy(&pages[0]);
+    assert!(!first.contains(" rg ") && !first.contains(" RG "), "{first}");
+    assert!(!String::from_utf8_lossy(&out.bytes).contains("/DeviceRGB"));
+    assert!(out.warnings.iter().any(|w| w.contains("gray")), "{:?}", out.warnings);
+}
+
+#[test]
+fn what_cannot_be_shown_is_said() {
+    let bad = Branding { logo: Some(b"GIF89a"), ..Branding::default() };
+    let e = render(CII, CII.as_bytes(), &Options { branding: bad, ..options(TemplateSource::De) }).expect_err("refused");
+    assert!(matches!(&e, RenderError::Logo(why) if why.contains("PNG or JPEG")), "{e}");
+    // A template of one's own without the blocks.
+    let bare = r#"<invoice-template version="1"><body><block>{number}</block></body></invoice-template>"#;
+    let png = logo_png(6, 2);
+    let logo = branding::logo(&png).expect("a logo");
+    let laid = lay(bare, &Branding { logo: Some(&png), payment_code: true, ..Branding::default() }, Some(&logo));
+    assert!(
+        laid.warnings.iter().any(|w| w.contains("<logo/>")) && laid.warnings.iter().any(|w| w.contains("<payment-code/>")),
+        "{:?}",
+        laid.warnings
+    );
+    // An invoice that is not paid by credit transfer gets no code, and says why.
+    let debit = CII.replacen("<ram:TypeCode>58<", "<ram:TypeCode>59<", 1);
+    let branding = Branding { payment_code: true, ..Branding::default() };
+    let out = render(&debit, debit.as_bytes(), &Options { branding, ..options(TemplateSource::De) }).expect("renders");
+    assert!(out.warnings.iter().any(|w| w.starts_with("no payment code: ")), "{:?}", out.warnings);
+    // Sizes and colours of a template are checked with their place.
+    for (bad, why) in [
+        (r#"<invoice-template version="1" accent="blue"><body/></invoice-template>"#, "colour"),
+        (r#"<invoice-template version="1"><body><payment-code size="5mm"/></body></invoice-template>"#, "length"),
+        (r#"<invoice-template version="1"><body><logo height="1m"/></body></invoice-template>"#, "length"),
+        (r#"<invoice-template version="1"><body><logo>text</logo></body></invoice-template>"#, "text"),
+    ] {
+        let e = template::read(bad).expect_err(bad);
+        assert!(e.message.contains(why), "{bad}: {e}");
+    }
 }

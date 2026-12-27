@@ -9,8 +9,9 @@
 
 use craft_pdf::cos::{Dict, Document, ObjRef, Object, PdfString, SaveOptions, Stream, write_full};
 
+use crate::branding::{Logo, Samples};
 use crate::font::{Face, Font, Piece};
-use crate::layout::{Item, Laid};
+use crate::layout::{Ink, Item, Laid};
 
 /// The associated file and how the PDF describes it.
 pub struct Attachment<'a> {
@@ -134,18 +135,62 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02X}")).collect()
 }
 
+/// The operator that sets the fill colour (`upper` false) or the stroke colour to `ink`.
+fn paint(ink: Ink, upper: bool) -> String {
+    match ink {
+        Ink::Gray(g) => format!("{} {}", num(g), if upper { "G" } else { "g" }),
+        Ink::Accent(c) => {
+            let part = |v: u8| num(f64::from(v) / 255.0);
+            format!("{} {} {} {}", part(c.0), part(c.1), part(c.2), if upper { "RG" } else { "rg" })
+        }
+    }
+}
+
+/// The logo as an image XObject, its transparency as the soft mask (ISO 32000-1 §8.9.5, §11.6.5.3).
+fn image_object(doc: &mut Document, logo: &Logo) -> ObjRef {
+    let shape = |color: &str| {
+        vec![
+            ("Type", name("XObject")),
+            ("Subtype", name("Image")),
+            ("Width", Object::Int(i64::from(logo.width))),
+            ("Height", Object::Int(i64::from(logo.height))),
+            ("ColorSpace", name(color)),
+            ("BitsPerComponent", Object::Int(8)),
+        ]
+    };
+    let mask = logo.alpha.as_ref().map(|alpha| doc.add(Object::Stream(Stream::flate(dict(shape("DeviceGray")), alpha))));
+    let mut pairs = shape(if logo.gray { "DeviceGray" } else { "DeviceRGB" });
+    if let Some(mask) = mask {
+        pairs.push(("SMask", Object::Ref(mask)));
+    }
+    let stream = match &logo.samples {
+        Samples::Jpeg(file) => {
+            pairs.push(("Filter", name("DCTDecode")));
+            Stream::from_raw(dict(pairs), file.clone())
+        }
+        Samples::Raw(samples) => Stream::flate(dict(pairs), samples),
+    };
+    doc.add(Object::Stream(stream))
+}
+
 /// The content stream of a page, encoding its text with the faces (which remember the glyphs used).
 fn content(items: &[Item], height: f64, regular: &mut Font, bold: &mut Font) -> Vec<u8> {
     let mut out = Vec::new();
     for item in items {
         match item {
-            Item::Rule { x1, y1, x2, y2, width, gray } => {
+            Item::Rule { x1, y1, x2, y2, width, ink } => {
                 out.extend_from_slice(
-                    format!("{} G {} w {} {} m {} {} l S\n", num(*gray), num(*width), num(*x1), num(height - y1), num(*x2), num(height - y2))
+                    format!("{} {} w {} {} m {} {} l S\n", paint(*ink, true), num(*width), num(*x1), num(height - y1), num(*x2), num(height - y2))
                         .as_bytes(),
                 );
             }
-            Item::Text { x, y, size, face, gray, text } => {
+            Item::Box { x, y, width, height: h } => {
+                out.extend_from_slice(format!("0 g {} {} {} {} re f\n", num(*x), num(height - y - h), num(*width), num(*h)).as_bytes());
+            }
+            Item::Logo { x, y, width, height: h } => {
+                out.extend_from_slice(format!("q {} 0 0 {} {} {} cm /Im1 Do Q\n", num(*width), num(*h), num(*x), num(height - y - h)).as_bytes());
+            }
+            Item::Text { x, y, size, face, ink, text } => {
                 let (font, resource) = match face {
                     Face::Regular => (&mut *regular, "F1"),
                     Face::Bold => (&mut *bold, "F2"),
@@ -154,7 +199,7 @@ fn content(items: &[Item], height: f64, regular: &mut Font, bold: &mut Font) -> 
                 if pieces.is_empty() {
                     continue;
                 }
-                let start = format!("BT {} g /{resource} {} Tf 1 0 0 1 {} {} Tm", num(*gray), num(*size), num(*x), num(height - y));
+                let start = format!("BT {} /{resource} {} Tf 1 0 0 1 {} {} Tm", paint(*ink, false), num(*size), num(*x), num(height - y));
                 if let [Piece::Glyphs(glyphs)] = pieces.as_slice() {
                     out.extend_from_slice(format!("{start} <{}> Tj ET\n", hex(glyphs)).as_bytes());
                     continue;
@@ -190,8 +235,12 @@ fn content(items: &[Item], height: f64, regular: &mut Font, bold: &mut Font) -> 
                 let actual: String =
                     text.chars().filter(|c| !c.is_control()).collect::<String>().encode_utf16().map(|u| format!("{u:04X}")).collect();
                 out.extend_from_slice(
-                    format!("/Span <</ActualText <FEFF{actual}>>> BDC\n{start} [{}] TJ ET\nq {} G 0.5 w {boxes}S Q\nEMC\n", array.trim(), num(*gray))
-                        .as_bytes(),
+                    format!(
+                        "/Span <</ActualText <FEFF{actual}>>> BDC\n{start} [{}] TJ ET\nq {} 0.5 w {boxes}S Q\nEMC\n",
+                        array.trim(),
+                        paint(*ink, true)
+                    )
+                    .as_bytes(),
                 );
             }
         }
@@ -249,8 +298,8 @@ fn font_object(doc: &mut Document, font: &Font) -> Result<ObjRef, String> {
     ]))))
 }
 
-/// The PDF of a laid-out invoice with its attachment.
-pub fn write(laid: &Laid, attachment: &Attachment<'_>, meta: &Meta<'_>) -> Result<Vec<u8>, String> {
+/// The PDF of a laid-out invoice with its attachment, and the logo its pages place.
+pub fn write(laid: &Laid, attachment: &Attachment<'_>, meta: &Meta<'_>, logo: Option<&Logo>) -> Result<Vec<u8>, String> {
     let mut regular = Font::load(Face::Regular).map_err(|e| e.0)?;
     let mut bold = Font::load(Face::Bold).map_err(|e| e.0)?;
     let mut doc = Document::new_empty();
@@ -259,19 +308,30 @@ pub fn write(laid: &Laid, attachment: &Attachment<'_>, meta: &Meta<'_>) -> Resul
     let contents: Vec<Vec<u8>> = laid.pages.iter().map(|p| content(&p.items, h, &mut regular, &mut bold)).collect();
     let f1 = font_object(&mut doc, &regular)?;
     let f2 = font_object(&mut doc, &bold)?;
-    let resources = dict(vec![("Font", Object::Dict(dict(vec![("F1", Object::Ref(f1)), ("F2", Object::Ref(f2))])))]);
+    let mut resources = dict(vec![("Font", Object::Dict(dict(vec![("F1", Object::Ref(f1)), ("F2", Object::Ref(f2))])))]);
+    let placed = laid.pages.iter().any(|p| p.items.iter().any(|i| matches!(i, Item::Logo { .. })));
+    if let Some(logo) = logo.filter(|_| placed) {
+        let image = image_object(&mut doc, logo);
+        resources.set(b"XObject".to_vec(), Object::Dict(dict(vec![("Im1", Object::Ref(image))])));
+    }
     // The page tree: its object number first, so the pages can name their parent.
     let pages_ref = doc.add(Object::Null);
+    // A page with a soft mask blends in DeviceRGB or DeviceGray; its transparency group says which (ISO 19005-3 §6.2.10).
+    let group = logo.filter(|l| placed && l.alpha.is_some()).map(|l| if l.gray { "DeviceGray" } else { "DeviceRGB" });
     let mut kids = Vec::new();
     for c in contents {
         let stream = doc.add(Object::Stream(Stream::flate(Dict::new(), &c)));
-        kids.push(Object::Ref(doc.add(Object::Dict(dict(vec![
+        let mut page = dict(vec![
             ("Type", name("Page")),
             ("Parent", Object::Ref(pages_ref)),
             ("MediaBox", Object::Array(vec![Object::Int(0), Object::Int(0), real(w), real(h)])),
             ("Resources", Object::Dict(resources.clone())),
             ("Contents", Object::Ref(stream)),
-        ])))));
+        ]);
+        if let Some(space) = group {
+            page.set(b"Group".to_vec(), Object::Dict(dict(vec![("Type", name("Group")), ("S", name("Transparency")), ("CS", name(space))])));
+        }
+        kids.push(Object::Ref(doc.add(Object::Dict(page))));
     }
     let count = i64::try_from(kids.len()).map_err(|_| "too many pages")?;
     doc.set(pages_ref, Object::Dict(dict(vec![("Type", name("Pages")), ("Kids", Object::Array(kids)), ("Count", Object::Int(count))])));

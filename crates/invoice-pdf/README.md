@@ -29,10 +29,23 @@ Factur-X hybrid for a UN/CEFACT CII invoice. Tool: `einvoice_render_pdf`.
   and download `Mustang-CLI-<v>.jar` (GitHub releases of ZUGFeRD/mustangproject), then
   `VERAPDF=<install>/bin/cli-<v>.jar MUSTANG_JAR=<path> cargo xtask pdf-oracle [--out DIR]`; without them it says it is skipped.
 
+## The sender's own
+
+`Options::branding` adds what does not come from the invoice. Nothing of it is read from the document.
+
+- **Logo:** a PNG (transparency kept as a soft mask) or a baseline or progressive JPEG (embedded unchanged), at most 4 MiB and 16
+  million pixels. CMYK and twelve-bit JPEGs are refused.
+- **Accent colour:** titles, headings and their rules. With an output intent that is not RGB, the accent is left out and a PNG logo is
+  drawn in gray (a colour JPEG logo is left out), so the file stays within PDF/A-3.
+- **Footer:** up to six lines of the sender's own above the template's footer, on every page.
+- **Payment code:** the EPC069-12 QR code that fills in a SEPA credit transfer (version 002, UTF-8, error correction M). It is made
+  only for a credit transfer in euros of a positive amount to an IBAN whose check digits are right; otherwise a warning says why.
+  Every value is one line of the payload, whatever it holds. Encoded with `qrcodegen` (MIT).
+
 ## Templates
 
 ```xml
-<invoice-template version="1" page="A4" margin="20mm" font-size="9.5" lang="de">
+<invoice-template version="1" page="A4" margin="20mm" font-size="9.5" lang="de" accent="#1a5fb4">
   <header> … </header>   <!-- on every page -->
   <body> … </body>
   <footer> … </footer>   <!-- on every page; {page} and {pages} are known here -->
@@ -49,6 +62,9 @@ first page it starts at):
 - `<table rows="lines|vat_breakdown|allowances_charges|notes" widths="…"><col title="…" value="{…}" sub="{…}" align="right"/>…</table>`:
   breaks across pages and repeats its header row.
 - `<totals/>`: the totals the invoice has, the amount due in bold.
+- `<logo height="18mm" align="right"/>`: the sender's logo, when one is given.
+- `<payment-code size="30mm" align="right"/>`: the SEPA payment QR code (GiroCode), when it is asked for and the invoice can be paid
+  with one.
 
 Placeholders address the model (`seller.name`, `buyer.address.city`, `totals.payable`; in a table, the row's fields such as `name`,
 `net_price`), plus `document_name` (Rechnung / Gutschrift, Invoice / Credit note). Filters: `date`, `money`, `percent`, `number`,

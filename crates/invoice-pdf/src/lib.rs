@@ -14,12 +14,15 @@
 //!   Nothing is validated at run time; the output for the fixture set is checked with veraPDF and Mustang by `cargo xtask pdf-oracle`
 //!   (passed with veraPDF 1.30.4 and Mustang 2.26.0, 2026-11-18; see the README).
 
+pub mod branding;
 pub mod font;
 pub mod format;
+pub mod girocode;
 pub mod layout;
 pub mod pdf;
 pub mod template;
 
+pub use branding::{Branding, Rgb};
 use xmlcraft_einvoice::model::{self, Invoice};
 use xmlcraft_einvoice::{Standard, Syntax, detect};
 
@@ -43,6 +46,8 @@ pub struct Options<'a> {
     pub time: i64,
     /// An ICC output or display profile for the PDF/A output intent, instead of the built-in sRGB profile.
     pub icc_profile: Option<&'a [u8]>,
+    /// The sender's logo, colour, footer text and payment code.
+    pub branding: Branding<'a>,
 }
 
 /// How the invoice XML is embedded and whether that makes a Factur-X hybrid.
@@ -77,6 +82,8 @@ pub struct Rendered {
 pub enum RenderError {
     /// The document is no invoice this renders (and why).
     NotAnInvoice(String),
+    /// The logo cannot be read (and why).
+    Logo(String),
     Template(TemplateError),
     /// The invoice does not fit (too many pages) or the template leaves no room.
     Layout(String),
@@ -88,7 +95,7 @@ pub enum RenderError {
 impl std::fmt::Display for RenderError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            RenderError::NotAnInvoice(why) => f.write_str(why),
+            RenderError::NotAnInvoice(why) | RenderError::Logo(why) => f.write_str(why),
             RenderError::Template(e) => write!(f, "{e}"),
             RenderError::Layout(why) => write!(f, "the invoice cannot be laid out: {why}"),
             RenderError::Icc(why) => write!(f, "the ICC profile cannot be used: {why}"),
@@ -137,7 +144,31 @@ pub fn render(xml: &str, bytes: &[u8], options: &Options<'_>) -> Result<Rendered
     };
     let regular = font::Font::load(font::Face::Regular).map_err(|e| RenderError::Pdf(e.0))?;
     let bold = font::Font::load(font::Face::Bold).map_err(|e| RenderError::Pdf(e.0))?;
-    let laid = layout::lay_out(&template, &invoice, &regular, &bold).map_err(RenderError::Layout)?;
+    // An output intent that is not RGB cannot carry colour (ISO 19005-3 §6.2.4.3): the logo and the accent are then drawn in gray.
+    let color = icc.is_none_or(|(_, components, _, _)| components == 3);
+    let mut branding = options.branding;
+    let mut logo = branding.logo.map(branding::logo).transpose().map_err(RenderError::Logo)?;
+    let mut gray_note = None;
+    let template = if color {
+        template
+    } else {
+        if branding.accent.is_some() || template.accent.is_some() {
+            gray_note = Some("the ICC profile is not RGB, so the accent colour is not used".to_owned());
+        }
+        branding.accent = None;
+        if let Some(read) = &logo
+            && !read.gray
+        {
+            logo = read.to_gray();
+            gray_note = Some(match &logo {
+                Some(_) => "the ICC profile is not RGB, so the logo and the titles are gray".to_owned(),
+                None => "the ICC profile is not RGB, so the colour JPEG logo is left out; use a PNG".to_owned(),
+            });
+        }
+        template::Template { accent: None, ..template }
+    };
+    let mut laid = layout::lay_out(&template, &invoice, &regular, &bold, &branding, logo.as_ref()).map_err(RenderError::Layout)?;
+    laid.warnings.extend(gray_note);
 
     // How the XML is embedded: Factur-X 1.07.2 §6.2 (file name: factur-x.xml, xrechnung.xml for the XRECHNUNG reference profile) and
     // the table of §6.2.2 (relationship: Data for MINIMUM and BASIC WL, whose XML holds less than the page; Alternative for BASIC,
@@ -180,7 +211,7 @@ pub fn render(xml: &str, bytes: &[u8], options: &Options<'_>) -> Result<Rendered
     };
     let description = if level.is_some() { "Factur-X invoice" } else { "The invoice as XML" };
     let attachment = pdf::Attachment { name: file_name, data: bytes, relationship, description };
-    let out = pdf::write(&laid, &attachment, &meta).map_err(RenderError::Pdf)?;
+    let out = pdf::write(&laid, &attachment, &meta, logo.as_ref()).map_err(RenderError::Pdf)?;
     Ok(Rendered {
         bytes: out,
         pages: laid.pages.len(),

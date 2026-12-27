@@ -19,6 +19,9 @@ xmlcraft-pdf = { workspace = true }
 chrono = { workspace = true }
 craft-pdf = { workspace = true, features = ["cos"] }
 skrifa = { workspace = true }
+png = { workspace = true }
+qrcodegen = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
+png = { workspace = true }

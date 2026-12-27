@@ -246,7 +246,12 @@ fn the_validate_tab_of_a_cii_invoice_shows_the_stages_and_the_finding_and_a_clic
 /// The hybrid PDF XmlCraft makes of `xml`, as a file in `dir`.
 fn hybrid(dir: &Path, name: &str, xml: &str) -> PathBuf {
     // 2026-11-12 00:00:00 UTC.
-    let options = xmlcraft_invoice_pdf::Options { template: xmlcraft_invoice_pdf::TemplateSource::De, time: 1_794_441_600, icc_profile: None };
+    let options = xmlcraft_invoice_pdf::Options {
+        template: xmlcraft_invoice_pdf::TemplateSource::De,
+        time: 1_794_441_600,
+        icc_profile: None,
+        branding: Default::default(),
+    };
     let made = xmlcraft_invoice_pdf::render(xml, xml.as_bytes(), &options).expect("renders");
     let path = dir.join(name);
     std::fs::write(&path, made.bytes).expect("writes");

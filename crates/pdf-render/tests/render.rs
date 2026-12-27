@@ -10,7 +10,12 @@ const CII: &str = include_str!("../../einvoice/tests/fixtures/xrechnung-cii.xml"
 /// The hybrid PDF `xmlcraft-invoice-pdf` makes of the fixture invoice.
 fn hybrid() -> Vec<u8> {
     // 2026-11-12 00:00:00 UTC.
-    let options = xmlcraft_invoice_pdf::Options { template: xmlcraft_invoice_pdf::TemplateSource::De, time: 1_794_441_600, icc_profile: None };
+    let options = xmlcraft_invoice_pdf::Options {
+        template: xmlcraft_invoice_pdf::TemplateSource::De,
+        time: 1_794_441_600,
+        icc_profile: None,
+        branding: Default::default(),
+    };
     xmlcraft_invoice_pdf::render(CII, CII.as_bytes(), &options).expect("renders").bytes
 }
 
