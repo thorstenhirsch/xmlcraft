@@ -8,12 +8,14 @@
 //! - Recognition is by what the document *says*: its root element and namespace, the customization or guideline identifier, and the
 //!   version attributes; whether a document keeps the rules of the standard it names is for [`validate`].
 //! - A document that is not one of the known syntaxes is `None`, never an error: it is just XML.
+//! - [`write::cii`] writes an invoice from what a person says about it, computing the sums.
 //! - [`validate::validate`] checks a recognised invoice stage by stage against the schemas and rules that ship with XmlCraft (the XML
 //!   Schema of its syntax, the EN 16931 rules, the XRechnung rules).
 
 mod extended;
 pub mod model;
 pub mod validate;
+pub mod write;
 
 use xmlcraft_syntax::parse;
 use xmlcraft_xsd::dom::{self, Dom, El};
