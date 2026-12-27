@@ -145,7 +145,12 @@ fn an_invoice_is_typed_the_sums_are_computed_and_the_xml_opens() {
 
 /// A PDF that shows the fixture invoice.
 fn printed(dir: &std::path::Path) -> std::path::PathBuf {
-    let options = xmlcraft_invoice_pdf::Options { template: xmlcraft_invoice_pdf::TemplateSource::De, time: 1_794_441_600, icc_profile: None };
+    let options = xmlcraft_invoice_pdf::Options {
+        template: xmlcraft_invoice_pdf::TemplateSource::De,
+        time: 1_794_441_600,
+        icc_profile: None,
+        branding: Default::default(),
+    };
     let made = xmlcraft_invoice_pdf::render(CII, CII.as_bytes(), &options).expect("renders");
     let pdf = dir.join("sent.pdf");
     std::fs::write(&pdf, made.bytes).expect("writes");
