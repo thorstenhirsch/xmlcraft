@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The SAML 2.0 protocol and assertion schemas that ship with XmlCraft (OASIS XML Catalogs 1.1). Written for XmlCraft; the files are OASIS's,
+     unmodified. They import XML Signature from its 2002 address, which leads to the copy of the W3C set.
+     The assertion schema imports XML Encryption, which is not bundled (its licence is not on the list), so it is downloaded when a document
+     that names these schemas is checked. That is why there is no entry for the namespaces: opening a document must ask nobody anything. -->
+<catalog xmlns="urn:oasis:names:tc:entity:xmlns:xml:catalog" prefer="public">
+  <uri name="https://docs.oasis-open.org/security/saml/v2.0/saml-schema-protocol-2.0.xsd" uri="saml-schema-protocol-2.0.xsd"/>
+  <uri name="http://docs.oasis-open.org/security/saml/v2.0/saml-schema-protocol-2.0.xsd" uri="saml-schema-protocol-2.0.xsd"/>
+  <uri name="https://docs.oasis-open.org/security/saml/v2.0/saml-schema-assertion-2.0.xsd" uri="saml-schema-assertion-2.0.xsd"/>
+  <uri name="http://docs.oasis-open.org/security/saml/v2.0/saml-schema-assertion-2.0.xsd" uri="saml-schema-assertion-2.0.xsd"/>
+  <uri name="https://www.w3.org/TR/2002/REC-xmldsig-core-20020212/xmldsig-core-schema.xsd" uri="../w3c/xmldsig/xmldsig-core-schema.xsd"/>
+  <uri name="http://www.w3.org/TR/2002/REC-xmldsig-core-20020212/xmldsig-core-schema.xsd" uri="../w3c/xmldsig/xmldsig-core-schema.xsd"/>
+</catalog>

@@ -52,6 +52,41 @@ author = "Koordinierungsstelle für IT-Standards (KoSIT)"
 licence = "Apache-2.0"
 licence_file = "schemas/xrechnung/LICENSE-Apache-2.0"
 
+[[set]]
+name = "maven"
+title = "Apache Maven"
+author = "The Apache Software Foundation"
+licence = "Apache-2.0"
+licence_file = "schemas/maven/LICENSE-Apache-2.0"
+
+[[set]]
+name = "docbook"
+title = "OASIS DocBook 5.1"
+author = "OASIS Open (DocBook TC)"
+licence = "LicenseRef-OASIS-Verbatim"
+licence_file = "schemas/docbook/LICENSE-OASIS-Notice.txt"
+
+[[set]]
+name = "opendocument"
+title = "OASIS OpenDocument 1.3"
+author = "OASIS Open (Open Document Format for Office Applications TC)"
+licence = "LicenseRef-OASIS-Verbatim"
+licence_file = "schemas/opendocument/LICENSE-OASIS-Notice.txt"
+
+[[set]]
+name = "xliff"
+title = "OASIS XLIFF 2.1"
+author = "OASIS Open (XML Localisation Interchange File Format TC)"
+licence = "LicenseRef-OASIS-Verbatim"
+licence_file = "schemas/xliff/LICENSE-OASIS-Notice.txt"
+
+[[set]]
+name = "saml"
+title = "OASIS SAML 2.0"
+author = "OASIS Open (Security Services TC)"
+licence = "LicenseRef-OASIS-Verbatim"
+licence_file = "schemas/saml/LICENSE-OASIS-Notice.txt"
+
 [[file]]
 set = "w3c"
 path = "w3c/xmlschema/XMLSchema.xsd"
@@ -1362,3 +1397,67 @@ url = "https://github.com/itplr-kosit/xrechnung-schematron/releases/download/v2.
 member = "schematron/cii/XRechnung-CII-validation.sch"
 sha256 = "53bb5c0664fc603bbaaddeed26eb59525a05d3359d1a63f148876b2f2eedde1d"
 retrieved = "2026-11-11"
+
+[[file]]
+set = "maven"
+path = "maven/maven-4.0.0.xsd"
+title = "Maven: the project descriptor (POM 4.0.0)"
+url = "https://maven.apache.org/xsd/maven-4.0.0.xsd"
+sha256 = "7515c6b6feed62595975289a30ab83ef8c6f545798e94c4af2fe3e3da6079a1b"
+retrieved = "2026-12-27"
+
+[[file]]
+set = "maven"
+path = "maven/settings-1.0.0.xsd"
+title = "Maven: the settings file (1.0.0)"
+url = "https://maven.apache.org/xsd/settings-1.0.0.xsd"
+sha256 = "6b887f33d29a5c07a4e24997d5f3605f5ae90b8cc825fc02a78e1da2be263712"
+retrieved = "2026-12-27"
+
+[[file]]
+set = "docbook"
+path = "docbook/docbook.rng"
+title = "DocBook 5.1: the RELAX NG schema"
+url = "https://docs.oasis-open.org/docbook/docbook/v5.1/os/schemas/rng/docbook.rng"
+sha256 = "eecb800fc5eb533902d7c2ac282dc606ad5f19bcbf93ee249a4d66915a736252"
+retrieved = "2026-12-27"
+
+[[file]]
+set = "opendocument"
+path = "opendocument/OpenDocument-v1.3-schema.rng"
+title = "OpenDocument 1.3: the schema of documents"
+url = "https://docs.oasis-open.org/office/OpenDocument/v1.3/os/schemas/OpenDocument-v1.3-schema.rng"
+sha256 = "40bad03efdbb02825230d357da0aa6ac679934c5bf56c6281752c0c24d58e4e6"
+retrieved = "2026-12-27"
+
+[[file]]
+set = "opendocument"
+path = "opendocument/OpenDocument-v1.3-manifest-schema.rng"
+title = "OpenDocument 1.3: the schema of the package manifest"
+url = "https://docs.oasis-open.org/office/OpenDocument/v1.3/os/schemas/OpenDocument-v1.3-manifest-schema.rng"
+sha256 = "8aee71f03484be112af972d622cc9031280c007b0a454ae8815e8e333c9bdd17"
+retrieved = "2026-12-27"
+
+[[file]]
+set = "xliff"
+path = "xliff/xliff_core_2.0.xsd"
+title = "XLIFF 2.1: the core schema"
+url = "https://docs.oasis-open.org/xliff/xliff-core/v2.1/os/schemas/xliff_core_2.0.xsd"
+sha256 = "5686d2dbe9dac95e34d1b06a805e1e0f4999db5d5a67dc8bb8514c780592a84d"
+retrieved = "2026-12-27"
+
+[[file]]
+set = "saml"
+path = "saml/saml-schema-protocol-2.0.xsd"
+title = "SAML 2.0: the protocol schema"
+url = "https://docs.oasis-open.org/security/saml/v2.0/saml-schema-protocol-2.0.xsd"
+sha256 = "554250583cd5eacc6ce5f094f6ff50fc2547972c436dc96e2e7eb41abf2c817e"
+retrieved = "2026-12-27"
+
+[[file]]
+set = "saml"
+path = "saml/saml-schema-assertion-2.0.xsd"
+title = "SAML 2.0: the assertion schema"
+url = "https://docs.oasis-open.org/security/saml/v2.0/saml-schema-assertion-2.0.xsd"
+sha256 = "006eb7553843cb7baa9b08da2a9d444346c0e982fb9d9293babe08ede680924b"
+retrieved = "2026-12-27"

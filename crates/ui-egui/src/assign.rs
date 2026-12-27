@@ -314,7 +314,7 @@ fn form_ui(ui: &mut egui::Ui, form: &mut AssignForm) -> Option<Action> {
                 form.browse = !form.browse;
             }
             if !form.browse {
-                kit::help(ui, tl!("The XML Schemas and DTDs that ship with XmlCraft, for choosing one without a file."));
+                kit::help(ui, tl!("The schemas and DTDs that ship with XmlCraft, for choosing one without a file."));
                 return;
             }
             let field = ui.add(widgets::line(&mut form.filter).hint_text(tl!("Filter by name, set or path")).desired_width(f32::INFINITY));
@@ -344,6 +344,7 @@ fn form_ui(ui: &mut egui::Ui, form: &mut AssignForm) -> Option<Action> {
                 form.kind = match schema.format {
                     BundledFormat::Xsd => Kind::Schema,
                     BundledFormat::Dtd => Kind::Dtd,
+                    BundledFormat::RelaxNg => Kind::RelaxNg,
                 };
                 form.error = None;
                 form.browse = false;

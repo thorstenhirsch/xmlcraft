@@ -1,4 +1,4 @@
-//! `bundled_schemas`: the XML Schemas and DTDs that ship with XmlCraft, to choose one and assign it with `xml_assign_schema`.
+//! `bundled_schemas`: the XML Schemas, DTDs and RELAX NG schemas that ship with XmlCraft, to choose one and assign it with `xml_assign_schema`.
 
 use serde_json::{Value, json};
 use xmlcraft_engine::bundled::{self, BundledFormat};
@@ -10,16 +10,16 @@ use crate::{Automation, Content, Result, ToolError};
 pub(crate) fn tools() -> Vec<ToolDef> {
     vec![ToolDef {
         name: "bundled_schemas",
-        title: "List the XML Schemas and DTDs that ship with XmlCraft",
-        description: "The XML Schemas and DTDs in the bundle, each with the path it is in, its set (`w3c`, `ubl`), its `bundled:/…` uri, the public `location` a document names it \
+        title: "List the schemas and DTDs that ship with XmlCraft",
+        description: "The XML Schemas, DTDs and RELAX NG schemas in the bundle, each with the path it is in, its set (`w3c`, `ubl`, `docbook`, …), its `bundled:/…` uri, the public `location` a document names it \
                       by (the publisher's address, which the bundled catalog maps to the file, so the document validates without downloading; null for a file known only by its namespace, \
                       which cannot be assigned), for a DTD its `public_id`, and for an XML Schema its target namespace. `query` filters by path, file name or set (without case); \
-                      `format` keeps only `xsd` or `dtd`. Nothing is assigned: pass the location (or the uri, which is written as the location) to xml_assign_schema.",
+                      `format` keeps only `xsd`, `dtd` or `rng`. Nothing is assigned: pass the location (or the uri, which is written as the location) to xml_assign_schema.",
         input_schema: json!({
             "type": "object",
             "properties": {
                 "query": { "type": "string", "description": "Only schemas whose path, file name or set contains this" },
-                "format": { "type": "string", "enum": ["xsd", "dtd"], "description": "Only XML Schemas or only DTDs" },
+                "format": { "type": "string", "enum": ["xsd", "dtd", "rng"], "description": "Only XML Schemas, only DTDs or only RELAX NG schemas" },
                 "max": { "type": "integer", "minimum": 1, "maximum": 200, "description": "The most schemas listed (default 200)" },
             },
             "additionalProperties": false,
@@ -44,7 +44,8 @@ fn bundled_schemas(_: &mut Automation, args: &Value) -> Result<Vec<Content>> {
         None => None,
         Some("xsd") => Some(BundledFormat::Xsd),
         Some("dtd") => Some(BundledFormat::Dtd),
-        Some(other) => return Err(ToolError::InvalidArgs(format!("format is xsd or dtd, not {other:?}"))),
+        Some("rng") => Some(BundledFormat::RelaxNg),
+        Some(other) => return Err(ToolError::InvalidArgs(format!("format is xsd, dtd or rng, not {other:?}"))),
     };
     let found: Vec<bundled::BundledSchema> =
         bundled::matching(query).into_iter().filter(|schema| format.is_none_or(|format| schema.format == format)).collect();

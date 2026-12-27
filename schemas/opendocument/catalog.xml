@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The OpenDocument 1.3 schemas that ship with XmlCraft (OASIS XML Catalogs 1.1). Written for XmlCraft; the files are OASIS's, unmodified.
+     RELAX NG: a document names them with xml-model, or they are assigned. -->
+<catalog xmlns="urn:oasis:names:tc:entity:xmlns:xml:catalog" prefer="public">
+  <uri name="https://docs.oasis-open.org/office/OpenDocument/v1.3/os/schemas/OpenDocument-v1.3-schema.rng" uri="OpenDocument-v1.3-schema.rng"/>
+  <uri name="http://docs.oasis-open.org/office/OpenDocument/v1.3/os/schemas/OpenDocument-v1.3-schema.rng" uri="OpenDocument-v1.3-schema.rng"/>
+  <uri name="https://docs.oasis-open.org/office/OpenDocument/v1.3/os/schemas/OpenDocument-v1.3-manifest-schema.rng" uri="OpenDocument-v1.3-manifest-schema.rng"/>
+  <uri name="http://docs.oasis-open.org/office/OpenDocument/v1.3/os/schemas/OpenDocument-v1.3-manifest-schema.rng" uri="OpenDocument-v1.3-manifest-schema.rng"/>
+</catalog>
