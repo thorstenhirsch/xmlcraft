@@ -2609,6 +2609,18 @@ evidence = ["crates/engine/src/invoice_folder.rs::each_file_is_a_row_of_its_invo
 notes = "Tools ▸ Check a Folder of Invoices: every `.xml` and `.pdf` below a folder, validated with the shipped schemas and rules, with seller, number, date, amount due and account; the same number of one seller in two files and a seller with more than one bank account are marked; CSV for German or English spreadsheets. At most 2,000 files of 32 MB; the window shows the first 1,000 rows. Missing: sorting and filtering by column, remembering results between sessions, and comparing each PDF against its XML."
 
 [[feature]]
+id = "pdf.attach-invoice"
+title = "Put the invoice XML into an existing PDF (ZUGFeRD / Factur-X)"
+area = "J"
+tier = "P2"
+milestone = "M9"
+status = "partial"
+commands = []
+tools = ["einvoice_attach_pdf"]
+evidence = ["crates/invoice-pdf/tests/attach.rs::a_pdf_a_original_becomes_a_hybrid_and_keeps_every_byte_it_had", "crates/invoice-pdf/tests/attach.rs::a_plain_original_gets_the_xml_and_is_said_not_to_be_pdf_a", "crates/invoice-pdf/tests/attach.rs::other_attachments_stay_and_what_cannot_be_done_is_refused", "crates/automation/tests/einvoice.rs::einvoice_attach_pdf_puts_the_xml_into_a_pdf_and_keeps_it"]
+notes = "The XML is added to the user's own PDF as an incremental update: the original bytes are the start of the result. An original that says it is PDF/A-2 or PDF/A-3 becomes a PDF/A-3 Factur-X hybrid (one hand-made PDF/A-2b original was compliant and valid for Mustang 2.16.1 afterwards, 2026-12-27); any other original gets the XML and is said not to be PDF/A, since XmlCraft does not convert fonts, colours or transparency. Refused: signed, encrypted and already-invoice PDFs. Not checked here: that the pages say what the XML says (`einvoice_check_pdf` does) and that an original claiming PDF/A really is. The window does not offer it yet."
+
+[[feature]]
 id = "app.ai-providers"
 title = "Choose the AI provider and model (own API key, a local server, or a free gateway)"
 area = "K"

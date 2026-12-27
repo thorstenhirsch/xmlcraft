@@ -147,6 +147,22 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             destructive: false,
             handler: einvoice_render_pdf,
         },
+        ToolDef {
+            name: "einvoice_attach_pdf",
+            title: "Put the invoice XML into an existing PDF (ZUGFeRD / Factur-X)",
+            description: "Add the XML of an electronic invoice to a PDF you already have (`pdf`), keeping every page as it is, and write the \
+                      result to `out` (inside the root; an existing file is replaced only with `overwrite: true`). The invoice is an open \
+                      document (`id`), a file (`path`, whose bytes are embedded as they are) or `text`. The original bytes are the start of \
+                      the result (an incremental update). A PDF that says it is PDF/A-2 or PDF/A-3 is a PDF/A-3 hybrid afterwards; any \
+                      other one gets the XML but is not PDF/A, and the result says so (`pdfa`, `pdfa_reason`, `warnings`). Refused: an \
+                      encrypted or signed PDF, and one that already carries an invoice. Returns `bytes`, `warnings`, `facturx` and `pdfa`. \
+                      Nothing checks that the pages say what the XML says: use `einvoice_check_pdf` for that. No validator runs here \
+                      (`verified` is false).",
+            input_schema: json!({ "type": "object", "properties": attach_properties(), "required": ["pdf", "out"], "additionalProperties": false }),
+            read_only: false,
+            destructive: false,
+            handler: einvoice_attach_pdf,
+        },
     ]
 }
 
@@ -650,6 +666,16 @@ fn render_properties() -> Value {
     properties
 }
 
+fn attach_properties() -> Value {
+    let mut properties = source_properties();
+    if let Some(map) = properties.as_object_mut() {
+        map.insert("pdf".into(), json!({ "type": "string", "description": "The PDF to add the XML to, inside the root (it is not changed)" }));
+        map.insert("out".into(), json!({ "type": "string", "description": "The PDF file to write, inside the root" }));
+        map.insert("overwrite".into(), json!({ "type": "boolean", "description": "Replace `out` when it exists (default false)" }));
+    }
+    properties
+}
+
 /// The largest template or ICC profile read.
 const MAX_SIDE_FILE: usize = 4 * 1024 * 1024;
 
@@ -711,43 +737,12 @@ fn einvoice_render_pdf(a: &mut Automation, args: &Value) -> Result<Vec<Content>>
         Some(Value::Bool(b)) => *b,
         Some(_) => return Err(ToolError::InvalidArgs("payment_code is true or false".into())),
     };
-    let target = a.confinement.resolve_write(out)?;
-    if std::fs::symlink_metadata(&target).is_ok_and(|m| m.file_type().is_symlink()) {
-        return fail(format!("{} is a symbolic link, and is not written through", target.display()));
-    }
-    if target.exists() && !overwrite {
-        return fail(format!("{} exists: pass overwrite: true to replace it", target.display()));
-    }
-    let s = source(a, args)?;
-    if !s.language.is_xml() {
-        return Err(ToolError::InvalidArgs("einvoice_render_pdf reads XML documents".into()));
-    }
-    if s.lossy {
-        return fail("the file has bytes that are not valid in its encoding; it would not be embedded unchanged, so it is not rendered");
-    }
-    // The bytes embedded: a file's own bytes (whatever its encoding); otherwise the text, which is UTF-8.
-    let file_bytes = match args.get("path").and_then(Value::as_str) {
-        Some(path) => Some(read_side_file_any(a, path)?).filter(|b| !b.starts_with(b"%PDF")),
-        None => None,
-    };
-    let bytes = match file_bytes {
-        Some(b) => b,
-        None => {
-            if let Some(encoding) = crate::pdf::declared_encoding(&s.text)
-                && !encoding.eq_ignore_ascii_case("utf-8")
-                && !encoding.eq_ignore_ascii_case("utf8")
-            {
-                return fail(format!(
-                    "the document declares the encoding {encoding}, and its text would be embedded as UTF-8: give the file by `path` to embed its bytes"
-                ));
-            }
-            s.text.as_bytes().to_vec()
-        }
-    };
+    let target = write_target(a, out, overwrite)?;
+    let (text, bytes) = invoice_source(a, args, "einvoice_render_pdf")?;
     let time = xmlcraft_resolve::Clock::now(&xmlcraft_platform::network::SystemClock);
     let branding = xmlcraft_invoice_pdf::Branding { logo: logo.as_deref(), accent, footer, payment_code };
     let options = xmlcraft_invoice_pdf::Options { template, time, icc_profile: icc.as_deref(), branding };
-    let rendered = xmlcraft_engine::einvoice::einvoice_render_pdf(&s.text, &bytes, &options)
+    let rendered = xmlcraft_engine::einvoice::einvoice_render_pdf(&text, &bytes, &options)
         .map_err(|why| ToolError::Failed(format!("rendering the invoice failed: {why}")))?
         .map_err(|e| match e {
             xmlcraft_invoice_pdf::RenderError::NotAnInvoice(why) => ToolError::InvalidArgs(why),
@@ -766,6 +761,82 @@ fn einvoice_render_pdf(a: &mut Automation, args: &Value) -> Result<Vec<Content>>
         "facturx": { "hybrid": f.hybrid, "profile": f.profile, "file_name": f.file_name, "relationship": f.relationship, "reason": f.reason },
         "pdfa": rendered.pdfa,
         "pdfa_reason": rendered.pdfa_reason,
+        "verified": false,
+    }))
+}
+
+/// `out` resolved for writing: never through a symbolic link, and over an existing file only when asked.
+fn write_target(a: &Automation, out: &str, overwrite: bool) -> Result<std::path::PathBuf> {
+    let target = a.confinement.resolve_write(out)?;
+    if std::fs::symlink_metadata(&target).is_ok_and(|m| m.file_type().is_symlink()) {
+        return fail(format!("{} is a symbolic link, and is not written through", target.display()));
+    }
+    if target.exists() && !overwrite {
+        return fail(format!("{} exists: pass overwrite: true to replace it", target.display()));
+    }
+    Ok(target)
+}
+
+/// The invoice's text and the bytes to embed: a file's own bytes (whatever its encoding), else the text as UTF-8.
+fn invoice_source(a: &mut Automation, args: &Value, tool: &str) -> Result<(String, Vec<u8>)> {
+    let s = source(a, args)?;
+    if !s.language.is_xml() {
+        return Err(ToolError::InvalidArgs(format!("{tool} reads XML documents")));
+    }
+    if s.lossy {
+        return fail("the file has bytes that are not valid in its encoding; it would not be embedded unchanged");
+    }
+    let file_bytes = match args.get("path").and_then(Value::as_str) {
+        Some(path) => Some(read_side_file_any(a, path)?).filter(|b| !b.starts_with(b"%PDF")),
+        None => None,
+    };
+    let bytes = match file_bytes {
+        Some(b) => b,
+        None => {
+            if let Some(encoding) = crate::pdf::declared_encoding(&s.text)
+                && !encoding.eq_ignore_ascii_case("utf-8")
+                && !encoding.eq_ignore_ascii_case("utf8")
+            {
+                return fail(format!(
+                    "the document declares the encoding {encoding}, and its text would be embedded as UTF-8: give the file by `path` to embed its bytes"
+                ));
+            }
+            s.text.as_bytes().to_vec()
+        }
+    };
+    Ok((s.text.to_string(), bytes))
+}
+
+fn einvoice_attach_pdf(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
+    let pdf =
+        args.get("pdf").and_then(Value::as_str).ok_or_else(|| ToolError::InvalidArgs("`pdf` (the PDF to add the XML to) is required".into()))?;
+    let out = args.get("out").and_then(Value::as_str).ok_or_else(|| ToolError::InvalidArgs("`out` (the PDF to write) is required".into()))?;
+    let overwrite = match args.get("overwrite") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(ToolError::InvalidArgs("overwrite is true or false".into())),
+    };
+    let original = read_side_file_any(a, pdf)?;
+    let target = write_target(a, out, overwrite)?;
+    let (text, bytes) = invoice_source(a, args, "einvoice_attach_pdf")?;
+    let time = xmlcraft_resolve::Clock::now(&xmlcraft_platform::network::SystemClock);
+    let attached = xmlcraft_engine::einvoice::einvoice_attach_pdf(&original, &text, &bytes, time)
+        .map_err(|why| ToolError::Failed(format!("adding the invoice failed: {why}")))?
+        .map_err(|e| match e {
+            xmlcraft_invoice_pdf::RenderError::NotAnInvoice(why) => ToolError::InvalidArgs(why),
+            other => ToolError::Failed(other.to_string()),
+        })?;
+    let written =
+        xmlcraft_platform::files::write_file(&target, &attached.bytes).map_err(|e| ToolError::Failed(format!("{}: {e}", target.display())))?;
+    let f = &attached.facturx;
+    let warnings: Vec<&str> = attached.warnings.iter().map(String::as_str).chain(written.not_flushed.as_deref()).collect();
+    json_result(json!({
+        "written": target.display().to_string(),
+        "bytes": attached.bytes.len(),
+        "warnings": warnings,
+        "facturx": { "hybrid": f.hybrid, "profile": f.profile, "file_name": f.file_name, "relationship": f.relationship, "reason": f.reason },
+        "pdfa": attached.pdfa,
+        "pdfa_reason": attached.pdfa_reason,
         "verified": false,
     }))
 }

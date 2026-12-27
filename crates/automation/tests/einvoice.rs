@@ -258,6 +258,62 @@ fn render(a: &mut Automation, args: Value) -> Value {
 }
 
 #[test]
+fn einvoice_attach_pdf_puts_the_xml_into_a_pdf_and_keeps_it() {
+    let dir = tempfile::tempdir().expect("dir");
+    std::fs::write(dir.path().join("i.xml"), CII_INVOICE).expect("writes");
+    let mut a = Automation::with_root(dir.path()).expect("root");
+    // A PDF with the invoice in it already, and a plain one made from it by taking the invoice out again.
+    render(&mut a, json!({ "path": "i.xml", "out": "hybrid.pdf" }));
+    let again = a.call("einvoice_attach_pdf", &json!({ "path": "i.xml", "pdf": "hybrid.pdf", "out": "twice.pdf" })).expect_err("refused");
+    assert!(again.to_string().contains("already carries an invoice"), "{again}");
+    std::fs::write(dir.path().join("plain.pdf"), plain_pdf()).expect("writes");
+    let r = match a.call("einvoice_attach_pdf", &json!({ "path": "i.xml", "pdf": "plain.pdf", "out": "with.pdf" })).expect("runs").into_iter().next()
+    {
+        Some(Content::Json(v)) => v,
+        None => Value::Null,
+    };
+    assert_eq!(
+        (r["pdfa"].clone(), r["facturx"]["hybrid"].clone(), r["facturx"]["file_name"].clone()),
+        (json!(false), json!(false), json!("xrechnung.xml")),
+        "{r}"
+    );
+    let written = std::fs::read(dir.path().join("with.pdf")).expect("written");
+    assert!(written.starts_with(&plain_pdf()), "the original bytes are kept");
+    let pdf = xmlcraft_pdf::Pdf::open(written).expect("a PDF");
+    assert_eq!(pdf.embedded_data(&pdf.embedded_files()[0]).expect("data"), CII_INVOICE.as_bytes());
+    for bad in [
+        json!({ "path": "i.xml", "pdf": "plain.pdf", "out": "with.pdf" }),
+        json!({ "path": "i.xml", "pdf": "plain.pdf", "out": "../out.pdf" }),
+        json!({ "path": "i.xml", "pdf": "../plain.pdf", "out": "new.pdf" }),
+        json!({ "path": "i.xml", "pdf": "i.xml", "out": "new.pdf" }),
+        json!({ "text": "<a/>", "pdf": "plain.pdf", "out": "new.pdf" }),
+        json!({ "path": "i.xml", "out": "new.pdf" }),
+    ] {
+        assert!(a.call("einvoice_attach_pdf", &bad).is_err(), "{bad}");
+        assert!(!dir.path().join("new.pdf").exists(), "{bad}");
+    }
+}
+
+/// A one-page PDF without metadata.
+fn plain_pdf() -> Vec<u8> {
+    let objects =
+        ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>", "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] >>"];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, object) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{object}\nendobj\n", i + 1).as_bytes());
+    }
+    let table = out.len();
+    out.extend_from_slice(b"xref\n0 4\n0000000000 65535 f \n");
+    for at in offsets {
+        out.extend_from_slice(format!("{at:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n{table}\n%%EOF\n").as_bytes());
+    out
+}
+
+#[test]
 fn einvoice_render_pdf_takes_the_senders_colour_footer_and_payment_code() {
     let dir = tempfile::tempdir().expect("dir");
     std::fs::write(dir.path().join("i.xml"), CII_INVOICE).expect("writes");
