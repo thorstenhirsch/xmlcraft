@@ -61,18 +61,52 @@ pub struct OutlineItem {
     pub kind: OutlineKind,
     /// How many items of the outline are directly under it (its child elements; the members or listed entries of a value), saturating.
     pub children: u32,
-    /// A look at what it holds: a leaf element's text with its white space collapsed, a scalar's value; at most [`MAX_PREVIEW`]
-    /// characters and an `…`. Empty otherwise.
+    /// A look at what it holds: a leaf element's text as it reads (character references and `&amp;` and its like as what they stand
+    /// for) with its white space collapsed, a scalar's value; at most [`MAX_PREVIEW`] characters and an `…`. Empty otherwise.
     pub preview: String,
+}
+
+/// A piece of what an element holds.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Piece<'a> {
+    /// Text of the document, in which a reference stands for a character.
+    Written(&'a str),
+    /// Text in which nothing does: the content of a CDATA section.
+    Verbatim(&'a str),
+}
+
+/// The longest character reference looked for: `&#x10FFFF;` and some leading zeros.
+const MAX_REFERENCE: usize = 32;
+
+/// The character the reference at the start of `text` stands for, and its length: a character reference or one of the five XML
+/// predefines. An entity of the document's own is left as it is written.
+fn reference_at(text: &str) -> Option<(char, usize)> {
+    let end = text.bytes().take(MAX_REFERENCE).position(|b| b == b';')?.checked_add(1)?;
+    let decoded = match text.get(..end)? {
+        "&lt;" => '<',
+        "&gt;" => '>',
+        "&amp;" => '&',
+        "&quot;" => '"',
+        "&apos;" => '\'',
+        other => xmlcraft_syntax::char_ref_value(other)?,
+    };
+    Some((decoded, end))
 }
 
 /// `pieces` of text one after the other, each run of white space as one space and none at the ends, cut after [`MAX_PREVIEW`]
 /// characters with an `…`. Reads no more of the pieces than it shows.
-pub(crate) fn preview_of<'a>(pieces: impl IntoIterator<Item = &'a str>) -> String {
+pub(crate) fn preview_of<'a>(pieces: impl IntoIterator<Item = Piece<'a>>) -> String {
     let mut out = String::new();
     let (mut count, mut space) = (0usize, false);
     for piece in pieces {
-        for c in piece.chars() {
+        let (mut rest, written) = match piece {
+            Piece::Written(text) => (text, true),
+            Piece::Verbatim(text) => (text, false),
+        };
+        while let Some(first) = rest.chars().next() {
+            let reference = (written && first == '&').then(|| reference_at(rest)).flatten();
+            let (c, length) = reference.unwrap_or((first, first.len_utf8()));
+            rest = rest.get(length..).unwrap_or_default();
             if c.is_whitespace() || c.is_control() {
                 space = count > 0;
                 continue;
@@ -405,8 +439,7 @@ fn item_of(node: &xmlcraft_syntax::SyntaxNode, text: &str, depth: usize, templat
             }
             let value = attribute.children().find(|n| n.kind() == SyntaxKind::AttrValue)?;
             let r = usize::from(value.text_range().start())..usize::from(value.text_range().end());
-            let inner = text.get(r)?.trim_matches(['"', '\'']);
-            (!inner.is_empty()).then(|| inner.chars().take(40).collect::<String>())
+            label_of(text.get(r)?)
         })
     };
     let mut label = value_of(&["id", "name", "key"]);
@@ -438,6 +471,14 @@ fn item_of(node: &xmlcraft_syntax::SyntaxNode, text: &str, depth: usize, templat
     })
 }
 
+/// What an outline item says of an attribute value `quoted` as it is written: the value as it reads, cut short; none when it is empty.
+pub(crate) fn label_of(quoted: &str) -> Option<String> {
+    let inner = quoted.trim_matches(['"', '\'']);
+    // Enough of a long value for the 40 characters shown, references and all.
+    let start: String = inner.chars().take(40 * MAX_REFERENCE).collect();
+    (!start.is_empty()).then(|| xmlcraft_syntax::decode_references(&start).chars().take(40).collect())
+}
+
 /// What an element holds, from its direct children: elements, text only (and a look at it), or nothing. Visits each child once.
 fn content_of(node: &xmlcraft_syntax::SyntaxNode, text: &str) -> (OutlineKind, String) {
     use rowan::NodeOrToken;
@@ -458,7 +499,7 @@ fn content_of(node: &xmlcraft_syntax::SyntaxNode, text: &str) -> (OutlineKind, S
     if !has_text {
         return (OutlineKind::Empty, String::new());
     }
-    // The text as written (references and all), and what CDATA sections hold (a token for each of their lines).
+    // The text as written, and what CDATA sections hold (a token for each of their lines).
     let pieces = node
         .children_with_tokens()
         .flat_map(|child| {
@@ -476,7 +517,10 @@ fn content_of(node: &xmlcraft_syntax::SyntaxNode, text: &str) -> (OutlineKind, S
                 .flat_map(|n| n.children_with_tokens().filter_map(|c| c.into_token()).filter(|t| t.kind() == SyntaxKind::CdataText));
             token.into_iter().chain(lines)
         })
-        .filter_map(|t| text.get(usize::from(t.text_range().start())..usize::from(t.text_range().end())));
+        .filter_map(|t| {
+            let written = text.get(usize::from(t.text_range().start())..usize::from(t.text_range().end()))?;
+            Some(if t.kind() == SyntaxKind::CdataText { Piece::Verbatim(written) } else { Piece::Written(written) })
+        });
     let preview = preview_of(pieces);
     if preview.is_empty() { (OutlineKind::Empty, preview) } else { (OutlineKind::Leaf, preview) }
 }
@@ -760,21 +804,27 @@ mod tests {
 
     #[test]
     fn items_say_what_they_hold_how_many_children_they_have_and_preview_their_text() {
-        let text = "<lib>\n  <book id=\"b1\">\n    <title>  The   Lighthouse\n Keeper </title>\n    <note><![CDATA[a < b]]></note>\n                        <empty>  <!-- c --> <?pi x?> </empty>\n    <e/>\n    <amp>&amp;x</amp>\n  </book>\n</lib>";
+        let text = "<lib>\n  <book id=\"b1\">\n    <title>  The   Lighthouse\n Keeper </title>\n    <note><![CDATA[a < b]]></note>\n                        <empty>  <!-- c --> <?pi x?> </empty>\n    <e/>\n    <amp>&amp;x &lt;y&gt; &#65;&#x42; &own;</amp>\n    <raw><![CDATA[&amp; &lt;]]></raw>\n  </book>\n</lib>";
         let a = analyze(text, 1);
         let got: Vec<(&str, OutlineKind, u32, &str)> = a.outline.iter().map(|i| (i.name.as_str(), i.kind, i.children, i.preview.as_str())).collect();
         assert_eq!(
             got,
             [
                 ("lib", OutlineKind::Element, 1, ""),
-                ("book", OutlineKind::Element, 5, ""),
+                ("book", OutlineKind::Element, 6, ""),
                 ("title", OutlineKind::Leaf, 0, "The Lighthouse Keeper"),
                 ("note", OutlineKind::Leaf, 0, "a < b"),
                 ("empty", OutlineKind::Empty, 0, ""),
                 ("e", OutlineKind::Empty, 0, ""),
-                ("amp", OutlineKind::Leaf, 0, "&amp;x"),
+                // As a reader reads it: what a reference stands for. An entity of the document's own stays as written, and so does
+                // whatever stands in a CDATA section, where a reference is not one.
+                ("amp", OutlineKind::Leaf, 0, "&x <y> AB &own;"),
+                ("raw", OutlineKind::Leaf, 0, "&amp; &lt;"),
             ]
         );
+        let a = analyze("<r><p id=\"a&amp;b\"/><q name='&#x41;&apos;'/></r>", 1);
+        let labels: Vec<Option<&str>> = a.outline.iter().map(|i| i.label.as_deref()).collect();
+        assert_eq!(labels, [None, Some("a&b"), Some("A'")]);
         // Mixed content holds elements.
         let a = analyze("<p>Some <b>bold</b> text</p>", 1);
         assert_eq!((a.outline[0].kind, a.outline[0].children, a.outline[0].preview.as_str()), (OutlineKind::Element, 1, ""));
@@ -788,12 +838,12 @@ mod tests {
         assert_eq!(preview.chars().count(), MAX_PREVIEW + 1);
         assert!(preview.ends_with('…') && preview.starts_with("éé"));
         // Exactly the most that is shown: no ellipsis.
-        assert_eq!(preview_of(["ü".repeat(MAX_PREVIEW).as_str()]), "ü".repeat(MAX_PREVIEW));
+        assert_eq!(preview_of([Piece::Written("ü".repeat(MAX_PREVIEW).as_str())]), "ü".repeat(MAX_PREVIEW));
         // A space that would be the last character shown is cut with the rest.
         let words = format!("{} {}", "x".repeat(MAX_PREVIEW - 1), "y");
-        assert_eq!(preview_of([words.as_str()]), format!("{}…", "x".repeat(MAX_PREVIEW - 1)));
-        assert_eq!(preview_of(["  a\t\n b  ", " ", "c "]), "a b c");
-        assert_eq!(preview_of(["", " \u{0} "]), "");
+        assert_eq!(preview_of([Piece::Written(words.as_str())]), format!("{}…", "x".repeat(MAX_PREVIEW - 1)));
+        assert_eq!(preview_of(["  a\t\n b  ", " ", "c "].map(Piece::Written)), "a b c");
+        assert_eq!(preview_of(["", " \u{0} "].map(Piece::Written)), "");
     }
 
     #[test]

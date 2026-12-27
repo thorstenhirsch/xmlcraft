@@ -2,7 +2,7 @@
 
 use xmlcraft_html::{Close, Document, Element, parse};
 
-use crate::analysis::{Analysis, MAX_OUTLINE_ITEMS, OutlineItem, OutlineKind, count_children, preview_of};
+use crate::analysis::{Analysis, MAX_OUTLINE_ITEMS, OutlineItem, OutlineKind, Piece, count_children, preview_of};
 use crate::folding::{FoldKind, FoldRange, Lines, MAX_FOLD_RANGES};
 use crate::language::Language;
 
@@ -59,7 +59,7 @@ fn outline(doc: &Document, text: &str) -> (Vec<OutlineItem>, bool) {
         }
         let inner_end = e.end_tag.as_ref().map_or(e.span.end, |t| t.start);
         let inner = text.get(e.start_tag.end.min(inner_end)..inner_end).unwrap_or_default();
-        item.preview = preview_of(without_comments(inner));
+        item.preview = preview_of(without_comments(inner).map(Piece::Written));
         if !item.preview.is_empty() {
             item.kind = OutlineKind::Leaf;
         }
