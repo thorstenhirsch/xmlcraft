@@ -6,8 +6,11 @@
 //! the scanner still knows that a name or a value is expected there, which object or array it is in and which names it already has.
 //! Hover reads the whole document and takes the value or name under the pointer.
 
+mod offers;
+
 use std::ops::Range;
 
+pub use offers::{Insertion, Layout, MemberOffer, Offers, ValueOffer, offers};
 use xmlcraft_json::{Docs, SchemaSet};
 use xmlcraft_json_syntax::{Data, Dialect, Options, Segment, Value, parse};
 use xmlcraft_resolve::Resolver;
@@ -371,6 +374,39 @@ fn scan_start(text: &str, offset: usize, language: Language) -> usize {
     if one_to_a_line(text, language) { text.get(..offset).and_then(|t| t.rfind(['\n', '\r'])).map_or(0, |n| n + 1) } else { 0 }
 }
 
+/// What is being written at `offset`: a name or a value, where, and what of it is typed already.
+fn context_at(text: &str, language: Language, offset: usize) -> Option<Context> {
+    match language {
+        Language::Yaml => crate::yaml_assist::context(text, offset).map(|c| Context {
+            role: if c.key { Role::Key } else { Role::Value },
+            path: c.path,
+            present: c.present,
+            replace: c.replace,
+            partial: c.partial,
+            colon_follows: c.colon_follows,
+        }),
+        _ => dialect_of(language).and_then(|d| scan(text, scan_start(text, offset, language), offset, d)),
+    }
+}
+
+/// The values `text` holds around `offset`, with their places: the document, the line of `offset` where there is one to a line, or the
+/// YAML documents.
+fn roots_at(text: &str, language: Language, offset: usize) -> Vec<Value> {
+    match (language, dialect_of(language)) {
+        // JSON Lines, and a BSON file of several documents: only the caret's line is read.
+        (_, Some(dialect)) if one_to_a_line(text, language) => {
+            let line = scan_start(text, offset, language);
+            let end = text.get(line..).and_then(|t| t.find(['\n', '\r'])).map_or(text.len(), |n| line + n);
+            let Some(one) = text.get(line..end) else { return Vec::new() };
+            // (The values are placed from the start of the line: shift them to the text.)
+            parse(one, &Options { dialect, ..Options::default() }).root.map(|v| shifted(v, line)).into_iter().collect()
+        }
+        (_, Some(dialect)) => parse(text, &Options { dialect, ..Options::default() }).root.into_iter().collect(),
+        (Language::Yaml, None) => xmlcraft_yaml_syntax::parse(text, &xmlcraft_yaml_syntax::Options::default()).documents,
+        _ => Vec::new(),
+    }
+}
+
 /// What may be written at `offset` of `text`, from the schema the document names; nothing when it names none, it cannot be read, or the
 /// caret is not at a name or value.
 pub fn complete(text: &str, language: Language, offset: usize, location: &str, resolver: &Resolver) -> Vec<Completion> {
@@ -383,18 +419,7 @@ pub fn complete_with(set: &SchemaSet, text: &str, language: Language, offset: us
     if text.len() > MAX_SCANNED_BYTES || !text.is_char_boundary(offset) {
         return Vec::new();
     }
-    let context = match language {
-        Language::Yaml => crate::yaml_assist::context(text, offset).map(|c| Context {
-            role: if c.key { Role::Key } else { Role::Value },
-            path: c.path,
-            present: c.present,
-            replace: c.replace,
-            partial: c.partial,
-            colon_follows: c.colon_follows,
-        }),
-        _ => dialect_of(language).and_then(|d| scan(text, scan_start(text, offset, language), offset, d)),
-    };
-    let Some(context) = context else { return Vec::new() };
+    let Some(context) = context_at(text, language, offset) else { return Vec::new() };
     let yaml = language == Language::Yaml;
     let mut ranked: Vec<(bool, Completion)> = Vec::new();
     match context.role {
@@ -487,19 +512,7 @@ pub fn hover_with(set: &SchemaSet, text: &str, language: Language, offset: usize
     if text.len() > MAX_SCANNED_BYTES || !text.is_char_boundary(offset) {
         return None;
     }
-    let roots: Vec<Value> = match (language, dialect_of(language)) {
-        // JSON Lines, and a BSON file of several documents: only the caret's line is read.
-        (_, Some(dialect)) if one_to_a_line(text, language) => {
-            let line = scan_start(text, offset, language);
-            let end = text.get(line..).and_then(|t| t.find(['\n', '\r'])).map_or(text.len(), |n| line + n);
-            let read = parse(text.get(line..end)?, &Options { dialect, ..Options::default() });
-            // (The values are placed from the start of the line: shift them to the text.)
-            read.root.map(|v| shifted(v, line)).into_iter().collect()
-        }
-        (_, Some(dialect)) => parse(text, &Options { dialect, ..Options::default() }).root.into_iter().collect(),
-        (Language::Yaml, None) => xmlcraft_yaml_syntax::parse(text, &xmlcraft_yaml_syntax::Options::default()).documents,
-        _ => return None,
-    };
+    let roots = roots_at(text, language, offset);
     let root = roots.iter().find(|r| r.span.start <= offset && offset <= r.span.end)?;
     let path = root.path_at(offset)?;
     // The pointer is over a name when it is in the key of the last member, else over the value.

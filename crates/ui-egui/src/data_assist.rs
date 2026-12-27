@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use xmlcraft_engine::json_assist::{CompletionKind, complete_with, hover_with};
+use xmlcraft_engine::json_assist::{CompletionKind, Layout, Offers, complete_with, hover_with, offers};
 use xmlcraft_engine::json_schemas::{JsonAnswer, SchemaSet, json_key};
 use xmlcraft_engine::json_validation::schema_reference;
 
@@ -28,6 +28,17 @@ pub(crate) struct DataSchema {
     pub(crate) set: Option<Arc<SchemaSet>>,
     /// Why the schema could not be read.
     pub(crate) error: Option<String>,
+    /// What the panel beside the text was last told of a place.
+    offered: Option<(Place, Arc<Offers>)>,
+}
+
+/// One place in one version of a text, read with one schema and one way of indenting.
+#[derive(PartialEq)]
+struct Place {
+    version: u64,
+    offset: usize,
+    schema: Option<u64>,
+    indent: String,
 }
 
 impl DataSchema {
@@ -64,6 +75,7 @@ impl DataSchema {
     fn forget(&mut self) {
         self.set = None;
         self.error = None;
+        self.offered = None;
         self.key = None;
         self.requested_key = None;
     }
@@ -178,6 +190,33 @@ impl XmlCraftApp {
             .collect();
         self.completion = Some(Completion { doc: id, version, start, caret: head, end, items, selected: 0, fixes: Vec::new() });
         true
+    }
+
+    /// What the schema of the JSON or YAML document being shown offers at the caret; none while there is no schema to ask.
+    pub(crate) fn data_offers(&mut self) -> Option<Arc<Offers>> {
+        let doc = self.session.active_document()?;
+        let language = doc.language();
+        let editor = doc.editor();
+        if !(language.is_json_like() || language.is_yaml()) || editor.buffer().len() > MAX_ASSIST_BYTES {
+            return None;
+        }
+        let settings = editor.settings();
+        let indent = if settings.use_tabs { "\t".to_owned() } else { " ".repeat(settings.indent_size.clamp(1, 16)) };
+        let eol = settings.eol.in_buffer().as_str();
+        let (id, version, offset) = (doc.id(), editor.version(), editor.primary().head());
+        let schema = &self.views.get(&id)?.data_schema;
+        schema.reference_if_current(version)?;
+        let set = schema.set.clone()?;
+        let place = Place { version, offset, schema: schema.key, indent };
+        if let Some((for_place, offered)) = &schema.offered
+            && *for_place == place
+        {
+            return Some(offered.clone());
+        }
+        let layout = Layout { eol, indent: &place.indent };
+        let offered = Arc::new(offers(&set, &editor.text(), language, offset, &layout));
+        self.views.get_mut(&id)?.data_schema.offered = Some((place, offered.clone()));
+        Some(offered)
     }
 
     /// What the schema the document being shown names says of the name or value at `offset`, for the tip where the pointer rests.

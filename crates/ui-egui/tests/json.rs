@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use xmlcraft_ui_egui::XmlCraftApp;
+use xmlcraft_ui_egui::{Panel, XmlCraftApp};
 
 fn shell() -> Harness<'static, XmlCraftApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1280.0, 800.0)).build_eframe(|cc| XmlCraftApp::new(cc));
@@ -172,6 +172,8 @@ fn f8_checks_a_json_document_against_the_schema_it_names_and_lists_what_is_wrong
     let mut h = shell();
     let text = "{\n  \"$schema\": \"schema.json\",\n  \"n\": 0\n}\n";
     open(&mut h, &file(dir.path(), "doc.json", text));
+    // (Entry Helpers marks "name" as required too: what is asked for here is what the problems say.)
+    h.state_mut().set_panel_visible(Panel::EntryHelpers, false);
     assert!(h.state_mut().execute("xml.validate"));
     let started = Instant::now();
     while h.state().validity().is_none() {
