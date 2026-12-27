@@ -4,6 +4,7 @@
 //! documents and the command registry, and knows nothing about egui.
 
 pub mod about;
+pub mod ai;
 pub mod analysis;
 pub mod assign;
 pub mod bundled;

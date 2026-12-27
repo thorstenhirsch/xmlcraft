@@ -3,6 +3,8 @@
 //! The egui shell of XmlCraft: the window chrome, panes and theme, with the look of PdfCraft.
 
 mod about;
+mod ai;
+pub use ai::AiBackend;
 mod after_analysis;
 mod assign;
 mod auto_validate;
@@ -158,6 +160,8 @@ struct Prefs {
     local_network: bool,
     /// The keyboard shortcuts the person chose, by command id (empty: none).
     shortcuts: std::collections::BTreeMap<String, String>,
+    /// Who is asked for AI help, and what the person allowed (Preferences ▸ AI). Never a key.
+    ai: ai::AiPrefs,
 }
 
 /// The shortest and the longest pause after which a document is validated.
@@ -192,6 +196,7 @@ impl Default for Prefs {
             validation_delay_ms: auto_validate::DELAY_MS,
             local_network: false,
             shortcuts: std::collections::BTreeMap::new(),
+            ai: ai::AiPrefs::default(),
         }
     }
 }
@@ -393,6 +398,8 @@ pub struct XmlCraftApp {
     views: HashMap<u64, DocView>,
     /// The question being asked, if any.
     dialog: Option<Dialog>,
+    /// AI help: the preferences, the connection, and what is being reviewed.
+    ai: ai::AiState,
     pickers: Pickers,
     /// Answers the next file picker with these paths instead of showing one (tests and automation).
     pub pick_override: Option<Vec<std::path::PathBuf>>,
@@ -620,6 +627,7 @@ impl XmlCraftApp {
             network,
             validate_delay: std::time::Duration::from_millis(prefs.validation_delay_ms),
             preferences_page: preferences::Page::default(),
+            ai: ai::AiState::new(prefs.ai.clone()),
             shortcuts: std::sync::Arc::new(shortcuts::Shortcuts::load(&prefs.shortcuts)),
             recording: None,
             shortcut_note: String::new(),
@@ -677,7 +685,14 @@ impl XmlCraftApp {
             validation_delay_ms: u64::try_from(self.validate_delay.as_millis()).unwrap_or(*VALIDATION_DELAYS.end()),
             local_network: self.network.private_hosts(),
             shortcuts: self.shortcuts.save(),
+            ai: self.ai.prefs.clone(),
         }
+    }
+
+    /// Ask AI providers through `backend`: a test's own, so that nothing leaves the computer.
+    pub fn set_ai_backend(&mut self, backend: AiBackend) {
+        self.ai.backend = backend;
+        self.ai.keys_changed();
     }
 
     /// The key under which [`eframe::App::save`] keeps the preferences.

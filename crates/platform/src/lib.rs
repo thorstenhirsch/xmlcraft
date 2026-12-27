@@ -11,6 +11,7 @@
 //!   on the web `Network::standard()` is a network that downloads nothing.
 //! - [`client`]: sending a request a person asked for (any method, headers and body) and reading the whole answer: what the SOAP client
 //!   and the request builders use (on the web `send` says it is not available).
+//! - [`ai`]: the connection to AI providers that `xmlcraft-ai` asks through, and the keys a person saved, in the system keychain.
 //! - [`files`]: reading a file with a size limit, writing it atomically (a crash or a full disk leaves the old file whole), and noticing
 //!   that something else changed or removed it.
 //! - [`folder_compare`]: two folders compared, file by file, as the Compare tool compares documents.
@@ -23,6 +24,7 @@
 //! - `large_file` (native only): a file too large to be opened, read in pieces for a streaming check.
 //! - `instance` (native only): one window takes the files that later launches are given.
 
+pub mod ai;
 pub mod client;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod disk_cache;

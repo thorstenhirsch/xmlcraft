@@ -277,6 +277,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("edit.bookmarks", "Show Bookmarks…", EDIT, Some(Shortcut::cmd_shift("B")), Needs::Document, "list").under(BOOKMARKS),
     c("edit.clear_bookmarks", "Remove All Bookmarks", EDIT, None, Needs::Document, "x").under(BOOKMARKS),
     c("edit.quick_fix", "Quick Fix", EDIT, Some(Shortcut::cmd("Period")), Needs::Document, "sparkles"),
+    c("edit.fix_with_ai", "Fix with AI…", EDIT, Some(Shortcut::cmd_shift("Period")), Needs::Document, "wand-sparkles"),
     c("edit.complete", "Complete", EDIT, Some(Shortcut::cmd("I")), Needs::Document, "sparkles"),
     c("edit.toggle_comment", "Toggle Comment", EDIT, Some(Shortcut::cmd("Slash")), Needs::Document, "code-xml").sep(),
     c("edit.insert_snippet", "Insert Snippet…", EDIT, Some(Shortcut::cmd_shift("I")), Needs::Document, "text-cursor-input"),
@@ -291,6 +292,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("edit.fold_level_2", "Fold Level 2", EDIT, None, Needs::Document, "chevron-right"),
     c("edit.fold_level_3", "Fold Level 3", EDIT, None, Needs::Document, "chevron-right"),
     c("app.preferences", "Preferences…", EDIT, Some(Shortcut::cmd("Comma")), Nothing, "settings").sep(),
+    c("app.ai_settings", "AI Settings…", EDIT, None, Nothing, "settings"),
     c("xml.pretty_print", "Format", DOCUMENT, None, Needs::Document, "wand-sparkles"),
     c("xml.minify", "Strip White Space", DOCUMENT, None, Needs::Document, "align-left"),
     c("xml.xinclude", "Expand XIncludes", DOCUMENT, None, Needs::Document, "braces"),
@@ -533,6 +535,7 @@ mod tests {
                 "edit.bookmarks",
                 "edit.clear_bookmarks",
                 "edit.quick_fix",
+                "edit.fix_with_ai",
                 "edit.complete",
                 "edit.toggle_comment",
                 "edit.insert_snippet",
@@ -546,7 +549,8 @@ mod tests {
                 "edit.fold_level_1",
                 "edit.fold_level_2",
                 "edit.fold_level_3",
-                "app.preferences"
+                "app.preferences",
+                "app.ai_settings"
             ]
         );
         assert_eq!(

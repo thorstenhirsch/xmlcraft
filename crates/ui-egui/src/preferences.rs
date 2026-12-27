@@ -16,6 +16,7 @@ pub(crate) enum Page {
     Appearance,
     Editing,
     Schemas,
+    Ai,
     Keyboard,
 }
 
@@ -96,6 +97,7 @@ impl XmlCraftApp {
                 (Page::Appearance, tl!("Appearance")),
                 (Page::Editing, tl!("Editing")),
                 (Page::Schemas, tl!("Schemas")),
+                (Page::Ai, tl!("AI")),
                 (Page::Keyboard, tl!("Keyboard")),
             ],
         );
@@ -115,6 +117,7 @@ impl XmlCraftApp {
             Page::Appearance => self.appearance_page(ui),
             Page::Editing => self.editing_page(ui),
             Page::Schemas => self.schemas_page(ctx, ui),
+            Page::Ai => self.ai_page(ui),
             Page::Keyboard => self.keyboard_page(ui),
         });
         kit::close_footer(ui, tl!("Done"))

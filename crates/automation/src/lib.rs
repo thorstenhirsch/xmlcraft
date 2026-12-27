@@ -11,6 +11,7 @@
 //!   and reported (AGENTS.md section 5).
 
 mod about;
+mod ai;
 mod assign;
 mod bundled;
 mod catalog;
@@ -75,6 +76,7 @@ use serde_json::Value;
 use xmlcraft_engine::Session;
 pub use xmlcraft_platform::network::Network;
 
+pub use ai::{AiAccess, Environment, FREE_GATEWAY_WARNING};
 pub use schema::validate as validate_arguments;
 pub use script::{StepResult, run_script};
 pub use tools::{ToolDef, find as find_tool, tools};
@@ -119,6 +121,8 @@ pub struct Automation {
     /// What the schemas and DTDs that documents name are downloaded with. Nothing is downloaded unless the program gives a network that
     /// does ([`Automation::with_network`]); `--root` confines files, not this.
     network: Network,
+    /// What AI providers are asked with. None unless the program that serves the tools was told it may ([`Automation::with_ai`]).
+    ai: Option<AiAccess>,
     /// The debugging proxy, while one is started (`soap_proxy_start`); it stops with `soap_proxy_stop` or when the session ends.
     proxy: Option<xmlcraft_platform::proxy::Debugger>,
     /// The XPath debugging sessions (`xpath_debug_start`), at most four; they end with `xpath_debug_stop` or with the session.
@@ -144,6 +148,7 @@ impl Automation {
             session: Session::new(),
             confinement: Confinement::none(),
             network: Network::none(),
+            ai: None,
             proxy: None,
             debug: xpath_debug::Sessions::default(),
             xslt_debug: xslt_debug::XsltSessions::default(),
@@ -158,6 +163,7 @@ impl Automation {
             session: Session::new(),
             confinement: Confinement::new(root)?,
             network: Network::none(),
+            ai: None,
             proxy: None,
             debug: xpath_debug::Sessions::default(),
             xslt_debug: xslt_debug::XsltSessions::default(),
@@ -170,6 +176,19 @@ impl Automation {
     pub fn with_network(mut self, network: Network) -> Self {
         self.network = network;
         self
+    }
+
+    /// The same session, allowed to ask AI providers with `access`. Only when the person who started it said so.
+    #[must_use]
+    pub fn with_ai(mut self, access: AiAccess) -> Self {
+        self.ai = Some(access);
+        self
+    }
+
+    /// What a person should be told before the AI tools are used: that no key is set, so what they send goes to the free gateway.
+    pub fn ai_warning(&self) -> Option<&'static str> {
+        let config = ai::config(self.ai.as_ref()?, &Value::Null).ok()?;
+        config.is_free_gateway().then_some(FREE_GATEWAY_WARNING)
     }
 
     pub fn network(&self) -> &Network {

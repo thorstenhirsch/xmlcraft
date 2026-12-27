@@ -94,6 +94,7 @@ fn quoted_after(src: &str, prefixes: &[&str]) -> HashSet<String> {
 const TOOL_FILES: &[&str] = &[
     "crates/automation/src/tools.rs",
     "crates/automation/src/documents.rs",
+    "crates/automation/src/ai.rs",
     "crates/automation/src/settings.rs",
     "crates/automation/src/catalog.rs",
     "crates/automation/src/validate.rs",
@@ -174,7 +175,7 @@ fn valid_id(id: &str) -> bool {
 }
 
 /// The highest milestone number of docs/roadmap.md.
-const LAST_MILESTONE: u32 = 10;
+const LAST_MILESTONE: u32 = 22;
 
 fn valid_milestone(m: &str) -> bool {
     m == "none" || m.strip_prefix('M').and_then(|n| n.parse::<u32>().ok()).is_some_and(|n| n <= LAST_MILESTONE)
@@ -418,10 +419,10 @@ mod tests {
 
     #[test]
     fn milestones_are_bounded_by_the_roadmap() {
-        for ok in ["M0", "M9", "M10", "none"] {
+        for ok in ["M0", "M9", "M22", "none"] {
             assert!(valid_milestone(ok), "{ok}");
         }
-        for bad in ["M11", "m1", "9", "", "M-1", "Mx"] {
+        for bad in ["M23", "m1", "9", "", "M-1", "Mx"] {
             assert!(!valid_milestone(bad), "{bad}");
         }
     }

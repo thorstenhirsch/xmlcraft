@@ -44,6 +44,7 @@ xmlcraft-yaml-syntax = { workspace = true }
 xmlcraft-editor = { workspace = true }
 xmlcraft-code-editor = { workspace = true }
 xmlcraft-platform = { workspace = true }
+xmlcraft-ai = { workspace = true }
 xmlcraft-complete = { workspace = true }
 xmlcraft-grammar = { workspace = true }
 xmlcraft-xsd = { workspace = true }

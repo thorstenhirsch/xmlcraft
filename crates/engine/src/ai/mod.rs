@@ -1,0 +1,4 @@
+//! What the engine asks a model, and what it makes of the answer. No module here talks to anybody: the caller sends the prompt
+//! (`xmlcraft-ai` through a transport), and what comes back is checked before a person is offered it.
+
+pub mod fix;
