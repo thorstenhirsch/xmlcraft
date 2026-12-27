@@ -302,12 +302,7 @@ fn table(ui: &mut egui::Ui, rows: &[Entry], only_marked: bool) -> Option<PathBuf
                 let (color, _) = kit::tone_colors(&t, tone);
                 let at = egui::Rect::from_min_size(egui::pos2(rect.left() + 6.0, rect.top() + 6.0), egui::vec2(16.0, 16.0));
                 icons::paint(ui, at, icon, 14.0, color);
-                let amount = e.amount.map(|a| {
-                    let (whole, fraction) = a.digits();
-                    let sign = if a.is_negative() { "-" } else { "" };
-                    let point = if fraction.is_empty() { "" } else { "." };
-                    format!("{sign}{whole}{point}{fraction} {}", e.currency)
-                });
+                let amount = e.amount.map(|a| format!("{a} {}", e.currency));
                 let cells = [e.file.clone(), e.seller.clone(), e.number.clone(), e.date.clone(), amount.unwrap_or_default(), short_iban(&e.iban)];
                 for (i, (column, text)) in columns(rect).into_iter().zip(cells).enumerate() {
                     cell(ui, column, &text, t.text, i == 4);
