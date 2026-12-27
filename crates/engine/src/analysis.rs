@@ -198,7 +198,7 @@ pub struct Analysis {
     /// and folds, and nothing that needs the tree; its analysis is not checked against a DTD or a schema.
     pub large: bool,
     /// The RELAX NG schema that an `<?xml-model?>` of an XML document names (the first, as written).
-    pub relaxng: Option<String>,
+    pub relaxng: Option<crate::relaxng::Named>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -373,7 +373,7 @@ fn read_as(language: Language, text: &str, version: u64) -> Analysis {
     let doctype_ids = parts.map(|p| DoctypeIds { public: p.public, system: p.system });
     let schema_hints = xmlcraft_validate::schema_hints(&parsed.syntax());
     let root_namespace = xmlcraft_validate::root_namespace(&parsed.syntax());
-    let relaxng = crate::relaxng::named(&parsed.syntax(), text).into_iter().next().map(|named| named.href);
+    let relaxng = crate::relaxng::named(&parsed.syntax(), text).into_iter().next();
     Analysis {
         version,
         language,

@@ -133,14 +133,45 @@ fn an_entity_is_put_as_a_reference() {
 }
 
 #[test]
-fn a_document_checked_against_relax_ng_is_not_said_to_have_no_schema() {
+fn a_relax_ng_schema_that_cannot_be_read_is_said() {
     let dir = tempfile::tempdir().expect("dir");
     let mut h = shell();
     let path = file(dir.path(), "a.xml", "<?xml-model href=\"r.rng\" schematypens=\"http://relaxng.org/ns/structure/1.0\"?>\n<r/>");
     assert!(h.state_mut().open_path(&path));
-    h.run_steps(8);
-    assert!(h.query_by_label("Not for RELAX NG yet").is_some());
+    let started = Instant::now();
+    while h.query_by_label("No schema to show").is_none() && started.elapsed() < Duration::from_secs(10) {
+        h.run_steps(1);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(h.query_by_label("No schema to show").is_some());
     assert!(h.query_by_label("No DTD or schema").is_none());
+}
+
+#[test]
+fn a_relax_ng_schema_lists_what_may_come_and_a_double_click_puts_it_with_what_it_requires() {
+    let dir = tempfile::tempdir().expect("dir");
+    file(
+        dir.path(),
+        "list.rnc",
+        "start = element list { item+ }\nitem = element item { attribute n { \"one\" | \"two\" }, element name { text } }\n",
+    );
+    let mut h = shell();
+    let head = "<?xml-model href=\"list.rnc\" type=\"application/relax-ng-compact-syntax\"?>\n";
+    open_at(&mut h, dir.path(), &format!("{head}<list>¦</list>"));
+    assert!(h.query_by_label("item (required)").is_some(), "one item must come");
+    double_click(&mut h, "item (required)");
+    assert_eq!(text(&h), format!("{head}<list><item n=\"one\"><name></name></item></list>"));
+}
+
+#[test]
+fn a_docbook_document_that_names_no_schema_is_offered_from_the_one_that_ships() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut h = shell();
+    open_at(&mut h, dir.path(), "<article xmlns=\"http://docbook.org/ns/docbook\" version=\"5.1\">\n<title>T</title>\n¦\n</article>");
+    assert!(h.query_by_label("para").is_some(), "what DocBook allows after a title");
+    assert!(h.query_by_label_contains("ships with XmlCraft").is_some(), "and that it is only an offer is said");
+    h.run_steps(30);
+    assert!(h.state().underlined().is_empty(), "but it is not checked against a schema it does not name");
 }
 
 #[test]

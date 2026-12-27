@@ -31,7 +31,7 @@ pub const MAX_FIELD_CHARS: usize = 10_000;
 const MAX_DIGITS: usize = 36;
 
 /// An exact decimal number: `mantissa` × 10^−`scale`. `19`, `19.00` and `-0.5` keep their own scale (the digits the document wrote).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Decimal {
     pub mantissa: i128,
     pub scale: u32,
@@ -59,8 +59,52 @@ impl Decimal {
         Some(Decimal { mantissa: if negative { magnitude.checked_neg()? } else { magnitude }, scale })
     }
 
+    pub const ZERO: Decimal = Decimal { mantissa: 0, scale: 0 };
+
     pub fn is_negative(self) -> bool {
         self.mantissa < 0
+    }
+
+    /// The mantissa at `scale`, which is not below this number's own.
+    fn at_scale(self, scale: u32) -> Option<i128> {
+        self.mantissa.checked_mul(10i128.checked_pow(scale.checked_sub(self.scale)?)?)
+    }
+
+    pub fn checked_add(self, other: Decimal) -> Option<Decimal> {
+        let scale = self.scale.max(other.scale);
+        Some(Decimal { mantissa: self.at_scale(scale)?.checked_add(other.at_scale(scale)?)?, scale })
+    }
+
+    pub fn checked_sub(self, other: Decimal) -> Option<Decimal> {
+        let scale = self.scale.max(other.scale);
+        Some(Decimal { mantissa: self.at_scale(scale)?.checked_sub(other.at_scale(scale)?)?, scale })
+    }
+
+    pub fn checked_mul(self, other: Decimal) -> Option<Decimal> {
+        Some(Decimal { mantissa: self.mantissa.checked_mul(other.mantissa)?, scale: self.scale.checked_add(other.scale)? })
+    }
+
+    /// This number with exactly `scale` digits after the point, halves rounded away from zero (commercial rounding).
+    pub fn round(self, scale: u32) -> Option<Decimal> {
+        if self.scale <= scale {
+            return Some(Decimal { mantissa: self.at_scale(scale)?, scale });
+        }
+        let divisor = 10i128.checked_pow(self.scale.checked_sub(scale)?)?;
+        let mut mantissa = self.mantissa.checked_div(divisor)?;
+        let rest = self.mantissa.checked_rem(divisor)?.unsigned_abs();
+        if rest >= divisor.unsigned_abs().checked_div(2)? {
+            mantissa = mantissa.checked_add(if self.mantissa < 0 { -1 } else { 1 })?;
+        }
+        Some(Decimal { mantissa, scale })
+    }
+
+    /// The same number without zeros at the end of its fraction (`19.00` is `19`).
+    pub fn normalized(mut self) -> Decimal {
+        while self.scale > 0 && self.mantissa % 10 == 0 {
+            self.mantissa /= 10;
+            self.scale = self.scale.saturating_sub(1);
+        }
+        self
     }
 
     /// The digits before and after the decimal point of the magnitude (`-1234.50` is `("1234", "50")`).
@@ -74,6 +118,16 @@ impl Decimal {
         } else {
             ("0".to_owned(), format!("{}{all}", "0".repeat(scale.saturating_sub(all.len()))))
         }
+    }
+}
+
+/// As XML writes it (`-1234.50`), with the digits of its own scale.
+impl std::fmt::Display for Decimal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (whole, fraction) = self.digits();
+        let sign = if self.is_negative() { "-" } else { "" };
+        let point = if fraction.is_empty() { "" } else { "." };
+        write!(f, "{sign}{whole}{point}{fraction}")
     }
 }
 
@@ -1015,6 +1069,21 @@ mod tests {
         assert_eq!(Decimal::parse("1234.50").map(Decimal::digits), Some(("1234".into(), "50".into())));
         assert_eq!(Decimal::parse("-0.05").map(Decimal::digits), Some(("0".into(), "05".into())));
         assert_eq!(Decimal::parse("12").map(Decimal::digits), Some(("12".into(), String::new())));
+    }
+
+    #[test]
+    fn decimals_add_multiply_round_and_print() {
+        let d = |t: &str| Decimal::parse(t).expect("a decimal");
+        assert_eq!(d("0.10").checked_add(d("0.2")).map(|v| v.to_string()), Some("0.30".into()));
+        assert_eq!(d("1").checked_sub(d("1.05")).map(|v| v.to_string()), Some("-0.05".into()));
+        assert_eq!(d("3").checked_mul(d("0.335")).and_then(|v| v.round(2)).map(|v| v.to_string()), Some("1.01".into()));
+        assert_eq!(d("-1.005").round(2).map(|v| v.to_string()), Some("-1.01".into()));
+        assert_eq!(d("-1.0049").round(2).map(|v| v.to_string()), Some("-1.00".into()));
+        assert_eq!(d("7").round(2).map(|v| v.to_string()), Some("7.00".into()));
+        assert_eq!(d("19.00").normalized().to_string(), "19");
+        assert_eq!(d("0.00").normalized(), Decimal::ZERO);
+        let large = Decimal { mantissa: i128::MAX, scale: 0 };
+        assert_eq!((large.checked_add(d("1")), large.checked_mul(d("2")), large.round(2)), (None, None, None));
     }
 
     #[test]

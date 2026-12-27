@@ -32,6 +32,13 @@ pub(crate) struct Datatype {
     pub label: String,
 }
 
+impl Datatype {
+    /// Whether a value of it is `true` or `false` (an XML Schema boolean).
+    pub(crate) fn is_boolean(&self) -> bool {
+        self.label == "true or false"
+    }
+}
+
 /// The namespace declarations a value is read with: those of the schema for a `value` pattern, those of the document for a value in it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) struct Context {

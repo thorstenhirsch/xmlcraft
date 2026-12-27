@@ -638,6 +638,8 @@ struct Asked {
     pick_logo: bool,
     /// A page of the preview to draw.
     draw_live: Option<einvoice_pages::Draw>,
+    /// Ask a model for a second opinion on the PDF.
+    second_opinion: bool,
     draw: Option<einvoice_pages::Draw>,
 }
 
@@ -771,6 +773,9 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
     }
     if asked.pick_check_pdf {
         app.pick_invoice_check_pdf(ui.ctx());
+    }
+    if asked.second_opinion {
+        app.second_opinion_with_ai();
     }
     if asked.pick_template {
         app.pick_invoice_template(ui.ctx());

@@ -2,14 +2,15 @@
 //! is in, the entities that can be referred to), and the text each would put in. The DTD is read the way validation reads it: its external
 //! parts are files read through the root confinement; nothing is downloaded. A document with no DOCTYPE that names an XML Schema
 //! (`xsi:schemaLocation`, `xsi:noNamespaceSchemaLocation`, or else the schema that ships with the app for the namespace of its root element) is answered from the schema instead: the same lists, from the declarations
-//! of the type of the element the place is in (and the values its text or an attribute may have). An HTML page that names neither is
+//! of the type of the element the place is in (and the values its text or an attribute may have). A RELAX NG schema that the document names with `xml-model` (or, for DocBook and OpenDocument, the one that ships with the app) answers in the same way. An HTML page that names neither is
 //! answered by what HTML itself allows.
 
 use serde_json::{Value, json};
-use xmlcraft_complete::{Choices, choices_at, element_snippet, xsd_choices_at, xsd_element_snippet};
+use xmlcraft_complete::{Choices, choices_at, element_snippet, rng_choices_at, rng_element_snippet, xsd_choices_at, xsd_element_snippet};
 use xmlcraft_dtd::doctype_parts;
 use xmlcraft_engine::html_choices;
 use xmlcraft_engine::language::Language;
+use xmlcraft_engine::rng_schemas::implicit_schema;
 use xmlcraft_engine::xsd_schemas::implicit_hints;
 use xmlcraft_syntax::{SyntaxNode, parse};
 use xmlcraft_text::Buffer;
@@ -25,12 +26,12 @@ pub(crate) fn tools() -> Vec<ToolDef> {
     vec![ToolDef {
         name: "xml_entry_helpers",
         title: "What the DTD or schema allows here",
-        description: "What the DTD (or, with no DOCTYPE, the XML Schema a document names) of a document allows at a position (an open document `id`, a file `path` or `text`; give the position as `line` and `column` from 1, \
+        description: "What the DTD (or, with no DOCTYPE, the XML Schema or RELAX NG schema a document names) of a document allows at a position (an open document `id`, a file `path` or `text`; give the position as `line` and `column` from 1, \
                       or a byte `offset`): the elements that may come there, with `required` for those the content model cannot do without and `fits` false for those that would leave what follows with no place, the attributes of the \
                       element the position is in (`required`, `used` when the start tag has it, the values an enumeration lists), and the entities that can be \
                       referred to, each with the text a double click in Entry Helpers would put in. `required_content` (default true) says whether an element's \
                       text also has the children it requires. The DTD is the DOCTYPE's internal subset and the external parts that are files (a relative system \
-                      identifier is taken from the folder of the document; nothing is downloaded). `root_written` is true outside a root element that is there: no other is to be written (at its `<` itself, `elements` still says what it may be called). `kind` says \"dtd\" or \"xsd\": with an XML Schema names are written as the document writes them (with the prefix the namespace has there, `declare` giving the namespace \
+                      identifier is taken from the folder of the document; nothing is downloaded). `root_written` is true outside a root element that is there: no other is to be written (at its `<` itself, `elements` still says what it may be called). `kind` says \"dtd\", \"xsd\" or \"relaxng\": with an XML Schema names are written as the document writes them (with the prefix the namespace has there, `declare` giving the namespace \
                       declaration the text brings when it has none), attributes also say the `values` their type lists, and `values` says what the text of the \
                       element the position is in may be. An HTML page (`language: html`) with neither has `kind` \"html\": the elements HTML allows there, \
                       the attributes HTML gives the element, and common character references. Any other document with neither, or one that cannot be \
@@ -74,6 +75,22 @@ fn xml_entry_helpers(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
     }
     // A DOCTYPE is the document's own say; a schema is looked for only when there is none (as validation does).
     let Some(range) = doctype_parts(&root).map(|p| p.range) else {
+        // An XML Schema the document names comes first, then a RELAX NG schema it names, then what ships for its namespace.
+        if schema_hints(&root).is_empty() {
+            let named = xmlcraft_engine::relaxng::named(&root, &source.text).into_iter().next().map(|n| (n.href, n.compact));
+            let shipped = || root_namespace(&root).and_then(|ns| implicit_schema(&ns)).map(|href| (href.to_owned(), false));
+            if let Some((href, compact)) = named.or_else(shipped) {
+                let resolver = schema_resolver(a);
+                let schema = match xmlcraft_engine::relaxng::schema(&href, compact, &location, &resolver) {
+                    Ok(schema) => schema,
+                    Err(why) => return nothing(&why),
+                };
+                let choices = rng_choices_at(&root, offset, &schema);
+                let texts: Vec<String> =
+                    choices.elements.iter().map(|e| rng_element_snippet(&schema, &choices.scope, e, required_content).text).collect();
+                return answer("relaxng", &choices, &texts, &buffer, offset, source.lossy);
+            }
+        }
         return xsd_answer(a, &root, &location, offset, required_content, &buffer, source.lossy);
     };
     let Some(doctype) = source.text.get(range.clone()) else { return nothing("the DOCTYPE is not text") };

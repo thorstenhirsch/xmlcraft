@@ -778,7 +778,7 @@ fn run_with(resolver: &Resolver, request: Request) -> Validation {
     }
     // RELAX NG: the schemas the document names, and, for a document that is a schema, whether it is a correct one.
     if matches!(validation.verdict, Verdict::Valid | Verdict::Invalid) && (text.contains("xml-model") || text.contains(xmlcraft_relaxng::NAMESPACE)) {
-        let checked = || crate::relaxng::add_to(validation.clone(), request.version, &text, &request.location, resolver);
+        let checked = || crate::relaxng::with_problems(validation.clone(), request.version, &text, &request.location, resolver);
         validation = crate::guard(checked).unwrap_or_else(|message| {
             log::error!("the RELAX NG check failed: {message}");
             validation

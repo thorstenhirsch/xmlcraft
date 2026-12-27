@@ -40,7 +40,7 @@ impl XmlCraftApp {
     }
 
     /// The language explanations are asked in: the chosen one, else that of the person's locale.
-    fn answer_language(&self) -> &'static str {
+    pub(super) fn answer_language(&self) -> &'static str {
         if let Some(chosen) = self.ai.prefs.answer_language.as_deref() {
             return explain::language_of_locale(chosen);
         }

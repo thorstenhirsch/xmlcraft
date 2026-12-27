@@ -13,6 +13,7 @@ workspace = true
 [dependencies]
 xmlcraft-datatypes = { workspace = true }
 xmlcraft-grammar = { workspace = true }
+xmlcraft-relaxng = { workspace = true }
 xmlcraft-syntax = { workspace = true }
 xmlcraft-xsd = { workspace = true }
 

@@ -346,6 +346,7 @@ pub struct XmlCraftApp {
     snippets_file: Option<std::path::PathBuf>,
     /// Loads the XML Schema a document names, for Entry Helpers.
     xsd_schemas: xmlcraft_engine::xsd_schemas::XsdSchemas,
+    rng_schemas: xmlcraft_engine::rng_schemas::RngSchemas,
     /// Grammars made from a document that are not saved yet.
     assign_offers: Vec<generate::AssignOffer>,
     /// Looks whether the files the grammars were read from changed.
@@ -523,6 +524,10 @@ impl XmlCraftApp {
             let repaint = repaint.clone();
             move || repaint.request_repaint()
         });
+        app.rng_schemas.on_done({
+            let repaint = repaint.clone();
+            move || repaint.request_repaint()
+        });
         app.file_watch.on_done({
             let repaint = repaint.clone();
             move || repaint.request_repaint()
@@ -628,6 +633,7 @@ impl XmlCraftApp {
             snippets_file: None,
             tab_strip: chrome::TabStripState::default(),
             xsd_schemas: xmlcraft_engine::xsd_schemas::XsdSchemas::new(resolvers()),
+            rng_schemas: xmlcraft_engine::rng_schemas::RngSchemas::new(resolvers()),
             assign_offers: Vec::new(),
             file_watch: xmlcraft_engine::file_watch::FileWatch::new(std::sync::Arc::new(xmlcraft_platform::schema_files::LocalFiles)),
             json_schemas: xmlcraft_engine::json_schemas::JsonSchemas::new(resolvers()),

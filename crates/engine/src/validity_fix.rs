@@ -1,4 +1,4 @@
-//! Quick fixes for what a DTD or an XML Schema finds wrong: a name that is not declared or not allowed where it is (the close names
+//! Quick fixes for what a DTD, an XML Schema or a RELAX NG schema finds wrong: a name that is not declared or not allowed where it is (the close names
 //! that are), an attribute that is not declared (rename or remove it), a value that is not one of the enumeration or the fixed value
 //! (the allowed ones, closest first) and a required element that is missing (put it in, with what it requires, where the content model
 //! wants it). Only what the grammar allows at the place is offered, a handful of choices at most, and every one is a small edit that
@@ -8,9 +8,13 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use rowan::{NodeOrToken, TextRange, TextSize};
-use xmlcraft_complete::{ElementChoice, Rules, choices_at, element_snippet, insertions, names_at, text_values, xsd_choices_at, xsd_element_snippet};
+use xmlcraft_complete::{
+    Choices, ElementChoice, Rules, choices_at, element_snippet, insertions, names_at, rng_choices_at, rng_element_snippet, text_values,
+    xsd_choices_at, xsd_element_snippet,
+};
 use xmlcraft_dtd::{SubsetLoader, doctype_parts};
 use xmlcraft_grammar::Grammar;
+use xmlcraft_resolve::Resolver;
 use xmlcraft_syntax::{Code, Diagnostic, Parse, SyntaxKind, SyntaxNode, SyntaxToken, decode_references, parse};
 use xmlcraft_text::Edit;
 use xmlcraft_validate::{load_hinted, root_namespace, schema_hints};
@@ -32,6 +36,7 @@ const MAX_SHOWN: usize = 40;
 pub enum OwnedRules {
     Dtd(Arc<Grammar>),
     Xsd(Arc<Schema>),
+    RelaxNg(Arc<xmlcraft_relaxng::Schema>),
 }
 
 impl OwnedRules {
@@ -39,7 +44,27 @@ impl OwnedRules {
         match self {
             OwnedRules::Dtd(grammar) => Rules::Dtd(grammar),
             OwnedRules::Xsd(schema) => Rules::Xsd(schema),
+            OwnedRules::RelaxNg(schema) => Rules::RelaxNg(schema),
         }
+    }
+}
+
+/// The RELAX NG schema `text` (a document at `location`) names with `xml-model`, for the problems it finds.
+pub fn relaxng_rules(text: &str, location: &str, resolver: &Resolver) -> Option<OwnedRules> {
+    if text.len() > MAX_ANALYSED_BYTES {
+        return None;
+    }
+    let root = parse(text).syntax();
+    let named = crate::relaxng::named(&root, text).into_iter().next()?;
+    crate::relaxng::schema(&named.href, named.compact, location, resolver).ok().map(|schema| OwnedRules::RelaxNg(Arc::new(schema)))
+}
+
+/// What the grammar `rules` allows at `offset`.
+fn choices(root: &SyntaxNode, offset: usize, rules: Rules<'_>) -> Choices {
+    match rules {
+        Rules::Dtd(grammar) => choices_at(root, offset, grammar),
+        Rules::Xsd(schema) => xsd_choices_at(root, offset, schema),
+        Rules::RelaxNg(schema) => rng_choices_at(root, offset, schema),
     }
 }
 
@@ -126,6 +151,48 @@ impl ValidityFixer {
                     self.element_value(rules, &element, fixed, &mut fixes);
                 }
             }
+            Code::CvcAttributeRequired | Code::VcRequiredAttribute => {
+                if let Some(element) = self.element_named(span) {
+                    self.missing_attributes(rules, &element, &mut fixes);
+                }
+            }
+            // RELAX NG says what a problem is about beside its message.
+            Code::RelaxNgValidity => match diagnostic.args.get(1).map(String::as_str) {
+                Some("element") => {
+                    if let Some(element) = self.element_named(span) {
+                        self.renames(rules, &element, &mut fixes);
+                        if let Some(parent) = element.parent().filter(|p| p.kind() == SyntaxKind::Element) {
+                            self.insert(rules, &parent, Some(&element), &mut fixes);
+                        }
+                    }
+                }
+                Some("incomplete") => {
+                    if let Some(parent) = self.element_ending_at(span) {
+                        self.insert(rules, &parent, None, &mut fixes);
+                    }
+                }
+                Some("attribute") => {
+                    if let Some(attribute) = self.attribute_spanning(span) {
+                        self.attribute_names(rules, &attribute, &mut fixes);
+                    }
+                }
+                Some("value") => {
+                    if let Some(attribute) = self.attribute_spanning(span) {
+                        self.attribute_value(rules, &attribute, None, &mut fixes);
+                    }
+                }
+                Some("missing-attribute") => {
+                    if let Some(element) = self.element_named(span) {
+                        self.missing_attributes(rules, &element, &mut fixes);
+                    }
+                }
+                Some("text") => {
+                    if let Some(element) = self.element_holding(span) {
+                        self.element_value(rules, &element, None, &mut fixes);
+                    }
+                }
+                _ => {}
+            },
             _ => {}
         }
         fixes.truncate(MAX_CHOICES);
@@ -167,6 +234,31 @@ impl ValidityFixer {
         self.node_at(span).filter(|n| n.kind() == SyntaxKind::Attribute && range_of(n) == *span)
     }
 
+    /// The element whose content `span` is in (or whose end tag it is).
+    fn element_holding(&self, span: &Range<usize>) -> Option<SyntaxNode> {
+        self.node_at(span)?.ancestors().find(|n| n.kind() == SyntaxKind::Element)
+    }
+
+    /// Add each attribute the element cannot do without and does not have, with a value where the grammar gives one.
+    fn missing_attributes(&self, rules: Rules<'_>, element: &SyntaxNode, fixes: &mut Vec<QuickFix>) {
+        let Some(start) = child(element, SyntaxKind::StartTag) else { return };
+        let Some(name) = name_token(&start) else { return };
+        let root = self.parsed.syntax();
+        // In the start tag, right after the name.
+        let found = choices(&root, range_of_token(&name).end, rules);
+        let Some(at) = found.attribute_at else { return };
+        for attribute in found.attributes.iter().filter(|a| a.mandatory && !a.used && a.declare.is_none()).take(MAX_CHOICES) {
+            let value = attribute.values.first().map(|v| escape_attribute(v, '"')).unwrap_or_default();
+            let text = format!(" {}=\"{value}\"", attribute.name);
+            fixes.push(QuickFix {
+                title: format!("Add the attribute {}", attribute.name),
+                // In the value when there is none to give, else after it.
+                caret: Some(at + text.len() - usize::from(value.is_empty())),
+                edits: vec![Edit::insert(at, text)],
+            });
+        }
+    }
+
     // --- names -------------------------------------------------------------------------------------------------------------
 
     /// Rename the element (both tags) to a name close to its own that may be where it is.
@@ -189,10 +281,7 @@ impl ValidityFixer {
         let written = name.text().to_owned();
         let at = range_of(attribute);
         let root = self.parsed.syntax();
-        let choices = match rules {
-            Rules::Dtd(grammar) => choices_at(&root, at.start, grammar),
-            Rules::Xsd(schema) => xsd_choices_at(&root, at.start, schema),
-        };
+        let choices = choices(&root, at.start, rules);
         let free: Vec<_> = choices.attributes.iter().filter(|a| !a.used && a.declare.is_none()).collect();
         let value = child(attribute, SyntaxKind::AttrValue).and_then(|v| quoted(&v.text().to_string()).map(|(_, inner)| decode_references(inner)));
         let mut names = closest(&written, free.iter().map(|a| a.name.clone()).collect());
@@ -224,11 +313,7 @@ impl ValidityFixer {
             None => {
                 let root = self.parsed.syntax();
                 let offset = range_of(attribute).start;
-                let choices = match rules {
-                    Rules::Dtd(grammar) => choices_at(&root, offset, grammar),
-                    Rules::Xsd(schema) => xsd_choices_at(&root, offset, schema),
-                };
-                choices.attributes.into_iter().find(|a| a.name == name.text()).map(|a| a.values).unwrap_or_default()
+                choices(&root, offset, rules).attributes.into_iter().find(|a| a.name == name.text()).map(|a| a.values).unwrap_or_default()
             }
         };
         let at = range_of(&node);
@@ -294,6 +379,7 @@ impl ValidityFixer {
                 .map(|choice| match rules {
                     Rules::Dtd(grammar) => element_snippet(grammar, &choice.name, true).text,
                     Rules::Xsd(schema) => xsd_element_snippet(schema, &missing.scope, choice, true).text,
+                    Rules::RelaxNg(schema) => rng_element_snippet(schema, &missing.scope, choice, true).text,
                 })
                 .collect();
             let Some((range, text)) = self.placement(parent, before, &snippets) else { return };
@@ -617,6 +703,23 @@ mod tests {
 
     fn valid(text: &str, schema: &str) -> bool {
         validate(text, 0, "/d/doc.xml", &mut NoFiles, &mut Schemas(schema.to_owned())).verdict == Verdict::Valid
+    }
+
+    #[test]
+    fn a_required_attribute_that_is_missing_is_added_with_a_listed_value_where_there_is_one() {
+        // With an XML Schema: there is no value to give, so the caret waits in the quotes.
+        let text = order("<customer>Ann</customer><item><name>n</name></item>");
+        let found = fixes(&text);
+        assert_eq!(titles(&found), ["Add the attribute sku"]);
+        let after = apply(&text, &found[0]);
+        assert!(after.contains("<item sku=\"\"><name>"), "{after}");
+        assert_eq!(&after[found[0].caret.expect("a caret") - 5..][..6], "sku=\"\"", "the caret is between the quotes");
+        // With a DTD: the first value of the enumeration.
+        let text = "<!DOCTYPE r [<!ELEMENT r EMPTY><!ATTLIST r kind (p|q) #REQUIRED>]>\n<r/>";
+        let found = fixes(text);
+        assert_eq!(titles(&found), ["Add the attribute kind"]);
+        let after = apply(text, &found[0]);
+        assert!(after.ends_with("<r kind=\"p\"/>") && valid(&after, ORDER), "{after}");
     }
 
     #[test]

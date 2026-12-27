@@ -13,6 +13,7 @@
 //!   validation and the number of problems. A schema or a document past a bound is refused with a message, never a crash.
 
 mod ast;
+mod at;
 mod compact;
 mod datatype;
 mod derive;
@@ -29,6 +30,7 @@ mod store;
 mod validate;
 mod xml;
 
+pub use at::{Allowed, AllowedAttribute, AllowedElement, MAX_ALLOWED, Needs, Spot};
 pub use load::{Loaded, Loader, MAX_DOCUMENTS, MAX_TOTAL_BYTES, NoLoader};
 pub use resolving::ResolvingLoader;
 pub use validate::MAX_PROBLEMS;
@@ -82,6 +84,40 @@ pub struct Problem {
     /// Where it is, as a byte range of the document.
     pub span: Range<usize>,
     pub message: String,
+    pub kind: ProblemKind,
+}
+
+/// What a [`Problem`] is about, for what could put it right.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProblemKind {
+    /// An element that cannot be where it is (the span is its name).
+    Element,
+    /// An element whose content lacks something (the span is its end tag, or its name).
+    Incomplete,
+    /// An attribute that is not allowed (the span is the attribute).
+    Attribute,
+    /// A value of an attribute that is not allowed (the span is the attribute).
+    AttributeValue,
+    /// A start tag that lacks a required attribute (the span is the element's name).
+    MissingAttribute,
+    /// Text that is not a value the element takes (the span is the text).
+    Text,
+    Other,
+}
+
+impl ProblemKind {
+    /// A short name, to pass on with the message.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Element => "element",
+            Self::Incomplete => "incomplete",
+            Self::Attribute => "attribute",
+            Self::AttributeValue => "value",
+            Self::MissingAttribute => "missing-attribute",
+            Self::Text => "text",
+            Self::Other => "other",
+        }
+    }
 }
 
 /// The result of compiling a schema.
@@ -97,6 +133,13 @@ pub struct Compiled {
 /// A compiled schema.
 pub struct Schema {
     pub(crate) grammar: simplify::Grammar,
+}
+
+// (The grammar itself is large and of no use in a log.)
+impl std::fmt::Debug for Schema {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Schema").field("elements", &self.grammar.elements.len()).finish_non_exhaustive()
+    }
 }
 
 /// Compile the schema `text` (which was read from `location`) written in `syntax`. The documents it includes are read through `loader`.

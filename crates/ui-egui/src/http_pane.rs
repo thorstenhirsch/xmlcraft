@@ -140,7 +140,7 @@ pub(crate) enum Outcome {
     /// The XML of an invoice held against the pages of its PDF.
     InvoiceChecked {
         serial: u64,
-        result: Box<Result<xmlcraft_engine::invoice_check::Check, String>>,
+        result: Box<Result<(xmlcraft_engine::invoice_check::Check, xmlcraft_pdf_render::text::DocumentText), String>>,
     },
     /// A hybrid PDF the E-Rechnung tool made.
     InvoicePdf {

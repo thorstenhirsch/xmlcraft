@@ -768,9 +768,61 @@ impl Comparison<'_> {
     }
 }
 
+/// Words as they are compared: lower case, one space between them.
+fn plain(text: &str) -> String {
+    text.split_whitespace().map(|w| w.chars().map(lower).collect::<String>()).collect::<Vec<_>>().join(" ")
+}
+
+/// Where `words` are on the pages, as whole words: on one line, else across the lines of one page (then the place is the line they
+/// begin on). Fewer than three characters are not looked for, since they are anywhere.
+pub fn locate(document: &DocumentText, words: &str) -> Option<Place> {
+    let wanted = plain(words.trim_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '\u{201e}' | '\u{201c}' | '\u{201d}' | '…')));
+    if wanted.chars().count() < 3 {
+        return None;
+    }
+    let pages = Pages::new(document);
+    if let Some(place) = pages.find_words(&wanted).and_then(|hit| pages.place(hit)) {
+        return Some(place);
+    }
+    let inside = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+    for (page, text) in document.pages.iter().enumerate() {
+        let (mut joined, mut starts) = (String::new(), Vec::new());
+        for (index, line) in text.lines.iter().enumerate() {
+            let one = plain(&line.text);
+            if one.is_empty() {
+                continue;
+            }
+            if !joined.is_empty() {
+                joined.push(' ');
+            }
+            starts.push((joined.len(), index));
+            joined.push_str(&one);
+        }
+        let found = joined.match_indices(&wanted).map(|(at, _)| at).find(|&at| {
+            let before = joined.get(..at).and_then(|s| s.chars().next_back());
+            let after = joined.get(at.saturating_add(wanted.len())..).and_then(|s| s.chars().next());
+            !inside(before) && !inside(after)
+        });
+        if let Some(at) = found {
+            let (_, index) = starts.iter().rev().find(|(start, _)| *start <= at)?;
+            let line = text.lines.get(*index)?;
+            return Some(Place { page, rect: line.rect(0..line.spans.len())? });
+        }
+    }
+    None
+}
+
 /// Read the pages of `pdf` and hold `invoice` against them. Setting `cancel` stops the reading. An escaped panic is an error.
 pub fn check_pdf(xml: &str, invoice: &Invoice, pdf: Arc<Vec<u8>>, cancel: Arc<AtomicBool>) -> Result<Check, String> {
-    crate::guard(|| xmlcraft_pdf_render::text::text(pdf, cancel).map(|document| compare(xml, invoice, &document)).map_err(|e| e.to_string()))?
+    check_pdf_with_text(xml, invoice, pdf, cancel).map(|(check, _)| check)
+}
+
+/// [`check_pdf`], and the text of the pages it read.
+pub fn check_pdf_with_text(xml: &str, invoice: &Invoice, pdf: Arc<Vec<u8>>, cancel: Arc<AtomicBool>) -> Result<(Check, DocumentText), String> {
+    crate::guard(|| {
+        let document = xmlcraft_pdf_render::text::text(pdf, cancel).map_err(|e| e.to_string())?;
+        Ok((compare(xml, invoice, &document), document))
+    })?
 }
 
 /// Hold `invoice`, read from `xml`, against the text of the pages.

@@ -10,7 +10,7 @@ const CII: &str = include_str!("../../../einvoice/tests/fixtures/xrechnung-cii.x
 
 /// The pages of the PDF made of `xml` with the built-in German template.
 fn pages_of(xml: &str) -> DocumentText {
-    let options = Options { template: TemplateSource::De, time: 1_794_441_600, icc_profile: None };
+    let options = Options { template: TemplateSource::De, time: 1_794_441_600, icc_profile: None, branding: Default::default() };
     let bytes = xmlcraft_invoice_pdf::render(xml, xml.as_bytes(), &options).expect("renders").bytes;
     text(Arc::new(bytes), Arc::new(AtomicBool::new(false))).expect("read")
 }
