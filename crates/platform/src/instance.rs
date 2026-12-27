@@ -342,6 +342,13 @@ mod tests {
         assert!(!second.takes_files());
         let second = second.watch(|| {});
         drop(first);
+        // The second takes over at its next try, up to `TRY_AGAIN` later; a launch before that would find the lock free and open
+        // a window of its own. (A probe that finds it free lets it go at once.)
+        let started = Instant::now();
+        while try_lock(temp.path()).expect("lock").is_some() {
+            assert!(started.elapsed() < LONG, "the second window did not take over");
+            std::thread::sleep(Duration::from_millis(50));
+        }
         let (file, ended) = later(temp.path(), "a.xml");
         assert_eq!(next(&second).take(), Some(vec![file]));
         assert!(ended.join().expect("thread"));

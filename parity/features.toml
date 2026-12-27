@@ -2476,6 +2476,18 @@ evidence = ["crates/einvoice/src/lib.rs::zugferd_1_fatturapa_and_order_x_are_rec
 notes = "FatturaElettronica is recognised with its schema version and transmission format (FPR12, FPA12). Missing: validation against the FatturaPA schema. The schema is not bundled: fatturapa.gov.it reserves redistribution to the prior written consent of the Sistema di Interscambio, so it ships only when that consent or another licence is on record (AGENTS.md 1.6); a document that names a local copy validates against it. The E-Rechnung window (M13) shows its summary card (syntax, version, transmission format) and says the readable view is not available for FatturaPA (the invoice model reads UBL and CII); there are no FatturaPA rules to run."
 
 [[feature]]
+id = "einvoice.create"
+title = "Write a new e-invoice (EN 16931 or XRechnung, CII) from its terms, with the sums computed"
+area = "E"
+tier = "P2"
+milestone = "M9"
+status = "partial"
+commands = []
+tools = ["einvoice_create"]
+evidence = ["crates/einvoice/tests/write.rs::the_sums_are_exact_and_one_row_per_rate", "crates/einvoice/tests/write.rs::what_is_written_is_read_back_and_passes_the_rules", "crates/einvoice/tests/write.rs::every_way_of_charging_no_vat_passes_the_rules", "crates/engine/src/einvoice_draft.rs::an_invoice_is_read_from_json_and_nothing_is_passed_over", "crates/automation/tests/einvoice.rs::einvoice_create_writes_an_invoice_checks_it_and_never_replaces_a_file_unasked"]
+notes = "Line amounts, the VAT breakdown and the totals are computed in exact decimals; allowances, charges, prepaid amounts and every VAT category are written; the result is checked with the shipped schema and rules. Missing: a form in the app (only `einvoice_create` writes one), allowances on a line, price base quantities, invoicing periods, a payee or a different delivery address, attachments, and UBL."
+
+[[feature]]
 id = "einvoice.window"
 title = "E-Rechnung tool window (summary, readable invoice, validation, hybrid PDF and its pages)"
 area = "E"
@@ -2546,7 +2558,7 @@ status = "partial"
 commands = ["xml.einvoice"]
 tools = ["einvoice_check_pdf"]
 evidence = ["crates/engine/src/invoice_check/tests.rs::a_pdf_made_from_the_xml_agrees_with_it", "crates/engine/src/invoice_check/tests.rs::what_was_changed_in_the_xml_is_shown_as_different", "crates/engine/src/invoice_check/tests.rs::values_are_recognised_however_the_page_writes_them", "crates/pdf-render/tests/render.rs::the_text_of_a_page_is_read_as_it_is_seen", "crates/pdf-render/tests/render.rs::text_that_is_not_painted_is_counted_and_left_out", "crates/automation/tests/einvoice.rs::einvoice_check_pdf_finds_what_the_xml_says_on_the_pages_and_what_it_does_not", "crates/ui-egui/tests/einvoice.rs::the_pdf_check_tab_holds_the_xml_against_the_pages_and_a_click_selects_the_value", "crates/ui-egui/tests/einvoice.rs::an_invoice_without_a_pdf_is_compared_with_one_that_is_chosen"]
-notes = "The PDF check tab of the E-Rechnung window: number, dates, seller and buyer (names, addresses, VAT ids), references, IBAN, lines and totals of the XML are looked for in the text the pages paint, as German and English invoices write them; a value that is not there is compared with what stands after its label; a bank account on a page that the XML lacks is reported. A click marks the place on the page and selects the value in the XML. Offline, no model. Compared only against PDFs XmlCraft makes and synthetic text, not against invoices of other software. Missing: scanned pages (they are said to be unreadable; an AI check of images is not built), values written in ways not listed, any judgement of whether a value found stands in the right place, and FatturaPA."
+notes = "The PDF check tab of the E-Rechnung window: number, dates, seller and buyer (names, addresses, VAT ids), references, IBAN, lines and totals of the XML are looked for in the text the pages paint, as German and English invoices write them; a value that is not there is compared with what stands after its label; a bank account on a page that the XML lacks is reported. A click marks the place on the page and selects the value in the XML. Offline, no model. Compared only against PDFs XmlCraft makes and synthetic text, not against invoices of other software. Missing: scanned pages (this check says they are unreadable; the AI second opinion sends them to a model that reads pictures), values written in ways not listed, any judgement of whether a value found stands in the right place, and FatturaPA."
 
 [[feature]]
 id = "einvoice.ai-second-opinion"

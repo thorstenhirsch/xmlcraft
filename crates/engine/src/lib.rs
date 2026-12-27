@@ -20,6 +20,7 @@ pub mod dtd_assist;
 pub mod dtd_refs;
 pub mod editor_preferences;
 pub mod einvoice;
+pub mod einvoice_draft;
 pub mod elements;
 pub mod entity_ref;
 pub mod file_watch;

@@ -208,12 +208,7 @@ pub fn csv(entries: &[Entry], german: bool) -> String {
             other => other.name().to_owned(),
         };
         // An amount is a number, a negative one too: it is not guarded.
-        let amount = e.amount.map(|a| {
-            let (whole, fraction) = a.digits();
-            let sign = if a.is_negative() { "-" } else { "" };
-            let point = if german { "," } else { "." };
-            if fraction.is_empty() { format!("{sign}{whole}") } else { format!("{sign}{whole}{point}{fraction}") }
-        });
+        let amount = e.amount.map(|a| if german { a.to_string().replace('.', ",") } else { a.to_string() });
         let cells = [
             cell(&e.file, separator),
             cell(&result, separator),
