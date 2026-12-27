@@ -122,6 +122,11 @@ pub(crate) enum Outcome {
         path: std::path::PathBuf,
         result: Result<(), String>,
     },
+    /// The preview of the PDF the E-Rechnung tool's form would make.
+    InvoicePreview {
+        serial: u64,
+        result: Box<crate::tools::einvoice::PreviewResult>,
+    },
     /// A page of an invoice PDF the E-Rechnung tool asked to have drawn.
     PdfPage {
         serial: u64,
@@ -458,7 +463,15 @@ impl XmlCraftApp {
                 continue;
             }
             if let Outcome::PdfPage { serial, result } = outcome {
-                self.einvoice.preview.drawn(serial, *result);
+                if self.einvoice.live_pages.is_waiting(serial) {
+                    self.einvoice.live_pages.drawn(serial, *result);
+                } else {
+                    self.einvoice.preview.drawn(serial, *result);
+                }
+                continue;
+            }
+            if let Outcome::InvoicePreview { serial, result } = outcome {
+                self.invoice_previewed(serial, *result);
                 continue;
             }
             if let Outcome::FolderInvoicesChecked { serial, notes } = outcome {

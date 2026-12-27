@@ -33,6 +33,8 @@ pub(crate) enum PickFor {
     },
     /// A template for the hybrid PDF of the E-Rechnung tool.
     InvoiceTemplate,
+    /// The logo on the invoice PDF.
+    InvoiceLogo,
     /// Where the E-Rechnung tool writes the hybrid PDF.
     InvoiceOut,
     /// Where the E-Rechnung tool saves the XML of a PDF document.
@@ -148,6 +150,12 @@ impl XmlCraftApp {
     pub(crate) fn pick_invoice_template(&mut self, ctx: &egui::Context) -> bool {
         let dialog = rfd::AsyncFileDialog::new().set_title(crate::i18n::tl!("Choose an invoice template"));
         self.ask(ctx, PickFor::InvoiceTemplate, Ask::Open(dialog))
+    }
+
+    /// Choose the logo of the invoice PDF.
+    pub(crate) fn pick_invoice_logo(&mut self, ctx: &egui::Context) -> bool {
+        let dialog = rfd::AsyncFileDialog::new().set_title(crate::i18n::tl!("Choose a logo")).add_filter("PNG, JPEG", &["png", "jpg", "jpeg"]);
+        self.ask(ctx, PickFor::InvoiceLogo, Ask::Open(dialog))
     }
 
     /// Choose the folder whose invoices are checked.
@@ -386,6 +394,11 @@ impl XmlCraftApp {
         false
     }
 
+    pub(crate) fn pick_invoice_logo(&mut self, _ctx: &egui::Context) -> bool {
+        self.status = crate::i18n::tl!("Opening files is not available in the browser yet").to_owned();
+        false
+    }
+
     pub(crate) fn pick_invoice_folder(&mut self, _ctx: &egui::Context) -> bool {
         self.status = crate::i18n::tl!("Folders are not available in the browser yet").to_owned();
         false
@@ -454,6 +467,11 @@ impl XmlCraftApp {
                 (PickFor::InvoiceTemplate, false) => {
                     if let Some(path) = paths.first() {
                         self.picked_invoice_template(path);
+                    }
+                }
+                (PickFor::InvoiceLogo, false) => {
+                    if let Some(path) = paths.first() {
+                        self.picked_invoice_logo(path);
                     }
                 }
                 (PickFor::InvoiceOut, false) => {
@@ -543,6 +561,7 @@ impl XmlCraftApp {
                     | PickFor::MapTarget
                     | PickFor::NewCatalog
                     | PickFor::InvoiceTemplate
+                    | PickFor::InvoiceLogo
                     | PickFor::InvoiceOut
                     | PickFor::InvoiceXml
                     | PickFor::InvoiceCheckPdf

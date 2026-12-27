@@ -163,6 +163,8 @@ struct Prefs {
     shortcuts: std::collections::BTreeMap<String, String>,
     /// Who is asked for AI help, and what the person allowed (Preferences ▸ AI). Never a key.
     ai: ai::AiPrefs,
+    /// The sender's logo, colour, footer and payment code on invoice PDFs (E-Rechnung ▸ PDF).
+    invoice_branding: tools::einvoice::BrandingForm,
 }
 
 /// The shortest and the longest pause after which a document is validated.
@@ -198,6 +200,7 @@ impl Default for Prefs {
             local_network: false,
             shortcuts: std::collections::BTreeMap::new(),
             ai: ai::AiPrefs::default(),
+            invoice_branding: Default::default(),
         }
     }
 }
@@ -590,7 +593,11 @@ impl XmlCraftApp {
             http_tool: tools::http::HttpTool::default(),
             soap_tool: tools::soap::SoapTool::default(),
             search: tools::search::SearchTool::default(),
-            einvoice: tools::einvoice::EInvoiceTool::default(),
+            einvoice: {
+                let mut tool = tools::einvoice::EInvoiceTool::default();
+                tool.set_branding(prefs.invoice_branding.clone());
+                tool
+            },
             folder_check: invoice_folder::FolderCheck::default(),
             preview: tools::preview::PreviewTool::default(),
             xbrl: tools::xbrl::XbrlTool::default(),
@@ -693,6 +700,7 @@ impl XmlCraftApp {
             local_network: self.network.private_hosts(),
             shortcuts: self.shortcuts.save(),
             ai: self.ai.prefs.clone(),
+            invoice_branding: self.einvoice.branding().clone(),
         }
     }
 
