@@ -62,7 +62,12 @@ fn summary(outcome: &Outcome, asked: usize, grammar: bool) -> String {
     if !outcome.revealed.is_empty() {
         parts.push(plural(outcome.revealed.len(), tl!("{count} more can be found now"), tl!("{count} more can be found now")));
     }
-    parts.push(if grammar { tl!("checked against its grammar").to_owned() } else { tl!("checked as text").to_owned() });
+    let checked = match (outcome.grammar_changed, grammar) {
+        (true, _) => tl!("not checked against its grammar"),
+        (false, true) => tl!("checked against its grammar"),
+        (false, false) => tl!("checked as text"),
+    };
+    parts.push(checked.to_owned());
     parts.join(" · ")
 }
 
@@ -181,6 +186,12 @@ pub(super) fn ready_ui(ui: &mut egui::Ui, question: &Question, ready: &mut Ready
         Some(outcome) => {
             let tone = if outcome.is_clean() { Tone::Good } else { Tone::Warn };
             kit::banner(ui, tone, &summary(outcome, question.asked.len(), grammar));
+            if outcome.grammar_changed {
+                kit::help(
+                    ui,
+                    tl!("These changes remove or replace what names the document's schema or DTD, so the result cannot be checked against it."),
+                );
+            }
             for problem in outcome.added.iter().take(3) {
                 kit::help(ui, &fmt(tl!("New: {problem}"), &[("problem", &problem.message())]));
             }
@@ -244,9 +255,17 @@ mod tests {
 
     #[test]
     fn the_summary_says_what_was_found() {
-        let outcome = Outcome { fixed: 1, left: 0, added: Vec::new(), revealed: Vec::new() };
+        let outcome = Outcome { fixed: 1, left: 0, added: Vec::new(), revealed: Vec::new(), grammar_changed: false };
         assert_eq!(summary(&outcome, 1, false), "Fixes 1 of 1 problem · adds none · checked as text");
-        let outcome = Outcome { fixed: 2, left: 1, added: vec![Diagnostic::new(Code::VcNoDtd, 0..0, Vec::new())], revealed: Vec::new() };
+        let outcome = Outcome {
+            fixed: 2,
+            left: 1,
+            added: vec![Diagnostic::new(Code::VcNoDtd, 0..0, Vec::new())],
+            revealed: Vec::new(),
+            grammar_changed: false,
+        };
         assert_eq!(summary(&outcome, 3, true), "Fixes 2 of 3 problems · adds 1 new one · checked against its grammar");
+        let dropped = Outcome { fixed: 0, left: 1, added: Vec::new(), revealed: Vec::new(), grammar_changed: true };
+        assert_eq!(summary(&dropped, 1, true), "Fixes 0 of 1 problem · adds none · not checked against its grammar");
     }
 }
