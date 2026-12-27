@@ -324,3 +324,30 @@ fn a_query_is_asked_for_in_words_checked_and_put_into_the_query_panel() {
         std::thread::sleep(Duration::from_millis(5));
     }
 }
+
+#[test]
+fn a_transformation_is_described_checked_and_its_result_opened() {
+    let dir = tempfile::tempdir().expect("dir");
+    let answer =
+        "output: text\nOne id to a line.\n```xquery\ndeclare variable $input external;\nstring-join(parse-json($input)?items?*?id, '&#10;')\n```";
+    let mut w = shell_with(None, answer);
+    let path = dir.path().join("items.json");
+    std::fs::write(&path, "{\"items\": [{\"id\": \"A-1\"}, {\"id\": \"B-2\"}]}\n").expect("writes");
+    assert!(w.h.state_mut().open_path(&path));
+    w.h.run_steps(5);
+    assert!(w.h.state_mut().execute("xml.transform_with_ai"));
+    w.h.run_steps(3);
+    w.h.get_all_by_label("What should come out?").last().expect("the field").type_text("the ids, one to a line");
+    w.h.run_steps(3);
+    click(&mut w.h, "Ask");
+    assert!(w.h.query_by_label_contains("outline of the document are sent").is_some());
+    assert!(w.provider.requests().is_empty(), "nothing is sent before the person says so");
+    click(&mut w.h, "Send");
+    wait_for(&mut w.h, "Open the result");
+    assert!(w.h.query_by_label_contains("The program ran here").is_some());
+    assert!(w.h.query_by_label("A-1\nB-2").is_some(), "what it writes, before anything is opened");
+    assert!(sent(&w.provider, 0).contains("$.items[].id (2)"), "{}", sent(&w.provider, 0));
+    click(&mut w.h, "Open the result");
+    assert_eq!(text(&w.h), "A-1\nB-2");
+    assert!(w.h.query_by_label("Open the result").is_none(), "the window is gone");
+}

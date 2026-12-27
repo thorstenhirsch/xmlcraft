@@ -127,6 +127,19 @@ fn a_problem_is_explained_in_the_language_asked_for_and_nothing_changes() {
 }
 
 #[test]
+fn a_transformation_is_written_from_the_outline_and_run_here() {
+    let answer = "output: text\nThe ids.\n```xquery\ndeclare variable $input external;\nstring-join(parse-json($input)?items?*?id, ',')\n```";
+    let (mut a, _, sent) = answering(&[], vec![says(answer)]);
+    let text = r#"{"items": [{"id": "A", "note": "n"}, {"id": "B"}]}"#;
+    let made = call(&mut a, "ai_transform", json!({ "text": text, "language": "json", "wish": "the ids, comma separated" })).expect("runs");
+    assert_eq!((made["output"].as_str(), made["why"].as_str()), (Some("A,B"), Some("The ids.")), "{made}");
+    let sent = sent.lock().expect("log").join("\n");
+    assert!(sent.contains("the ids, comma separated") && sent.contains("$.items[].id (2)"), "{sent}");
+    let refused = call(&mut a, "ai_transform", json!({ "text": "<p>", "language": "html", "wish": "x" })).expect_err("not data");
+    assert!(refused.to_string().contains("XML, JSON and YAML"), "{refused}");
+}
+
+#[test]
 fn a_query_is_written_from_the_outline_and_run() {
     let (mut a, _, sent) = answering(&[], vec![says(r#"{"expression":"//item[qty > 10]","why":"big ones"}"#)]);
     let text = "<order note=\"secret-word-in-a-long-document\"><item><qty>2</qty></item><item><qty>12</qty></item></order>";

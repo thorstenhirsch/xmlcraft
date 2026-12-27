@@ -337,6 +337,8 @@ struct Asked {
     xslt_caret: Option<usize>,
     /// An expression is to be written from a description.
     describe: bool,
+    /// A transformation is to be written from a description of its result.
+    describe_result: bool,
 }
 
 impl XmlCraftApp {
@@ -1028,6 +1030,9 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
     }
     if asked.describe {
         app.query_with_ai();
+    }
+    if asked.describe_result {
+        app.transform_with_ai();
     }
     if asked.run && can {
         // Each tab has its own mode: the XSLT tab's is `xslt.mode`.

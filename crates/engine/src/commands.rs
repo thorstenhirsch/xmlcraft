@@ -333,6 +333,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("xml.schema_documentation", "Generate Schema Documentation…", SCHEMA, None, Needs::Document, "file-text"),
     c("xml.xpath", "Evaluate XPath…", TOOLS, Some(Shortcut::cmd_alt("X")), Needs::Document, "search"),
     c("xml.xpath_with_ai", "Write a Query with AI…", TOOLS, None, Needs::Document, "wand-sparkles"),
+    c("xml.transform_with_ai", "Transform with AI…", TOOLS, None, Needs::Document, "wand-sparkles"),
     c("xml.transform", "Transform with XSLT…", TOOLS, Some(Shortcut::key("F10")), Needs::Document, "chevron-right"),
     c("xml.xquery", "Run XQuery…", TOOLS, None, Needs::Document, "chevron-right"),
     c("xml.preview", "Preview in Browser View", TOOLS, None, Needs::Document, "globe"),
@@ -608,6 +609,7 @@ mod tests {
             [
                 "xml.xpath",
                 "xml.xpath_with_ai",
+                "xml.transform_with_ai",
                 "xml.transform",
                 "xml.xquery",
                 "xml.preview",

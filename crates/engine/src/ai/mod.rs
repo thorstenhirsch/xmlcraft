@@ -6,3 +6,4 @@ pub mod explain;
 pub mod fix;
 pub mod query;
 pub mod shape;
+pub mod transform;

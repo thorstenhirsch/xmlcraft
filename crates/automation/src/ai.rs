@@ -1,5 +1,6 @@
 //! The AI tools: what would answer (`ai_status`), which models a provider has (`ai_models`), what a problem means (`ai_explain`),
-//! putting problems right (`ai_fix`) and an XPath expression for a question in words (`ai_query`).
+//! putting problems right (`ai_fix`), an XPath expression for a question in words (`ai_query`) and a transformation for a
+//! result described in words (`ai_transform`).
 //!
 //! Nothing is sent to a provider unless the program gave the session [`AiAccess`] (`xmlcraft-cli … --allow-ai`): the person who
 //! starts the tools decides that text may leave the computer, as `AGENTS.md` §4 says.
@@ -11,6 +12,7 @@ use xmlcraft_ai::{Choice, Config, Provider, Transport};
 use xmlcraft_engine::ai::explain;
 use xmlcraft_engine::ai::fix;
 use xmlcraft_engine::ai::query;
+use xmlcraft_engine::ai::transform;
 use xmlcraft_syntax::{Diagnostic, Severity};
 use xmlcraft_text::Buffer;
 
@@ -72,7 +74,23 @@ pub(crate) fn tools() -> Vec<ToolDef> {
         map.insert("provider".into(), provider.clone());
         map.insert("model".into(), json!({ "type": "string", "description": "The model to ask instead of the provider's default" }));
     }
+    let mut transform_properties = language_source_properties();
+    if let Some(map) = transform_properties.as_object_mut() {
+        map.insert("wish".into(), json!({ "type": "string", "minLength": 1, "description": "What should come out, in words" }));
+        map.insert("show_sent".into(), json!({ "type": "boolean", "description": "Also return everything that was sent to the provider" }));
+        map.insert("provider".into(), provider.clone());
+        map.insert("model".into(), json!({ "type": "string", "description": "The model to ask instead of the provider's default" }));
+    }
     vec![
+        ToolDef {
+            name: "ai_transform",
+            title: "Transform with AI",
+            description: "Ask a model for an XQuery 3.1 program that makes what `wish` says of an XML, JSON or YAML document, run it here (it can read nothing but the document) and return the program with what it makes. The model is sent the document's outline (each path, how often it occurs, one value), not the document; needs --allow-ai.",
+            input_schema: json!({ "type": "object", "properties": transform_properties, "required": ["wish"], "additionalProperties": false }),
+            read_only: true,
+            destructive: false,
+            handler: ai_transform,
+        },
         ToolDef {
             name: "ai_query",
             title: "Write a query with AI",
@@ -169,6 +187,34 @@ fn ai_models(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
 /// Problems as a tool lists them: where they are in `text`, and what is wrong.
 fn listed(text: &Buffer, problems: &[Diagnostic]) -> Vec<Value> {
     problems.iter().map(|d| json!({ "line": text.position(d.span.start.min(text.len())).line + 1, "message": d.message() })).collect()
+}
+
+fn ai_transform(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
+    let config = config(access(a)?, args)?;
+    let source = source(a, args)?;
+    let input = transform::Input::of(source.language, &source.text).map_err(ToolError::Failed)?;
+    let Some(wish) = text_arg(args, "wish").map(str::trim).filter(|w| !w.is_empty()) else {
+        return Err(ToolError::InvalidArgs("wish says what should come out".into()));
+    };
+    let access = access(a)?;
+    let stop = AtomicBool::new(false);
+    let made = transform::propose(&input, wish, &mut |prompt| xmlcraft_ai::complete(&*access.transport, &config, prompt, &stop, &mut |_| {}))
+        .map_err(|e| ToolError::Failed(e.to_string()))?;
+    let mut out = json!({
+        "provider": config.provider.id(),
+        "model": if made.model.is_empty() { config.model.as_str() } else { made.model.as_str() },
+        "program": made.program,
+        "why": made.why,
+        "attempts": made.attempts,
+    });
+    match &made.output {
+        Ok(output) => out["output"] = json!(output),
+        Err(why) => out["error"] = json!(why),
+    }
+    if args.get("show_sent").and_then(Value::as_bool).unwrap_or(false) {
+        out["sent"] = json!(made.sent);
+    }
+    json_result(out)
 }
 
 fn ai_query(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {

@@ -4,13 +4,15 @@
 mod explain_view;
 mod fix_view;
 mod query_view;
+mod transform_view;
 
 use std::sync::Arc;
 
 use xmlcraft_ai::{AiError, Config, Progress, Prompt};
 use xmlcraft_engine::ai::explain::{self, Explanation};
 use xmlcraft_engine::ai::fix::{self, Fix, Task};
-use xmlcraft_engine::ai::query::{self, Proposed};
+use xmlcraft_engine::ai::query;
+use xmlcraft_engine::ai::transform;
 use xmlcraft_engine::language::Language;
 use xmlcraft_engine::validation::OpenDocuments;
 use xmlcraft_syntax::Diagnostic;
@@ -33,6 +35,27 @@ enum Kind {
     Explain(&'static str),
     /// An expression for what these words say.
     Query(String),
+    /// A program that makes what these words say of this input.
+    Transform {
+        wish: String,
+        input: Arc<transform::Input>,
+    },
+}
+
+impl Kind {
+    /// What was typed, for the features that are asked in words.
+    fn wish(&self) -> Option<&str> {
+        match self {
+            Kind::Query(wish) | Kind::Transform { wish, .. } => Some(wish),
+            Kind::Fix | Kind::Explain(_) => None,
+        }
+    }
+
+    fn set_wish(&mut self, words: String) {
+        if let Kind::Query(wish) | Kind::Transform { wish, .. } = self {
+            *wish = words;
+        }
+    }
 }
 
 /// What was asked: the text as it was then, and what was wrong with it.
@@ -52,6 +75,7 @@ impl Question {
         match (&self.kind, self.asked.first()) {
             (Kind::Explain(code), Some(problem)) => explain::prompt(self.language, &self.text, problem, explain::language_name(code)),
             (Kind::Query(wish), _) => query::prompt(&self.text, wish),
+            (Kind::Transform { wish, input }, _) => transform::prompt(input, wish),
             _ => fix::prompt(self.language, &self.text, &self.asked),
         }
     }
@@ -60,7 +84,8 @@ impl Question {
 enum Answer {
     Fix(Box<Fix>),
     Explanation(Explanation),
-    Query(Proposed),
+    Query(query::Proposed),
+    Transform(transform::Proposed),
 }
 
 pub(crate) struct Review {
@@ -84,7 +109,8 @@ enum Stage {
     Asking(Job<Result<Answer, AiError>>),
     Ready(Box<Ready>),
     Explained(Explanation),
-    Proposed(Proposed),
+    Proposed(query::Proposed),
+    Transformed(transform::Proposed),
     Failed(String),
 }
 
@@ -107,6 +133,36 @@ enum Act {
     AnswerIn(&'static str),
     /// Put the proposed expression into the Query panel and run it.
     UseQuery,
+    /// Open what the proposed program made.
+    OpenResult,
+    /// Open the proposed program.
+    OpenProgram,
+}
+
+/// How a feature that is asked in words asks for them.
+struct Wording {
+    question: &'static str,
+    hint: &'static str,
+    help: &'static str,
+    missing: &'static str,
+}
+
+fn wording(kind: &Kind) -> Wording {
+    let help = tl!("The model is told the outline of the document (its names, how often each occurs and one value of each), not the document.");
+    match kind {
+        Kind::Transform { .. } => Wording {
+            question: tl!("What should come out?"),
+            hint: tl!("For example: a CSV with the id and price of every item"),
+            help,
+            missing: tl!("Say what should come out."),
+        },
+        _ => Wording {
+            question: tl!("What are you looking for?"),
+            hint: tl!("For example: the names of all buyers with more than ten items"),
+            help,
+            missing: tl!("Say what you are looking for."),
+        },
+    }
 }
 
 impl XmlCraftApp {
@@ -132,6 +188,26 @@ impl XmlCraftApp {
     fn show_in_dialog(&mut self, review: Box<Review>) {
         self.ai.review = Some(review);
         self.dialog = Some(Dialog::Review);
+    }
+
+    /// Open the dialog that asks what is wanted, for `question`.
+    fn ask_for_wish(&mut self, id: u64, version: u64, question: Question) {
+        let (mut review, usable) = self.review_of(id, version, question);
+        if usable {
+            review.stage = Stage::Wish { wish: String::new(), focus: true };
+        }
+        self.show_in_dialog(review);
+    }
+
+    /// The words are typed: ask (after the warning, for the free gateway).
+    fn submit_wish(&mut self, review: &mut Review) {
+        let Stage::Wish { wish, .. } = &review.stage else { return };
+        let wish = wish.trim().to_owned();
+        if wish.is_empty() {
+            return;
+        }
+        Arc::make_mut(&mut review.question).kind.set_wish(wish);
+        self.send_or_warn(review);
     }
 
     /// Send the question, or show the warning that comes first.
@@ -162,6 +238,7 @@ impl XmlCraftApp {
                     explain::explain(question.language, &question.text, problem, explain::language_name(code), &mut ask).map(Answer::Explanation)
                 }
                 (Kind::Query(wish), _) => query::propose(&question.text, wish, &mut ask).map(Answer::Query),
+                (Kind::Transform { wish, input }, _) => transform::propose(input, wish, &mut ask).map(Answer::Transform),
                 _ => {
                     let resolver = network.resolver(Arc::new(OpenDocuments::new(question.open.clone())));
                     let task = Task {
@@ -186,13 +263,14 @@ impl XmlCraftApp {
                         Ok(Ok(Answer::Fix(fix))) => Stage::Ready(Box::new(Ready::new(*fix))),
                         Ok(Ok(Answer::Explanation(explanation))) => Stage::Explained(explanation),
                         Ok(Ok(Answer::Query(proposed))) => Stage::Proposed(proposed),
+                        Ok(Ok(Answer::Transform(proposed))) => Stage::Transformed(proposed),
                         Ok(Err(e)) => Stage::Failed(e.to_string()),
                         Err(()) => Stage::Failed(tl!("Asking failed. This is a bug; the document is unchanged.").to_owned()),
                     };
                 }
             }
             Stage::Ready(ready) => ready.collect(),
-            Stage::Wish { .. } | Stage::Consent | Stage::Explained(_) | Stage::Proposed(_) | Stage::Failed(_) => {}
+            Stage::Wish { .. } | Stage::Consent | Stage::Explained(_) | Stage::Proposed(_) | Stage::Transformed(_) | Stage::Failed(_) => {}
         }
     }
 
@@ -211,6 +289,7 @@ impl XmlCraftApp {
             Kind::Fix => ("wand-sparkles", tl!("Fix with AI")),
             Kind::Explain(_) => ("circle-help", tl!("Explain this problem")),
             Kind::Query(_) => ("search", tl!("Write a query with AI")),
+            Kind::Transform { .. } => ("wand-sparkles", tl!("Transform with AI")),
         };
         let (act, closed) = kit::dialog(ctx, "xmlcraft-ai-review", 700.0, icon, title, &subtitle, |ui| review_ui(ui, &mut review));
         let act = if closed { Act::Close } else { act };
@@ -221,8 +300,8 @@ impl XmlCraftApp {
                 true
             }
             Act::Reword => {
-                if let Kind::Query(wish) = &review.question.kind {
-                    review.stage = Stage::Wish { wish: wish.clone(), focus: true };
+                if let Some(wish) = review.question.kind.wish() {
+                    review.stage = Stage::Wish { wish: wish.to_owned(), focus: true };
                 }
                 true
             }
@@ -265,6 +344,14 @@ impl XmlCraftApp {
                 self.use_proposed(&review);
                 false
             }
+            Act::OpenResult => {
+                self.open_transformed(&review.stage, false);
+                false
+            }
+            Act::OpenProgram => {
+                self.open_transformed(&review.stage, true);
+                false
+            }
             Act::Close => false,
         };
         if keep {
@@ -277,10 +364,11 @@ impl XmlCraftApp {
 
 fn review_ui(ui: &mut egui::Ui, review: &mut Review) -> Act {
     match &mut review.stage {
-        Stage::Wish { wish, focus } => query_view::wish_ui(ui, wish, focus),
+        Stage::Wish { wish, focus } => wish_ui(ui, &wording(&review.question.kind), wish, focus),
         Stage::Consent => consent_ui(ui, &review.question, &mut review.remember),
         Stage::Explained(explanation) => explain_view::explained_ui(ui, &review.question, explanation),
         Stage::Proposed(proposed) => query_view::proposed_ui(ui, proposed),
+        Stage::Transformed(proposed) => transform_view::transformed_ui(ui, proposed),
         Stage::Ready(ready) => fix_view::ready_ui(ui, &review.question, ready),
         Stage::Asking(job) => {
             let t = Tokens::get(ui.ctx());
@@ -300,6 +388,7 @@ fn review_ui(ui: &mut egui::Ui, review: &mut Review) -> Act {
                     Kind::Fix => tl!("The changes are checked before you see them. Nothing is applied until you say so."),
                     Kind::Explain(_) => tl!("An explanation is a model's opinion; the problem's own message is what was checked."),
                     Kind::Query(_) => tl!("The expression is run here before you see it."),
+                    Kind::Transform { .. } => tl!("The program is run here before you see it. It can read nothing but this document."),
                 },
             );
             if kit::close_footer(ui, tl!("Stop")) { Act::Close } else { Act::Nothing }
@@ -333,7 +422,7 @@ fn consent_ui(ui: &mut egui::Ui, question: &Question, remember: &mut bool) -> Ac
     let what = match question.kind {
         Kind::Fix => tl!("The problems and the parts of the document around them are sent ({size})."),
         Kind::Explain(_) => tl!("The problem and the part of the document around it are sent ({size})."),
-        Kind::Query(_) => tl!("Your words and the outline of the document are sent ({size})."),
+        Kind::Query(_) | Kind::Transform { .. } => tl!("Your words and the outline of the document are sent ({size})."),
     };
     kit::help(ui, &fmt(what, &[("size", &crate::preferences::human_size(sent.len() as u64))]));
     what_is_sent(ui, tl!("What will be sent"), &sent);
@@ -347,6 +436,27 @@ fn consent_ui(ui: &mut egui::Ui, question: &Question, remember: &mut bool) -> Ac
         Footer::Primary => Act::Send,
         Footer::Cancel => Act::Close,
         Footer::Nothing => act,
+    }
+}
+
+/// The words are asked for.
+fn wish_ui(ui: &mut egui::Ui, wording: &Wording, wish: &mut String, focus: &mut bool) -> Act {
+    let t = Tokens::get(ui.ctx());
+    ui.label(egui::RichText::new(wording.question).font(theme::regular(13.0)).color(t.text));
+    ui.add_space(4.0);
+    let field = ui.add(egui::TextEdit::multiline(wish).desired_rows(3).desired_width(f32::INFINITY).hint_text(wording.hint));
+    widgets::name_for_assistive_technology(ui, &field, wording.question);
+    if std::mem::take(focus) {
+        field.request_focus();
+    }
+    let entered = field.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.command);
+    kit::help(ui, wording.help);
+    let typed = !wish.trim().is_empty();
+    match kit::footer(ui, tl!("Cancel"), tl!("Ask"), Some("wand-sparkles"), typed, wording.missing) {
+        Footer::Primary => Act::Submit,
+        Footer::Cancel => Act::Close,
+        Footer::Nothing if entered && typed => Act::Submit,
+        Footer::Nothing => Act::Nothing,
     }
 }
 

@@ -1,8 +1,6 @@
 //! Write a query with AI: what is looked for, typed in words, and then the expression a model proposes with what it finds, to
 //! be used in the Query panel.
 
-use std::sync::Arc;
-
 use xmlcraft_engine::ai::query::Proposed;
 
 use super::{Act, Kind, Question, Review, Stage, answered_by, what_is_sent};
@@ -10,7 +8,6 @@ use crate::XmlCraftApp;
 use crate::i18n::{fmt, plural, tl};
 use crate::kit::{self, Footer, PillKind, Tone};
 use crate::theme::{self, Tokens};
-use crate::widgets;
 
 impl XmlCraftApp {
     /// Write a query with AI: ask what is looked for in the XML document being shown.
@@ -27,22 +24,7 @@ impl XmlCraftApp {
         }
         let text = doc.editor().text();
         let question = Question { kind: Kind::Query(String::new()), language, text, location: String::new(), asked: Vec::new(), open: Vec::new() };
-        let (mut review, usable) = self.review_of(id, version, question);
-        if usable {
-            review.stage = Stage::Wish { wish: String::new(), focus: true };
-        }
-        self.show_in_dialog(review);
-    }
-
-    /// The words are typed: ask (after the warning, for the free gateway).
-    pub(super) fn submit_wish(&mut self, review: &mut Review) {
-        let Stage::Wish { wish, .. } = &review.stage else { return };
-        let wish = wish.trim().to_owned();
-        if wish.is_empty() {
-            return;
-        }
-        Arc::make_mut(&mut review.question).kind = Kind::Query(wish);
-        self.send_or_warn(review);
+        self.ask_for_wish(id, version, question);
     }
 
     /// The proposed expression goes into the Query panel and is run there.
@@ -53,31 +35,6 @@ impl XmlCraftApp {
             return;
         }
         self.evaluate_expression(proposed.expression.clone());
-    }
-}
-
-pub(super) fn wish_ui(ui: &mut egui::Ui, wish: &mut String, focus: &mut bool) -> Act {
-    let t = Tokens::get(ui.ctx());
-    ui.label(egui::RichText::new(tl!("What are you looking for?")).font(theme::regular(13.0)).color(t.text));
-    ui.add_space(4.0);
-    let field = ui.add(
-        egui::TextEdit::multiline(wish)
-            .desired_rows(3)
-            .desired_width(f32::INFINITY)
-            .hint_text(tl!("For example: the names of all buyers with more than ten items")),
-    );
-    widgets::name_for_assistive_technology(ui, &field, tl!("What are you looking for?"));
-    if std::mem::take(focus) {
-        field.request_focus();
-    }
-    let entered = field.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.command);
-    kit::help(ui, tl!("The model is told the outline of the document (its names, how often each occurs and one value of each), not the document."));
-    let typed = !wish.trim().is_empty();
-    match kit::footer(ui, tl!("Cancel"), tl!("Ask"), Some("wand-sparkles"), typed, tl!("Say what you are looking for.")) {
-        Footer::Primary => Act::Submit,
-        Footer::Cancel => Act::Close,
-        Footer::Nothing if entered && typed => Act::Submit,
-        Footer::Nothing => Act::Nothing,
     }
 }
 

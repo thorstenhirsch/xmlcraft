@@ -1509,6 +1509,18 @@ evidence = ["crates/engine/src/ai/query.rs::an_expression_is_run_and_counted", "
 notes = "Write a Query with AI… (the Tools menu, the palette and \"Describe it in words…\" on the XPath tab): what is looked for is typed in words, the model is told the outline of the document (each path, how often it occurs, one value; at most 200 paths) and not the document, its expression is run here with a step limit and shown with how many items it finds, and it is asked once more when the expression cannot be run or finds nothing. Use this query puts it into the Query panel. `ai_query` does the same headlessly. Missing: XQuery and JSON, and the outline of a very large document is cut."
 
 [[feature]]
+id = "query.ai-transform"
+title = "A transformation written by AI from a description of its result"
+area = "H"
+tier = "P2"
+milestone = "M22"
+status = "partial"
+commands = ["xml.transform_with_ai"]
+tools = ["ai_transform"]
+evidence = ["crates/engine/src/ai/transform.rs::a_program_is_run_on_the_document_and_its_output_given", "crates/engine/src/ai/transform.rs::json_and_yaml_come_in_as_json", "crates/engine/src/ai/transform.rs::a_program_that_fails_is_asked_about_once_more_and_nothing_else_can_be_read", "crates/automation/tests/ai.rs::a_transformation_is_written_from_the_outline_and_run_here", "crates/ui-egui/tests/ai.rs::a_transformation_is_described_checked_and_its_result_opened"]
+notes = "Transform with AI… (the Tools menu, the palette and \"Describe the result in words…\" on the XSLT and XQuery tabs): what should come out of an XML, JSON or YAML document is typed in words, the model is told the outline of the document and not the document, its XQuery 3.1 program is run here with a step limit and an output limit and nothing to read but the document, shown with what it writes, and asked about once more when it fails or writes nothing. The result or the program opens as a new document. `ai_transform` does the same headlessly. Missing: XSLT as the language, HTML output as its own method, and the Query tool does not fill in a JSON program's `$input` when the opened program is run again."
+
+[[feature]]
 id = "query.xpath-copy"
 title = "Copy the XPath of a node"
 area = "H"
