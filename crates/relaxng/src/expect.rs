@@ -13,6 +13,8 @@ const MAX_LISTED: usize = 8;
 #[derive(Default)]
 pub(crate) struct Next<'g> {
     pub elements: Vec<&'g NameClass>,
+    /// The numbers of the element definitions, as `elements` lists their names.
+    pub definitions: Vec<u32>,
     pub text: bool,
     /// The element may end here.
     pub end: bool,
@@ -32,7 +34,12 @@ impl<'g> Walk<'g, '_> {
             return;
         }
         match self.store.node(p) {
-            Node::Element(n) => out.elements.extend(self.grammar.elements.get(n as usize).map(|e| &e.name)),
+            Node::Element(n) => {
+                if let Some(element) = self.grammar.elements.get(n as usize) {
+                    out.elements.push(&element.name);
+                    out.definitions.push(n);
+                }
+            }
             Node::Choice(all) => all.iter().for_each(|p| self.next(*p, out)),
             Node::Group(a, b) => {
                 self.next(a, out);

@@ -13,6 +13,7 @@
 //!   validation and the number of problems. A schema or a document past a bound is refused with a message, never a crash.
 
 mod ast;
+mod at;
 mod compact;
 mod datatype;
 mod derive;
@@ -29,6 +30,7 @@ mod store;
 mod validate;
 mod xml;
 
+pub use at::{Allowed, AllowedAttribute, AllowedElement, MAX_ALLOWED, Needs, Spot};
 pub use load::{Loaded, Loader, MAX_DOCUMENTS, MAX_TOTAL_BYTES, NoLoader};
 pub use resolving::ResolvingLoader;
 pub use validate::MAX_PROBLEMS;

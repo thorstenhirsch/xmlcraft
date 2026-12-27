@@ -7763,6 +7763,7 @@ dependencies = [
  "xmlcraft-datatypes",
  "xmlcraft-dtd",
  "xmlcraft-grammar",
+ "xmlcraft-relaxng",
  "xmlcraft-syntax",
  "xmlcraft-xsd",
 ]
