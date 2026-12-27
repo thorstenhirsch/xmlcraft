@@ -21,11 +21,15 @@ Button "Open Preferences" [toggled=false]
 Button "Hide Rail Labels" [toggled=false]
 Image
 Label value="XmlCraft"
-Label value="Edit and validate XML against DTDs and XML Schemas, and JSON and YAML against JSON Schemas; generate schemas and samples."
+Label value="Edit and validate XML against DTDs and XML Schemas, and JSON and YAML against JSON Schemas; generate schemas and samples; check and make e-invoices."
 Button "New document"
 Button "New from Template…"
 Button "Open file…"
 Button "Open folder…"
+Label value="E-INVOICES"
+Button "New e-invoice…"
+Button "E-invoice from a PDF…"
+Button "Check a folder of invoices…"
 Label value="RECENT FILES"
 Label value="Files you open appear here"
 Label value="Drop a file anywhere in the window to open it."
