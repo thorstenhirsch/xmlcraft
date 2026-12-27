@@ -10,8 +10,16 @@ use crate::kit::{self, Footer, PillKind, Tone};
 use crate::theme::{self, Tokens};
 
 /// The most characters shown of a path (its end) and of a value.
-const SHOWN_PATH: usize = 36;
-const SHOWN_VALUE: usize = 40;
+const SHOWN_PATH: usize = 38;
+const SHOWN_VALUE: usize = 200;
+
+/// A path without the document's root, which all of them share.
+fn below_root(path: &str) -> &str {
+    if let Some(rest) = path.strip_prefix("$.") {
+        return rest;
+    }
+    path.strip_prefix('/').and_then(|p| p.split_once('/')).map_or(path, |(_, rest)| rest)
+}
 
 fn end_of(path: &str) -> String {
     let count = path.chars().count();
@@ -21,12 +29,18 @@ fn end_of(path: &str) -> String {
     std::iter::once('…').chain(path.chars().skip(count - SHOWN_PATH + 1)).collect()
 }
 
-fn start_of(value: &str) -> String {
-    let line: String = value.chars().map(|c| if c.is_control() { ' ' } else { c }).take(SHOWN_VALUE + 1).collect();
-    match line.char_indices().nth(SHOWN_VALUE) {
-        Some((at, _)) => format!("{}…", line.get(..at).unwrap_or_default()),
-        None => line,
-    }
+fn one_line(value: &str) -> String {
+    value.chars().map(|c| if c.is_control() { ' ' } else { c }).take(SHOWN_VALUE).collect()
+}
+
+/// One cell of the list of changes, of a fixed width so that the columns fill the window.
+fn cell(ui: &mut egui::Ui, width: f32, text: String, font: egui::FontId, color: egui::Color32) -> egui::Response {
+    let layout = egui::Layout::left_to_right(egui::Align::Center);
+    ui.allocate_ui_with_layout(egui::vec2(width, 18.0), layout, |ui| {
+        ui.set_min_width(width);
+        ui.add(egui::Label::new(egui::RichText::new(text).font(font).color(color)).truncate())
+    })
+    .inner
 }
 
 impl XmlCraftApp {
@@ -93,11 +107,13 @@ pub(super) fn filled_ui(ui: &mut egui::Ui, question: &Question, filled: &Filled,
     // The buttons stay in reach however many values there are.
     let height = (ui.ctx().content_rect().height() - 340.0).max(140.0);
     egui::ScrollArea::vertical().id_salt("xmlcraft-ai-values").max_height(height).show(ui, |ui| {
-        egui::Grid::new("xmlcraft-ai-values-grid").num_columns(3).striped(true).spacing(egui::vec2(14.0, 4.0)).show(ui, |ui| {
+        const GAP: f32 = 14.0;
+        let width = (ui.available_width() - 2.0 * GAP - ui.spacing().scroll.bar_width).max(200.0);
+        egui::Grid::new("xmlcraft-ai-values-grid").num_columns(3).striped(true).spacing(egui::vec2(GAP, 4.0)).show(ui, |ui| {
             for change in &filled.changes {
-                ui.label(egui::RichText::new(end_of(&change.path)).font(theme::mono(11.5)).color(t.text_muted)).on_hover_text(&change.path);
-                ui.label(egui::RichText::new(start_of(&change.before)).font(theme::mono(11.5)).color(t.text_faint));
-                ui.label(egui::RichText::new(start_of(&change.after)).font(theme::mono(12.0)).color(t.text)).on_hover_text(&change.after);
+                cell(ui, width * 0.44, end_of(below_root(&change.path)), theme::mono(11.5), t.text_muted).on_hover_text(&change.path);
+                cell(ui, width * 0.18, one_line(&change.before), theme::mono(11.5), t.text_faint);
+                cell(ui, width * 0.38, one_line(&change.after), theme::mono(12.0), t.text);
                 ui.end_row();
             }
         });
@@ -128,12 +144,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn long_paths_keep_their_end_and_long_values_their_start() {
+    fn paths_are_shown_below_the_root_and_long_ones_keep_their_end() {
         let path = format!("/a/{}", "é".repeat(60));
         assert_eq!(end_of(&path).chars().count(), SHOWN_PATH);
         assert!(end_of(&path).starts_with('…'));
         assert_eq!(end_of("/a"), "/a");
-        assert_eq!(start_of(&"é".repeat(60)), format!("{}…", "é".repeat(SHOWN_VALUE)));
-        assert_eq!(start_of("a\nb"), "a b");
+        assert_eq!(one_line("a\nb"), "a b");
+        assert_eq!(below_root("/order/item[2]/@id"), "item[2]/@id");
+        assert_eq!(below_root("/order/@id"), "@id");
+        assert_eq!(below_root("/order"), "/order");
+        assert_eq!(below_root("$.items[0].id"), "items[0].id");
+        assert_eq!(below_root("$[0]"), "$[0]");
     }
 }

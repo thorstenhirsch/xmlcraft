@@ -86,6 +86,14 @@ fn xml_fields(text: &str) -> Vec<Field> {
     let mut found = Vec::new();
     let mut paths: Vec<String> = Vec::with_capacity(tree.elements.len());
     let mut counted: HashMap<(usize, &str), usize> = HashMap::new();
+    // How many children of each name an element has: one of its kind needs no number in its path.
+    let mut of_name: HashMap<(usize, &str), usize> = HashMap::new();
+    for element in &tree.elements {
+        if let Some(parent) = element.parent {
+            let count = of_name.entry((parent, element.qname.as_str())).or_insert(0);
+            *count = count.saturating_add(1);
+        }
+    }
     for element in &tree.elements {
         if found.len() > MAX_FIELDS {
             break;
@@ -93,9 +101,11 @@ fn xml_fields(text: &str) -> Vec<Field> {
         // Elements come in document order, so a parent's path is there already.
         let path = match element.parent {
             Some(parent) => {
-                let nth = counted.entry((parent, element.qname.as_str())).or_insert(0);
+                let key = (parent, element.qname.as_str());
+                let nth = counted.entry(key).or_insert(0);
                 *nth = nth.saturating_add(1);
-                format!("{}/{}[{nth}]", paths.get(parent).map(String::as_str).unwrap_or_default(), element.qname)
+                let above = paths.get(parent).map(String::as_str).unwrap_or_default();
+                if of_name.get(&key) == Some(&1) { format!("{above}/{}", element.qname) } else { format!("{above}/{}[{nth}]", element.qname) }
             }
             None => format!("/{}", element.qname),
         };
@@ -478,7 +488,7 @@ mod tests {
         let listed: Vec<String> = found.iter().map(|f| format!("{}={}", f.path, f.value)).collect();
         assert_eq!(
             listed,
-            ["/order/@id=A1", "/order/item[1]/@n=1", "/order/item[1]/name[1]=string", "/order/item[2]/@n=2", "/order/item[2]/name[1]=string"]
+            ["/order/@id=A1", "/order/item[1]/@n=1", "/order/item[1]/name=string", "/order/item[2]/@n=2", "/order/item[2]/name=string"]
         );
         assert!(!more);
         let json = r#"{"$schema": "s.json", "a": "x", "b": [1, true, null, {"c": "y"}]}"#;
