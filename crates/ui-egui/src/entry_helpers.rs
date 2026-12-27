@@ -11,6 +11,7 @@ use xmlcraft_complete::{
 use xmlcraft_engine::doc_kind::DocKind;
 use xmlcraft_engine::hover::Hover;
 use xmlcraft_engine::html_choices;
+use xmlcraft_engine::json_assist::{Insertion, Offers};
 use xmlcraft_engine::language::{JsonFlavor, Language};
 use xmlcraft_engine::rng_schemas::{RngAnswer, RngSchema};
 use xmlcraft_engine::schema::Schema;
@@ -243,6 +244,15 @@ impl XmlCraftApp {
                 }
                 return Some(Hover { title: text.clone(), facts, values: Vec::new(), more_values: false, documentation });
             }
+            Insert::Data { name, facts, documentation, .. } => {
+                return (!facts.is_empty() || documentation.is_some()).then(|| Hover {
+                    title: name.clone(),
+                    facts: facts.clone(),
+                    values: Vec::new(),
+                    more_values: false,
+                    documentation: documentation.clone(),
+                });
+            }
             // (An entity and a value are what their row says they are.)
             Insert::Entity(_) | Insert::Value(_) => return None,
         };
@@ -355,6 +365,71 @@ impl XmlCraftApp {
     }
 }
 
+/// Put into a JSON or YAML document what was chosen of its schema, as one step.
+fn insert_data(app: &mut XmlCraftApp, put: &Insertion) {
+    let Some(doc) = app.session.active_document_mut() else { return };
+    let editor = doc.editor_mut();
+    if editor.apply_edits(&put.edits) {
+        editor.set_selection(put.caret, put.caret);
+        app.focus_editor = true;
+    }
+}
+
+/// What a JSON Schema offers at the caret, as sections of rows: what the value may be, then what the object it is in may hold.
+fn data_groups(offers: &Offers) -> Vec<Group> {
+    let mut groups = Vec::new();
+    if let Some((name, values)) = &offers.value {
+        let title = if name.is_empty() { tl!("Values").to_owned() } else { crate::i18n::fmt(tl!("Values of {name}"), &[("name", name)]) };
+        let entries = values
+            .iter()
+            .map(|v| Entry {
+                name: v.label.clone(),
+                // (That it is listed goes without saying; that it is the default or only an example does not.)
+                detail: match v.source {
+                    _ if v.current => Some(tl!("current").to_owned()),
+                    "default" => Some(tl!("default").to_owned()),
+                    "example" => Some(tl!("example").to_owned()),
+                    _ => None,
+                },
+                mandatory: false,
+                used: v.current,
+                blocked: false,
+                insert: (!v.current).then(|| Insert::Data { put: v.put.clone(), name: v.label.clone(), facts: Vec::new(), documentation: None }),
+            })
+            .collect();
+        groups.push(Group { title, name: name.clone(), note: None, entries });
+    }
+    if let Some((name, members)) = &offers.object {
+        let title = if name.is_empty() { tl!("Properties").to_owned() } else { crate::i18n::fmt(tl!("Properties of {name}"), &[("name", name)]) };
+        let entries = members
+            .iter()
+            .map(|m| {
+                let types = m.types.join(" | ");
+                let values = m.values.join(" | ");
+                let mut facts: Vec<String> = [&types, &values].into_iter().filter(|fact| !fact.is_empty()).cloned().collect();
+                if m.deprecated {
+                    facts.push(tl!("Deprecated").to_owned());
+                }
+                Entry {
+                    name: m.name.clone(),
+                    // (What may be written says more than its type.)
+                    detail: if m.deprecated {
+                        Some(tl!("Deprecated").to_owned())
+                    } else {
+                        [values, types].into_iter().find(|detail| !detail.is_empty())
+                    },
+                    mandatory: m.required,
+                    used: m.present,
+                    blocked: false,
+                    insert: m.add.clone().map(|put| Insert::Data { put, name: m.name.clone(), facts, documentation: m.documentation.clone() }),
+                }
+            })
+            .collect();
+        groups.push(Group { title, name: name.clone(), note: nothing_if(members.is_empty()), entries });
+    }
+    groups
+}
+
 /// One row of a list: the name, with a mark for what is required, greyed when it is used already. A double click is what the row is for.
 fn row(ui: &mut egui::Ui, entry: &Entry, selected: bool, scroll: bool) -> egui::Response {
     let &Entry { mandatory, used, blocked: faint, .. } = entry;
@@ -375,11 +450,17 @@ fn row(ui: &mut egui::Ui, entry: &Entry, selected: bool, scroll: bool) -> egui::
     if mandatory {
         ui.painter().text(rect.left_center() + vec2(MARGIN + 6.0, 0.0), egui::Align2::CENTER_CENTER, "!", theme::semibold(12.0), t.accent);
     }
-    ui.painter().text(rect.left_center() + vec2(MARGIN + 16.0, 0.0), egui::Align2::LEFT_CENTER, name, theme::regular(TEXT), color);
+    let named = ui.painter().text(rect.left_center() + vec2(MARGIN + 16.0, 0.0), egui::Align2::LEFT_CENTER, name, theme::regular(TEXT), color);
     if let Some(detail) = detail {
-        let galley = ui.painter().layout_no_wrap(detail.to_owned(), theme::regular(TEXT), t.text_faint);
-        let at = egui::pos2(rect.right() - MARGIN - galley.size().x, rect.center().y - galley.size().y / 2.0);
-        ui.painter().galley(at, galley, t.text_faint);
+        // What the name leaves free: a long list of values is cut short (the tip has it whole).
+        let room = rect.right() - MARGIN - named.right() - 10.0;
+        if room > 16.0 {
+            let mut job = egui::text::LayoutJob::simple_singleline(detail.to_owned(), theme::regular(TEXT), t.text_faint);
+            job.wrap = egui::text::TextWrapping::truncate_at_width(room);
+            let galley = ui.painter().layout_job(job);
+            let at = egui::pos2(rect.right() - MARGIN - galley.size().x, rect.center().y - galley.size().y / 2.0);
+            ui.painter().galley(at, galley, t.text_faint);
+        }
     }
     theme::focus_ring(ui, &response, rect.shrink(3.0), 4);
     response
@@ -423,6 +504,13 @@ enum Insert {
     },
     Entity(String),
     Value(String),
+    /// A member or a value a JSON Schema offers: its edits, and what the tip says of it.
+    Data {
+        put: Insertion,
+        name: String,
+        facts: Vec<String>,
+        documentation: Option<String>,
+    },
     /// What a value of a schema names: written in place of the name there, with the declaration it needs.
     Name {
         replace: std::ops::Range<usize>,
@@ -433,21 +521,18 @@ enum Insert {
     },
 }
 
-/// What the panel says of a JSON or YAML document, which it lists nothing for: where its schema comes in, or how one is named. (Each way
-/// named here is one `json_validation` reads; Assign Schema writes the first two.)
+/// What the panel says of a JSON or YAML document it has nothing to list for: that its schema is being read or could not be, or how one
+/// is named. (Each way named here is one `json_validation` reads; Assign Schema writes the first two.)
 fn data_note(ui: &mut egui::Ui, view: &crate::documents::DocView, language: Language, version: u64) {
     if let Some(reference) = view.data_schema.reference_if_current(version) {
         let name = crate::header::schema_label(&reference, None);
         if let Some(why) = &view.data_schema.error {
             widgets::empty_state(ui, 24.0, tl!("The schema could not be read"), why);
         } else if view.data_schema.set.is_none() {
-            widgets::empty_state(ui, 24.0, tl!("Reading the schema…"), "");
+            widgets::empty_state(ui, 24.0, tl!("Reading the schema…"), &name);
         } else {
-            let text = crate::i18n::fmt(
-                tl!("Completion and hover tips in the text come from {name}. This panel lists the elements and attributes of XML documents."),
-                &[("name", &name)],
-            );
-            widgets::empty_state(ui, 24.0, tl!("Nothing to list here"), &text);
+            // (With a schema read there is a list, unless the text is too long to be read at every place.)
+            widgets::empty_state(ui, 12.0, tl!("Nothing to show"), tl!("The document is too large for Entry Helpers."));
         }
         return;
     }
@@ -692,11 +777,12 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
     let id = doc.id();
     // A request for the keyboard is for this frame only: when the lists cannot be shown yet it is dropped, not kept for later.
     let focus_filter = std::mem::take(&mut app.entry_focus);
-    if waiting(ui, app, id) {
+    let data = app.data_offers();
+    if data.is_none() && waiting(ui, app, id) {
         return;
     }
     // (A page has no declarations that require content.)
-    if !app.on_plain_page() {
+    if data.is_none() && !app.on_plain_page() {
         egui::Frame::NONE.inner_margin(egui::Margin::symmetric(MARGIN as i8, 4)).show(ui, |ui| {
             ui.add(widgets::checkbox(&mut app.entry_mandatory, tl!("Insert required content")));
         });
@@ -712,35 +798,48 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
             ui.add(egui::Label::new(egui::RichText::new(note).small().weak()).wrap());
         });
     }
-    let Some(choices) = app.helper_choices() else {
-        widgets::empty_state(ui, 12.0, tl!("Nothing to show"), tl!("The document is too large for Entry Helpers."));
-        return;
-    };
     let filter = app.entry_filter.trim().to_lowercase();
-    let mut groups = groups_of(&choices);
-    // In a schema, what the value at the caret may name comes first.
-    if let Some(values) = app.reference_values() {
-        let entries = values
-            .items
-            .iter()
-            .map(|item| Entry {
-                name: item.text.clone(),
-                detail: Some(item.detail.clone()),
-                mandatory: false,
-                used: false,
-                blocked: false,
-                insert: Some(Insert::Name {
-                    replace: values.replace.clone(),
-                    text: item.text.clone(),
-                    also: item.also.clone(),
-                    what: item.detail.clone(),
-                    info: item.info.clone(),
-                }),
-            })
-            .collect();
-        let title = crate::i18n::fmt(tl!("Values for {name}"), &[("name", &values.attribute)]);
-        groups.insert(0, Group { title, name: values.attribute.clone(), note: nothing_if(values.items.is_empty()), entries });
-    }
+    let mut scope = Vec::new();
+    let mut groups = if let Some(offers) = &data {
+        let groups = data_groups(offers);
+        if groups.is_empty() {
+            let text = tl!("Put the cursor in an object or on a value to see what the schema allows there.");
+            widgets::empty_state(ui, 24.0, tl!("Nothing to list here"), text);
+            return;
+        }
+        groups
+    } else {
+        let Some(choices) = app.helper_choices() else {
+            widgets::empty_state(ui, 12.0, tl!("Nothing to show"), tl!("The document is too large for Entry Helpers."));
+            return;
+        };
+        let mut groups = groups_of(&choices);
+        scope = choices.scope;
+        // In a schema, what the value at the caret may name comes first.
+        if let Some(values) = app.reference_values() {
+            let entries = values
+                .items
+                .iter()
+                .map(|item| Entry {
+                    name: item.text.clone(),
+                    detail: Some(item.detail.clone()),
+                    mandatory: false,
+                    used: false,
+                    blocked: false,
+                    insert: Some(Insert::Name {
+                        replace: values.replace.clone(),
+                        text: item.text.clone(),
+                        also: item.also.clone(),
+                        what: item.detail.clone(),
+                        info: item.info.clone(),
+                    }),
+                })
+                .collect();
+            let title = crate::i18n::fmt(tl!("Values for {name}"), &[("name", &values.attribute)]);
+            groups.insert(0, Group { title, name: values.attribute.clone(), note: nothing_if(values.items.is_empty()), entries });
+        }
+        groups
+    };
     filter_groups(&mut groups, &filter);
     let order = choosable(&groups);
     app.entry_selected = app.entry_selected.min(order.len().saturating_sub(1));
@@ -799,7 +898,7 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
                 let chosen = selected == Some((g, i)) && had_focus;
                 let mut response = row(ui, entry, chosen, moved);
                 if response.hovered() {
-                    let tip = entry.insert.as_ref().and_then(|what| app.choice_tip(&ui.ctx().clone(), what, &choices.scope));
+                    let tip = entry.insert.as_ref().and_then(|what| app.choice_tip(&ui.ctx().clone(), what, &scope));
                     if tip.is_some() || entry.blocked {
                         let blocked = entry.blocked;
                         response = response.on_hover_ui(|ui| {
@@ -831,11 +930,12 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
         app.entry_selected = 0;
     }
     match insert {
-        Some(Insert::Element(choice)) => app.insert_element(&choice, &choices.scope),
+        Some(Insert::Element(choice)) => app.insert_element(&choice, &scope),
         Some(Insert::Name { replace, text, also, .. }) => app.insert_name(replace, &text, also.as_ref()),
         Some(Insert::Attribute { name, at, first_value, declare }) => app.insert_attribute(&name, at, first_value.as_deref(), declare.as_ref()),
         Some(Insert::Entity(name)) => app.insert_entity(&name),
         Some(Insert::Value(value)) => app.insert_value(&value),
+        Some(Insert::Data { put, .. }) => insert_data(app, &put),
         None => {}
     }
 }

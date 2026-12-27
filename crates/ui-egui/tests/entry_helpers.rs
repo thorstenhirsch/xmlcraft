@@ -652,14 +652,14 @@ fn a_file_the_panel_lists_nothing_for_is_told_how_its_own_kind_names_a_schema() 
 }
 
 #[test]
-fn a_json_file_that_names_a_schema_is_told_where_it_comes_in() {
+fn a_schema_that_declares_no_members_lists_none() {
     let dir = tempfile::tempdir().expect("dir");
     file(dir.path(), "s.json", r#"{"type": "object"}"#);
     let mut h = shell();
     assert!(h.state_mut().open_path(&file(dir.path(), "d.json", r#"{"$schema": "s.json"}"#)));
     wait(&mut h, "the schema", |app| app.has_data_schema());
-    assert!(h.query_by_label_contains("hover tips in the text come from s.json").is_some());
-    assert!(h.query_by_label("No schema").is_none() && h.query_by_label("No DTD or schema").is_none());
+    assert!(h.query_by_label("Nothing here").is_some());
+    assert!(h.query_by_label("No JSON Schema").is_none() && h.query_by_label("No DTD or schema").is_none());
 }
 
 #[test]
@@ -756,4 +756,64 @@ fn in_a_schema_the_names_a_type_may_take_are_listed_and_put_with_their_declarati
     double_click(&mut h, "tns:Book");
     assert!(text(&h).starts_with("<xs:schema xmlns:tns=\"urn:shelf\" xmlns:xs="), "{}", text(&h));
     assert!(text(&h).contains("type=\"tns:Book\""), "{}", text(&h));
+}
+
+const PERSON: &str = r#"{"type":"object","required":["name"],"properties":{
+    "name":{"type":"string"},
+    "role":{"enum":["admin","user"]},
+    "active":{"type":"boolean"}}}"#;
+
+/// Open a JSON or YAML document that names the schema beside it, and put the caret at `¦`.
+fn open_data(h: &mut Harness<'static, XmlCraftApp>, dir: &Path, name: &str, marked: &str) {
+    file(dir, "person.schema.json", PERSON);
+    let caret = marked.find('¦').expect("a marker");
+    let path = file(dir, name, &marked.replacen('¦', "", 1));
+    assert!(h.state_mut().open_path(&path));
+    wait(h, "the schema", XmlCraftApp::has_data_schema);
+    h.state_mut().session.active_document_mut().expect("shown").editor_mut().set_selection(caret, caret);
+    h.run_steps(6);
+}
+
+#[test]
+fn the_members_a_json_schema_declares_are_listed_and_a_double_click_adds_one_and_chooses_its_value() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut h = shell();
+    let before = "{\n  \"$schema\": \"person.schema.json\",\n  \"name\": \"a¦\"\n}\n";
+    open_data(&mut h, dir.path(), "p.json", before);
+    assert!(h.query_by_label("name (required)").is_some(), "what is there is listed too");
+    assert!(h.query_by_label("active").is_some());
+    double_click(&mut h, "role");
+    assert_eq!(text(&h), "{\n  \"$schema\": \"person.schema.json\",\n  \"name\": \"a\",\n  \"role\": \n}\n");
+    // The caret is where its value goes: the values the schema lists are first now.
+    double_click(&mut h, "\"admin\"");
+    assert_eq!(text(&h), "{\n  \"$schema\": \"person.schema.json\",\n  \"name\": \"a\",\n  \"role\": \"admin\"\n}\n");
+    // Another replaces it.
+    double_click(&mut h, "\"user\"");
+    assert_eq!(text(&h), "{\n  \"$schema\": \"person.schema.json\",\n  \"name\": \"a\",\n  \"role\": \"user\"\n}\n");
+    for _ in 0..3 {
+        assert!(h.state_mut().session.active_document_mut().expect("shown").editor_mut().undo());
+    }
+    assert_eq!(text(&h), before.replace('¦', ""));
+}
+
+#[test]
+fn a_yaml_document_gets_the_same_list() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut h = shell();
+    open_data(&mut h, dir.path(), "p.yaml", "# yaml-language-server: $schema=person.schema.json\nname: a¦\n");
+    double_click(&mut h, "active");
+    assert_eq!(text(&h), "# yaml-language-server: $schema=person.schema.json\nname: a\nactive: \n");
+    double_click(&mut h, "true");
+    assert_eq!(text(&h), "# yaml-language-server: $schema=person.schema.json\nname: a\nactive: true\n");
+}
+
+#[test]
+fn a_json_document_without_a_schema_says_how_to_name_one() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut h = shell();
+    let path = file(dir.path(), "p.json", "{}\n");
+    assert!(h.state_mut().open_path(&path));
+    h.run_steps(6);
+    assert!(h.query_by_label("No JSON Schema").is_some());
+    assert!(h.query_by_label("name (required)").is_none());
 }
