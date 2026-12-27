@@ -14,6 +14,7 @@
 //!   Nothing is validated at run time; the output for the fixture set is checked with veraPDF and Mustang by `cargo xtask pdf-oracle`
 //!   (passed with veraPDF 1.30.4 and Mustang 2.26.0, 2026-11-18; see the README).
 
+pub mod attach;
 pub mod branding;
 pub mod font;
 pub mod format;
@@ -127,6 +128,29 @@ fn facturx_level(xml: &str) -> Option<&'static str> {
     }
 }
 
+/// How the XML is embedded: the Factur-X level (if any), the file name, the `/AFRelationship` and why it is no hybrid (Factur-X
+/// 1.07.2 §6.2: factur-x.xml, xrechnung.xml for the XRECHNUNG reference profile; the table of §6.2.2: Data for MINIMUM and BASIC WL,
+/// whose XML holds less than the page, Alternative for BASIC, EN 16931, EXTENDED and XRECHNUNG, as required in Germany and allowed
+/// in France).
+pub(crate) fn embedding(xml: &str, invoice: &Invoice) -> (Option<&'static str>, &'static str, &'static str, Option<String>) {
+    let level = (invoice.syntax == Syntax::Cii).then(|| facturx_level(xml)).flatten();
+    let (file_name, relationship) = match level {
+        Some("XRECHNUNG") => ("xrechnung.xml", "Alternative"),
+        Some("MINIMUM" | "BASIC WL") => ("factur-x.xml", "Data"),
+        Some(_) => ("factur-x.xml", "Alternative"),
+        // Not Factur-X: the page was made from the XML, which is its source (ISO 32000-2 §14.13, `Source`).
+        None => ("invoice.xml", "Source"),
+    };
+    let reason = match level {
+        Some(_) => None,
+        None if invoice.syntax == Syntax::Ubl => {
+            Some("Factur-X / ZUGFeRD embeds UN/CEFACT CII only; the UBL invoice is attached as a plain associated file".to_owned())
+        }
+        None => Some("the CII invoice names no Factur-X profile and no XRechnung or EN 16931 specification".to_owned()),
+    };
+    (level, file_name, relationship, reason)
+}
+
 /// Render the invoice `xml`, whose original bytes `bytes` are embedded unchanged.
 pub fn render(xml: &str, bytes: &[u8], options: &Options<'_>) -> Result<Rendered, RenderError> {
     let invoice: Invoice = model::read(xml)
@@ -170,24 +194,7 @@ pub fn render(xml: &str, bytes: &[u8], options: &Options<'_>) -> Result<Rendered
     let mut laid = layout::lay_out(&template, &invoice, &regular, &bold, &branding, logo.as_ref()).map_err(RenderError::Layout)?;
     laid.warnings.extend(gray_note);
 
-    // How the XML is embedded: Factur-X 1.07.2 §6.2 (file name: factur-x.xml, xrechnung.xml for the XRECHNUNG reference profile) and
-    // the table of §6.2.2 (relationship: Data for MINIMUM and BASIC WL, whose XML holds less than the page; Alternative for BASIC,
-    // EN 16931, EXTENDED and XRECHNUNG, as required in Germany and allowed in France).
-    let level = (invoice.syntax == Syntax::Cii).then(|| facturx_level(xml)).flatten();
-    let (file_name, relationship) = match level {
-        Some("XRECHNUNG") => ("xrechnung.xml", "Alternative"),
-        Some("MINIMUM" | "BASIC WL") => ("factur-x.xml", "Data"),
-        Some(_) => ("factur-x.xml", "Alternative"),
-        // Not Factur-X: the page was made from the XML, which is its source (ISO 32000-2 §14.13, `Source`).
-        None => ("invoice.xml", "Source"),
-    };
-    let reason = match level {
-        Some(_) => None,
-        None if invoice.syntax == Syntax::Ubl => {
-            Some("Factur-X / ZUGFeRD embeds UN/CEFACT CII only; the UBL invoice is attached as a plain associated file".to_owned())
-        }
-        None => Some("the CII invoice names no Factur-X profile and no XRechnung or EN 16931 specification".to_owned()),
-    };
+    let (level, file_name, relationship, reason) = embedding(xml, &invoice);
     let number = invoice.number.as_ref().map(|n| n.text.as_str()).unwrap_or_default();
     let title = match template.lang {
         template::Lang::De => format!("Rechnung {number}"),
@@ -207,7 +214,9 @@ pub fn render(xml: &str, bytes: &[u8], options: &Options<'_>) -> Result<Rendered
         time: options.time,
         facturx: level.map(|l| pdf::FacturXMeta { level: l, file_name }),
         icc,
+        pdfa: icc.map(|_| 'B'),
         id,
+        about: None,
     };
     let description = if level.is_some() { "Factur-X invoice" } else { "The invoice as XML" };
     let attachment = pdf::Attachment { name: file_name, data: bytes, relationship, description };

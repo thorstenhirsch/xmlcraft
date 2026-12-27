@@ -29,6 +29,14 @@ Factur-X hybrid for a UN/CEFACT CII invoice. Tool: `einvoice_render_pdf`.
   and download `Mustang-CLI-<v>.jar` (GitHub releases of ZUGFeRD/mustangproject), then
   `VERAPDF=<install>/bin/cli-<v>.jar MUSTANG_JAR=<path> cargo xtask pdf-oracle [--out DIR]`; without them it says it is skipped.
 
+## Into a PDF of your own
+
+`attach::attach(pdf, xml, bytes, time)` (tool `einvoice_attach_pdf`) adds the invoice XML to an existing PDF as an incremental update:
+the original bytes are the start of the result and the pages are untouched. A PDF that says it is PDF/A-2 or PDF/A-3 is a PDF/A-3
+hybrid afterwards; any other is said not to be (XmlCraft does not convert fonts, colours or transparency). Signed and encrypted PDFs
+and ones that already carry an invoice are refused. The XMP metadata is rewritten from the document information; properties of other
+namespaces are named in a warning.
+
 ## The sender's own
 
 `Options::branding` adds what does not come from the invoice. Nothing of it is read from the document.

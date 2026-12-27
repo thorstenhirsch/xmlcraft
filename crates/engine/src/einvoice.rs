@@ -68,6 +68,16 @@ pub fn einvoice_model(text: &str) -> Result<Option<xmlcraft_einvoice::model::Inv
     crate::guard(|| xmlcraft_einvoice::model::read(text))
 }
 
+/// The invoice XML added to the PDF `original` (`xmlcraft_invoice_pdf::attach`), an escaped panic reported.
+pub fn einvoice_attach_pdf(
+    original: &[u8],
+    text: &str,
+    bytes: &[u8],
+    time: i64,
+) -> Result<Result<xmlcraft_invoice_pdf::attach::Attached, xmlcraft_invoice_pdf::RenderError>, String> {
+    crate::guard(|| xmlcraft_invoice_pdf::attach::attach(original, text, bytes, time))
+}
+
 /// The visual PDF of the invoice `text`, embedding `bytes` (its original bytes) unchanged (`xmlcraft_invoice_pdf::render`). An escaped panic
 /// is an error.
 pub fn einvoice_render_pdf(

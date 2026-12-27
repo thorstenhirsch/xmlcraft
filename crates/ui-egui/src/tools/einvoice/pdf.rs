@@ -3,9 +3,18 @@
 use super::overview::{caption, label_value, missing, rows};
 use super::*;
 
-/// Make the hybrid PDF of `text` (whose bytes `bytes` are embedded) and write it to `out` (a file that is there only when `replace`).
-pub(super) fn render(text: &str, bytes: &[u8], template: Template, template_file: Option<&Path>, out: &Path, replace: bool) -> Result<Made, String> {
-    let template_text = match template_file {
+/// The least and the most height of the preview.
+const PREVIEW_HEIGHT: f32 = 440.0;
+const PREVIEW_MOST: f32 = 1100.0;
+
+/// The files a choice names, read.
+struct Named {
+    template: Option<String>,
+    logo: Option<Vec<u8>>,
+}
+
+fn named(choice: &Choice) -> Result<Named, String> {
+    let template = match &choice.template_file {
         Some(path) => {
             let loaded = xmlcraft_platform::files::read_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
             Some(
@@ -15,11 +24,32 @@ pub(super) fn render(text: &str, bytes: &[u8], template: Template, template_file
         }
         None => None,
     };
-    let source = match (template, template_text.as_deref()) {
+    Ok(Named { template, logo: choice.branding.logo_bytes()? })
+}
+
+/// The PDF of `text` as `choice` says, in memory.
+fn made_of(text: &str, bytes: &[u8], choice: &Choice) -> Result<xmlcraft_invoice_pdf::Rendered, String> {
+    let named = named(choice)?;
+    let template = match (choice.template, named.template.as_deref()) {
         (_, Some(t)) => xmlcraft_invoice_pdf::TemplateSource::Text(t),
         (Template::English, None) => xmlcraft_invoice_pdf::TemplateSource::En,
         _ => xmlcraft_invoice_pdf::TemplateSource::De,
     };
+    let time = xmlcraft_resolve::Clock::now(&xmlcraft_platform::network::SystemClock);
+    let branding = choice.branding.to_render(named.logo.as_deref());
+    let options = xmlcraft_invoice_pdf::Options { template, time, icc_profile: None, branding };
+    xmlcraft_engine::einvoice::einvoice_render_pdf(text, bytes, &options)
+        .map_err(|why| fmt(tl!("Making the PDF failed: {why}"), &[("why", &why)]))?
+        .map_err(|e| e.to_string())
+}
+
+/// The preview: the PDF and what the renderer said of it. Nothing is written.
+pub(super) fn preview(text: &str, bytes: &[u8], choice: &Choice) -> Result<(Vec<u8>, Vec<String>), String> {
+    made_of(text, bytes, choice).map(|r| (r.bytes, r.warnings))
+}
+
+/// Make the hybrid PDF of `text` (whose bytes `bytes` are embedded) and write it to `out` (a file that is there only when `replace`).
+pub(super) fn render(text: &str, bytes: &[u8], choice: &Choice, out: &Path, replace: bool) -> Result<Made, String> {
     // (Asked again here: a file may have appeared since the form asked.)
     if std::fs::symlink_metadata(out).is_ok_and(|m| m.file_type().is_symlink()) {
         return Err(fmt(tl!("{path} is a symbolic link, and is not written through."), &[("path", &out.display().to_string())]));
@@ -27,11 +57,7 @@ pub(super) fn render(text: &str, bytes: &[u8], template: Template, template_file
     if !replace && out.exists() {
         return Err(fmt(tl!("{path} is there already; nothing was written."), &[("path", &out.display().to_string())]));
     }
-    let time = xmlcraft_resolve::Clock::now(&xmlcraft_platform::network::SystemClock);
-    let options = xmlcraft_invoice_pdf::Options { template: source, time, icc_profile: None, branding: Default::default() };
-    let rendered = xmlcraft_engine::einvoice::einvoice_render_pdf(text, bytes, &options)
-        .map_err(|why| fmt(tl!("Making the PDF failed: {why}"), &[("why", &why)]))?
-        .map_err(|e| e.to_string())?;
+    let rendered = made_of(text, bytes, choice)?;
     let written = xmlcraft_platform::files::write_file(out, &rendered.bytes).map_err(|e| format!("{}: {e}", out.display()))?;
     let mut warnings = rendered.warnings;
     // Written, but its folder could not be flushed: one more warning, not a failure.
@@ -124,6 +150,7 @@ pub(super) fn pdf(ui: &mut egui::Ui, tool: &mut EInvoiceTool, key: Key, facts: &
         egui::ScrollArea::vertical().id_salt("xmlcraft-einvoice-pdf").auto_shrink([false, false]).show(ui, |ui| {
             pdf_form(ui, tool, facts, asked);
             pdf_result(ui, tool, key, asked);
+            live_view(ui, tool, key, asked);
         });
         return;
     }
@@ -138,10 +165,10 @@ pub(super) fn pdf(ui: &mut egui::Ui, tool: &mut EInvoiceTool, key: Key, facts: &
                 .show(ui, |ui| pdf_form(ui, tool, facts, &mut asked.borrow_mut()));
         },
         |ui, tool| {
-            egui::ScrollArea::vertical()
-                .id_salt(("xmlcraft-einvoice-pdf", 1))
-                .auto_shrink([false, false])
-                .show(ui, |ui| pdf_result(ui, tool, key, &mut asked.borrow_mut()));
+            egui::ScrollArea::vertical().id_salt(("xmlcraft-einvoice-pdf", 1)).auto_shrink([false, false]).show(ui, |ui| {
+                pdf_result(ui, tool, key, &mut asked.borrow_mut());
+                live_view(ui, tool, key, &mut asked.borrow_mut());
+            });
         },
     );
 }
@@ -166,6 +193,11 @@ pub(super) fn pdf_form(ui: &mut egui::Ui, tool: &mut EInvoiceTool, facts: &DocFa
         });
         kit::help(ui, tl!("A template in the invoice-template format (blocks, columns, fields, tables and totals with {path|filter} placeholders)."));
     }
+    // Closed until something is set: most invoices are made as the template says.
+    egui::CollapsingHeader::new(tl!("Your branding"))
+        .id_salt("xmlcraft-invoice-branding")
+        .default_open(form.branding != BrandingForm::default())
+        .show(ui, |ui| branding::branding_form(ui, &mut form.branding, asked));
     ui.add_space(kit::GAP);
     caption(ui, tl!("Save as"));
     ui.horizontal(|ui| {
@@ -223,6 +255,38 @@ pub(super) fn pdf_form(ui: &mut egui::Ui, tool: &mut EInvoiceTool, facts: &DocFa
             kit::help(ui, tl!("Opening the PDF in the system's viewer is not available yet."));
         });
     }
+}
+
+/// The page as the form would make it, before anything is written.
+fn live_view(ui: &mut egui::Ui, tool: &mut EInvoiceTool, key: Key, asked: &mut Asked) {
+    kit::section(ui, tl!("Preview"), |ui| {
+        let Some(((of, _), shown)) = &tool.pdf.live.shown else {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(tl!("Making the preview…"));
+            });
+            return;
+        };
+        // (Another document's page is not shown while this one's is made.)
+        if of.0 != key.0 {
+            ui.spinner();
+            return;
+        }
+        match shown {
+            Err(why) => kit::banner(ui, Tone::Warn, &fmt(tl!("No preview: {why}"), &[("why", why)])),
+            Ok((pdf, warnings)) => {
+                for w in warnings {
+                    kit::help(ui, &fmt(tl!("Warning: {what}"), &[("what", w)]));
+                }
+                let pdf = pdf.clone();
+                let height = ui.available_height().clamp(PREVIEW_HEIGHT, PREVIEW_MOST);
+                ui.allocate_ui(egui::vec2(ui.available_width(), height), |ui| {
+                    ui.set_min_height(height);
+                    asked.draw_live = einvoice_pages::show(ui, &mut tool.live_pages, &pdf);
+                });
+            }
+        }
+    });
 }
 
 pub(super) fn pdf_result(ui: &mut egui::Ui, tool: &EInvoiceTool, key: Key, asked: &mut Asked) {

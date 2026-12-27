@@ -19,9 +19,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 mod against;
+mod branding;
 mod overview;
 mod pdf;
 mod validate;
+
+pub(crate) use branding::BrandingForm;
 
 use xmlcraft_einvoice::model::{Address, Field, Invoice, Party};
 use xmlcraft_einvoice::validate::{Report, Severity, Stage, Status};
@@ -41,6 +44,8 @@ const MAX_BYTES: usize = 32 * 1024 * 1024;
 const DEBOUNCE: f64 = 0.3;
 /// The most invoice lines the overview lists (the others are counted).
 const LINES_SHOWN: usize = 300;
+/// How long the form and the text are left alone before the preview is made again, in seconds.
+const PREVIEW_WAIT: f64 = 0.4;
 /// The height of a row of the findings.
 const ROW: f32 = 26.0;
 /// The most characters of a value shown (the text keeps all of it).
@@ -124,6 +129,42 @@ struct PdfForm {
     waiting: Option<(u64, Key)>,
     /// The last rendering, and the document and version it was made from.
     result: Option<(Key, Result<Made, String>)>,
+    /// What the sender adds to the page; kept between documents.
+    branding: BrandingForm,
+    live: Live,
+}
+
+/// A preview as its thread answers it: the PDF and the renderer's warnings.
+pub(crate) type PreviewResult = Result<(Vec<u8>, Vec<String>), String>;
+
+/// What a PDF is made with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Choice {
+    template: Template,
+    template_file: Option<PathBuf>,
+    branding: BrandingForm,
+}
+
+/// A preview: the PDF and what the renderer said of it, or why there is none.
+type Previewed = Result<(Arc<Vec<u8>>, Vec<String>), String>;
+
+/// The preview of the PDF the form would make: made in memory, written nowhere.
+#[derive(Debug, Default)]
+struct Live {
+    /// What the preview should show, and when (egui time) it is made: after the form and the text stood still.
+    wanted: Option<(Key, Choice)>,
+    due: f64,
+    /// The preview being waited for, and what it is of.
+    waiting: Option<(u64, (Key, Choice))>,
+    /// The last preview, and what it is of.
+    shown: Option<((Key, Choice), Previewed)>,
+}
+
+impl PdfForm {
+    fn choice(&self) -> Choice {
+        let template_file = self.template_file.clone().filter(|_| self.template == Template::File);
+        Choice { template: self.template, template_file, branding: self.branding.clone() }
+    }
 }
 
 /// The state of the E-Rechnung tool window. A hidden tool keeps it, and the threads' answers land in it whatever is shown.
@@ -139,10 +180,21 @@ pub(crate) struct EInvoiceTool {
     filter: String,
     pdf: PdfForm,
     pub(crate) preview: Preview,
+    /// The pages of the preview on the PDF tab.
+    pub(crate) live_pages: Preview,
     check: against::CheckTab,
 }
 
 impl EInvoiceTool {
+    /// What the sender adds to the page, as it is kept between runs.
+    pub(crate) fn branding(&self) -> &BrandingForm {
+        &self.pdf.branding
+    }
+
+    pub(crate) fn set_branding(&mut self, branding: BrandingForm) {
+        self.pdf.branding = branding;
+    }
+
     /// The last report, for `ui.state`.
     pub(crate) fn state(&self) -> serde_json::Value {
         let report = self.report.as_ref().map(|((doc, version), r)| {
@@ -167,6 +219,8 @@ impl EInvoiceTool {
             "validating": self.waiting.is_some(),
             "report": report,
             "rendering": self.pdf.waiting.is_some(),
+            "previewing": self.pdf.live.waiting.is_some(),
+            "preview": self.live_pages.state(),
             "pages": self.preview.state(),
             "check": self.check.state(),
         })
@@ -336,6 +390,13 @@ fn field_text(f: &Field) -> String {
 }
 
 impl XmlCraftApp {
+    /// Whether the preview on the PDF tab shows the form and the text as they are now.
+    pub fn pdf_preview_is_current(&self) -> bool {
+        let Some(key) = self.session.active_document().map(|d| (d.id(), d.editor().version())) else { return false };
+        let now = (key, self.einvoice.pdf.choice());
+        self.einvoice.pdf.live.shown.as_ref().is_some_and(|(of, _)| *of == now)
+    }
+
     /// E-Rechnung…: show the tool window.
     pub(crate) fn open_einvoice(&mut self) {
         self.show_tool(Panel::EInvoice);
@@ -404,6 +465,13 @@ impl XmlCraftApp {
     }
 
     /// Where the PDF goes, chosen with the save panel (which asked about a file that is there).
+    pub(crate) fn picked_invoice_logo(&mut self, path: &Path) {
+        match path.to_str() {
+            Some(path) => self.einvoice.pdf.branding.logo = Some(path.to_owned()),
+            None => self.status = tl!("The logo's path is not text that can be kept.").to_owned(),
+        }
+    }
+
     pub(crate) fn picked_invoice_out(&mut self, path: &Path) {
         self.einvoice.pdf.out = path.to_string_lossy().into_owned();
         self.einvoice.pdf.confirm = None;
@@ -425,13 +493,12 @@ impl XmlCraftApp {
         // The XML embedded: the document's text in its encoding (for a file that was not edited, its bytes as they are on disk).
         let bytes = doc.to_bytes().map_err(|e| e.to_string());
         let text = doc.editor().text();
-        let template = self.einvoice.pdf.template;
-        let template_file = self.einvoice.pdf.template_file.clone().filter(|_| template == Template::File);
+        let choice = self.einvoice.pdf.choice();
         let refused = if itself {
             Some(tl!("That is the document itself: choose another file.").to_owned())
         } else if lossy {
             Some(tl!("The document has bytes that are not valid in its encoding; it would not be embedded unchanged.").to_owned())
-        } else if template == Template::File && template_file.is_none() {
+        } else if choice.template == Template::File && choice.template_file.is_none() {
             Some(tl!("Choose a template file, or one of the built-in templates.").to_owned())
         } else {
             None
@@ -454,7 +521,7 @@ impl XmlCraftApp {
         };
         let serial = self.next_http_serial();
         let started = self.spawn_http(move || {
-            let result = xmlcraft_engine::guard(|| pdf::render(&text, &bytes, template, template_file.as_deref(), &out, replace))
+            let result = xmlcraft_engine::guard(|| pdf::render(&text, &bytes, &choice, &out, replace))
                 .unwrap_or_else(|_| Err(tl!("Making the PDF failed (a bug); nothing was written.").to_owned()));
             Outcome::InvoicePdf { serial, result: Box::new(result) }
         });
@@ -465,6 +532,55 @@ impl XmlCraftApp {
             }
             Err(why) => self.einvoice.pdf.result = Some((key, Err(why))),
         }
+    }
+
+    /// The preview to make this frame, when the form or the text changed and has stood still for a moment.
+    fn invoice_preview_wanted(&mut self, ctx: &egui::Context, key: Key) -> Option<(Key, Choice)> {
+        let now = ctx.input(|i| i.time);
+        let form = &mut self.einvoice.pdf;
+        let wanted = (key, form.choice());
+        if form.live.wanted.as_ref() != Some(&wanted) {
+            form.live.wanted = Some(wanted.clone());
+            // (Typing in the footer makes no PDF for every letter.)
+            form.live.due = now + PREVIEW_WAIT;
+        }
+        let shown = form.live.shown.as_ref().is_some_and(|(of, _)| *of == wanted);
+        if shown || form.live.waiting.is_some() || (wanted.1.template == Template::File && wanted.1.template_file.is_none()) {
+            return None;
+        }
+        if now < form.live.due {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(form.live.due - now));
+            return None;
+        }
+        Some(wanted)
+    }
+
+    /// Make the preview on a thread.
+    fn start_invoice_preview(&mut self, wanted: (Key, Choice)) {
+        let Some(doc) = self.session.active_document() else { return };
+        let text = doc.editor().text();
+        let bytes = doc.to_bytes().map_err(|e| e.to_string());
+        let serial = self.next_http_serial();
+        let choice = wanted.1.clone();
+        let started = self.spawn_worker("invoice-preview", None, move || {
+            let result = bytes.and_then(|bytes| {
+                xmlcraft_engine::guard(|| pdf::preview(&text, &bytes, &choice))
+                    .unwrap_or_else(|_| Err(tl!("Making the preview failed (a bug).").to_owned()))
+            });
+            Outcome::InvoicePreview { serial, result: Box::new(result) }
+        });
+        let live = &mut self.einvoice.pdf.live;
+        match started {
+            Ok(()) => live.waiting = Some((serial, wanted)),
+            Err(why) => live.shown = Some((wanted, Err(why))),
+        }
+    }
+
+    /// The answer of a preview thread.
+    pub(crate) fn invoice_previewed(&mut self, serial: u64, result: PreviewResult) {
+        let live = &mut self.einvoice.pdf.live;
+        let Some((_, of)) = live.waiting.take_if(|(s, _)| *s == serial) else { return };
+        live.shown = Some((of, result.map(|(pdf, warnings)| (Arc::new(pdf), warnings))));
     }
 
     /// The answer of a rendering thread, whatever is shown.
@@ -519,6 +635,9 @@ struct Asked {
     show_details: bool,
     /// Choose the PDF to compare with.
     pick_check_pdf: bool,
+    pick_logo: bool,
+    /// A page of the preview to draw.
+    draw_live: Option<einvoice_pages::Draw>,
     /// Ask a model for a second opinion on the PDF.
     second_opinion: bool,
     draw: Option<einvoice_pages::Draw>,
@@ -626,6 +745,11 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
     {
         app.start_invoice_check(key, invoice, pdf);
     }
+    if tab == Tab::Pdf
+        && let Some(wanted) = app.invoice_preview_wanted(ui.ctx(), key)
+    {
+        app.start_invoice_preview(wanted);
+    }
     let tool = &mut app.einvoice;
     kit::tool_body(ui, false, |ui| {
         tools::bound_line(ui, &bound.name);
@@ -687,6 +811,12 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
     }
     if let Some(draw) = asked.draw {
         app.draw_pdf_page(draw);
+    }
+    if let Some(draw) = asked.draw_live {
+        app.draw_preview_page(draw);
+    }
+    if asked.pick_logo {
+        app.pick_invoice_logo(ui.ctx());
     }
     if let Some(text) = asked.copy {
         ui.ctx().copy_text(text);

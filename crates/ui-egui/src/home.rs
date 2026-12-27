@@ -22,8 +22,8 @@ pub enum Choice {
 /// The widest the content of the home view grows.
 const MAX_WIDTH: f32 = 860.0;
 
-/// The home view: a welcome, four ways to begin (a new document, one from a template, a file, a folder), the files opened lately, and the keys that
-/// matter. The thing chosen is returned.
+/// The home view: a welcome, four ways to begin (a new document, one from a template, a file, a folder), what can be done with invoices,
+/// the files opened lately, and the keys that matter. The thing chosen is returned.
 pub fn show(ui: &mut egui::Ui, recent: &[PathBuf]) -> Option<Choice> {
     let mut chosen = None;
     let t = Tokens::get(ui.ctx());
@@ -67,6 +67,8 @@ pub fn show(ui: &mut egui::Ui, recent: &[PathBuf]) -> Option<Choice> {
                     ui.add_space(gap);
                 }
                 ui.add_space(12.0);
+                invoices(ui, &t, width, &mut chosen);
+                ui.add_space(24.0);
                 recent_files(ui, &t, recent, &mut chosen);
                 ui.add_space(24.0);
                 tips(ui);
@@ -86,7 +88,7 @@ fn hero(ui: &mut egui::Ui, t: &Tokens) {
             ui.label(egui::RichText::new(crate::APP_NAME).font(theme::semibold(28.0)).color(t.text));
             ui.label(
                 egui::RichText::new(tl!(
-                    "Edit and validate XML against DTDs and XML Schemas, and JSON and YAML against JSON Schemas; generate schemas and samples."
+                    "Edit and validate XML against DTDs and XML Schemas, and JSON and YAML against JSON Schemas; generate schemas and samples; check and make e-invoices."
                 ))
                 .font(theme::regular(13.5))
                 .color(t.text_muted),
@@ -117,9 +119,61 @@ fn action_card(ui: &mut egui::Ui, t: &Tokens, width: f32, icon: &str, title: &st
     theme::hand(response).clicked()
 }
 
-fn recent_files(ui: &mut egui::Ui, t: &Tokens, recent: &[PathBuf], chosen: &mut Option<Choice>) {
-    ui.label(egui::RichText::new(tl!("Recent files").to_uppercase()).font(theme::semibold(10.5)).color(t.text_faint).extra_letter_spacing(0.6));
+/// The name of a part of the home view.
+fn heading(ui: &mut egui::Ui, t: &Tokens, text: &str) {
+    ui.label(egui::RichText::new(text.to_uppercase()).font(theme::semibold(10.5)).color(t.text_faint).extra_letter_spacing(0.6));
     ui.add_space(8.0);
+}
+
+/// The ways into e-invoices, which need no document: none of them would be found by someone who opened the program to write one.
+fn invoices(ui: &mut egui::Ui, t: &Tokens, width: f32, chosen: &mut Option<Choice>) {
+    heading(ui, t, tl!("E-invoices"));
+    let tiles = [
+        ("receipt-text", tl!("New e-invoice…"), tl!("Fill in a form, get the XML."), "xml.einvoice_new"),
+        ("file-text", tl!("E-invoice from a PDF…"), tl!("AI reads it, you check it."), "xml.einvoice_from_pdf"),
+        ("folder", tl!("Check a folder of invoices…"), tl!("All of them in one table."), "xml.einvoice_folder"),
+    ];
+    let columns = if width >= 780.0 { 3 } else { 1 };
+    let gap = 14.0;
+    let tile_w = (width - gap * (columns as f32 - 1.0)) / columns as f32;
+    for row in tiles.chunks(columns) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            for (icon, title, text, command) in row {
+                if action_tile(ui, t, tile_w, icon, title, text) {
+                    *chosen = Some(Choice::Command(command));
+                }
+            }
+        });
+        if columns == 1 {
+            ui.add_space(8.0);
+        }
+    }
+}
+
+/// A lower way to begin than [`action_card`]: the icon beside the title and its line. True when clicked.
+fn action_tile(ui: &mut egui::Ui, t: &Tokens, width: f32, icon: &str, title: &str, text: &str) -> bool {
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 60.0), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title));
+    let hover =
+        ui.ctx().animate_bool_with_time(response.id.with("lift"), response.hovered(), if crate::motion::animated(ui.ctx()) { 0.12 } else { 0.0 });
+    let edge = t.border.lerp_to_gamma(t.accent, hover * 0.8);
+    ui.painter().rect(rect, 10.0, t.card, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+    let tile = Rect::from_min_size(rect.min + vec2(12.0, 12.0), vec2(36.0, 36.0));
+    ui.painter().rect_filled(tile, 9.0, t.accent_soft);
+    crate::icons::paint(ui, tile, icon, 18.0, t.accent_text);
+    for (top, words, font, color) in [(12.0, title, theme::semibold(13.0), t.text), (33.0, text, theme::regular(11.5), t.text_muted)] {
+        let mut line = egui::text::LayoutJob::simple_singleline(words.to_owned(), font, color);
+        line.wrap = egui::text::TextWrapping::truncate_at_width(width - 66.0);
+        let galley = ui.painter().layout_job(line);
+        ui.painter().galley(rect.min + vec2(58.0, top), galley, color);
+    }
+    theme::focus_ring(ui, &response, rect, 10);
+    theme::hand(response).clicked()
+}
+
+fn recent_files(ui: &mut egui::Ui, t: &Tokens, recent: &[PathBuf], chosen: &mut Option<Choice>) {
+    heading(ui, t, tl!("Recent files"));
     if recent.is_empty() {
         crate::kit::card(ui, false, |ui| {
             ui.vertical_centered(|ui| {

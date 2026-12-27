@@ -8025,6 +8025,7 @@ dependencies = [
  "craft-pdf",
  "kurbo 0.13.1",
  "png 0.18.1",
+ "proptest",
  "xmlcraft-invoice-pdf",
 ]
 

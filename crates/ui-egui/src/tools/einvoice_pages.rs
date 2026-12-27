@@ -191,6 +191,11 @@ impl Preview {
         })
     }
 
+    /// Whether the drawing `serial` is one this preview asked for.
+    pub(crate) fn is_waiting(&self, serial: u64) -> bool {
+        self.pending.as_ref().is_some_and(|p| p.serial == serial)
+    }
+
     /// The pages of the file shown, once one was drawn.
     fn pages(&self) -> Option<usize> {
         self.shown.as_ref().map(|s| s.pages)
@@ -291,16 +296,30 @@ impl XmlCraftApp {
 
     /// Draw a page for the Pages tab on a thread.
     pub(crate) fn draw_pdf_page(&mut self, draw: Draw) {
+        self.start_drawing(draw, false);
+    }
+
+    /// Draw a page of the preview on the PDF tab.
+    pub(crate) fn draw_preview_page(&mut self, draw: Draw) {
+        self.start_drawing(draw, true);
+    }
+
+    fn pages_of(&mut self, live: bool) -> &mut Preview {
+        if live { &mut self.einvoice.live_pages } else { &mut self.einvoice.preview }
+    }
+
+    fn start_drawing(&mut self, draw: Draw, live: bool) {
         let Draw { want, max_side } = draw;
-        self.einvoice.preview.cancel();
-        self.einvoice.preview.due = None;
-        if self.einvoice.preview.running.load(Ordering::Relaxed) >= MAX_THREADS {
-            self.einvoice.preview.failed = Some((want, tl!("The renderer is still busy with earlier pages.").to_owned()));
+        let preview = self.pages_of(live);
+        preview.cancel();
+        preview.due = None;
+        if preview.running.load(Ordering::Relaxed) >= MAX_THREADS {
+            preview.failed = Some((want, tl!("The renderer is still busy with earlier pages.").to_owned()));
             return;
         }
+        let running = Running::start(&preview.running);
         let serial = self.next_http_serial();
         let cancel = Arc::new(AtomicBool::new(false));
-        let running = Running::start(&self.einvoice.preview.running);
         let (bytes, stop) = (want.pdf.clone(), cancel.clone());
         let request = render::Request { page: want.page, scale: render::Scale::Width(want.width), max_side };
         let started = self.spawn_worker("pdf-render", Some(render::STACK_BYTES), move || {
@@ -308,7 +327,7 @@ impl XmlCraftApp {
             let result = render::render(bytes, &request, stop).map_err(|e| e.to_string());
             Outcome::PdfPage { serial, result: Box::new(result) }
         });
-        let preview = &mut self.einvoice.preview;
+        let preview = self.pages_of(live);
         match started {
             Ok(()) => {
                 preview.failed = None;

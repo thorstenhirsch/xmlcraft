@@ -3,6 +3,7 @@
 //! waited for by polling the state, never by counting frames.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use egui_kittest::Harness;
@@ -170,8 +171,10 @@ fn a_hybrid_pdf_carries_the_xml_byte_for_byte_and_an_existing_file_is_not_replac
     h.get_by_label("Choose where to save the PDF").click();
     h.run_steps(4);
     h.get_by_label("Make hybrid PDF").click();
-    wait_for(&mut h, 60, "the pages of the PDF", |h| h.query_by_label("Page 1 of 1, picture").is_some());
-    assert!(h.query_by_label_contains("Wrote out.pdf").is_some(), "the Pages tab says what was made");
+    // (The preview on the PDF tab shows a page too: the wait is for what was written.)
+    wait_for(&mut h, 60, "the pages of the PDF", |h| {
+        h.query_all_by_label_contains("Wrote out.pdf").next().is_some() && h.query_all_by_label("Page 1 of 1, picture").next().is_some()
+    });
     h.get_by_label("Details").click();
     h.run_steps(3);
     assert!(h.query_all_by_label_contains("Not verified").next().is_some(), "the whole result is on the PDF tab");
@@ -188,6 +191,89 @@ fn a_hybrid_pdf_carries_the_xml_byte_for_byte_and_an_existing_file_is_not_replac
     h.get_by_label("Replace").click();
     wait_for(&mut h, 60, "the second PDF", |_| std::fs::read(&out).is_ok_and(|b| b.starts_with(b"%PDF")));
     assert!(!before.is_empty());
+}
+
+/// A small grey picture, as a logo.
+fn logo_png() -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, 40, 20);
+    encoder.set_color(png::ColorType::Grayscale);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().expect("header");
+    writer.write_image_data(&[90; 800]).expect("data");
+    writer.finish().expect("done");
+    out
+}
+
+/// What eframe keeps between runs, in memory.
+#[derive(Default)]
+struct Memory(std::collections::HashMap<String, String>);
+
+impl eframe::Storage for Memory {
+    fn get_string(&self, key: &str) -> Option<String> {
+        self.0.get(key).cloned()
+    }
+
+    fn set_string(&mut self, key: &str, value: String) {
+        self.0.insert(key.to_owned(), value);
+    }
+
+    fn remove_string(&mut self, key: &str) {
+        self.0.remove(key);
+    }
+
+    fn flush(&mut self) {}
+}
+
+fn preferences(h: &mut Harness<'static, XmlCraftApp>) -> String {
+    let mut storage = Memory::default();
+    eframe::App::save(h.state_mut(), &mut storage);
+    eframe::Storage::get_string(&storage, XmlCraftApp::STORAGE_KEY).expect("saved")
+}
+
+#[test]
+fn the_senders_branding_is_previewed_written_into_the_pdf_and_kept() {
+    let dir = tempfile::tempdir().expect("dir");
+    let logo = dir.path().join("logo.png");
+    std::fs::write(&logo, logo_png()).expect("writes");
+    let mut h = shell();
+    open(&mut h, &file(dir.path(), "cii.xml", CII));
+    assert!(h.state_mut().execute("xml.einvoice"));
+    h.run_steps(2);
+    h.get_by_label("PDF").click();
+    // The page is shown before anything is written.
+    wait_for(&mut h, 60, "the preview", |h| h.query_by_label("Page 1 of 1, picture").is_some());
+    let out = dir.path().join("cii.pdf");
+    assert!(!out.exists(), "a preview writes nothing");
+    h.get_by_label("Your branding").click();
+    h.run_steps(3);
+    h.state_mut().pick_override = Some(vec![logo]);
+    h.get_by_label("Choose a logo").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("logo.png").is_some());
+    h.get_by_label("Colour: Blue").click();
+    h.get_by_label("Payment code (GiroCode)").click();
+    h.run_steps(2);
+    h.get_by_label("Footer text").click();
+    h.run_steps(2);
+    h.get_by_label("Footer text").type_text("Geschäftsführung: Erika Muster");
+    h.run_steps(3);
+    wait_for(&mut h, 60, "the preview of it", |h| h.state().pdf_preview_is_current());
+    h.get_by_label("Make hybrid PDF").click();
+    wait_for(&mut h, 60, "the PDF", |h| h.query_by_label_contains("Wrote cii.pdf").is_some());
+    let bytes = Arc::new(std::fs::read(&out).expect("written"));
+    let text = xmlcraft_pdf_render::text::text(bytes, Arc::new(std::sync::atomic::AtomicBool::new(false))).expect("read");
+    let lines: Vec<&str> = text.pages.iter().flat_map(|p| p.lines.iter().map(|l| l.text.as_str())).collect();
+    assert!(lines.iter().any(|l| l.contains("Geschäftsführung: Erika Muster")), "{lines:?}");
+    assert!(lines.iter().any(|l| l.contains("Banking-App")), "the payment code's caption: {lines:?}");
+    // It is all there after a restart.
+    let saved = preferences(&mut h);
+    assert!(saved.contains("\"accent\":\"#1f4e79\"") && saved.contains("\"payment_code\":true") && saved.contains("logo.png"), "{saved}");
+    let mut again = Harness::builder()
+        .with_size(egui::vec2(1440.0, 900.0))
+        .build_eframe(move |cc| XmlCraftApp::with_saved_preferences(cc, xmlcraft_ui_egui::Network::none(), Some(&saved)));
+    again.run_steps(4);
+    assert!(preferences(&mut again).contains("Erika Muster"));
 }
 
 /// The CII fixture with the grand total and the amount due one euro short: BR-CO-15 is broken.

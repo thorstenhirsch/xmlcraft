@@ -33,11 +33,26 @@ pub struct Meta<'a> {
     /// Seconds since 1970 (UTC): the creation and modification time.
     pub time: i64,
     pub facturx: Option<FacturXMeta<'a>>,
-    /// The output intent: the ICC profile, its number of components, the output condition identifier and its description; with it the
-    /// file says it is PDF/A-3b.
+    /// The output intent: the ICC profile, its number of components, the output condition identifier and its description.
     pub icc: Option<(&'a [u8], u8, &'a str, &'a str)>,
+    /// The PDF/A-3 conformance level the file claims (`B`, `U` or `A`), or none.
+    pub pdfa: Option<char>,
     /// The file identifier (16 bytes).
     pub id: [u8; 16],
+    /// What the document information of an existing file says, for its metadata; without it XmlCraft made the file.
+    pub about: Option<&'a About>,
+}
+
+/// The document information carried into the XMP (ISO 32000-1 §14.3.3).
+#[derive(Debug, Default)]
+pub struct About {
+    pub author: Option<String>,
+    pub subject: Option<String>,
+    pub keywords: Option<String>,
+    pub creator_tool: Option<String>,
+    pub producer: Option<String>,
+    /// The creation date as XMP writes it.
+    pub created: Option<String>,
 }
 
 fn dict(pairs: Vec<(&str, Object)>) -> Dict {
@@ -88,19 +103,36 @@ pub fn xmp(meta: &Meta<'_>) -> String {
     let mut s = String::from(
         "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n",
     );
-    if meta.icc.is_some() {
-        s.push_str("<rdf:Description rdf:about=\"\" xmlns:pdfaid=\"http://www.aiim.org/pdfa/ns/id/\">\n<pdfaid:part>3</pdfaid:part>\n<pdfaid:conformance>B</pdfaid:conformance>\n</rdf:Description>\n");
+    if let Some(level) = meta.pdfa.filter(char::is_ascii_uppercase) {
+        s.push_str(&format!("<rdf:Description rdf:about=\"\" xmlns:pdfaid=\"http://www.aiim.org/pdfa/ns/id/\">\n<pdfaid:part>3</pdfaid:part>\n<pdfaid:conformance>{level}</pdfaid:conformance>\n</rdf:Description>\n"));
     }
+    let none = About::default();
+    let about = meta.about.unwrap_or(&none);
+    let element = |name: &str, value: &Option<String>, around: (&str, &str)| {
+        value.as_deref().map_or_else(String::new, |v| format!("<{name}>{}{}{}</{name}>\n", around.0, xml_escape(v), around.1))
+    };
+    let alt = ("<rdf:Alt><rdf:li xml:lang=\"x-default\">", "</rdf:li></rdf:Alt>");
     s.push_str(&format!(
-        "<rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n<dc:format>application/pdf</dc:format>\n<dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">{}</rdf:li></rdf:Alt></dc:title>\n</rdf:Description>\n",
-        xml_escape(meta.title)
+        "<rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n<dc:format>application/pdf</dc:format>\n<dc:title>{}{}{}</dc:title>\n{}{}</rdf:Description>\n",
+        alt.0,
+        xml_escape(meta.title),
+        alt.1,
+        element("dc:creator", &about.author, ("<rdf:Seq><rdf:li>", "</rdf:li></rdf:Seq>")),
+        element("dc:description", &about.subject, alt),
+    ));
+    let created = about.created.clone().unwrap_or_else(|| date.clone());
+    let made = meta.about.is_none();
+    let tool = if made { Some("XmlCraft".to_owned()) } else { about.creator_tool.clone() };
+    let producer = if made { Some("XmlCraft".to_owned()) } else { about.producer.clone() };
+    s.push_str(&format!(
+        "<rdf:Description rdf:about=\"\" xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\">\n<xmp:CreateDate>{created}</xmp:CreateDate>\n<xmp:ModifyDate>{date}</xmp:ModifyDate>\n<xmp:MetadataDate>{date}</xmp:MetadataDate>\n{}</rdf:Description>\n",
+        element("xmp:CreatorTool", &tool, ("", ""))
     ));
     s.push_str(&format!(
-        "<rdf:Description rdf:about=\"\" xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\">\n<xmp:CreateDate>{date}</xmp:CreateDate>\n<xmp:ModifyDate>{date}</xmp:ModifyDate>\n<xmp:MetadataDate>{date}</xmp:MetadataDate>\n<xmp:CreatorTool>XmlCraft</xmp:CreatorTool>\n</rdf:Description>\n"
+        "<rdf:Description rdf:about=\"\" xmlns:pdf=\"http://ns.adobe.com/pdf/1.3/\">\n{}{}</rdf:Description>\n",
+        element("pdf:Producer", &producer, ("", "")),
+        element("pdf:Keywords", &about.keywords, ("", ""))
     ));
-    s.push_str(
-        "<rdf:Description rdf:about=\"\" xmlns:pdf=\"http://ns.adobe.com/pdf/1.3/\">\n<pdf:Producer>XmlCraft</pdf:Producer>\n</rdf:Description>\n",
-    );
     if let Some(fx) = &meta.facturx {
         s.push_str(&format!(
             "<rdf:Description rdf:about=\"\" xmlns:fx=\"urn:factur-x:pdfa:CrossIndustryDocument:invoice:1p0#\">\n<fx:DocumentType>INVOICE</fx:DocumentType>\n<fx:DocumentFileName>{}</fx:DocumentFileName>\n<fx:Version>1.0</fx:Version>\n<fx:ConformanceLevel>{}</fx:ConformanceLevel>\n</rdf:Description>\n",
@@ -298,6 +330,44 @@ fn font_object(doc: &mut Document, font: &Font) -> Result<ObjRef, String> {
     ]))))
 }
 
+/// The embedded file and its file specification (Factur-X §6.2: text/xml, `/Params` with `/ModDate`; the caller puts the
+/// specification into the name tree and `/AF`).
+pub(crate) fn embed(doc: &mut Document, attachment: &Attachment<'_>, time: i64) -> Result<ObjRef, String> {
+    let date = xmlcraft_pdf::pdf_date(time);
+    let size = i64::try_from(attachment.data.len()).map_err(|_| "the XML is too large")?;
+    let checksum: Vec<u8> =
+        (0..16).filter_map(|i| xmlcraft_pdf::md5_hex(attachment.data).get(i * 2..i * 2 + 2).and_then(|h| u8::from_str_radix(h, 16).ok())).collect();
+    let embedded = doc.add(Object::Stream(Stream::flate(
+        dict(vec![
+            ("Type", name("EmbeddedFile")),
+            ("Subtype", name("text/xml")),
+            (
+                "Params",
+                Object::Dict(dict(vec![
+                    ("ModDate", Object::String(PdfString::literal(date.as_bytes().to_vec()))),
+                    ("CreationDate", Object::String(PdfString::literal(date.as_bytes().to_vec()))),
+                    ("Size", Object::Int(size)),
+                    ("CheckSum", Object::String(PdfString { bytes: checksum, hex: true })),
+                ])),
+            ),
+        ]),
+        attachment.data,
+    )));
+    Ok(doc.add(Object::Dict(dict(vec![
+        ("Type", name("Filespec")),
+        ("F", Object::String(PdfString::literal(attachment.name.as_bytes().to_vec()))),
+        ("UF", text(attachment.name)),
+        ("Desc", text(attachment.description)),
+        ("AFRelationship", name(attachment.relationship)),
+        ("EF", Object::Dict(dict(vec![("F", Object::Ref(embedded)), ("UF", Object::Ref(embedded))]))),
+    ]))))
+}
+
+/// The XMP metadata stream, uncompressed (ISO 19005-3 §6.6.2.1).
+pub(crate) fn metadata_object(doc: &mut Document, meta: &Meta<'_>) -> ObjRef {
+    doc.add(Object::Stream(Stream::from_raw(dict(vec![("Type", name("Metadata")), ("Subtype", name("XML"))]), xmp(meta).into_bytes())))
+}
+
 /// The PDF of a laid-out invoice with its attachment, and the logo its pages place.
 pub fn write(laid: &Laid, attachment: &Attachment<'_>, meta: &Meta<'_>, logo: Option<&Logo>) -> Result<Vec<u8>, String> {
     let mut regular = Font::load(Face::Regular).map_err(|e| e.0)?;
@@ -335,37 +405,8 @@ pub fn write(laid: &Laid, attachment: &Attachment<'_>, meta: &Meta<'_>, logo: Op
     }
     let count = i64::try_from(kids.len()).map_err(|_| "too many pages")?;
     doc.set(pages_ref, Object::Dict(dict(vec![("Type", name("Pages")), ("Kids", Object::Array(kids)), ("Count", Object::Int(count))])));
-    // The embedded file (Factur-X §6.2: text/xml, /Params with /ModDate, the name tree and /AF).
-    let date = xmlcraft_pdf::pdf_date(meta.time);
-    let size = i64::try_from(attachment.data.len()).map_err(|_| "the XML is too large")?;
-    let checksum: Vec<u8> =
-        (0..16).filter_map(|i| xmlcraft_pdf::md5_hex(attachment.data).get(i * 2..i * 2 + 2).and_then(|h| u8::from_str_radix(h, 16).ok())).collect();
-    let embedded = doc.add(Object::Stream(Stream::flate(
-        dict(vec![
-            ("Type", name("EmbeddedFile")),
-            ("Subtype", name("text/xml")),
-            (
-                "Params",
-                Object::Dict(dict(vec![
-                    ("ModDate", Object::String(PdfString::literal(date.as_bytes().to_vec()))),
-                    ("CreationDate", Object::String(PdfString::literal(date.as_bytes().to_vec()))),
-                    ("Size", Object::Int(size)),
-                    ("CheckSum", Object::String(PdfString { bytes: checksum, hex: true })),
-                ])),
-            ),
-        ]),
-        attachment.data,
-    )));
-    let filespec = doc.add(Object::Dict(dict(vec![
-        ("Type", name("Filespec")),
-        ("F", Object::String(PdfString::literal(attachment.name.as_bytes().to_vec()))),
-        ("UF", text(attachment.name)),
-        ("Desc", text(attachment.description)),
-        ("AFRelationship", name(attachment.relationship)),
-        ("EF", Object::Dict(dict(vec![("F", Object::Ref(embedded)), ("UF", Object::Ref(embedded))]))),
-    ])));
-    let metadata =
-        doc.add(Object::Stream(Stream::from_raw(dict(vec![("Type", name("Metadata")), ("Subtype", name("XML"))]), xmp(meta).into_bytes())));
+    let filespec = embed(&mut doc, attachment, meta.time)?;
+    let metadata = metadata_object(&mut doc, meta);
     let mut catalog = vec![
         ("Type", name("Catalog")),
         ("Pages", Object::Ref(pages_ref)),
