@@ -2,6 +2,7 @@
 
 use std::time::Instant;
 
+use xmlcraft_ai::config::KeySource;
 use xmlcraft_ai::{AiError, Prompt, Provider, Secret};
 
 use super::{AiBackend, AiPrefs, Job};
@@ -100,7 +101,8 @@ impl XmlCraftApp {
         ui.add_space(6.0);
         self.provider_row(ui);
         let chosen = Provider::from_id(&self.ai.prefs.provider);
-        if chosen.is_none() {
+        // (With a key of one's own already found, there is nothing left to set up.)
+        if chosen.is_none() && !self.ai.shown_config().is_ok_and(|c| c.key.is_some()) {
             kit::help(ui, tl!("To use an account of your own, choose its provider and paste the key."));
         }
         if chosen == Some(Provider::Custom) {
@@ -144,6 +146,11 @@ impl XmlCraftApp {
 
     fn provider_row(&mut self, ui: &mut egui::Ui) {
         let now = match self.ai.shown_config() {
+            // A key set for another tool is used too: say whose account is asked and where its key was found.
+            Ok(config) if config.key_source == KeySource::Environment => fmt(
+                tl!("Now: {provider}, {model}, with the key in {variable}"),
+                &[("provider", config.provider.label()), ("model", &config.model), ("variable", config.provider.key_variable())],
+            ),
             Ok(config) => fmt(tl!("Now: {provider}, {model}"), &[("provider", config.provider.label()), ("model", &config.model)]),
             // "Enter one in Preferences → AI" is no help on that very page.
             Err(e) => match Provider::from_id(&self.ai.prefs.provider).filter(|p| !p.keyless() && !self.has_ai_key(*p)) {

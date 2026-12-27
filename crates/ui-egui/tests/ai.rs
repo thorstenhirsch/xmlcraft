@@ -86,9 +86,14 @@ fn shell_with(saved: Option<String>, says: &str) -> World {
 
 /// The shell for a person whose `LANG` is `locale`.
 fn shell_in(locale: &'static str, saved: Option<String>, says: &str) -> World {
+    shell_env(vec![("LANG", locale)], saved, says)
+}
+
+/// The shell with these environment variables and no others.
+fn shell_env(variables: Vec<(&'static str, &'static str)>, saved: Option<String>, says: &str) -> World {
     let provider = Arc::new(Fake { says: says.to_owned(), requests: Mutex::new(Vec::new()) });
     let keys = Arc::new(Keys::default());
-    let environment = move |name: &str| (name == "LANG").then(|| locale.to_owned());
+    let environment = move |name: &str| variables.iter().find(|(n, _)| *n == name).map(|(_, value)| (*value).to_owned());
     let backend = AiBackend { transport: provider.clone(), keys: keys.clone(), environment: Arc::new(environment) };
     let mut h = Harness::builder().with_size(egui::vec2(1280.0, 900.0)).build_eframe(move |cc| {
         let mut app = XmlCraftApp::with_saved_preferences(cc, Network::none(), saved.as_deref());
@@ -238,6 +243,18 @@ fn the_settings_page_saves_a_key_apart_from_the_settings_and_tries_the_provider(
     assert!(requests[0].headers.iter().any(|(name, value)| *name == "authorization" && value == "Bearer sk-test-0123456789"));
     click(&mut w.h, "Remove");
     assert!(w.keys.get(Provider::OpenRouter).expect("reads").is_none());
+}
+
+#[test]
+fn the_settings_page_names_the_variable_a_key_was_found_in() {
+    // On Automatic, a key that was set for some other tool is used.
+    let mut w = shell_env(vec![("OPENAI_API_KEY", "sk-test-0123456789")], None, "OK");
+    assert!(w.h.state_mut().execute("app.ai_settings"));
+    w.h.run_steps(3);
+    assert!(w.h.query_by_label_contains("with the key in OPENAI_API_KEY").is_some());
+    assert!(w.h.query_by_label_contains("paste the key").is_none(), "there is nothing to set up");
+    assert!(w.h.query_by_label_contains("sk-test-0123456789").is_none(), "the key is not shown");
+    assert!(w.provider.requests().is_empty(), "opening the page sends nothing");
 }
 
 /// What the request at `index` says.
