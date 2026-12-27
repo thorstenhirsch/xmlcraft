@@ -348,11 +348,16 @@ const PARTS: &[&str] = &[
 
 /// Elements of the bundle that no sample is made of, and why: a value this generator cannot write. The test fails when one of them
 /// starts to work, so that the list does not outlive its reasons.
-const EXCEPTIONS: &[(&str, Option<&str>, &str)] = &[(
-    "w3c/soap12/soap-envelope.xsd",
-    Some("Fault"),
-    "its code is an enumeration of QNames (`env:Receiver`): the prefix would have to be declared where the value is written",
-)];
+const EXCEPTIONS: &[(&str, Option<&str>, &str)] = &[
+    (
+        "w3c/soap12/soap-envelope.xsd",
+        Some("Fault"),
+        "its code is an enumeration of QNames (`env:Receiver`): the prefix would have to be declared where the value is written",
+    ),
+    // (The protocol schema imports the assertion schema, so the element is met in both.)
+    ("saml/saml-schema-assertion-2.0.xsd", Some("BaseID"), "its type is abstract and SAML derives none from it: a document brings its own"),
+    ("saml/saml-schema-protocol-2.0.xsd", Some("BaseID"), "its type is abstract and SAML derives none from it: a document brings its own"),
+];
 
 fn excepted(path: &str, root: &str) -> bool {
     EXCEPTIONS.iter().any(|(file, element, _)| path.ends_with(file) && element.is_none_or(|e| e == root))

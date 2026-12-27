@@ -1,4 +1,4 @@
-//! The XML schemas and DTDs that ship with XmlCraft, as a list to browse and assign.
+//! The XML schemas, DTDs and RELAX NG schemas that ship with XmlCraft, as a list to browse and assign.
 //!
 //! The files themselves are packed into the binary by `xmlcraft-schemas`. This is the view of them a person or an agent chooses from:
 //! the paths, the target namespace of an XML Schema, and the public location to write into a document. A document names its schema
@@ -18,6 +18,8 @@ pub enum BundledFormat {
     Xsd,
     /// A DTD.
     Dtd,
+    /// A RELAX NG schema.
+    RelaxNg,
 }
 
 impl BundledFormat {
@@ -25,6 +27,7 @@ impl BundledFormat {
         match self {
             Self::Xsd => "xsd",
             Self::Dtd => "dtd",
+            Self::RelaxNg => "rng",
         }
     }
 
@@ -34,13 +37,15 @@ impl BundledFormat {
             Some(Self::Xsd)
         } else if ext.eq_ignore_ascii_case("dtd") {
             Some(Self::Dtd)
+        } else if ext.eq_ignore_ascii_case("rng") {
+            Some(Self::RelaxNg)
         } else {
             None
         }
     }
 }
 
-/// One XML Schema or DTD in the bundle.
+/// One XML Schema, DTD or RELAX NG schema in the bundle.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BundledSchema {
     /// The path in the bundle, such as `w3c/xmlschema/XMLSchema.xsd`.
@@ -58,7 +63,7 @@ pub struct BundledSchema {
     pub public_id: Option<String>,
 }
 
-/// Every XML Schema and DTD in the bundle, in path order. The licence texts, catalogs, entity sets and modules are not schemas to
+/// Every XML Schema, DTD and RELAX NG schema in the bundle, in path order. The licence texts, catalogs, entity sets and modules are not schemas to
 /// assign, so they are left out.
 pub fn list() -> Vec<BundledSchema> {
     bundle::paths()

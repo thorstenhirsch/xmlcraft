@@ -5,4 +5,9 @@
   <nextCatalog catalog="w3c/catalog.xml"/>
   <nextCatalog catalog="ubl/catalog.xml"/>
   <nextCatalog catalog="cii/catalog.xml"/>
+  <nextCatalog catalog="maven/catalog.xml"/>
+  <nextCatalog catalog="docbook/catalog.xml"/>
+  <nextCatalog catalog="opendocument/catalog.xml"/>
+  <nextCatalog catalog="xliff/catalog.xml"/>
+  <nextCatalog catalog="saml/catalog.xml"/>
 </catalog>

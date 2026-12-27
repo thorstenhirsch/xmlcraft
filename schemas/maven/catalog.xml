@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The Apache Maven schemas that ship with XmlCraft (OASIS XML Catalogs 1.1). Written for XmlCraft; the files are Apache's, unmodified.
+     A document in one of these namespaces is helped with these schemas without naming them. -->
+<catalog xmlns="urn:oasis:names:tc:entity:xmlns:xml:catalog" prefer="public">
+  <uri name="https://maven.apache.org/xsd/maven-4.0.0.xsd" uri="maven-4.0.0.xsd"/>
+  <uri name="http://maven.apache.org/xsd/maven-4.0.0.xsd" uri="maven-4.0.0.xsd"/>
+  <uri name="http://maven.apache.org/POM/4.0.0" uri="maven-4.0.0.xsd"/>
+  <uri name="https://maven.apache.org/xsd/settings-1.0.0.xsd" uri="settings-1.0.0.xsd"/>
+  <uri name="http://maven.apache.org/xsd/settings-1.0.0.xsd" uri="settings-1.0.0.xsd"/>
+  <uri name="http://maven.apache.org/SETTINGS/1.0.0" uri="settings-1.0.0.xsd"/>
+</catalog>

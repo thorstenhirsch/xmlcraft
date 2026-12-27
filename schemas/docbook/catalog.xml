@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The DocBook 5.1 schema that ships with XmlCraft (OASIS XML Catalogs 1.1). Written for XmlCraft; the file is OASIS's, unmodified. RELAX NG:
+     a document names it with xml-model, at one of these addresses, so there is no entry for the namespace. -->
+<catalog xmlns="urn:oasis:names:tc:entity:xmlns:xml:catalog" prefer="public">
+  <uri name="https://docbook.org/xml/5.1/rng/docbook.rng" uri="docbook.rng"/>
+  <uri name="http://docbook.org/xml/5.1/rng/docbook.rng" uri="docbook.rng"/>
+  <uri name="https://docs.oasis-open.org/docbook/docbook/v5.1/os/schemas/rng/docbook.rng" uri="docbook.rng"/>
+  <uri name="http://docs.oasis-open.org/docbook/docbook/v5.1/os/schemas/rng/docbook.rng" uri="docbook.rng"/>
+</catalog>

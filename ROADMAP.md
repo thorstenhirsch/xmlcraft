@@ -23,6 +23,7 @@ XmlCraft is a clean-room, open-source XML editor built to match the feature set 
 
 ## Progress log
 
+- 2026-12-27: the schemas of Maven, DocBook 5.1, OpenDocument 1.3, XLIFF 2.1 and SAML 2.0 ship with XmlCraft. The owner requires neither signed builds nor a check with a real input method for 0.7.0.
 - 2026-12-26: F6 and Shift+F6 move the keyboard between the editor and the panels, and Escape goes back. From a last pass over the screens: a schema diagram that just fits is shown whole, and a document that has its root element is offered no second one.
 - 2026-12-26: the Project panel makes, renames, moves and deletes files; one window takes the files of later launches; XmlCraft is offered for every kind of file it opens; About lists the bundled schemas with their licences (#314–#316). 147 of 194 are shipped; must-haves still partial: input methods in a real window, the bundled schema sets, signed builds.
 - 2026-12-26: an XML Schema and a JSON Schema convert into each other, snippets have tab stops, a schema is edited from its diagram and F2 renames its components across files (#311–#313).

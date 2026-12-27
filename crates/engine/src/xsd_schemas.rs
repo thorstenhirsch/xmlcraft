@@ -153,6 +153,23 @@ mod tests {
         SchemaHint { namespace: None, location: location.to_owned() }
     }
 
+    /// Opening a document asks nobody anything, so what a namespace alone leads to must not import from outside the bundle: the
+    /// import would be downloaded, for a document that names no address at all.
+    #[test]
+    fn a_bundled_schema_found_by_its_namespace_imports_nothing_from_outside_the_bundle() {
+        let mut found = Vec::new();
+        for schema in crate::bundled::list().into_iter().filter(|s| s.format == crate::bundled::BundledFormat::Xsd) {
+            let Some(namespace) = crate::bundled::namespace_of(&schema.uri) else { continue };
+            let resolver = resolvers()(Arc::new(OpenDocuments::new(Vec::new())));
+            let Ok(loaded) = load_hinted(implicit_hints(&namespace), "", &mut ResolvingLoader::new(&resolver)) else { continue };
+            let missing: Vec<String> = loaded.problems.iter().map(|p| p.diagnostic.message()).filter(|m| m.contains("could not be loaded")).collect();
+            assert!(missing.is_empty(), "{namespace}: {missing:?}");
+            found.push(namespace);
+        }
+        assert!(found.iter().any(|n| n == "http://maven.apache.org/POM/4.0.0"), "{found:?}");
+        assert!(found.iter().any(|n| n == "urn:oasis:names:tc:xliff:document:2.0"), "{found:?}");
+    }
+
     #[test]
     fn the_schema_for_a_namespace_is_asked_for_by_the_namespace_alone() {
         assert_eq!(implicit_hints("urn:a"), [SchemaHint { namespace: Some("urn:a".to_owned()), location: String::new() }]);
