@@ -253,3 +253,13 @@ fn the_e_rechnung_tool_leads_to_a_new_invoice_when_there_is_none() {
     assert!(!form(&h).is_null());
     assert!(h.query_by_label("Passes the rules").is_none(), "the form is empty");
 }
+
+#[test]
+fn the_home_view_leads_to_a_new_invoice_with_nothing_open() {
+    let (mut h, _) = shell("");
+    h.run_steps(2);
+    assert!(h.query_by_label("E-invoice from a PDF…").is_some());
+    assert!(h.query_by_label("Check a folder of invoices…").is_some());
+    click(&mut h, "New e-invoice…");
+    assert!(!form(&h).is_null(), "the form for a new invoice is open");
+}
