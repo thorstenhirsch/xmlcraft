@@ -805,6 +805,7 @@ impl XmlCraftApp {
         }
         if let Some(path) = source {
             self.picked_invoice_check_pdf(path);
+            self.invoice_made_from(path);
         }
         self.open_einvoice();
         self.status = fmt(tl!("{name} is a new document: save it to keep it."), &[("name", name)]);

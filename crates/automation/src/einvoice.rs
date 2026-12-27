@@ -153,7 +153,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             description: "Add the XML of an electronic invoice to a PDF you already have (`pdf`), keeping every page as it is, and write the \
                       result to `out` (inside the root; an existing file is replaced only with `overwrite: true`). The invoice is an open \
                       document (`id`), a file (`path`, whose bytes are embedded as they are) or `text`. The original bytes are the start of \
-                      the result (an incremental update). A PDF that says it is PDF/A-2 or PDF/A-3 is a PDF/A-3 hybrid afterwards; any \
+                      the result (an incremental update; a damaged PDF is repaired and written anew, and `warnings` says so). A PDF that says it is PDF/A-2 or PDF/A-3 is a PDF/A-3 hybrid afterwards; any \
                       other one gets the XML but is not PDF/A, and the result says so (`pdfa`, `pdfa_reason`, `warnings`). Refused: an \
                       encrypted or signed PDF, and one that already carries an invoice. Returns `bytes`, `warnings`, `facturx` and `pdfa`. \
                       Nothing checks that the pages say what the XML says: use `einvoice_check_pdf` for that. No validator runs here \
