@@ -2573,6 +2573,18 @@ evidence = ["crates/engine/src/invoice_check/tests.rs::a_pdf_made_from_the_xml_a
 notes = "The PDF check tab of the E-Rechnung window: number, dates, seller and buyer (names, addresses, VAT ids), references, IBAN, lines and totals of the XML are looked for in the text the pages paint, as German and English invoices write them; a value that is not there is compared with what stands after its label; a bank account on a page that the XML lacks is reported. A click marks the place on the page and selects the value in the XML. Offline, no model. Compared only against PDFs XmlCraft makes and synthetic text, not against invoices of other software. Missing: scanned pages (this check says they are unreadable; the AI second opinion sends them to a model that reads pictures), values written in ways not listed, any judgement of whether a value found stands in the right place, and FatturaPA."
 
 [[feature]]
+id = "einvoice.ai-read"
+title = "An e-invoice read from a PDF by AI, with its values checked against the pages"
+area = "E"
+tier = "P2"
+milestone = "M22"
+status = "partial"
+commands = []
+tools = ["ai_read_invoice"]
+evidence = ["crates/engine/src/ai/read_invoice.rs::the_sums_are_computed_and_held_against_the_pages", "crates/automation/tests/ai.rs::an_invoice_pdf_is_read_into_xml_with_sums_of_our_own_that_are_held_against_the_pages"]
+notes = "A model is sent the text of the pages (pictures of pages without text) and answers with the terms; they are read strictly, the sums are computed by the writer, and each value of the XML is looked for on the pages. A tool only so far: the window has no review of the values yet. A value found on the page is not proof that it stands in the right field."
+
+[[feature]]
 id = "einvoice.ai-second-opinion"
 title = "A second opinion on an invoice PDF by AI"
 area = "E"

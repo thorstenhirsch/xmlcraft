@@ -436,17 +436,37 @@ fn create_schema() -> Value {
     })
 }
 
+/// `overwrite` of the tools that write a file.
+pub(crate) fn overwrite_arg(args: &Value) -> Result<bool> {
+    match args.get("overwrite") {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(_) => Err(ToolError::InvalidArgs("overwrite is true or false".into())),
+    }
+}
+
 fn einvoice_create(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
     let invoice = args.get("invoice").ok_or_else(|| ToolError::InvalidArgs("`invoice` is required".into()))?;
     let out = args.get("output").and_then(Value::as_str).ok_or_else(|| ToolError::InvalidArgs("`output` (the file to write) is required".into()))?;
-    let overwrite = match args.get("overwrite") {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(b)) => *b,
-        Some(_) => return Err(ToolError::InvalidArgs("overwrite is true or false".into())),
-    };
+    let overwrite = overwrite_arg(args)?;
     let draft = xmlcraft_engine::einvoice_draft::draft_from_json(invoice).map_err(ToolError::InvalidArgs)?;
     let xml = xmlcraft_einvoice::write::cii(&draft).map_err(|e| ToolError::Failed(e.to_string()))?;
     let totals = xmlcraft_einvoice::write::totals(&draft).map_err(|e| ToolError::Failed(e.to_string()))?;
+    let mut result = write_invoice(a, &xml, out, overwrite)?;
+    result["totals"] = draft_totals_json(&totals);
+    json_result(result)
+}
+
+/// The sums of a draft, as the tools say them.
+pub(crate) fn draft_totals_json(totals: &xmlcraft_einvoice::write::DraftTotals) -> Value {
+    json!({
+        "lines": totals.line_total.to_string(), "without_vat": totals.tax_basis.to_string(), "vat": totals.tax_total.to_string(),
+        "with_vat": totals.grand_total.to_string(), "due": totals.payable.to_string(),
+    })
+}
+
+/// Write the invoice XML to `out` and check it against the rules.
+pub(crate) fn write_invoice(a: &mut Automation, xml: &str, out: &str, overwrite: bool) -> Result<Value> {
     let target = a.confinement.resolve_write(out)?;
     if std::fs::symlink_metadata(&target).is_ok_and(|m| m.file_type().is_symlink()) {
         return fail(format!("{} is a symbolic link, and is not written through", target.display()));
@@ -456,19 +476,10 @@ fn einvoice_create(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
     }
     xmlcraft_platform::files::write_file(&target, xml.as_bytes()).map_err(|e| ToolError::Failed(format!("{}: {e}", target.display())))?;
     let location = target.to_string_lossy().into_owned();
-    let report = xmlcraft_engine::einvoice::einvoice_validate(&xml, &location, None, MAX_CREATE_FINDINGS).map_err(ToolError::Failed)?;
+    let report = xmlcraft_engine::einvoice::einvoice_validate(xml, &location, None, MAX_CREATE_FINDINGS).map_err(ToolError::Failed)?;
     let findings: Vec<Value> =
         report.findings.iter().map(|f| json!({ "rule": f.rule, "severity": f.severity.key(), "message": f.message })).collect();
-    json_result(json!({
-        "written": location,
-        "valid": report.valid(),
-        "findings": findings,
-        "not_evaluated": report.not_evaluated_total,
-        "totals": {
-            "lines": totals.line_total.to_string(), "without_vat": totals.tax_basis.to_string(), "vat": totals.tax_total.to_string(),
-            "with_vat": totals.grand_total.to_string(), "due": totals.payable.to_string(),
-        },
-    }))
+    Ok(json!({ "written": location, "valid": report.valid(), "findings": findings, "not_evaluated": report.not_evaluated_total }))
 }
 
 /// The most rule findings `einvoice_create` answers with.
@@ -729,7 +740,7 @@ fn einvoice_render_pdf(a: &mut Automation, args: &Value) -> Result<Vec<Content>>
 }
 
 /// The bytes of the invoice file given by `path` (bounded like the documents the tools read).
-fn read_side_file_any(a: &Automation, path: &str) -> Result<Vec<u8>> {
+pub(crate) fn read_side_file_any(a: &Automation, path: &str) -> Result<Vec<u8>> {
     let resolved = a.confinement.resolve_read(path)?;
     xmlcraft_platform::files::read_file(&resolved).map(|l| l.bytes).map_err(|e| ToolError::Failed(format!("{}: {e}", resolved.display())))
 }

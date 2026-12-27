@@ -239,3 +239,25 @@ fn an_answer_that_does_not_do_is_asked_about_once_more_and_a_schema_has_the_last
     assert_eq!(fine["asked"], 0, "{fine}");
     assert_eq!(asked.lock().expect("lock").len(), 2);
 }
+
+#[test]
+fn an_invoice_pdf_is_read_into_xml_with_sums_of_our_own_that_are_held_against_the_pages() {
+    let dir = tempfile::tempdir().expect("dir");
+    std::fs::write(dir.path().join("i.xml"), include_str!("../../einvoice/tests/fixtures/xrechnung-cii.xml")).expect("writes");
+    let answer =
+        says(r#"{"invoice":{"number":"RE-2026-0001","lines":[{"name":"Beratung","net_price":1,"vat_rate":19}]},"unsure":["lines.1.net_price"]}"#);
+    let (mut a, asked, sent) = answering_to(Automation::with_root(dir.path()).expect("root"), &[], vec![answer.clone(), answer]);
+    call(&mut a, "einvoice_render_pdf", json!({ "path": "i.xml", "out": "i.pdf" })).expect("a PDF");
+    let found = call(&mut a, "ai_read_invoice", json!({ "pdf": "i.pdf", "output": "made.xml" })).expect("runs");
+    let status = |path: &str| found["values"].as_array().expect("list").iter().find(|v| v["path"] == path).map(|v| v["status"].clone());
+    assert_eq!(status("number"), Some(json!("found")), "{found}");
+    assert_ne!(status("totals.tax_inclusive"), Some(json!("found")), "1.19 is not what the pages say: {found}");
+    assert_eq!((found["totals"]["with_vat"].as_str(), found["valid"].as_bool()), (Some("1.19"), Some(false)), "{found}");
+    assert_eq!(found["unsure"], json!(["lines.1.net_price"]));
+    assert!(std::fs::read_to_string(dir.path().join("made.xml")).expect("written").contains("RE-2026-0001"));
+    assert!(sent.lock().expect("log")[0].contains("RE-2026-0001"), "the pages are what is sent");
+    let again = call(&mut a, "ai_read_invoice", json!({ "pdf": "i.pdf", "output": "made.xml" })).expect_err("not replaced unasked").to_string();
+    assert!(again.contains("overwrite"), "{again}");
+    assert!(call(&mut a, "ai_read_invoice", json!({ "pdf": "../i.pdf" })).is_err(), "outside the root");
+    assert_eq!(asked.lock().expect("log").len(), 2);
+}
