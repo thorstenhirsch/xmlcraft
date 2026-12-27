@@ -29,9 +29,9 @@ fn named(choice: &Choice) -> Result<Named, String> {
 }
 
 /// The PDF of `text` as `choice` says, in memory.
-fn made_of(text: &str, bytes: &[u8], choice: &Choice) -> Result<xmlcraft_invoice_pdf::Rendered, String> {
+fn made_of(text: &str, bytes: &[u8], choice: &Choice) -> Result<(xmlcraft_invoice_pdf::Rendered, Option<Kept>), String> {
     if choice.from == PagesFrom::Own {
-        return added_to(text, bytes, choice).map(|(made, _)| made);
+        return added_to(text, bytes, choice).map(|(made, _, kept)| (made, Some(kept)));
     }
     let named = named(choice)?;
     let template = match (choice.template, named.template.as_deref()) {
@@ -44,28 +44,30 @@ fn made_of(text: &str, bytes: &[u8], choice: &Choice) -> Result<xmlcraft_invoice
     let options = xmlcraft_invoice_pdf::Options { template, time, icc_profile: None, branding };
     xmlcraft_engine::einvoice::einvoice_render_pdf(text, bytes, &options)
         .map_err(|why| fmt(tl!("Making the PDF failed: {why}"), &[("why", &why)]))?
+        .map(|made| (made, None))
         .map_err(|e| e.to_string())
 }
 
-/// The person's own PDF with the XML added to it, and the file as it was.
-fn added_to(text: &str, bytes: &[u8], choice: &Choice) -> Result<(xmlcraft_invoice_pdf::Rendered, Vec<u8>), String> {
+/// The person's own PDF with the XML added to it, the file as it was, and how its pages came through.
+fn added_to(text: &str, bytes: &[u8], choice: &Choice) -> Result<(xmlcraft_invoice_pdf::Rendered, Vec<u8>, Kept), String> {
     let Some(path) = &choice.own else { return Err(tl!("Choose the PDF whose pages to keep.").to_owned()) };
     let original = xmlcraft_platform::files::read_file(path).map_err(|e| format!("{}: {e}", path.display()))?.bytes;
     let time = xmlcraft_resolve::Clock::now(&xmlcraft_platform::network::SystemClock);
     let made = xmlcraft_engine::einvoice::einvoice_attach_pdf(&original, text, bytes, time)
         .map_err(|why| fmt(tl!("Making the PDF failed: {why}"), &[("why", &why)]))?
         .map_err(|e| e.to_string())?;
-    let xmlcraft_invoice_pdf::attach::Attached { bytes, pages, warnings, facturx, pdfa, pdfa_reason } = made;
-    Ok((xmlcraft_invoice_pdf::Rendered { bytes, pages, warnings, facturx, pdfa, pdfa_reason }, original))
+    let xmlcraft_invoice_pdf::attach::Attached { bytes, pages, warnings, facturx, pdfa, pdfa_reason, repaired } = made;
+    let kept = if repaired { Kept::Repaired } else { Kept::AsTheyWere };
+    Ok((xmlcraft_invoice_pdf::Rendered { bytes, pages, warnings, facturx, pdfa, pdfa_reason }, original, kept))
 }
 
 /// The preview: the PDF and what was said in making it, and for a PDF of one's own how its pages agree with the XML. Nothing is
 /// written.
 pub(super) fn preview(text: &str, bytes: &[u8], choice: &Choice) -> PreviewResult {
     if choice.from == PagesFrom::Template {
-        return made_of(text, bytes, choice).map(|r| Preview0 { pdf: r.bytes, warnings: r.warnings, own: None });
+        return made_of(text, bytes, choice).map(|(r, _)| Preview0 { pdf: r.bytes, warnings: r.warnings, own: None });
     }
-    let (made, original) = added_to(text, bytes, choice)?;
+    let (made, original, _) = added_to(text, bytes, choice)?;
     let check = xmlcraft_einvoice::model::read(text)
         .ok_or_else(|| tl!("The document could not be read as an invoice.").to_owned())
         .and_then(|invoice| xmlcraft_engine::invoice_check::check_pdf(text, &invoice, Arc::new(original), Arc::new(AtomicBool::new(false))));
@@ -83,7 +85,7 @@ pub(super) fn render(text: &str, bytes: &[u8], choice: &Choice, out: &Path, repl
     if !replace && out.exists() {
         return Err(fmt(tl!("{path} is there already; nothing was written."), &[("path", &out.display().to_string())]));
     }
-    let rendered = made_of(text, bytes, choice)?;
+    let (rendered, kept) = made_of(text, bytes, choice)?;
     let written = xmlcraft_platform::files::write_file(out, &rendered.bytes).map_err(|e| format!("{}: {e}", out.display()))?;
     let mut warnings = rendered.warnings;
     // Written, but its folder could not be flushed: one more warning, not a failure.
@@ -101,7 +103,7 @@ pub(super) fn render(text: &str, bytes: &[u8], choice: &Choice, out: &Path, repl
         pdfa: rendered.pdfa,
         pdfa_reason: rendered.pdfa_reason,
         warnings,
-        kept: choice.from == PagesFrom::Own,
+        kept,
         pdf: Arc::new(rendered.bytes),
     })
 }
@@ -420,14 +422,16 @@ pub(super) fn pdf_result(ui: &mut egui::Ui, tool: &EInvoiceTool, key: Key, asked
             ui.add_space(kit::GAP);
             kit::help(
                 ui,
-                if made.kept {
-                    tl!(
+                match made.kept {
+                    Some(Kept::AsTheyWere) => tl!(
                         "Your pages were kept as they were. Nothing checked the file for PDF/A conformance: check a file that matters with a validator."
-                    )
-                } else {
-                    tl!(
+                    ),
+                    Some(Kept::Repaired) => tl!(
+                        "Your PDF was damaged, so it was repaired and written anew: look through its pages before you send it. Nothing checked the file for PDF/A conformance."
+                    ),
+                    None => tl!(
                         "Not verified for this file. XmlCraft's PDFs of its test invoices pass veraPDF 1.30.4 (PDF/A-3b) and, as CII hybrids, Mustang 2.26.0: check a file that matters with a validator."
-                    )
+                    ),
                 },
             );
         }

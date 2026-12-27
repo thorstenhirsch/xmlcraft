@@ -43,6 +43,8 @@ pub struct Attached {
     pub pdfa: bool,
     /// Why it does not, when it does not.
     pub pdfa_reason: Option<String>,
+    /// The original was damaged: it was repaired and written anew, so its bytes are not the start of the result.
+    pub repaired: bool,
 }
 
 fn refused(why: impl Into<String>) -> RenderError {
@@ -83,7 +85,8 @@ pub fn attach(original: &[u8], xml: &str, bytes: &[u8], time: i64) -> Result<Att
         return Err(refused(format!("the PDF already has a file named {file_name}")));
     }
     let mut warnings = Vec::new();
-    if doc.reconstructed() {
+    let repaired = doc.reconstructed();
+    if repaired {
         warnings.push("the PDF was damaged; it is written anew, repaired".to_owned());
     }
     let pages = catalog
@@ -178,6 +181,7 @@ pub fn attach(original: &[u8], xml: &str, bytes: &[u8], time: i64) -> Result<Att
         },
         pdfa: conformance.is_some(),
         pdfa_reason,
+        repaired,
     })
 }
 

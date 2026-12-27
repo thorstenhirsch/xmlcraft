@@ -668,6 +668,36 @@ fn a_pdf_of_ones_own_is_held_against_the_xml_and_gets_it_without_being_redrawn()
     assert!(made.starts_with(&original), "the pages are the file's own, byte for byte");
     assert!(made.windows(CII.len()).any(|w| w == CII.as_bytes()) || made.len() > original.len() + 100, "the XML is in it");
     assert_eq!(std::fs::read(&own).expect("read"), original);
+    h.get_by_label("Details").click();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("Your pages were kept as they were").is_some());
+}
+
+#[test]
+fn a_damaged_pdf_of_ones_own_is_not_said_to_be_kept_as_it_was() {
+    let dir = tempfile::tempdir().expect("dir");
+    let own = dir.path().join("sent.pdf");
+    // Its end says the table of objects is somewhere it is not.
+    let sound = String::from_utf8(plain_pdf(&["Rechnung RE-2026-0001"])).expect("ascii");
+    let (body, _) = sound.rsplit_once("startxref").expect("an end");
+    std::fs::write(&own, format!("{body}startxref\n999999\n%%EOF\n")).expect("writes");
+    let mut h = shell();
+    open(&mut h, &file(dir.path(), "cii.xml", CII));
+    assert!(h.state_mut().execute("xml.einvoice"));
+    h.run_steps(2);
+    h.get_by_label("PDF").click();
+    h.run_steps(2);
+    h.get_by_label("My own PDF").click();
+    h.run_steps(2);
+    h.state_mut().pick_override = Some(vec![own]);
+    h.get_by_label("Choose the PDF whose pages to keep").click();
+    wait_for(&mut h, 60, "the comparison", |h| h.query_by_label_contains("not found").is_some());
+    h.get_by_label("Make hybrid PDF").click();
+    wait_for(&mut h, 60, "the PDF", |h| h.query_by_label_contains("Wrote cii.pdf").is_some());
+    h.get_by_label("Details").click();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("Your PDF was damaged, so it was repaired").is_some());
+    assert!(h.query_by_label_contains("Your pages were kept as they were").is_none());
 }
 
 #[test]

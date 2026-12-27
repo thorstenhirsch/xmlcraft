@@ -110,10 +110,19 @@ pub(crate) struct Made {
     pub pdfa: bool,
     pub pdfa_reason: Option<String>,
     pub warnings: Vec<String>,
-    /// The pages are those of the person's own PDF.
-    pub kept: bool,
+    /// The pages are those of the person's own PDF, and how they came through; `None` for pages made from a template.
+    pub kept: Option<Kept>,
     /// The PDF as written, for the Pages tab.
     pub pdf: Arc<Vec<u8>>,
+}
+
+/// How a person's own pages came through.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kept {
+    /// Added to: every byte of their file is in the result.
+    AsTheyWere,
+    /// Their file was damaged: repaired and written anew.
+    Repaired,
 }
 
 /// Where the pages of the PDF to make come from.
