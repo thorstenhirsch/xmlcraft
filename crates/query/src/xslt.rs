@@ -299,30 +299,13 @@ pub fn transform_for_conformance(xml: &str, xslt: &str, max_steps: u64, sources:
     }
 }
 
-/// Counts the instructions of a run and stops it after a number of them.
-struct Steps {
-    left: u64,
-}
-
-impl xee_interpreter::interpreter::hook::Hook for Steps {
-    fn before(&mut self, _at: &xee_interpreter::interpreter::hook::At<'_, '_>) -> xee_interpreter::error::Result<()> {
-        match self.left.checked_sub(1) {
-            Some(left) => {
-                self.left = left;
-                Ok(())
-            }
-            None => Err(xee_interpreter::error::Error::XPDY0130),
-        }
-    }
-}
-
 fn run_counted(xml: &str, xslt: &str, max_steps: u64, sources: &Sources) -> Result<(Transformed, String), TransformError> {
     let Compiled { program, declared, .. } = compile(xslt, sources)?;
     let mut xot = Xot::new();
     let root = read_document(&mut xot, xml)?;
     declared.strip(&mut xot, root);
     let mut messages = Messages::default();
-    let mut steps = Steps { left: max_steps };
+    let mut steps = crate::Steps { left: max_steps };
     let files = run_files(sources, root, &declared);
     let sequence = execute_with(&mut xot, root, &program, files, &[], Some(&mut steps), &mut messages)
         .map_err(|e| TransformError { message: messages.told_with(e.message) })?;

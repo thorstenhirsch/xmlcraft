@@ -30,7 +30,7 @@ use crate::tools::{self, Bound};
 use crate::{Panel, XmlCraftApp, widgets};
 
 /// The most bytes of a document or stylesheet the tool works on.
-const MAX_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const MAX_BYTES: usize = 16 * 1024 * 1024;
 /// The most characters of an item shown in the list (the whole text is in the tooltip up to this many more).
 const SHOWN_CHARS: usize = 110;
 /// The most items the list draws.
@@ -145,6 +145,8 @@ enum CostView {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Xslt {
+    /// "Describe the result in words…" was clicked.
+    describe: bool,
     /// Result, Profile or Debug.
     mode: Mode,
     /// The last profile, and how it is listed.
@@ -335,6 +337,10 @@ struct Asked {
     debug: xpath_lab::DebugAsk,
     /// XSLT: the caret in the stylesheet shown (a breakpoint is toggled there).
     xslt_caret: Option<usize>,
+    /// An expression is to be written from a description.
+    describe: bool,
+    /// A transformation is to be written from a description of its result.
+    describe_result: bool,
 }
 
 impl XmlCraftApp {
@@ -345,6 +351,14 @@ impl XmlCraftApp {
         }
         self.query.tab = Tab::XPath;
         self.query.focus = true;
+    }
+
+    /// Put `expression` into the Query panel and evaluate it on the document being shown.
+    pub(crate) fn evaluate_expression(&mut self, expression: String) {
+        self.open_xpath();
+        self.query.mode = Mode::Evaluate;
+        self.query.expression = expression;
+        self.run_xpath();
     }
 
     /// Transform with XSLT…: show the Query panel on its XSLT tab.
@@ -954,9 +968,10 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
                     asked.debug = debug_keys(ui);
                 }
                 let field = &mut app.query_assist.xpath;
-                let (submit, (jump, debug)) =
+                let ((submit, describe), (jump, debug)) =
                     tools::columns(ui, &mut app.query, |ui, tool| xpath_form(ui, tool, field), |ui, tool| xpath_results(ui, tool, bound.id, version));
                 asked.run |= submit && can;
+                asked.describe = describe;
                 asked.jump = jump;
                 if let Some(debug) = debug {
                     let keys = std::mem::take(&mut asked.debug);
@@ -1009,11 +1024,18 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut XmlCraftApp) {
             Tab::XQuery => {}
         }
     });
+    asked.describe_result |= std::mem::take(&mut app.query.xslt.describe) || xquery_asked.as_ref().is_some_and(|x| x.describe);
     // The completion list of the field that was drawn (after the form, over the panel).
     match app.query.tab {
         Tab::XPath => app.query_field_popup(ui.ctx(), FieldKind::XPath),
         Tab::XQuery => app.query_field_popup(ui.ctx(), FieldKind::XQuery),
         Tab::Xslt => {}
+    }
+    if asked.describe {
+        app.query_with_ai();
+    }
+    if asked.describe_result {
+        app.transform_with_ai();
     }
     if asked.run && can {
         // Each tab has its own mode: the XSLT tab's is `xslt.mode`.
@@ -1101,8 +1123,10 @@ pub(crate) fn primary_caret(editor: &xmlcraft_editor::Editor) -> Option<usize> {
 }
 
 /// The expression and its options. True when Cmd/Ctrl+Enter was pressed in the expression.
-fn xpath_form(ui: &mut egui::Ui, tool: &mut QueryTool, field: &mut QueryField) -> bool {
+/// The expression and its options; says whether the expression is to be run, and whether one is to be described in words.
+fn xpath_form(ui: &mut egui::Ui, tool: &mut QueryTool, field: &mut QueryField) -> (bool, bool) {
     let mut submit = false;
+    let mut describe = false;
     let id = FieldKind::XPath.id();
     field.mode_row(ui, id, Some(&mut tool.expression), |ui| {
         kit::segmented(ui, &mut tool.mode, &[(Mode::Evaluate, tl!("Result")), (Mode::Profile, tl!("Profile")), (Mode::Debug, tl!("Debug"))]);
@@ -1149,6 +1173,7 @@ fn xpath_form(ui: &mut egui::Ui, tool: &mut QueryTool, field: &mut QueryField) -
     }
     match tool.mode {
         Mode::Evaluate => {
+            describe = kit::pill(ui, kit::PillKind::Ghost, Some("wand-sparkles"), tl!("Describe it in words…")).clicked();
             kit::help(
                 ui,
                 tl!("Ctrl/⌘+Enter evaluates. Prefixes declared on the root element can be used; elements in a default namespace are *:name."),
@@ -1189,7 +1214,7 @@ fn xpath_form(ui: &mut egui::Ui, tool: &mut QueryTool, field: &mut QueryField) -
             }
         }
     }
-    submit
+    (submit, describe)
 }
 
 /// What to mark in the expression field: the debugger's place and its breakpoints, or the profile's heat and the row chosen.
@@ -1407,6 +1432,10 @@ fn xslt_form(ui: &mut egui::Ui, xslt: &mut Xslt, choices: &[(String, Other)], sh
         r.on_hover_text(tl!(
             "Click in the result to see the instruction and the source node behind a place, and in the stylesheet or the source to see what was written from there."
         ));
+        // (A transformation is described for the document shown, so not while that is the stylesheet.)
+        if !sheet_shown && kit::pill(ui, kit::PillKind::Ghost, Some("wand-sparkles"), tl!("Describe the result in words…")).clicked() {
+            xslt.describe = true;
+        }
     }
     // (While a session runs, the help gives its room to what the debugger shows.)
     if !xslt.debugging() {

@@ -127,6 +127,16 @@ pub(crate) enum Outcome {
         serial: u64,
         result: Box<Result<xmlcraft_pdf_render::Page, String>>,
     },
+    /// Check a Folder of Invoices read its last file.
+    FolderInvoicesChecked {
+        serial: u64,
+        notes: Vec<String>,
+    },
+    /// The XML of an invoice held against the pages of its PDF.
+    InvoiceChecked {
+        serial: u64,
+        result: Box<Result<xmlcraft_engine::invoice_check::Check, String>>,
+    },
     /// A hybrid PDF the E-Rechnung tool made.
     InvoicePdf {
         serial: u64,
@@ -449,6 +459,14 @@ impl XmlCraftApp {
             }
             if let Outcome::PdfPage { serial, result } = outcome {
                 self.einvoice.preview.drawn(serial, *result);
+                continue;
+            }
+            if let Outcome::FolderInvoicesChecked { serial, notes } = outcome {
+                self.invoice_folder_checked(serial, notes);
+                continue;
+            }
+            if let Outcome::InvoiceChecked { serial, result } = outcome {
+                self.invoice_checked(serial, *result);
                 continue;
             }
             if let Outcome::InvoicePdf { serial, result } = outcome {

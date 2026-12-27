@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
+use xmlcraft_pdf_render::text::text;
 use xmlcraft_pdf_render::{Error, MAX_FILE_BYTES, Note, Page, Request, STACK_BYTES, Scale, png, render};
 
 const CII: &str = include_str!("../../einvoice/tests/fixtures/xrechnung-cii.xml");
@@ -29,10 +30,19 @@ fn first(bytes: Vec<u8>) -> Result<Page, Error> {
 
 /// A one-page PDF with the given page box and content stream, and a correct cross-reference table.
 fn pdf(media_box: &str, content: &str) -> Vec<u8> {
+    pdf_of(media_box, "<< >>", content)
+}
+
+/// The same, with Helvetica as `/F1`.
+fn pdf_with_font(media_box: &str, content: &str) -> Vec<u8> {
+    pdf_of(media_box, "<< /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>", content)
+}
+
+fn pdf_of(media_box: &str, resources: &str, content: &str) -> Vec<u8> {
     let objects = [
         "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
-        format!("<< /Type /Page /Parent 2 0 R /MediaBox {media_box} /Contents 4 0 R /Resources << >> >>"),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox {media_box} /Contents 4 0 R /Resources {resources} >>"),
         format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
     ];
     let mut out = String::from("%PDF-1.7\n");
@@ -176,4 +186,40 @@ fn damaged_copies_of_a_pdf_are_drawn_or_refused_and_nothing_crashes() {
         .expect("a thread")
         .join()
         .expect("no panic");
+}
+
+#[test]
+fn the_text_of_a_page_is_read_as_it_is_seen() {
+    let found = text(Arc::new(hybrid()), Arc::new(AtomicBool::new(false))).expect("read");
+    let lines: Vec<&str> = found.pages.iter().flat_map(|p| p.lines.iter().map(|l| l.text.as_str())).collect();
+    let all = lines.join("\n");
+    for expected in ["RE-2026-0001", "Beispiel Lieferant GmbH", "Beispiel Amt", "DE123456789", "119,00", "DE02120300000000202051"] {
+        assert!(all.contains(expected), "{expected:?} is not in:\n{all}");
+    }
+    assert!(found.hidden == 0 && found.unreadable == 0 && !found.truncated, "{found:?}");
+    // Where a word is: inside the page, and as high as a line of print.
+    let page = &found.pages[0];
+    let line = page.lines.iter().find(|l| l.text.contains("RE-2026-0001")).expect("the number");
+    let at = line.text.find("RE-2026-0001").map(|b| line.text[..b].chars().count()).expect("there");
+    let [left, top, right, bottom] = line.rect(at..at + 12).expect("a box");
+    assert!(left > 0.0 && right < page.points.0 && right - left > 30.0 && right - left < 150.0, "{left} {right}");
+    assert!(top > 0.0 && bottom < page.points.1 && bottom - top > 5.0 && bottom - top < 30.0, "{top} {bottom}");
+}
+
+#[test]
+fn text_that_is_not_painted_is_counted_and_left_out() {
+    let seen = "BT /F1 12 Tf 20 100 Td (seen) Tj ET";
+    let unseen = "BT /F1 12 Tf 3 Tr 20 60 Td (unseen) Tj ET";
+    let off = "BT /F1 12 Tf 0 Tr 900 100 Td (off) Tj ET";
+    let bytes = pdf_with_font("[0 0 200 200]", &format!("{seen}\n{unseen}\n{off}"));
+    let found = text(Arc::new(bytes), Arc::new(AtomicBool::new(false))).expect("read");
+    let lines: Vec<&str> = found.pages.iter().flat_map(|p| p.lines.iter().map(|l| l.text.as_str())).collect();
+    assert_eq!(lines, ["seen"]);
+    assert_eq!(found.hidden, "unseen".len() + "off".len());
+    assert!(text(Arc::new(b"not a PDF".to_vec()), Arc::new(AtomicBool::new(false))).is_err());
+    assert!(matches!(text(Arc::new(bytes_of_a_page()), Arc::new(AtomicBool::new(true))), Err(Error::Cancelled)));
+}
+
+fn bytes_of_a_page() -> Vec<u8> {
+    pdf("[0 0 10 10]", "")
 }

@@ -7,7 +7,7 @@ use xmlcraft_dtd::{Dtd, LoadRequest, Loaded, SubsetLoader, doctype_parts, read_d
 use xmlcraft_infer::{Generated, Options as InferOptions, infer};
 use xmlcraft_resolve::Resolver;
 use xmlcraft_sample::{Options as SampleOptions, QName, dtd_roots, sample_from_dtd, sample_from_schema, schema_roots};
-use xmlcraft_syntax::{Severity, parse};
+use xmlcraft_syntax::{Severity, SyntaxNode, parse};
 use xmlcraft_text::Buffer;
 use xmlcraft_validate::{SchemaHint, load_hinted, root_namespace, schema_hints};
 use xmlcraft_xsd::schema::Schema;
@@ -174,6 +174,19 @@ fn from_dtd(dtd: &Dtd, root: Option<&str>, options: &SampleOptions) -> Result<Sa
 /// A document made from the grammar the document `text`, at `location`, names, as validation finds it: the DTD of its DOCTYPE, else
 /// the XML Schema of its root element's `xsi:schemaLocation` or `xsi:noNamespaceSchemaLocation`, else the one known for the
 /// namespace of its root element. Unless `root` says otherwise the sample starts with the document's own root element.
+/// The XML Schemas `text` names, as validation finds them: its own hints, else the ones that ship with the app for an electronic
+/// invoice, else what the catalogs know for the namespace of its root element.
+pub(crate) fn hints_of(text: &str, syntax: &SyntaxNode) -> Vec<SchemaHint> {
+    let hints = schema_hints(syntax);
+    if !hints.is_empty() {
+        return hints;
+    }
+    if let Some(bundled) = crate::validation::implicit_schema(text) {
+        return vec![SchemaHint { namespace: root_namespace(syntax), location: bundled }];
+    }
+    root_namespace(syntax).map(|namespace| crate::xsd_schemas::implicit_hints(&namespace)).unwrap_or_default()
+}
+
 fn sample_of_named(
     text: &str,
     location: &str,
@@ -206,15 +219,7 @@ fn sample_of_named(
     }
     let tree = dom::build(&syntax);
     let own = tree.elements.first().map(|e| QName::new(e.namespace.as_deref(), &e.local));
-    let mut hints = schema_hints(&syntax);
-    if hints.is_empty() {
-        // As validation: the schemas that ship with the app for an electronic invoice, else what the catalogs know for the namespace.
-        if let Some(bundled) = crate::validation::implicit_schema(text) {
-            hints = vec![SchemaHint { namespace: root_namespace(&syntax), location: bundled }];
-        } else if let Some(namespace) = root_namespace(&syntax) {
-            hints = crate::xsd_schemas::implicit_hints(&namespace);
-        }
-    }
+    let hints = hints_of(text, &syntax);
     let nothing = "the document names no DTD and no XML Schema: assign one (Assign Schema), or make the sample from the schema itself";
     if hints.is_empty() {
         return Err(nothing.to_owned());

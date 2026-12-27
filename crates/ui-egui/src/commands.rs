@@ -255,12 +255,16 @@ impl XmlCraftApp {
             "project.validate" => return self.validate_project(),
             "project.find_in_schemas" => return self.find_in_schemas(),
             "xml.xpath" => self.open_xpath(),
+            "xml.xpath_with_ai" if self.dialog.is_none() => self.query_with_ai(),
+            "xml.transform_with_ai" if self.dialog.is_none() => self.transform_with_ai(),
+            "edit.fill_values_with_ai" if self.dialog.is_none() => self.fill_values_with_ai(),
             "xml.transform" => self.open_transform(),
             "xml.xquery" => self.open_xquery(),
             "xml.soap" => self.open_soap(),
             "xml.openapi" => self.open_openapi(),
             "xml.soap_debugger" => self.open_proxy(),
             "xml.einvoice" => self.open_einvoice(),
+            "xml.einvoice_folder" => self.open_invoice_folder(ctx),
             "xml.preview" => self.open_preview(),
             "xml.xbrl" => self.open_xbrl(),
             "xml.schema_diagram" => self.open_schema_diagram(),
@@ -279,6 +283,11 @@ impl XmlCraftApp {
                 // Not over a question that is being asked: its answer would be lost.
                 if self.dialog.is_none() {
                     self.fix_with_ai(None);
+                }
+            }
+            "edit.explain_with_ai" => {
+                if self.dialog.is_none() {
+                    self.explain_with_ai(None);
                 }
             }
             "app.ai_settings" => {

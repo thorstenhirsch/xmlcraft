@@ -307,3 +307,71 @@ fn einvoice_render_pdf_writes_a_hybrid_that_carries_the_file_byte_for_byte() {
     assert_eq!((r["facturx"]["file_name"].clone(), r["facturx"]["hybrid"].clone()), (json!("invoice.xml"), json!(false)), "{r}");
     assert!(a.call("einvoice_render_pdf", &json!({ "text": "<a/>", "out": "x.pdf" })).is_err(), "no invoice");
 }
+
+#[test]
+fn einvoice_check_pdf_finds_what_the_xml_says_on_the_pages_and_what_it_does_not() {
+    let dir = tempfile::tempdir().expect("dir");
+    std::fs::write(dir.path().join("i.xml"), CII_INVOICE).expect("writes");
+    let mut a = Automation::with_root(dir.path()).expect("root");
+    render(&mut a, json!({ "path": "i.xml", "out": "i.pdf" }));
+    let check = |a: &mut Automation, args: Value| match a.call("einvoice_check_pdf", &args).expect("runs").into_iter().next() {
+        Some(Content::Json(v)) => v,
+        other => panic!("JSON, not {other:?}"),
+    };
+    // The hybrid PDF alone: its own XML against its own pages.
+    let own = check(&mut a, json!({ "path": "i.pdf" }));
+    assert_eq!((own["agrees"].clone(), own["different"].clone(), own["missing"].clone()), (json!(true), json!(0), json!(0)), "{own}");
+    assert!(own["found"].as_u64().is_some_and(|n| n > 20), "{own}");
+    // Another XML held against that PDF: the amount and the account were changed.
+    let changed = CII_INVOICE
+        .replace("<ram:DuePayableAmount>119.00<", "<ram:DuePayableAmount>911.00<")
+        .replace("DE02120300000000202051", "DE89370400440532013000");
+    std::fs::write(dir.path().join("changed.xml"), &changed).expect("writes");
+    let other = check(&mut a, json!({ "path": "changed.xml", "pdf": "i.pdf" }));
+    assert_eq!((other["agrees"].clone(), other["different"].clone()), (json!(false), json!(2)), "{other}");
+    let due = other["values"].as_array().expect("values").iter().find(|v| v["path"] == "totals.payable").expect("the amount due");
+    assert_eq!((due["status"].clone(), due["on_page"].clone(), due["page"].clone()), (json!("different"), json!("119,00"), json!(1)), "{due}");
+    let line = changed.lines().position(|l| l.contains("DuePayableAmount")).expect("there") + 1;
+    assert_eq!(due["line"], json!(line));
+    assert_eq!(other["extra_accounts"][0]["value"], json!("DE02120300000000202051"));
+    // XML on its own has no pages; the root confines both files.
+    assert!(a.call("einvoice_check_pdf", &json!({ "path": "i.xml" })).is_err());
+    assert!(a.call("einvoice_check_pdf", &json!({ "path": "i.xml", "pdf": "../i.pdf" })).is_err());
+    assert!(a.call("einvoice_check_pdf", &json!({ "text": "<a/>", "pdf": "i.pdf" })).is_err(), "no invoice");
+}
+
+#[test]
+fn einvoice_check_folder_gives_a_row_for_every_file_and_writes_the_table() {
+    let dir = tempfile::tempdir().expect("dir");
+    let other = CII_INVOICE.replace("DE02120300000000202051", "DE89370400440532013000");
+    std::fs::create_dir(dir.path().join("2026")).expect("folder");
+    std::fs::write(dir.path().join("a.xml"), CII_INVOICE).expect("writes");
+    std::fs::write(dir.path().join("2026/again.xml"), &other).expect("writes");
+    std::fs::write(dir.path().join("notes.xml"), "<notes/>").expect("writes");
+    std::fs::write(dir.path().join("broken.pdf"), "junk").expect("writes");
+    std::fs::write(dir.path().join("read.me"), "not looked at").expect("writes");
+    let mut a = Automation::with_root(dir.path()).expect("root");
+    let check = |a: &mut Automation, args: Value| match a.call("einvoice_check_folder", &args).expect("runs").into_iter().next() {
+        Some(Content::Json(v)) => v,
+        other => panic!("JSON, not {other:?}"),
+    };
+    let all = check(&mut a, json!({ "path": ".", "csv": "table.csv" }));
+    let results: Vec<(String, String, usize)> = all["files"]
+        .as_array()
+        .expect("files")
+        .iter()
+        .map(|f| {
+            (f["file"].as_str().unwrap_or("").to_owned(), f["result"].as_str().unwrap_or("").to_owned(), f["flags"].as_array().map_or(0, Vec::len))
+        })
+        .collect();
+    let expected = [("a.xml", "valid", 2), ("broken.pdf", "unreadable", 0), ("notes.xml", "no invoice", 0), ("2026/again.xml", "valid", 2)];
+    assert_eq!(results, expected.map(|(f, r, n)| (f.to_owned(), r.to_owned(), n)), "{all}");
+    let table = std::fs::read_to_string(dir.path().join("table.csv")).expect("written");
+    assert!(table.contains("a.xml;valid;Beispiel Lieferant GmbH;DE123456789;RE-2026-0001;2026-11-01;EUR;119,00;DE02120300000000202051;"), "{table}");
+    // The table is not written over unasked, and the root confines the folder and the table.
+    assert!(a.call("einvoice_check_folder", &json!({ "path": ".", "csv": "table.csv" })).is_err());
+    assert!(a.call("einvoice_check_folder", &json!({ "path": ".", "csv": "table.csv", "overwrite": true, "english": true })).is_ok());
+    assert!(a.call("einvoice_check_folder", &json!({ "path": ".." })).is_err());
+    assert!(a.call("einvoice_check_folder", &json!({ "path": ".", "csv": "../t.csv" })).is_err());
+    assert!(a.call("einvoice_check_folder", &json!({ "path": "a.xml" })).is_err(), "not a folder");
+}
