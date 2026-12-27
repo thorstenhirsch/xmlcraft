@@ -428,3 +428,81 @@ fn a_pdf_that_finishes_after_another_invoice_is_shown_stays_with_the_invoice_it_
     wait_for(&mut h, 60, "the pages of the first invoice", |h| h.query_by_label("Page 1 of 1, picture").is_some());
     assert!(h.query_by_label_contains("Wrote erste.pdf").is_some());
 }
+
+#[test]
+fn the_pdf_check_tab_holds_the_xml_against_the_pages_and_a_click_selects_the_value() {
+    let dir = tempfile::tempdir().expect("dir");
+    let options = xmlcraft_invoice_pdf::Options { template: xmlcraft_invoice_pdf::TemplateSource::De, time: 1_794_441_600, icc_profile: None };
+    let made = xmlcraft_invoice_pdf::render(CII, CII.as_bytes(), &options).expect("renders");
+    let pdf = dir.path().join("rechnung.pdf");
+    std::fs::write(&pdf, made.bytes).expect("writes");
+    let mut h = shell();
+    open(&mut h, &pdf);
+    assert!(h.state_mut().execute("xml.einvoice"));
+    h.run_steps(2);
+    h.get_by_label("PDF check").click();
+    wait_for(&mut h, 60, "the comparison", |h| h.query_by_label_contains("values of the XML are on the pages").is_some());
+    // The amount due is changed in the XML: the pages still say what they said.
+    let text = h.state().session.active_document().expect("a document").editor().text();
+    let at = text.find("<ram:DuePayableAmount>119.00").expect("there") + "<ram:DuePayableAmount>".len();
+    let editor = h.state_mut().session.active_document_mut().expect("a document").editor_mut();
+    editor.set_selection(at, at + 3);
+    editor.type_text("911");
+    wait_for(&mut h, 60, "the second comparison", |h| h.query_by_label_contains("1 different").is_some());
+    h.run_steps(3);
+    h.get_by_label("Amount due: 911,00, different on the page").click();
+    wait_for(&mut h, 60, "the page", |h| h.query_by_label("Page 1 of 1, picture").is_some());
+    assert_eq!(selected(&h), "911.00", "the value is selected in the XML");
+}
+
+#[test]
+fn an_invoice_without_a_pdf_is_compared_with_one_that_is_chosen() {
+    let dir = tempfile::tempdir().expect("dir");
+    let options = xmlcraft_invoice_pdf::Options { template: xmlcraft_invoice_pdf::TemplateSource::De, time: 1_794_441_600, icc_profile: None };
+    let made = xmlcraft_invoice_pdf::render(CII, CII.as_bytes(), &options).expect("renders");
+    let pdf = dir.path().join("sent.pdf");
+    std::fs::write(&pdf, made.bytes).expect("writes");
+    let mut h = shell();
+    open(&mut h, &file(dir.path(), "cii.xml", CII));
+    assert!(h.state_mut().execute("xml.einvoice"));
+    h.run_steps(2);
+    h.get_by_label("PDF check").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("No PDF to compare with").is_some());
+    h.state_mut().pick_override = Some(vec![pdf]);
+    h.get_by_label("Choose a PDF…").click();
+    wait_for(&mut h, 60, "the comparison", |h| h.query_by_label_contains("values of the XML are on the pages").is_some());
+    assert!(h.query_by_label_contains("Compared with sent.pdf").is_some());
+}
+
+#[test]
+fn a_folder_of_invoices_is_checked_a_row_opens_its_file_and_the_table_is_saved() {
+    let dir = tempfile::tempdir().expect("dir");
+    let folder = dir.path().join("invoices");
+    std::fs::create_dir(&folder).expect("folder");
+    file(&folder, "a.xml", CII);
+    file(&folder, "again.xml", CII);
+    file(&folder, "wrong.xml", &broken_cii_total().replace("RE-2026-0001", "RE-2026-0002"));
+    let mut h = shell();
+    h.state_mut().pick_override = Some(vec![folder.clone()]);
+    assert!(h.state_mut().execute("xml.einvoice_folder"));
+    wait_for(&mut h, 120, "the three files", |h| h.query_by_label("2 valid").is_some());
+    assert!(h.query_by_label("1 invalid").is_some() && h.query_by_label("2 to compare").is_some());
+    let csv = dir.path().join("table.csv");
+    // (The window has grown with its rows: its footer has moved.)
+    h.run_steps(3);
+    h.state_mut().pick_override = Some(vec![csv.clone()]);
+    h.get_by_label("Export CSV…").click();
+    wait_for(&mut h, 30, "the table", |_| csv.exists());
+    let table = std::fs::read_to_string(&csv).expect("read");
+    assert!(table.contains("the same number as again.xml") && table.contains("RE-2026-0002;2026-11-01"), "{table}");
+    h.run_steps(3);
+    h.get_by_label("wrong.xml: invalid").click();
+    wait_for(&mut h, 30, "the file", |h| h.state().session.active_document().is_some_and(|d| d.name() == "wrong.xml"));
+    h.run_steps(3);
+    assert!(h.query_by_label("Export CSV…").is_none(), "the window closed");
+    // The results are still there.
+    assert!(h.state_mut().execute("xml.einvoice_folder"));
+    h.run_steps(3);
+    assert!(h.query_by_label("2 valid").is_some());
+}

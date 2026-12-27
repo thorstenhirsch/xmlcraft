@@ -7874,6 +7874,7 @@ dependencies = [
  "xmlcraft-json-syntax",
  "xmlcraft-openapi",
  "xmlcraft-pdf",
+ "xmlcraft-pdf-render",
  "xmlcraft-query",
  "xmlcraft-relaxng",
  "xmlcraft-resolve",
@@ -8013,6 +8014,7 @@ name = "xmlcraft-pdf-render"
 version = "0.7.0"
 dependencies = [
  "craft-pdf",
+ "kurbo 0.13.1",
  "png 0.18.1",
  "xmlcraft-invoice-pdf",
 ]

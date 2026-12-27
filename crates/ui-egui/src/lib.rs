@@ -34,6 +34,7 @@ mod http_pane;
 mod i18n;
 mod icon_data;
 mod icons;
+mod invoice_folder;
 mod kit;
 mod load_schema;
 mod motion;
@@ -303,6 +304,7 @@ pub struct XmlCraftApp {
     search: tools::search::SearchTool,
     /// The E-Rechnung tool window: its tab, the invoice model, the validation report and the PDF it made.
     einvoice: tools::einvoice::EInvoiceTool,
+    folder_check: invoice_folder::FolderCheck,
     /// The Preview tool window: the page, the browser view and the copy for the system browser.
     preview: tools::preview::PreviewTool,
     /// The XBRL tool window: the facts, contexts, units and findings of an instance.
@@ -589,6 +591,7 @@ impl XmlCraftApp {
             soap_tool: tools::soap::SoapTool::default(),
             search: tools::search::SearchTool::default(),
             einvoice: tools::einvoice::EInvoiceTool::default(),
+            folder_check: invoice_folder::FolderCheck::default(),
             preview: tools::preview::PreviewTool::default(),
             xbrl: tools::xbrl::XbrlTool::default(),
             schema_tool: tools::schema::SchemaTool::new(resolvers()),

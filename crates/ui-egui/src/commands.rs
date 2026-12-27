@@ -264,6 +264,7 @@ impl XmlCraftApp {
             "xml.openapi" => self.open_openapi(),
             "xml.soap_debugger" => self.open_proxy(),
             "xml.einvoice" => self.open_einvoice(),
+            "xml.einvoice_folder" => self.open_invoice_folder(ctx),
             "xml.preview" => self.open_preview(),
             "xml.xbrl" => self.open_xbrl(),
             "xml.schema_diagram" => self.open_schema_diagram(),

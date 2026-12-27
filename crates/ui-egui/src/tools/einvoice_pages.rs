@@ -146,6 +146,9 @@ pub(crate) struct Preview {
     failed: Option<(Want, String)>,
     /// A changed width, and when (egui time) it is drawn.
     due: Option<(Want, f64)>,
+    /// A place marked on a page (from 0), in points from the top left, and whether it is still to be scrolled into view.
+    mark: Option<(usize, [f32; 4])>,
+    reveal: bool,
     running: Arc<AtomicUsize>,
 }
 
@@ -203,6 +206,19 @@ impl Preview {
         };
     }
 
+    /// Show the page of `pdf` with `rect` marked on it.
+    pub(crate) fn point_at(&mut self, pdf: &Arc<Vec<u8>>, page: usize, rect: [f32; 4]) {
+        self.follow(pdf);
+        self.page = page;
+        self.mark = Some((page, rect));
+        self.reveal = true;
+    }
+
+    pub(crate) fn unmark(&mut self) {
+        self.mark = None;
+        self.reveal = false;
+    }
+
     /// Show `pdf`; another file than before starts at its first page, with nothing of the old one.
     fn follow(&mut self, pdf: &Arc<Vec<u8>>) {
         if self.of.as_ref().is_some_and(|of| Arc::ptr_eq(of, pdf)) {
@@ -213,6 +229,7 @@ impl Preview {
         self.shown = None;
         self.failed = None;
         self.due = None;
+        self.unmark();
         self.cancel();
     }
 
@@ -478,6 +495,9 @@ fn canvas(ui: &mut egui::Ui, preview: &mut Preview, want: &Want, size: egui::Vec
     };
     let texture = shown_here.and_then(|s| s.texture.as_ref()).map(egui::TextureHandle::id);
     let mut retry = false;
+    let mark = preview.mark.filter(|(page, _)| *page == want.page).zip(shown_here.map(|s| s.points));
+    let reveal = preview.reveal;
+    let mut revealed = false;
     let response = egui::ScrollArea::both()
         .id_salt("xmlcraft-einvoice-pages")
         .auto_shrink([false, false])
@@ -490,10 +510,24 @@ fn canvas(ui: &mut egui::Ui, preview: &mut Preview, want: &Want, size: egui::Vec
                 ui.painter().rect_filled(page.translate(egui::vec2(0.0, 2.0)).expand(1.0), 1.0, t.page_shadow);
                 ui.painter().image(texture, page, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
                 ui.painter().rect_stroke(page, 0.0, egui::Stroke::new(1.0, t.border), egui::StrokeKind::Outside);
+                if let Some(((_, at), points)) = mark {
+                    let scale = size.x / points.0.max(1.0);
+                    let marked = egui::Rect::from_min_max(page.min + egui::vec2(at[0], at[1]) * scale, page.min + egui::vec2(at[2], at[3]) * scale)
+                        .expand(3.0);
+                    ui.painter().rect_filled(marked, 3.0, t.accent.gamma_multiply(0.18));
+                    ui.painter().rect_stroke(marked, 3.0, egui::Stroke::new(2.0, t.accent), egui::StrokeKind::Outside);
+                    if reveal {
+                        ui.scroll_to_rect(marked, Some(egui::Align::Center));
+                        revealed = true;
+                    }
+                }
             }
             response
         })
         .inner;
+    if revealed {
+        preview.reveal = false;
+    }
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &label));
     if response.clicked() {
         response.request_focus();

@@ -37,6 +37,11 @@ pub(crate) enum PickFor {
     InvoiceOut,
     /// Where the E-Rechnung tool saves the XML of a PDF document.
     InvoiceXml,
+    /// The PDF an invoice is compared with.
+    InvoiceCheckPdf,
+    /// The folder whose invoices are checked, and the table saved of them.
+    InvoiceFolder,
+    InvoiceCsv,
     /// Where the Schema tool writes the diagram (SVG) or the schema documentation.
     SchemaExport {
         what: crate::tools::schema::Export,
@@ -143,6 +148,25 @@ impl XmlCraftApp {
     pub(crate) fn pick_invoice_template(&mut self, ctx: &egui::Context) -> bool {
         let dialog = rfd::AsyncFileDialog::new().set_title(crate::i18n::tl!("Choose an invoice template"));
         self.ask(ctx, PickFor::InvoiceTemplate, Ask::Open(dialog))
+    }
+
+    /// Choose the folder whose invoices are checked.
+    pub(crate) fn pick_invoice_folder(&mut self, ctx: &egui::Context) -> bool {
+        let dialog = rfd::AsyncFileDialog::new().set_title(crate::i18n::tl!("Choose a folder of invoices"));
+        self.ask(ctx, PickFor::InvoiceFolder, Ask::Folder(dialog))
+    }
+
+    /// Show the save panel for the table of a folder of invoices.
+    pub(crate) fn pick_invoice_csv(&mut self, ctx: &egui::Context) -> bool {
+        let dialog =
+            rfd::AsyncFileDialog::new().set_title(crate::i18n::tl!("Save the table")).add_filter("CSV", &["csv"]).set_file_name("invoices.csv");
+        self.ask(ctx, PickFor::InvoiceCsv, Ask::Save(dialog))
+    }
+
+    /// Choose the PDF an invoice is compared with.
+    pub(crate) fn pick_invoice_check_pdf(&mut self, ctx: &egui::Context) -> bool {
+        let dialog = rfd::AsyncFileDialog::new().set_title(crate::i18n::tl!("Choose the PDF of this invoice")).add_filter("PDF", &["pdf"]);
+        self.ask(ctx, PickFor::InvoiceCheckPdf, Ask::Open(dialog))
     }
 
     /// Show the save panel for the hybrid PDF, starting at `suggested`.
@@ -362,6 +386,21 @@ impl XmlCraftApp {
         false
     }
 
+    pub(crate) fn pick_invoice_folder(&mut self, _ctx: &egui::Context) -> bool {
+        self.status = crate::i18n::tl!("Folders are not available in the browser yet").to_owned();
+        false
+    }
+
+    pub(crate) fn pick_invoice_csv(&mut self, _ctx: &egui::Context) -> bool {
+        self.status = crate::i18n::tl!("Saving files is not available in the browser yet").to_owned();
+        false
+    }
+
+    pub(crate) fn pick_invoice_check_pdf(&mut self, _ctx: &egui::Context) -> bool {
+        self.status = crate::i18n::tl!("Opening files is not available in the browser yet").to_owned();
+        false
+    }
+
     pub(crate) fn pick_invoice_out(&mut self, _ctx: &egui::Context, _suggested: &std::path::Path) -> bool {
         self.status = crate::i18n::tl!("Saving files is not available in the browser yet").to_owned();
         false
@@ -420,6 +459,21 @@ impl XmlCraftApp {
                 (PickFor::InvoiceOut, false) => {
                     if let Some(path) = paths.first() {
                         self.picked_invoice_out(path);
+                    }
+                }
+                (PickFor::InvoiceFolder, false) => {
+                    if let Some(path) = paths.first() {
+                        self.picked_invoice_folder(path);
+                    }
+                }
+                (PickFor::InvoiceCsv, false) => {
+                    if let Some(path) = paths.first() {
+                        self.save_invoice_csv(path);
+                    }
+                }
+                (PickFor::InvoiceCheckPdf, false) => {
+                    if let Some(path) = paths.first() {
+                        self.picked_invoice_check_pdf(path);
                     }
                 }
                 (PickFor::InvoiceXml, false) => {
@@ -491,6 +545,9 @@ impl XmlCraftApp {
                     | PickFor::InvoiceTemplate
                     | PickFor::InvoiceOut
                     | PickFor::InvoiceXml
+                    | PickFor::InvoiceCheckPdf
+                    | PickFor::InvoiceFolder
+                    | PickFor::InvoiceCsv
                     | PickFor::SchemaExport { .. }
                     | PickFor::CompareFile
                     | PickFor::ProjectFolder

@@ -1,0 +1,286 @@
+//! The PDF and Pages tabs: making the hybrid PDF (on a thread) and showing its pages.
+
+use super::overview::{caption, label_value, missing, rows};
+use super::*;
+
+/// Make the hybrid PDF of `text` (whose bytes `bytes` are embedded) and write it to `out` (a file that is there only when `replace`).
+pub(super) fn render(text: &str, bytes: &[u8], template: Template, template_file: Option<&Path>, out: &Path, replace: bool) -> Result<Made, String> {
+    let template_text = match template_file {
+        Some(path) => {
+            let loaded = xmlcraft_platform::files::read_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            Some(
+                String::from_utf8(loaded.bytes)
+                    .map_err(|_| fmt(tl!("The template {path} is not UTF-8."), &[("path", &path.display().to_string())]))?,
+            )
+        }
+        None => None,
+    };
+    let source = match (template, template_text.as_deref()) {
+        (_, Some(t)) => xmlcraft_invoice_pdf::TemplateSource::Text(t),
+        (Template::English, None) => xmlcraft_invoice_pdf::TemplateSource::En,
+        _ => xmlcraft_invoice_pdf::TemplateSource::De,
+    };
+    // (Asked again here: a file may have appeared since the form asked.)
+    if std::fs::symlink_metadata(out).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(fmt(tl!("{path} is a symbolic link, and is not written through."), &[("path", &out.display().to_string())]));
+    }
+    if !replace && out.exists() {
+        return Err(fmt(tl!("{path} is there already; nothing was written."), &[("path", &out.display().to_string())]));
+    }
+    let time = xmlcraft_resolve::Clock::now(&xmlcraft_platform::network::SystemClock);
+    let options = xmlcraft_invoice_pdf::Options { template: source, time, icc_profile: None };
+    let rendered = xmlcraft_engine::einvoice::einvoice_render_pdf(text, bytes, &options)
+        .map_err(|why| fmt(tl!("Making the PDF failed: {why}"), &[("why", &why)]))?
+        .map_err(|e| e.to_string())?;
+    let written = xmlcraft_platform::files::write_file(out, &rendered.bytes).map_err(|e| format!("{}: {e}", out.display()))?;
+    let mut warnings = rendered.warnings;
+    // Written, but its folder could not be flushed: one more warning, not a failure.
+    warnings.extend(written.not_flushed);
+    let f = rendered.facturx;
+    Ok(Made {
+        path: out.to_path_buf(),
+        pages: rendered.pages,
+        bytes: rendered.bytes.len(),
+        hybrid: f.hybrid,
+        profile: f.profile,
+        file_name: f.file_name,
+        relationship: f.relationship,
+        reason: f.reason,
+        pdfa: rendered.pdfa,
+        pdfa_reason: rendered.pdfa_reason,
+        warnings,
+        pdf: Arc::new(rendered.bytes),
+    })
+}
+
+/// What the hybrid PDF just made is, above its pages.
+pub(super) fn made_strip(ui: &mut egui::Ui, made: &Made, made_from: Key, key: Key, asked: &mut Asked) {
+    let name = made.path.file_name().map_or_else(|| made.path.display().to_string(), |n| n.to_string_lossy().into_owned());
+    kit::banner(ui, Tone::Good, &fmt(tl!("Wrote {name}"), &[("name", &name)]));
+    let profile = match (&made.profile, made.hybrid) {
+        (Some(p), true) => fmt(tl!("Factur-X {profile}"), &[("profile", p)]),
+        _ => fmt(tl!("{file} attached"), &[("file", &made.file_name)]),
+    };
+    let archive = if made.pdfa { tl!("says PDF/A-3b") } else { tl!("not PDF/A") };
+    ui.horizontal_wrapped(|ui| {
+        let t = Tokens::get(ui.ctx());
+        ui.label(egui::RichText::new(format!("{profile} · {archive}")).font(theme::regular(12.0)).color(t.text_muted));
+        if ui.button(tl!("Details")).on_hover_text(tl!("Everything about the PDF that was made, on the PDF tab")).clicked() {
+            asked.show_details = true;
+        }
+    });
+    for w in &made.warnings {
+        kit::help(ui, &fmt(tl!("Warning: {what}"), &[("what", w)]));
+    }
+    if made_from.1 != key.1 {
+        kit::help(ui, tl!("The document changed since: make it again to carry the new text."));
+    }
+}
+
+/// The Pages tab: of the hybrid PDF just made from the document, or of the PDF it was opened from.
+pub(super) fn pages(ui: &mut egui::Ui, tool: &mut EInvoiceTool, key: Key, facts: &DocFacts, asked: &mut Asked) {
+    let made = match &tool.pdf.result {
+        Some((from, Ok(made))) if from.0 == key.0 => Some((*from, made.clone())),
+        _ => None,
+    };
+    if tool.pdf.waiting.is_some_and(|(_, from)| from.0 == key.0) {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(tl!("Making the PDF…"));
+        });
+    }
+    if made.is_some() && facts.file.is_some() {
+        kit::segmented(ui, &mut tool.preview.source, &[(Source::Made, tl!("Just made")), (Source::Opened, tl!("Opened PDF"))]);
+        ui.add_space(4.0);
+    }
+    let pdf = match (&made, &facts.file) {
+        (Some((from, made)), file) if file.is_none() || tool.preview.source == Source::Made => {
+            made_strip(ui, made, *from, key, asked);
+            made.pdf.clone()
+        }
+        (_, Some(file)) => {
+            if facts.dirty {
+                kit::help(ui, tl!("These are the pages of the PDF as saved. Editing the XML changes the data inside it, never what the pages show."));
+            }
+            file.clone()
+        }
+        _ => {
+            tools::needs(ui, tl!("No pages to show"), tl!("Make a hybrid PDF of this invoice on the PDF tab, or open a PDF that carries it."));
+            ui.vertical_centered(|ui| {
+                if ui.button(tl!("Go to the PDF tab")).clicked() {
+                    asked.show_details = true;
+                }
+            });
+            return;
+        }
+    };
+    ui.add_space(4.0);
+    asked.draw = einvoice_pages::show(ui, &mut tool.preview, &pdf);
+}
+
+/// The PDF tab.
+pub(super) fn pdf(ui: &mut egui::Ui, tool: &mut EInvoiceTool, key: Key, facts: &DocFacts, asked: &mut Asked) {
+    if ui.available_width() < tools::TWO_COLUMNS {
+        egui::ScrollArea::vertical().id_salt("xmlcraft-einvoice-pdf").auto_shrink([false, false]).show(ui, |ui| {
+            pdf_form(ui, tool, facts, asked);
+            pdf_result(ui, tool, key, asked);
+        });
+        return;
+    }
+    let asked = std::cell::RefCell::new(asked);
+    tools::columns(
+        ui,
+        tool,
+        |ui, tool| {
+            egui::ScrollArea::vertical()
+                .id_salt(("xmlcraft-einvoice-pdf", 0))
+                .auto_shrink([false, false])
+                .show(ui, |ui| pdf_form(ui, tool, facts, &mut asked.borrow_mut()));
+        },
+        |ui, tool| {
+            egui::ScrollArea::vertical()
+                .id_salt(("xmlcraft-einvoice-pdf", 1))
+                .auto_shrink([false, false])
+                .show(ui, |ui| pdf_result(ui, tool, key, &mut asked.borrow_mut()));
+        },
+    );
+}
+
+pub(super) fn pdf_form(ui: &mut egui::Ui, tool: &mut EInvoiceTool, facts: &DocFacts, asked: &mut Asked) {
+    let form = &mut tool.pdf;
+    kit::help(ui, tl!("Make a PDF that shows the invoice to people and carries its XML unchanged, byte for byte (ZUGFeRD / Factur-X for CII)."));
+    ui.add_space(kit::GAP);
+    caption(ui, tl!("Template"));
+    kit::segmented(ui, &mut form.template, &[(Template::German, tl!("German")), (Template::English, tl!("English")), (Template::File, tl!("File"))]);
+    if form.template == Template::File {
+        ui.horizontal(|ui| {
+            let name = form
+                .template_file
+                .as_ref()
+                .and_then(|p| p.file_name())
+                .map_or_else(|| tl!("No file chosen").to_owned(), |n| n.to_string_lossy().into_owned());
+            ui.label(name);
+            if ui.button(tl!("Choose…")).clicked() {
+                asked.pick_template = true;
+            }
+        });
+        kit::help(ui, tl!("A template in the invoice-template format (blocks, columns, fields, tables and totals with {path|filter} placeholders)."));
+    }
+    ui.add_space(kit::GAP);
+    caption(ui, tl!("Save as"));
+    ui.horizontal(|ui| {
+        let width = (ui.available_width() - 90.0).max(120.0);
+        let response = ui.add(widgets::line(&mut form.out).desired_width(width));
+        widgets::name_for_assistive_technology(ui, &response, tl!("The PDF to write"));
+        if response.changed() {
+            form.confirm = None;
+        }
+        let choose = ui.button(tl!("Choose…"));
+        widgets::name_for_assistive_technology(ui, &choose, tl!("Choose where to save the PDF"));
+        if choose.on_hover_text(tl!("Choose where to save the PDF")).clicked() {
+            asked.pick_out = true;
+        }
+    });
+    ui.add(widgets::checkbox(&mut form.open_result, tl!("Open the result as a document")));
+    kit::help(ui, tl!("A PDF opens as the XML embedded in it."));
+    if let Some(path) = form.confirm.clone() {
+        ui.add_space(kit::GAP);
+        kit::banner(ui, Tone::Warn, &fmt(tl!("{name} is there already."), &[("name", &path.display().to_string())]));
+        ui.horizontal(|ui| {
+            if kit::pill_sized(ui, kit::PillKind::Primary, None, tl!("Replace"), kit::TOOL_CONTROL).clicked() {
+                asked.make = Some(true);
+            }
+            if kit::pill_sized(ui, kit::PillKind::Ghost, None, tl!("Cancel"), kit::TOOL_CONTROL).clicked() {
+                form.confirm = None;
+            }
+        });
+    }
+    if let Some((name, relationship, xml_bytes, pdf_bytes)) = &facts.pdf {
+        kit::section(ui, tl!("This invoice is inside a PDF"), |ui| {
+            rows(ui, "xmlcraft-einvoice-inside", |ui| {
+                caption(ui, tl!("PDF"));
+                label_value(ui, &fmt(tl!("{name} ({bytes} bytes)"), &[("name", &facts.name), ("bytes", &pdf_bytes.to_string())]));
+                ui.end_row();
+                caption(ui, tl!("Embedded file"));
+                label_value(ui, &fmt(tl!("{name} ({bytes} bytes)"), &[("name", name), ("bytes", &xml_bytes.to_string())]));
+                ui.end_row();
+                caption(ui, tl!("Relationship"));
+                match relationship {
+                    Some(r) => label_value(ui, r),
+                    None => missing(ui),
+                }
+                ui.end_row();
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                if ui.button(tl!("Show pages")).clicked() {
+                    asked.show_pages = true;
+                }
+                if ui.button(tl!("Save XML as…")).clicked() {
+                    asked.save_xml = true;
+                }
+            });
+            kit::help(ui, tl!("Opening the PDF in the system's viewer is not available yet."));
+        });
+    }
+}
+
+pub(super) fn pdf_result(ui: &mut egui::Ui, tool: &EInvoiceTool, key: Key, asked: &mut Asked) {
+    let form = &tool.pdf;
+    if form.waiting.is_some() {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(tl!("Making the PDF…"));
+        });
+        return;
+    }
+    let Some((made_from, result)) = &form.result else { return };
+    ui.add_space(kit::GAP);
+    match result {
+        Err(why) => kit::banner(ui, Tone::Bad, why),
+        Ok(made) => {
+            let name = made.path.file_name().map_or_else(|| made.path.display().to_string(), |n| n.to_string_lossy().into_owned());
+            kit::banner(ui, Tone::Good, &fmt(tl!("Wrote {name}"), &[("name", &name)]));
+            kit::help(ui, &made.path.display().to_string());
+            if made_from.0 == key.0 && made_from.1 != key.1 {
+                kit::help(ui, tl!("The document changed since: make it again to carry the new text."));
+            }
+            if made_from.0 == key.0 && ui.button(tl!("Show pages")).clicked() {
+                asked.show_pages = true;
+            }
+            ui.add_space(kit::GAP);
+            rows(ui, "xmlcraft-einvoice-made", |ui| {
+                let line = |ui: &mut egui::Ui, label: &str, text: &str| {
+                    caption(ui, label);
+                    label_value(ui, text);
+                    ui.end_row();
+                };
+                line(ui, tl!("Pages"), &made.pages.to_string());
+                line(ui, tl!("Size"), &fmt(tl!("{bytes} bytes"), &[("bytes", &made.bytes.to_string())]));
+                let profile = match (&made.profile, made.hybrid) {
+                    (Some(p), true) => fmt(tl!("Factur-X {profile}"), &[("profile", p)]),
+                    _ => tl!("not a Factur-X hybrid").to_owned(),
+                };
+                line(ui, tl!("Profile"), &profile);
+                line(ui, tl!("Embedded as"), &format!("{} ({})", made.file_name, made.relationship));
+                line(ui, tl!("PDF/A"), if made.pdfa { tl!("says PDF/A-3b") } else { tl!("no") });
+            });
+            if let Some(reason) = &made.reason {
+                kit::help(ui, reason);
+            }
+            if let Some(reason) = &made.pdfa_reason {
+                kit::help(ui, reason);
+            }
+            for w in &made.warnings {
+                kit::help(ui, &fmt(tl!("Warning: {what}"), &[("what", w)]));
+            }
+            ui.add_space(kit::GAP);
+            kit::help(
+                ui,
+                tl!(
+                    "Not verified for this file. XmlCraft's PDFs of its test invoices pass veraPDF 1.30.4 (PDF/A-3b) and, as CII hybrids, Mustang 2.26.0: check a file that matters with a validator."
+                ),
+            );
+        }
+    }
+}

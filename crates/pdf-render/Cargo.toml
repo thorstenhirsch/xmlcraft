@@ -12,6 +12,8 @@ workspace = true
 
 [dependencies]
 craft-pdf = { workspace = true, features = ["raster"] }
+# The interpreter's geometry (the version `hayro` uses).
+kurbo = "0.13"
 # Writing a page as an image (the version the UI's control channel already encodes screenshots with).
 png = "0.18"
 
