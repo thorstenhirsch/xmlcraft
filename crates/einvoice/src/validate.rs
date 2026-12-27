@@ -17,10 +17,11 @@ use std::ops::Range;
 
 use xmlcraft_resolve::Resolver;
 use xmlcraft_schematron::{CheckKind, CheckState, Limits, Schema, Severity as RuleSeverity, Totals};
-use xmlcraft_syntax::{Severity as SyntaxSeverity, parse};
+use xmlcraft_syntax::{Code, Severity as SyntaxSeverity, parse};
 use xmlcraft_text::Buffer;
 use xmlcraft_xsd::ResolvingLoader;
 
+use crate::extended::Extended;
 use crate::{Detection, Standard, Syntax, bundled_schema, detect};
 
 /// The most findings a report lists by default (the rest are counted).
@@ -324,6 +325,20 @@ fn level_of(id: Option<&str>, own: Severity, levels: &[(&str, Severity)]) -> Sev
     id.and_then(|id| levels.iter().find(|(rule, _)| *rule == id)).map_or(own, |(_, level)| *level)
 }
 
+/// How the findings of the rules are weighed for a document.
+struct Levels<'a> {
+    custom: &'static [(&'static str, Severity)],
+    extended: Option<&'a Extended>,
+}
+
+/// `severity` and `message`, lowered to what `lower` allows, with its reason.
+fn lowered(severity: Severity, message: String, lower: Option<(Severity, &'static str)>) -> (Severity, String) {
+    match lower {
+        Some((target, why)) if target < severity => (target, format!("{message} (ZUGFeRD EXTENDED: {why})")),
+        _ => (severity, message),
+    }
+}
+
 struct Collector<'t> {
     buffer: Buffer,
     text: &'t str,
@@ -440,6 +455,7 @@ pub fn validate(text: &str, location: &str, resolver: &Resolver, options: &Optio
         findings: 0,
     });
     let is_invoice = matches!((detection.syntax, detection.document.as_str()), (Syntax::Ubl, "Invoice" | "Credit note") | (Syntax::Cii, "Invoice"));
+    let extended = Extended::of(&detection, &parsed);
 
     // 3. The XML Schema of the syntax.
     if !wanted(Stage::Schema) {
@@ -453,7 +469,7 @@ pub fn validate(text: &str, location: &str, resolver: &Resolver, options: &Optio
                 };
                 stages.push(not_run(Stage::Schema, &why));
             }
-            Some(path) => stages.push(schema_stage(&parsed, location, path, resolver, &mut c)),
+            Some(path) => stages.push(schema_stage(&parsed, location, path, resolver, extended.as_ref(), &mut c)),
         }
     }
 
@@ -478,7 +494,12 @@ pub fn validate(text: &str, location: &str, resolver: &Resolver, options: &Optio
             stages.push(not_run(stage, "there are no rules for this syntax"));
             continue;
         };
-        let report = rules_stage(stage, path, name, text, options, custom_levels(&detection), &mut c);
+        let name = match extended {
+            Some(_) => format!("{name}; EXTENDED goes beyond it, and FeRD's own rules do not ship"),
+            None => name,
+        };
+        let levels = Levels { custom: custom_levels(&detection), extended: extended.as_ref() };
+        let report = rules_stage(stage, path, name, text, options, &levels, &mut c);
         if let Some(t) = &report.totals {
             totals.checks += t.checks;
             totals.passed += t.passed;
@@ -501,7 +522,14 @@ fn syntax_name(syntax: Syntax) -> &'static str {
     }
 }
 
-fn schema_stage(parsed: &xmlcraft_syntax::Parse, location: &str, path: &str, resolver: &Resolver, c: &mut Collector<'_>) -> StageReport {
+fn schema_stage(
+    parsed: &xmlcraft_syntax::Parse,
+    location: &str,
+    path: &str,
+    resolver: &Resolver,
+    extended: Option<&Extended>,
+    c: &mut Collector<'_>,
+) -> StageReport {
     let mut loader = ResolvingLoader::new(resolver);
     let uri = xmlcraft_schemas::uri_of(path);
     let root = parsed.syntax();
@@ -527,6 +555,8 @@ fn schema_stage(parsed: &xmlcraft_syntax::Parse, location: &str, path: &str, res
                     SyntaxSeverity::Warning => Severity::Warning,
                     SyntaxSeverity::Info => Severity::Information,
                 };
+                let newer = extended.filter(|_| d.code == Code::CvcChildNotAllowed).and_then(|e| e.not_in_schema(&d.span));
+                let (severity, message) = lowered(severity, d.message(), newer);
                 fatal |= severity == Severity::Fatal;
                 count += 1;
                 let (span, line, column) = c.place(&d.span);
@@ -534,7 +564,7 @@ fn schema_stage(parsed: &xmlcraft_syntax::Parse, location: &str, path: &str, res
                     stage: Stage::Schema,
                     rule: Some(d.code.key().to_owned()),
                     severity,
-                    message: d.message(),
+                    message,
                     span,
                     line,
                     column,
@@ -558,15 +588,7 @@ fn schema_stage(parsed: &xmlcraft_syntax::Parse, location: &str, path: &str, res
     }
 }
 
-fn rules_stage(
-    stage: Stage,
-    path: &str,
-    name: String,
-    text: &str,
-    options: &Options<'_>,
-    levels: &[(&str, Severity)],
-    c: &mut Collector<'_>,
-) -> StageReport {
+fn rules_stage(stage: Stage, path: &str, name: String, text: &str, options: &Options<'_>, levels: &Levels<'_>, c: &mut Collector<'_>) -> StageReport {
     let schema = match bundled_rules(path) {
         Ok(s) => s,
         Err(why) => return StageReport { stage, status: Status::Error(why), against: Some(name), totals: None, findings: 0 },
@@ -584,14 +606,15 @@ fn rules_stage(
             (RuleSeverity::Warning, _) => Severity::Warning,
             (RuleSeverity::Info, _) => Severity::Information,
         };
-        let severity = level_of(f.id.as_deref(), own, levels);
-        fatal |= severity == Severity::Fatal;
         let (span, line, column) = c.place(&f.span.clone().unwrap_or(0..0));
+        let beyond = levels.extended.zip(f.id.as_deref()).and_then(|(e, id)| e.rule(id, span.start));
+        let (severity, message) = lowered(level_of(f.id.as_deref(), own, levels.custom), f.message.clone(), beyond);
+        fatal |= severity == Severity::Fatal;
         c.push(Finding {
             stage,
             rule: f.id.clone(),
             severity,
-            message: f.message.clone(),
+            message,
             span,
             line,
             column,
@@ -611,7 +634,9 @@ fn rules_stage(
         } else {
             Severity::Warning
         };
-        matches!(o.state, CheckState::Failed(_)) && level_of(o.id.as_deref(), own, levels) == Severity::Fatal
+        // Where EXTENDED judges a rule finding by finding, the listed ones have said it, as long as all of them are listed.
+        let judged = unlisted == 0 && levels.extended.zip(o.id.as_deref()).is_some_and(|(e, id)| e.judges(id));
+        matches!(o.state, CheckState::Failed(_)) && level_of(o.id.as_deref(), own, levels.custom) == Severity::Fatal && !judged
     });
     for o in &report.outcomes {
         if let CheckState::NotEvaluated(reason) = &o.state {
