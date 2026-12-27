@@ -1,9 +1,10 @@
-//! Fix with AI in the window: the warning before the free gateway, the wait, the changes with what checking them found, and
-//! applying the ones the person chooses as one undo step.
+//! Asking a model about problems, in the window: the warning before the free gateway, the wait, and then either what one problem
+//! means, or the changes that would put problems right, with what checking them found, to be applied as one undo step.
 
 use std::sync::Arc;
 
-use xmlcraft_ai::{AiError, Config, Progress};
+use xmlcraft_ai::{AiError, Config, Progress, Prompt};
+use xmlcraft_engine::ai::explain::{self, Explanation};
 use xmlcraft_engine::ai::fix::{self, Fix, Outcome, Task};
 use xmlcraft_engine::analysis::{MAX_ANALYSED_BYTES, analyze_as};
 use xmlcraft_engine::language::Language;
@@ -22,13 +23,37 @@ use crate::widgets;
 /// The most lines shown of one side of a change.
 const SHOWN_LINES: usize = 12;
 
+/// What is wanted of the model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Fix,
+    /// What a problem means, in the language with this code.
+    Explain(&'static str),
+}
+
 /// What was asked: the text as it was then, and what was wrong with it.
 struct Question {
+    kind: Kind,
     language: Language,
     text: String,
     location: String,
     asked: Vec<Diagnostic>,
     open: Vec<(String, Buffer)>,
+}
+
+impl Question {
+    /// What the first request will say.
+    fn prompt(&self) -> Prompt {
+        match (self.kind, self.asked.first()) {
+            (Kind::Explain(code), Some(problem)) => explain::prompt(self.language, &self.text, problem, explain::language_name(code)),
+            _ => fix::prompt(self.language, &self.text, &self.asked),
+        }
+    }
+}
+
+enum Answer {
+    Fix(Box<Fix>),
+    Explanation(Explanation),
 }
 
 pub(crate) struct Review {
@@ -44,8 +69,9 @@ pub(crate) struct Review {
 enum Stage {
     /// The free gateway is about to be sent something.
     Consent,
-    Asking(Job<Result<Fix, AiError>>),
+    Asking(Job<Result<Answer, AiError>>),
     Ready(Box<Ready>),
+    Explained(Explanation),
     Failed(String),
 }
 
@@ -67,6 +93,10 @@ enum Act {
     Settings,
     /// Other changes are chosen: what they do is checked again.
     Recheck,
+    /// Ask to have the explained problem put right.
+    FixIt,
+    /// Explain again, in the language with this code.
+    AnswerIn(&'static str),
 }
 
 /// "Fixes 2 of 3 problems · adds none · checked against the grammar"
@@ -138,7 +168,51 @@ impl XmlCraftApp {
             self.status = tl!("There is nothing to fix.").to_owned();
             return;
         }
-        let question = Arc::new(Question { language, text, location, asked, open: self.open_documents() });
+        let question = Question { kind: Kind::Fix, language, text, location, asked, open: self.open_documents() };
+        self.ask_ai(id, version, question);
+    }
+
+    /// Explain with AI: the problem of the document being shown that starts at the byte `at.0` and has the code `at.1`; without
+    /// `at`, the one on the caret's line, else the first error, else the first.
+    pub fn explain_with_ai(&mut self, at: Option<(usize, &str)>) {
+        let Some(doc) = self.session.active_document() else { return };
+        if doc.editor().buffer().len() > MAX_ANALYSED_BYTES {
+            self.status = tl!("The document is too large to be checked, so there is nothing to explain.").to_owned();
+            return;
+        }
+        let (id, version, language) = (doc.id(), doc.editor().version(), doc.language());
+        let text = doc.editor().text();
+        let location = doc.path().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        let buffer = doc.editor().buffer();
+        let caret_line = buffer.position(doc.editor().primary().head().min(buffer.len())).line;
+        let found = self.problems_of_document(id, version, &text, language);
+        let line_of = |d: &Diagnostic| buffer.position(d.span.start.min(buffer.len())).line;
+        let problem = found
+            .iter()
+            .filter(|d| d.code != Code::VcNoDtd && at.is_none_or(|(start, code)| d.span.start == start && d.code.key() == code))
+            .min_by_key(|d| (line_of(d) != caret_line, d.severity() != Severity::Error))
+            .cloned();
+        let Some(problem) = problem else {
+            self.status = tl!("There is no problem to explain.").to_owned();
+            return;
+        };
+        let question = Question { kind: Kind::Explain(self.answer_language()), language, text, location, asked: vec![problem], open: Vec::new() };
+        self.ask_ai(id, version, question);
+    }
+
+    /// The language explanations are asked in: the chosen one, else that of the person's locale.
+    fn answer_language(&self) -> &'static str {
+        if let Some(chosen) = self.ai.prefs.answer_language.as_deref() {
+            return explain::language_of_locale(chosen);
+        }
+        let environment = &self.ai.backend.environment;
+        let locale = ["LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|name| environment(name).filter(|v| !v.is_empty()));
+        explain::language_of_locale(&locale.unwrap_or_default())
+    }
+
+    /// Open the dialog for `question`, which is sent at once unless the free gateway has to be allowed first.
+    fn ask_ai(&mut self, id: u64, version: u64, question: Question) {
+        let question = Arc::new(question);
         let (config, stage) = match self.ai.backend.config(&self.ai.prefs) {
             Ok(config) => (Some(config), Stage::Consent),
             Err(e) => (None, Stage::Failed(e.to_string())),
@@ -171,16 +245,21 @@ impl XmlCraftApp {
         let network = self.network.clone();
         let transport = self.ai.backend.transport.clone();
         review.stage = Stage::Asking(Job::start(self.ctx.clone(), move |watch| {
-            let resolver = network.resolver(Arc::new(OpenDocuments::new(question.open.clone())));
-            let task =
-                Task { language: question.language, text: &question.text, location: &question.location, invoice_rules: true, asked: &question.asked };
-            fix::fix(&resolver, &task, &mut |prompt| {
+            let mut ask = |prompt: &Prompt| {
                 xmlcraft_ai::complete(&*transport, &config, prompt, &watch.stop, &mut |progress| {
                     if let Progress::Text(piece) = progress {
                         watch.arrived(piece.len());
                     }
                 })
-            })
+            };
+            if let (Kind::Explain(code), Some(problem)) = (question.kind, question.asked.first()) {
+                let answer_in = explain::language_name(code);
+                return explain::explain(question.language, &question.text, problem, answer_in, &mut ask).map(Answer::Explanation);
+            }
+            let resolver = network.resolver(Arc::new(OpenDocuments::new(question.open.clone())));
+            let task =
+                Task { language: question.language, text: &question.text, location: &question.location, invoice_rules: true, asked: &question.asked };
+            fix::fix(&resolver, &task, &mut ask).map(|fix| Answer::Fix(Box::new(fix)))
         }));
     }
 
@@ -212,11 +291,12 @@ impl XmlCraftApp {
             Stage::Asking(job) => {
                 if let Some(result) = job.poll() {
                     review.stage = match result {
-                        Ok(Ok(fix)) => {
+                        Ok(Ok(Answer::Fix(fix))) => {
                             let chosen = vec![true; fix.proposal.changes.len()];
                             let outcome = Some(fix.outcome.clone());
-                            Stage::Ready(Box::new(Ready { fix, chosen, outcome, checking: None }))
+                            Stage::Ready(Box::new(Ready { fix: *fix, chosen, outcome, checking: None }))
                         }
+                        Ok(Ok(Answer::Explanation(explanation))) => Stage::Explained(explanation),
                         Ok(Err(e)) => Stage::Failed(e.to_string()),
                         Err(()) => Stage::Failed(tl!("Asking failed. This is a bug; the document is unchanged.").to_owned()),
                     };
@@ -228,7 +308,7 @@ impl XmlCraftApp {
                     ready.outcome = result.ok();
                 }
             }
-            Stage::Consent | Stage::Failed(_) => {}
+            Stage::Consent | Stage::Explained(_) | Stage::Failed(_) => {}
         }
     }
 
@@ -243,8 +323,11 @@ impl XmlCraftApp {
             .as_ref()
             .map(|c| fmt(tl!("{provider}, {model}"), &[("provider", c.provider.label()), ("model", &c.model)]))
             .unwrap_or_default();
-        let (act, closed) =
-            kit::dialog(ctx, "xmlcraft-ai-review", 700.0, "wand-sparkles", tl!("Fix with AI"), &subtitle, |ui| review_ui(ui, &mut review));
+        let (icon, title) = match review.question.kind {
+            Kind::Fix => ("wand-sparkles", tl!("Fix with AI")),
+            Kind::Explain(_) => ("circle-help", tl!("Explain this problem")),
+        };
+        let (act, closed) = kit::dialog(ctx, "xmlcraft-ai-review", 700.0, icon, title, &subtitle, |ui| review_ui(ui, &mut review));
         let act = if closed { Act::Close } else { act };
         let keep = match act {
             Act::Nothing => true,
@@ -270,6 +353,21 @@ impl XmlCraftApp {
             Act::Settings => {
                 self.open_ai_settings();
                 return;
+            }
+            Act::FixIt => {
+                let problem = review.question.asked.first().map(|d| (d.span.start, d.code.key()));
+                self.dialog = None;
+                self.fix_with_ai(problem);
+                return;
+            }
+            Act::AnswerIn(code) => {
+                self.ai.prefs.answer_language = Some(code.to_owned());
+                let q = &review.question;
+                let (language, text, location) = (q.language, q.text.clone(), q.location.clone());
+                review.question =
+                    Arc::new(Question { kind: Kind::Explain(code), language, text, location, asked: q.asked.clone(), open: Vec::new() });
+                self.send_question(&mut review);
+                true
             }
             Act::Close => false,
         };
@@ -303,6 +401,7 @@ impl XmlCraftApp {
 fn review_ui(ui: &mut egui::Ui, review: &mut Review) -> Act {
     match &mut review.stage {
         Stage::Consent => consent_ui(ui, &review.question, &mut review.remember),
+        Stage::Explained(explanation) => explained_ui(ui, &review.question, explanation),
         Stage::Asking(job) => {
             let t = Tokens::get(ui.ctx());
             ui.horizontal(|ui| {
@@ -315,7 +414,13 @@ fn review_ui(ui: &mut egui::Ui, review: &mut Review) -> Act {
                 };
                 ui.label(egui::RichText::new(text).font(theme::regular(13.0)).color(t.text));
             });
-            kit::help(ui, tl!("The changes are checked before you see them. Nothing is applied until you say so."));
+            kit::help(
+                ui,
+                match review.question.kind {
+                    Kind::Fix => tl!("The changes are checked before you see them. Nothing is applied until you say so."),
+                    Kind::Explain(_) => tl!("An explanation is a model's opinion; the problem's own message is what was checked."),
+                },
+            );
             if kit::close_footer(ui, tl!("Stop")) { Act::Close } else { Act::Nothing }
         }
         Stage::Failed(why) => {
@@ -344,14 +449,12 @@ fn consent_ui(ui: &mut egui::Ui, question: &Question, remember: &mut bool) -> Ac
         ),
     );
     ui.add_space(8.0);
-    let sent = fix::prompt(question.language, &question.text, &question.asked).shown();
-    kit::help(
-        ui,
-        &fmt(
-            tl!("The problems and the parts of the document around them are sent ({size})."),
-            &[("size", &crate::preferences::human_size(sent.len() as u64))],
-        ),
-    );
+    let sent = question.prompt().shown();
+    let what = match question.kind {
+        Kind::Fix => tl!("The problems and the parts of the document around them are sent ({size})."),
+        Kind::Explain(_) => tl!("The problem and the part of the document around it are sent ({size})."),
+    };
+    kit::help(ui, &fmt(what, &[("size", &crate::preferences::human_size(sent.len() as u64))]));
     what_is_sent(ui, tl!("What will be sent"), &sent);
     ui.add_space(8.0);
     ui.add(widgets::checkbox(remember, tl!("Always allow, don't ask again")));
@@ -361,6 +464,45 @@ fn consent_ui(ui: &mut egui::Ui, question: &Question, remember: &mut bool) -> Ac
     }
     match kit::footer(ui, tl!("Cancel"), tl!("Send"), Some("send"), true, "") {
         Footer::Primary => Act::Send,
+        Footer::Cancel => Act::Close,
+        Footer::Nothing => act,
+    }
+}
+
+fn explained_ui(ui: &mut egui::Ui, question: &Question, explanation: &Explanation) -> Act {
+    let t = Tokens::get(ui.ctx());
+    let Kind::Explain(code) = question.kind else { return Act::Nothing };
+    let mut act = Act::Nothing;
+    if let Some(problem) = question.asked.first() {
+        kit::banner(ui, if problem.severity() == Severity::Error { Tone::Bad } else { Tone::Warn }, &problem.message());
+    }
+    ui.add_space(10.0);
+    // The buttons stay in reach however long the explanation is.
+    let height = (ui.ctx().content_rect().height() - 340.0).max(160.0);
+    egui::ScrollArea::vertical().id_salt("xmlcraft-ai-explanation").max_height(height).show(ui, |ui| {
+        ui.add(egui::Label::new(egui::RichText::new(&explanation.text).font(theme::regular(13.5)).color(t.text)).wrap().selectable(true));
+    });
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(tl!("Answer in")).small().color(t.text_muted));
+        let own = |code: &str| explain::ANSWER_LANGUAGES.iter().find(|(c, ..)| *c == code).map_or("English", |(.., own)| own);
+        egui::ComboBox::from_id_salt("xmlcraft-ai-answer-language").selected_text(own(code)).show_ui(ui, |ui| {
+            for (other, _, name) in explain::ANSWER_LANGUAGES {
+                if ui.selectable_label(other == code, name).clicked() && other != code {
+                    act = Act::AnswerIn(other);
+                }
+            }
+        });
+        if kit::pill(ui, PillKind::Ghost, Some("copy"), tl!("Copy")).clicked() {
+            ui.ctx().copy_text(explanation.text.clone());
+        }
+        if !explanation.model.is_empty() {
+            ui.label(egui::RichText::new(fmt(tl!("Answered by {model}"), &[("model", &explanation.model)])).small().color(t.text_faint));
+        }
+    });
+    what_is_sent(ui, tl!("What was sent"), &explanation.sent);
+    match kit::footer(ui, tl!("Close"), tl!("Fix it with AI…"), Some("wand-sparkles"), true, "") {
+        Footer::Primary => Act::FixIt,
         Footer::Cancel => Act::Close,
         Footer::Nothing => act,
     }

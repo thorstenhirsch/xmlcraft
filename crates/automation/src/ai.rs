@@ -1,4 +1,5 @@
-//! The AI tools: what would answer (`ai_status`), which models a provider has (`ai_models`), and putting problems right (`ai_fix`).
+//! The AI tools: what would answer (`ai_status`), which models a provider has (`ai_models`), what a problem means (`ai_explain`)
+//! and putting problems right (`ai_fix`).
 //!
 //! Nothing is sent to a provider unless the program gave the session [`AiAccess`] (`xmlcraft-cli … --allow-ai`): the person who
 //! starts the tools decides that text may leave the computer, as `AGENTS.md` §4 says.
@@ -7,8 +8,9 @@ use std::sync::atomic::AtomicBool;
 
 use serde_json::{Value, json};
 use xmlcraft_ai::{Choice, Config, Provider, Transport};
+use xmlcraft_engine::ai::explain;
 use xmlcraft_engine::ai::fix;
-use xmlcraft_syntax::Diagnostic;
+use xmlcraft_syntax::{Diagnostic, Severity};
 use xmlcraft_text::Buffer;
 
 use crate::documents::{index_of, json_result, language_source_properties, source, text_arg};
@@ -48,7 +50,30 @@ pub(crate) fn tools() -> Vec<ToolDef> {
         map.insert("provider".into(), provider.clone());
         map.insert("model".into(), json!({ "type": "string", "description": "The model to ask instead of the provider's default" }));
     }
+    let mut explain_properties = language_source_properties();
+    if let Some(map) = explain_properties.as_object_mut() {
+        map.insert(
+            "line".into(),
+            json!({ "type": "integer", "minimum": 1, "description": "Explain the first problem that starts on this line, not the document's first" }),
+        );
+        map.insert(
+            "answer_in".into(),
+            json!({ "type": "string", "enum": explain::ANSWER_LANGUAGES.iter().map(|(code, ..)| *code).collect::<Vec<_>>(), "description": "The language of the explanation (default: en)" }),
+        );
+        map.insert("show_sent".into(), json!({ "type": "boolean", "description": "Also return everything that was sent to the provider" }));
+        map.insert("provider".into(), provider.clone());
+        map.insert("model".into(), json!({ "type": "string", "description": "The model to ask instead of the provider's default" }));
+    }
     vec![
+        ToolDef {
+            name: "ai_explain",
+            title: "Explain a problem with AI",
+            description: "Ask a model what one problem of a document means and how to put it right. The problem and the part of the document around it are sent to the provider; needs --allow-ai.",
+            input_schema: json!({ "type": "object", "properties": explain_properties, "required": [], "additionalProperties": false }),
+            read_only: true,
+            destructive: false,
+            handler: ai_explain,
+        },
         ToolDef {
             name: "ai_fix",
             title: "Fix problems with AI",
@@ -127,6 +152,40 @@ fn ai_models(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
 /// Problems as a tool lists them: where they are in `text`, and what is wrong.
 fn listed(text: &Buffer, problems: &[Diagnostic]) -> Vec<Value> {
     problems.iter().map(|d| json!({ "line": text.position(d.span.start.min(text.len())).line + 1, "message": d.message() })).collect()
+}
+
+fn ai_explain(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {
+    let config = config(access(a)?, args)?;
+    let source = source(a, args)?;
+    let location = source.path.as_deref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    let resolver = crate::validate::schema_resolver(a);
+    let buffer = Buffer::from_text(&source.text);
+    let line = args.get("line").and_then(Value::as_u64);
+    let checked = fix::check(&resolver, source.language, &source.text, &location, true);
+    let on_line = |d: &&Diagnostic| line.is_none_or(|l| u64::try_from(buffer.position(d.span.start.min(buffer.len())).line).ok() == l.checked_sub(1));
+    // An error before a warning, then the order they are listed in.
+    let problem = checked.all().filter(on_line).min_by_key(|d| d.severity() != Severity::Error).cloned();
+    let Some(problem) = problem else {
+        return json_result(json!({ "message": "nothing is found wrong there, so nobody was asked" }));
+    };
+    let answer_in = explain::language_name(text_arg(args, "answer_in").unwrap_or("en"));
+    let access = access(a)?;
+    let stop = AtomicBool::new(false);
+    let found = explain::explain(source.language, &source.text, &problem, answer_in, &mut |prompt| {
+        xmlcraft_ai::complete(&*access.transport, &config, prompt, &stop, &mut |_| {})
+    })
+    .map_err(|e| ToolError::Failed(e.to_string()))?;
+    let mut out = json!({
+        "provider": config.provider.id(),
+        "model": if found.model.is_empty() { config.model.as_str() } else { found.model.as_str() },
+        "line": buffer.position(problem.span.start.min(buffer.len())).line + 1,
+        "problem": problem.message(),
+        "explanation": found.text,
+    });
+    if args.get("show_sent").and_then(Value::as_bool).unwrap_or(false) {
+        out["sent"] = json!(found.sent);
+    }
+    json_result(out)
 }
 
 fn ai_fix(a: &mut Automation, args: &Value) -> Result<Vec<Content>> {

@@ -2524,3 +2524,14 @@ tools = ["ai_fix"]
 evidence = ["crates/automation/tests/ai.rs::an_answer_that_does_not_do_is_asked_about_once_more_and_a_schema_has_the_last_word", "crates/engine/src/ai/fix.rs::what_could_not_be_looked_for_is_not_taken_as_fixed_or_as_added", "crates/ui-egui/tests/ai.rs::a_problem_is_fixed_after_the_person_saw_the_checked_change"]
 notes = "Fix with AI in the Problems panel (all problems, or one from its menu), the Edit menu and the palette. The engine asks for the smallest changes, places them in the text, checks the changed text with the same grammar and rules (syntax, DTD, XML Schema, RELAX NG, Schematron, JSON Schema, e-invoice rules) and asks once more when it does not do; a window shows each change with what the check found, and applies the chosen ones as one undo step. `ai_fix` does the same headlessly. Missing: documents too large to check, and more than 20 problems at once."
 
+[[feature]]
+id = "validation.ai-explain"
+title = "A problem explained by AI in the person's language"
+area = "E"
+tier = "P2"
+milestone = "M22"
+status = "partial"
+commands = ["edit.explain_with_ai"]
+tools = ["ai_explain"]
+evidence = ["crates/automation/tests/ai.rs::a_problem_is_explained_in_the_language_asked_for_and_nothing_changes", "crates/engine/src/ai/explain.rs::the_question_names_the_line_the_problem_and_the_language", "crates/ui-egui/tests/ai.rs::a_problem_is_explained_in_the_persons_language_and_can_then_be_fixed"]
+notes = "Explain this problem in the Problems panel (from a problem's menu), the Edit menu and the palette: what is wrong, why, and how to put it right, in one of eight languages (the locale's at first), with one step to having it fixed. `ai_explain` does the same headlessly. Missing: the declaration of the rule is not part of the question, so why a rule exists is the model's knowledge only."

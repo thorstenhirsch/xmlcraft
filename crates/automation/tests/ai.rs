@@ -110,6 +110,23 @@ fn a_fix_is_checked_before_it_is_offered_and_changes_nothing_until_asked_to() {
 }
 
 #[test]
+fn a_problem_is_explained_in_the_language_asked_for_and_nothing_changes() {
+    let (mut a, asked) = session(&[], &says("Das Ende passt nicht zum Anfang."));
+    let text = "<a>\n <b>one</c>\n</a>\n";
+    let found = call(&mut a, "ai_explain", json!({ "text": text, "answer_in": "de", "show_sent": true })).expect("runs");
+    assert_eq!(found["explanation"], "Das Ende passt nicht zum Anfang.");
+    assert_eq!(found["line"], 2);
+    let sent = found["sent"].as_str().expect("sent");
+    assert!(sent.contains("Answer in German") && sent.contains("on line 2: "), "{sent}");
+    assert_eq!(asked.lock().expect("log").len(), 1);
+
+    // Nothing is wrong on line 1, so nobody is asked.
+    let none = call(&mut a, "ai_explain", json!({ "text": text, "line": 1 })).expect("runs");
+    assert!(none["message"].as_str().is_some_and(|m| m.contains("nobody was asked")), "{none}");
+    assert_eq!(asked.lock().expect("log").len(), 1);
+}
+
+#[test]
 fn an_answer_that_does_not_do_is_asked_about_once_more_and_a_schema_has_the_last_word() {
     let folder = tempfile::tempdir().expect("folder");
     std::fs::write(

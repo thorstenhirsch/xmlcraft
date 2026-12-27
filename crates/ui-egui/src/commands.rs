@@ -281,6 +281,11 @@ impl XmlCraftApp {
                     self.fix_with_ai(None);
                 }
             }
+            "edit.explain_with_ai" => {
+                if self.dialog.is_none() {
+                    self.explain_with_ai(None);
+                }
+            }
             "app.ai_settings" => {
                 if self.dialog.is_none() || matches!(self.dialog, Some(crate::dialog::Dialog::Preferences)) {
                     self.open_ai_settings();

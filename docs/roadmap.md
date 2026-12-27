@@ -27,7 +27,7 @@ Each milestone is a series of one-PR tasks with ids like `M1.4`. A milestone is 
 | **M19** Editing comfort | Whitespace and indentation guides, bookmarks, split editor | 0.6.0 | **done** (M19.1–M19.4; two panes, bookmarks not kept between sessions) |
 | **M20** Large-file validation | A document too large to be held as a tree is validated against its XML Schema or DTD as it is read | 0.6.0 | **done** (M20.1–M20.8; not Schematron, XBRL or invoice rules, nor JSON and YAML) |
 | **M21** RELAX NG | Validation against RELAX NG in the XML and compact syntax, in the window, the tools and the CLI | 0.6.0 | **done** (M21.1–M21.9; no completion, Entry Helpers, diagrams or generation from RELAX NG) |
-| **M22** AI help | Ask a model for help with XML, JSON, YAML and invoices, with every answer checked before it changes anything | 0.8.0 | **in progress** (M22.1: providers, Preferences → AI, the free-gateway warning, Fix with AI) |
+| **M22** AI help | Ask a model for help with XML, JSON, YAML and invoices, with every answer checked before it changes anything | 0.8.0 | **in progress** (M22.1: providers, Preferences → AI, the free-gateway warning, Fix with AI; M22.2: Explain this problem) |
 
 ## Exit criteria (MVP path)
 

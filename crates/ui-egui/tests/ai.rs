@@ -81,9 +81,15 @@ struct World {
 }
 
 fn shell_with(saved: Option<String>, says: &str) -> World {
+    shell_in("", saved, says)
+}
+
+/// The shell for a person whose `LANG` is `locale`.
+fn shell_in(locale: &'static str, saved: Option<String>, says: &str) -> World {
     let provider = Arc::new(Fake { says: says.to_owned(), requests: Mutex::new(Vec::new()) });
     let keys = Arc::new(Keys::default());
-    let backend = AiBackend { transport: provider.clone(), keys: keys.clone(), environment: Arc::new(|_| None) };
+    let environment = move |name: &str| (name == "LANG").then(|| locale.to_owned());
+    let backend = AiBackend { transport: provider.clone(), keys: keys.clone(), environment: Arc::new(environment) };
     let mut h = Harness::builder().with_size(egui::vec2(1280.0, 900.0)).build_eframe(move |cc| {
         let mut app = XmlCraftApp::with_saved_preferences(cc, Network::none(), saved.as_deref());
         app.set_ai_backend(backend);
@@ -232,4 +238,48 @@ fn the_settings_page_saves_a_key_apart_from_the_settings_and_tries_the_provider(
     assert!(requests[0].headers.iter().any(|(name, value)| *name == "authorization" && value == "Bearer sk-test-0123456789"));
     click(&mut w.h, "Remove");
     assert!(w.keys.get(Provider::OpenRouter).expect("reads").is_none());
+}
+
+/// What the request at `index` says.
+fn sent(provider: &Fake, index: usize) -> String {
+    provider.requests().get(index).map(|r| String::from_utf8_lossy(&r.body).into_owned()).unwrap_or_default()
+}
+
+#[test]
+fn a_problem_is_explained_in_the_persons_language_and_can_then_be_fixed() {
+    let dir = tempfile::tempdir().expect("dir");
+    let says = "Das Zeichen muss als Referenz geschrieben werden.";
+    let mut w = shell_in("de_DE.UTF-8", None, says);
+    open(&mut w.h, dir.path());
+    assert!(w.h.state_mut().execute("edit.explain_with_ai"));
+    w.h.run_steps(3);
+    assert!(w.h.query_by_label_contains("The problem and the part of the document around it").is_some());
+    assert!(w.provider.requests().is_empty(), "nothing is sent before the person says so");
+    click(&mut w.h, "Always allow, don't ask again");
+    click(&mut w.h, "Send");
+    wait_for(&mut w.h, says);
+    assert!(sent(&w.provider, 0).contains("Answer in German"), "{}", sent(&w.provider, 0));
+    assert_eq!(text(&w.h), BROKEN);
+
+    // Another language is chosen: asked again at once, and remembered.
+    w.h.get_by_role(egui::accesskit::Role::ComboBox).click();
+    w.h.run_steps(3);
+    click(&mut w.h, "English");
+    wait_for(&mut w.h, says);
+    assert!(sent(&w.provider, 1).contains("Answer in English"), "{}", sent(&w.provider, 1));
+    let mut again = shell_in("de_DE.UTF-8", Some(saved(&mut w.h)), says);
+    open(&mut again.h, dir.path());
+    assert!(again.h.state_mut().execute("edit.explain_with_ai"));
+    wait_for(&mut again.h, says);
+    assert!(sent(&again.provider, 0).contains("Answer in English"), "{}", sent(&again.provider, 0));
+
+    // From the explanation to the fix of the same problem.
+    click(&mut again.h, "Fix it with AI…");
+    let started = Instant::now();
+    while again.provider.requests().len() < 2 {
+        assert!(started.elapsed() < Duration::from_secs(10), "waiting for the fix to be asked");
+        again.h.run_steps(1);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(sent(&again.provider, 1).contains("You repair"), "{}", sent(&again.provider, 1));
 }
