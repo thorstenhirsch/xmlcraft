@@ -32,6 +32,7 @@ xmlcraft-schemas = { workspace = true }
 xmlcraft-engine = { workspace = true }
 xmlcraft-einvoice = { workspace = true }
 xmlcraft-invoice-pdf = { workspace = true }
+png = { workspace = true }
 xmlcraft-format = { workspace = true }
 xmlcraft-syntax = { workspace = true }
 xmlcraft-text = { workspace = true }

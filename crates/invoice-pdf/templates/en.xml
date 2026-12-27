@@ -2,8 +2,15 @@
 <!-- XmlCraft's built-in English invoice template (written for XmlCraft; MIT OR Apache-2.0). -->
 <invoice-template version="1" page="A4" margin="20mm" font-size="9.5" lang="en">
   <header>
-    <block style="heading" align="right">{seller.name}</block>
-    <block style="small" align="right">{seller.address.line1} · {seller.address.postcode} {seller.address.city}</block>
+    <columns widths="50% 50%">
+      <column>
+        <logo height="17mm"/>
+      </column>
+      <column>
+        <block style="heading" align="right">{seller.name}</block>
+        <block style="small" align="right">{seller.address.line1} · {seller.address.postcode} {seller.address.city}</block>
+      </column>
+    </columns>
   </header>
   <body>
     <columns widths="55% 45%" top="40mm">
@@ -63,16 +70,23 @@
       </column>
     </columns>
     <block/>
-    <block style="heading" if="payment.iban">Payment</block>
-    <fields>
-      <field label="Account name" value="{payment.account_name}" if="payment.account_name"/>
-      <field label="IBAN" value="{payment.iban}" if="payment.iban"/>
-      <field label="BIC" value="{payment.bic}" if="payment.bic"/>
-      <field label="Reference" value="{payment.reference}" if="payment.reference"/>
-      <field label="Mandate" value="{payment.mandate}" if="payment.mandate"/>
-    </fields>
-    <block/>
-    <block>{payment_terms}</block>
+    <columns widths="72% 28%">
+      <column>
+        <block style="heading" if="payment.iban">Payment</block>
+        <fields>
+          <field label="Account name" value="{payment.account_name}" if="payment.account_name"/>
+          <field label="IBAN" value="{payment.iban}" if="payment.iban"/>
+          <field label="BIC" value="{payment.bic}" if="payment.bic"/>
+          <field label="Reference" value="{payment.reference}" if="payment.reference"/>
+          <field label="Mandate" value="{payment.mandate}" if="payment.mandate"/>
+        </fields>
+        <block/>
+        <block>{payment_terms}</block>
+      </column>
+      <column>
+        <payment-code size="30mm" align="right"/>
+      </column>
+    </columns>
   </body>
   <footer>
     <block style="small" align="center">{seller.name} · {seller.address.line1} · {seller.address.postcode} {seller.address.city} · VAT ID {seller.vat_id} · {seller.legal_id}</block>

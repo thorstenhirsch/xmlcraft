@@ -67,6 +67,9 @@ xmlcraft-pdf-render = { path = "crates/pdf-render", version = "0.7.0" }
 craft-pdf = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "89c680e0392db955963003201de92deb17a3028a", default-features = false }
 # Font tables (metrics, character map) for the embedded Inter face of the invoice PDF; already in the tree through egui.
 skrifa = "0.50"
+# Invoice logos (PNG) and the payment QR code of the invoice PDF.
+png = "0.18"
+qrcodegen = "1.8"
 xmlcraft-infer = { path = "crates/infer", version = "0.7.0" }
 xmlcraft-sample = { path = "crates/sample", version = "0.7.0" }
 xmlcraft-editor = { path = "crates/editor", version = "0.7.0" }
