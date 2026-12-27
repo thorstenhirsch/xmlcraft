@@ -11,7 +11,7 @@ use std::ops::Range;
 use xmlcraft_dtd::{NoLoader, parse_dtd_file};
 use xmlcraft_syntax::Code;
 
-use crate::analysis::{Analysis, MAX_OUTLINE_ITEMS, OutlineItem, OutlineKind, preview_of};
+use crate::analysis::{Analysis, MAX_OUTLINE_ITEMS, OutlineItem, OutlineKind, Piece, preview_of};
 use crate::folding::{FoldKind, FoldRange, Lines, MAX_FOLD_RANGES, span_fold};
 use crate::language::Language;
 
@@ -94,7 +94,7 @@ fn outline(dtd: &xmlcraft_dtd::Dtd, text: &str) -> Vec<OutlineItem> {
             let name_range = name_in(text, &range, &name);
             let preview = text
                 .get(name_range.end.max(range.start)..range.end)
-                .map(|rest| preview_of([rest.strip_suffix('>').unwrap_or(rest)]))
+                .map(|rest| preview_of([Piece::Verbatim(rest.strip_suffix('>').unwrap_or(rest))]))
                 .unwrap_or_default();
             let name = if label == "parameter entity" { format!("%{name};") } else { name };
             OutlineItem {

@@ -6,7 +6,7 @@ use std::ops::Range;
 
 use xmlcraft_syntax::{Events, Limits, SyntaxKind, parse, read_events};
 
-use crate::analysis::{Analysis, DoctypeIds, MAX_OUTLINE_ITEMS, OutlineItem, OutlineKind, count_children, preview_of};
+use crate::analysis::{Analysis, DoctypeIds, MAX_OUTLINE_ITEMS, OutlineItem, OutlineKind, Piece, count_children, label_of, preview_of};
 use crate::folding::{FoldKind, FoldRange, Lines, MAX_FOLD_RANGES, element_fold, span_fold};
 use crate::language::Language;
 
@@ -28,7 +28,8 @@ struct Element {
     end_name: Option<Range<usize>>,
     has_elements: bool,
     has_text: bool,
-    pieces: Vec<Range<usize>>,
+    /// The places of the element's text, and whether each is in a CDATA section.
+    pieces: Vec<(Range<usize>, bool)>,
     /// The first `id`, `name` or `key` of the start tag, and its `match` and `mode` (what a template rule is known by).
     label: Option<String>,
     pattern: Option<String>,
@@ -61,12 +62,6 @@ struct Reader<'a> {
     doctype_end: Option<usize>,
 }
 
-/// The value between the quotes of the attribute value at `range`, cut short; none when it is empty.
-fn value_of(text: &str, range: Range<usize>) -> Option<String> {
-    let inner = text.get(range)?.trim_matches(['"', '\'']);
-    (!inner.is_empty()).then(|| inner.chars().take(40).collect())
-}
-
 impl Reader<'_> {
     fn parent(&self) -> Option<SyntaxKind> {
         self.nodes.last().map(|n| n.kind)
@@ -82,7 +77,7 @@ impl Reader<'_> {
             _ => return,
         };
         if slot.is_none() {
-            *slot = value_of(self.text, value);
+            *slot = self.text.get(value).and_then(label_of);
         }
     }
 
@@ -126,7 +121,10 @@ impl Reader<'_> {
         } else if !element.has_text {
             (OutlineKind::Empty, String::new())
         } else {
-            let preview = preview_of(element.pieces.iter().filter_map(|r| self.text.get(r.clone())));
+            let preview = preview_of(element.pieces.iter().filter_map(|(range, cdata)| {
+                let text = self.text.get(range.clone())?;
+                Some(if *cdata { Piece::Verbatim(text) } else { Piece::Written(text) })
+            }));
             (if preview.is_empty() { OutlineKind::Empty } else { OutlineKind::Leaf }, preview)
         };
     }
@@ -238,7 +236,7 @@ impl Events for Reader<'_> {
                 let Some(element) = self.elements.last_mut().filter(|e| !e.has_elements) else { return };
                 element.has_text |= kind != SyntaxKind::Whitespace && !text.trim().is_empty();
                 if element.pieces.len() < MAX_PIECES {
-                    element.pieces.push(range);
+                    element.pieces.push((range, false));
                 }
             }
             (SyntaxKind::CdataText, Some(SyntaxKind::CData)) => {
@@ -246,7 +244,7 @@ impl Events for Reader<'_> {
                 let Some(element) = self.elements.last_mut().filter(|e| !e.has_elements && inside == Some(SyntaxKind::Element)) else { return };
                 element.has_text |= !text.trim().is_empty();
                 if element.pieces.len() < MAX_PIECES {
-                    element.pieces.push(range);
+                    element.pieces.push((range, true));
                 }
             }
             _ => {}
@@ -340,6 +338,7 @@ mod tests {
             "<?xml version=\"1.0\"?>\n<!DOCTYPE r [\n<!ENTITY e 'x'>\n<!ELEMENT r ANY>\n]>\n<r>&e;\n</r>\n",
             "<r xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:noNamespaceSchemaLocation=\"r.xsd\" xmlns=\"urn:r\">\n  <a id=\"1\">one</a>\n  <b name='' key=\"k\">\n    <![CDATA[ x ]]>\n  </b>\n  <c>  <!-- a\n comment --> </c>\n  <?pi over\n lines?>\n</r>",
             "<xsl:stylesheet xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\" version=\"1.0\">\n<xsl:template match=\"/\" mode=\"m\">\n<x/>\n</xsl:template>\n</xsl:stylesheet>",
+            "<r><p id=\"a&amp;b\">&#65; &lt; &own;</p><q><![CDATA[&amp;]]></q></r>",
             // Broken: unclosed and stray tags, a bare ampersand, an undeclared prefix, an attribute twice.
             "<r>\n<a>\n<p:b x='1' x='2'>\n</r></q>& <",
             "",
