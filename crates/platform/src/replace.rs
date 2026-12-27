@@ -674,6 +674,16 @@ mod tests {
         assert_eq!(crate::search::preview(&matcher, &hits[0], "$1"), None);
     }
 
+    #[test]
+    fn what_is_left_after_deleting_can_match_again() {
+        // "aacc" without its "ac" is "ac": a new match, made of what stood around the old one.
+        let dir = tempfile::tempdir().expect("dir");
+        let path = put(dir.path(), "f.txt", b"aacc");
+        run(&request(dir.path(), query("ac", false), ""));
+        assert_eq!(fs::read(&path).expect("reads"), b"ac");
+        assert_eq!(run(&Request { apply: false, ..request(dir.path(), query("ac", false), "") }).count, 1);
+    }
+
     fn encodings() -> impl Strategy<Value = (Encoding, bool)> {
         prop::sample::select(vec![
             (Encoding::UTF_8, false),
@@ -688,7 +698,7 @@ mod tests {
         #![proptest_config(ProptestConfig::with_cases(48))]
 
         /// Replacing never changes a byte outside the matches (whatever the encoding, line endings and spaces), and afterwards a
-        /// replacement that does not contain the pattern leaves nothing to find.
+        /// search finds exactly what the new text holds: nothing, or what the replacing itself put together.
         #[test]
         fn only_the_matched_bytes_change(text in "[abc é\\r\\n\\t]{0,60}", needle in "[abc]{1,2}", replacement in "[xyzé ]{0,3}", (encoding, bom) in encodings()) {
             let dir = tempfile::tempdir().expect("dir");
@@ -713,7 +723,7 @@ mod tests {
             expected.extend_from_slice(&original[mark + width(&text[..at])..]);
             prop_assert_eq!(&after, &expected);
             let again = run(&Request { apply: false, ..request(dir.path(), query(&needle, false), &replacement) });
-            prop_assert_eq!(again.count, 0);
+            prop_assert_eq!(again.count, text.replace(needle.as_str(), &replacement).matches(needle.as_str()).count());
         }
     }
 }
