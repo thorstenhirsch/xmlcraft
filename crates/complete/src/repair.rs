@@ -28,6 +28,7 @@ pub const MAX_WAYS: usize = 5;
 pub enum Rules<'a> {
     Dtd(&'a Grammar),
     Xsd(&'a Schema),
+    RelaxNg(&'a xmlcraft_relaxng::Schema),
 }
 
 /// The ways to fill in what an element's content lacks: each is a sequence of elements, shortest first.
@@ -149,6 +150,8 @@ fn content_of<'a>(parent: &SyntaxNode, rules: Rules<'a>) -> Option<ParentContent
             let typed = type_chain(&chain_of(parent), schema);
             (Model::Xsd(schema.content_model(typed.type_id?)?, schema), typed.scope)
         }
+        // (RELAX NG is asked through the validator, not stepped through a model.)
+        Rules::RelaxNg(_) => return None,
     };
     let children: Vec<SyntaxNode> = parent.children().filter(|c| c.kind() == SyntaxKind::Element).take(MAX_CHILDREN + 1).collect();
     if children.len() > MAX_CHILDREN {
@@ -159,7 +162,7 @@ fn content_of<'a>(parent: &SyntaxNode, rules: Rules<'a>) -> Option<ParentContent
         .map(|child| {
             let written = name_of(child).unwrap_or_default();
             match rules {
-                Rules::Dtd(_) => Name::local(&written),
+                Rules::Dtd(_) | Rules::RelaxNg(_) => Name::local(&written),
                 Rules::Xsd(_) => {
                     let mut inside = scope.clone();
                     if let Some(start) = start_tag_of(child) {
@@ -177,14 +180,19 @@ fn content_of<'a>(parent: &SyntaxNode, rules: Rules<'a>) -> Option<ParentContent
 /// element, the elements a document may start with), written as `element` would write them. A name that would need a namespace
 /// declaration is left out.
 pub fn names_at(element: &SyntaxNode, rules: Rules<'_>) -> Vec<String> {
+    if let Rules::RelaxNg(schema) = rules {
+        let Some(root) = element.ancestors().last() else { return Vec::new() };
+        let choices = crate::rng::rng_choices_at(&root, usize::from(element.text_range().start()), schema);
+        return choices.elements.into_iter().filter(|e| e.declare.is_none()).map(|e| e.name).take(crate::xsd::MAX_ELEMENTS).collect();
+    }
     // The namespaces in scope in `element`: those of its parent and its own.
     let inside = match rules {
-        Rules::Dtd(_) => Scope::default(),
+        Rules::Dtd(_) | Rules::RelaxNg(_) => Scope::default(),
         Rules::Xsd(schema) => type_chain(&chain_of(element), schema).scope,
     };
     let written = |scope: &Scope, name: &Name| -> Option<String> {
         match rules {
-            Rules::Dtd(_) => Some(name.local.clone()),
+            Rules::Dtd(_) | Rules::RelaxNg(_) => Some(name.local.clone()),
             Rules::Xsd(_) => {
                 let written = scope.write(name.namespace.as_deref(), &name.local, false);
                 written.declare.is_none().then_some(written.name)
@@ -200,6 +208,8 @@ pub fn names_at(element: &SyntaxNode, rules: Rules<'_>) -> Vec<String> {
                 .filter_map(|d| written(&inside, &grammar_name(&d.name)))
                 .take(crate::xsd::MAX_ELEMENTS)
                 .collect(),
+            // (Answered above.)
+            Rules::RelaxNg(_) => Vec::new(),
         };
     };
     let Some(content) = content_of(&parent, rules) else { return Vec::new() };
@@ -211,6 +221,9 @@ pub fn names_at(element: &SyntaxNode, rules: Rules<'_>) -> Vec<String> {
 /// The ways to make the content of `parent` fit by putting elements before its child `before`, or, with no `before`, at its end.
 pub fn insertions(parent: &SyntaxNode, before: Option<&SyntaxNode>, rules: Rules<'_>) -> Insertions {
     let none = Insertions::default;
+    if let Rules::RelaxNg(schema) = rules {
+        return crate::rng::insertions(parent, before, schema);
+    }
     let Some(content) = content_of(parent, rules) else { return none() };
     let ways = match before {
         Some(child) => match content.children.iter().position(|c| c == child) {
@@ -230,6 +243,7 @@ pub fn insertions(parent: &SyntaxNode, before: Option<&SyntaxNode>, rules: Rules
                 blocked: false,
             }),
             Rules::Xsd(schema) => element_choice(schema, ElementId(sym.id?), true, &content.scope),
+            Rules::RelaxNg(_) => None,
         }
     };
     let ways = ways.iter().filter_map(|way| way.iter().map(choice).collect::<Option<Vec<_>>>()).take(MAX_WAYS).collect();
@@ -318,6 +332,9 @@ fn at_end(content: &ParentContent<'_>) -> Vec<Vec<Sym>> {
 /// The values the text of `element` may have, wherever it is written (in `<a/>` too): an XML Schema enumeration, or a boolean. A DTD
 /// lists none.
 pub fn text_values(element: &SyntaxNode, rules: Rules<'_>) -> Vec<String> {
+    if let Rules::RelaxNg(schema) = rules {
+        return crate::rng::text_values(element, schema);
+    }
     let Rules::Xsd(schema) = rules else { return Vec::new() };
     let Some(entry) = type_chain(&chain_of(element), schema).type_id.and_then(|id| schema.type_entry(id)) else { return Vec::new() };
     match &entry.kind {

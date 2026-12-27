@@ -9,16 +9,18 @@ use rowan::api::SyntaxElementChildren;
 use xmlcraft_datatypes::{NamespaceContext, collapse};
 use xmlcraft_syntax::{SyntaxKind, SyntaxNode, XmlLanguage};
 
-use crate::Problem;
 use crate::datatype::{Context, IdType, tokens};
 use crate::derive::{Deriver, is_blank};
 use crate::entities::{Entities, normalize_line_ends};
 use crate::expect::{self, listed, short};
 use crate::simplify::{Grammar, Name};
 use crate::store::{NOT_ALLOWED, Node, PatId};
+use crate::{Problem, ProblemKind};
 
 /// No more problems than this are listed for one document.
 pub const MAX_PROBLEMS: usize = 1000;
+/// No more IDs than this are offered.
+const MAX_IDS: usize = 5000;
 /// The text of one element is not checked when longer than this (it is not held in memory again).
 const MAX_TEXT_BYTES: usize = 16 * 1024 * 1024;
 
@@ -65,10 +67,36 @@ struct Level {
     default: String,
     had_element: bool,
     pending: Pending,
+    /// The content of this element is asked about.
+    probed: bool,
+}
+
+/// A question asked of the walk (see [`crate::at`]): what the schema allows at a place.
+pub(crate) struct Probe {
+    /// The element whose start tag or content is asked about.
+    pub target: SyntaxNode,
+    /// `None` for its start tag, else the offset in its content.
+    pub offset: Option<usize>,
+    /// The walk goes on to the end of the document after it has found the place, so that every ID is known.
+    pub all_ids: bool,
+    pub found: Option<Found>,
+    /// The IDs of the document, in its order.
+    pub ids: Vec<String>,
+}
+
+/// What the walk was like at the place.
+pub(crate) struct Found {
+    /// The pattern at the place: for a start tag, before any of its attributes.
+    pub pattern: PatId,
+    /// For a start tag, the pattern after the attributes it has.
+    pub after_attributes: PatId,
+    /// The namespace declarations in scope.
+    pub context: Context,
 }
 
 struct Walker<'g> {
     d: Deriver<'g>,
+    probe: Option<Probe>,
     pattern: PatId,
     entities: Entities,
     context: Context,
@@ -88,9 +116,13 @@ struct Attribute {
 }
 
 impl<'g> Walker<'g> {
-    fn report(&mut self, span: Range<usize>, message: String) {
+    fn report(&mut self, kind: ProblemKind, span: Range<usize>, message: String) {
+        // (A question about a place is not about what is wrong elsewhere, and no number of problems stops it.)
+        if self.probe.is_some() {
+            return;
+        }
         if self.problems.len() < MAX_PROBLEMS {
-            self.problems.push(Problem { span, message });
+            self.problems.push(Problem { span, message, kind });
         }
         if self.problems.len() >= MAX_PROBLEMS {
             self.stopped = true;
@@ -99,7 +131,7 @@ impl<'g> Walker<'g> {
 
     fn give_up_if_needed(&mut self, at: &Range<usize>) {
         if !self.stopped && self.d.gave_up() {
-            self.report(at.clone(), "the document is too complex to check against this schema: checking stopped here".to_owned());
+            self.report(ProblemKind::Other, at.clone(), "the document is too complex to check against this schema: checking stopped here".to_owned());
             self.stopped = true;
         }
     }
@@ -146,8 +178,18 @@ impl<'g> Walker<'g> {
         let shown = token.text().to_owned();
         let name = self.expand(&shown, true);
         let close = node.children().find(|c| c.kind() == SyntaxKind::EndTag).map_or_else(|| name_range.clone(), |end| range_of(&end));
-        let level =
-            Level { children: node.children_with_tokens(), name, shown, close, declared, default, had_element: false, pending: Pending::default() };
+        let probed = self.probe.as_ref().is_some_and(|p| p.offset.is_some() && p.target == *node);
+        let level = Level {
+            children: node.children_with_tokens(),
+            name,
+            shown,
+            close,
+            declared,
+            default,
+            had_element: false,
+            pending: Pending::default(),
+            probed,
+        };
         Some((level, attributes, name_range))
     }
 
@@ -178,6 +220,12 @@ impl<'g> Walker<'g> {
             if self.stopped {
                 break;
             }
+        }
+        if let Some(probe) = self.probe.as_mut()
+            && probe.offset.is_none()
+            && probe.target == *node
+        {
+            probe.found = Some(Found { pattern: after, after_attributes: self.pattern, context: self.context.clone() });
         }
         self.close_start_tag(&level, name_range.clone());
         self.give_up_if_needed(&name_range);
@@ -212,7 +260,7 @@ impl<'g> Walker<'g> {
                 }
             }
         };
-        self.report(span, message);
+        self.report(ProblemKind::Element, span, message);
         if skipped != NOT_ALLOWED {
             return skipped;
         }
@@ -259,7 +307,7 @@ impl<'g> Walker<'g> {
             } else {
                 format!("the value '{}' of the attribute '{name}' is not valid; expected {expected}{why}", short(text))
             };
-            self.report(attribute.range.clone(), message);
+            self.report(ProblemKind::AttributeValue, attribute.range.clone(), message);
             self.pattern = ignoring;
             return;
         }
@@ -270,7 +318,7 @@ impl<'g> Walker<'g> {
         } else {
             format!("the attribute '{name}' is not allowed on <{element}>; allowed: {listed_names}")
         };
-        self.report(attribute.range.clone(), message);
+        self.report(ProblemKind::Attribute, attribute.range.clone(), message);
     }
 
     /// Why `text` is not a value of the one datatype `p` expects; nothing when there is not exactly one.
@@ -297,6 +345,30 @@ impl<'g> Walker<'g> {
         datatype.allows(text, &self.context).err()
     }
 
+    /// The content of the probed element has reached the place: what the walk is like here is kept.
+    fn found(&mut self, level: &Level) {
+        let pattern = self.pattern;
+        // Text before the place counts (in mixed content and lists), but is not taken: there may be more of it after.
+        let pattern = match &level.pending {
+            p if level.had_element && !p.unknown && !is_blank(&p.text) => match self.d.text(pattern, Some(&p.text), &self.context) {
+                NOT_ALLOWED => pattern,
+                after => after,
+            },
+            _ => pattern,
+        };
+        let context = self.context.clone();
+        if let Some(probe) = self.probe.as_mut()
+            && probe.found.is_none()
+        {
+            probe.found = Some(Found { pattern, after_attributes: pattern, context });
+        }
+    }
+
+    /// Whether the walk has found all it was asked for.
+    fn answered(&self) -> bool {
+        self.probe.as_ref().is_some_and(|p| p.found.is_some() && !p.all_ids)
+    }
+
     fn note_ids(&mut self, level: &Level, attribute: &Attribute) {
         if self.d.grammar.ids.is_empty() {
             return;
@@ -307,7 +379,12 @@ impl<'g> Walker<'g> {
             IdType::Id => {
                 let id = collapse(value);
                 if !id.is_empty() && !self.ids.insert(id.clone()) {
-                    self.report(attribute.range.clone(), format!("the ID '{}' is used on more than one element", short(&id)));
+                    self.report(ProblemKind::Other, attribute.range.clone(), format!("the ID '{}' is used on more than one element", short(&id)));
+                } else if let Some(probe) = self.probe.as_mut()
+                    && !id.is_empty()
+                    && probe.ids.len() < MAX_IDS
+                {
+                    probe.ids.push(id);
                 }
             }
             IdType::IdRef | IdType::IdRefs => {
@@ -343,7 +420,7 @@ impl<'g> Walker<'g> {
         } else {
             format!("<{element}> lacks the required attributes {}", required.join(", "))
         };
-        self.report(span, message);
+        self.report(ProblemKind::MissingAttribute, span, message);
         self.pattern = self.d.start_tag_close(before, true);
     }
 
@@ -382,7 +459,7 @@ impl<'g> Walker<'g> {
             } else {
                 format!("text is not allowed in <{element}> here; expected {expected}")
             };
-            self.report(range, message);
+            self.report(ProblemKind::Other, range, message);
             return;
         }
         let why = self.why(before, text).map(|r| format!(" ({r})")).unwrap_or_default();
@@ -392,7 +469,7 @@ impl<'g> Walker<'g> {
         } else {
             format!("the text '{shown}' is not valid in <{element}>; expected {expected}{why}")
         };
-        self.report(range, message);
+        self.report(ProblemKind::Text, range, message);
         self.pattern = self.d.assume_matched(before);
     }
 
@@ -431,7 +508,8 @@ impl<'g> Walker<'g> {
                 } else {
                     format!("<{element}> is not complete")
                 };
-                self.report(close.clone(), message);
+                let kind = if expected.is_empty() && !next.values.is_empty() { ProblemKind::Text } else { ProblemKind::Incomplete };
+                self.report(kind, close.clone(), message);
                 self.pattern = self.d.assume_ended(before);
             }
         }
@@ -442,7 +520,7 @@ impl<'g> Walker<'g> {
     fn finish_references(&mut self) {
         for (id, range) in std::mem::take(&mut self.references) {
             if !self.ids.contains(&id) {
-                self.report(range, format!("no element has the ID '{}' that this refers to", short(&id)));
+                self.report(ProblemKind::AttributeValue, range, format!("no element has the ID '{}' that this refers to", short(&id)));
             }
         }
     }
@@ -450,14 +528,34 @@ impl<'g> Walker<'g> {
     fn walk(&mut self, root: &SyntaxNode) {
         let Some(first) = root.children().find(|c| c.kind() == SyntaxKind::Element) else { return };
         let mut stack: Vec<Level> = self.open(&first, None).into_iter().collect();
-        while !self.stopped {
+        while !self.stopped && !self.answered() {
             let Some(level) = stack.last_mut() else { break };
             let Some(item) = level.children.next() else {
                 if let Some(level) = stack.pop() {
+                    if level.probed {
+                        self.found(&level);
+                    }
                     self.end_element(level);
                 }
                 continue;
             };
+            // What ends behind the place asked about (the end tag, or what is being typed there) is not taken before the answer.
+            if level.probed
+                && let Some(offset) = self.probe.as_ref().and_then(|p| p.offset)
+            {
+                let end = match &item {
+                    NodeOrToken::Node(n) => usize::from(n.text_range().end()),
+                    NodeOrToken::Token(t) => usize::from(t.text_range().end()),
+                };
+                let tag = matches!(&item, NodeOrToken::Node(n) if n.kind() == SyntaxKind::StartTag);
+                if end > offset && !tag {
+                    level.probed = false;
+                    self.found(level);
+                    if self.answered() {
+                        break;
+                    }
+                }
+            }
             match item {
                 NodeOrToken::Token(token) => {
                     let range = usize::from(token.text_range().start())..usize::from(token.text_range().end());
@@ -497,10 +595,10 @@ impl<'g> Walker<'g> {
     }
 }
 
-/// The problems of the document whose tree is `root`, in the order of the document.
-pub(crate) fn validate(grammar: &Grammar, root: &SyntaxNode) -> Vec<Problem> {
-    let mut walker = Walker {
+fn walker<'g>(grammar: &'g Grammar, root: &SyntaxNode, probe: Option<Probe>) -> Walker<'g> {
+    Walker {
         d: Deriver::new(grammar),
+        probe,
         pattern: grammar.start,
         entities: Entities::of(root),
         context: Context::default(),
@@ -508,7 +606,19 @@ pub(crate) fn validate(grammar: &Grammar, root: &SyntaxNode) -> Vec<Problem> {
         ids: HashSet::new(),
         references: Vec::new(),
         stopped: false,
-    };
+    }
+}
+
+/// Walk the document until the question of `probe` is answered. The deriver comes back with the patterns the answer speaks of.
+pub(crate) fn ask<'g>(grammar: &'g Grammar, root: &SyntaxNode, probe: Probe) -> (Deriver<'g>, Option<Probe>) {
+    let mut walker = walker(grammar, root, Some(probe));
+    walker.walk(root);
+    (walker.d, walker.probe)
+}
+
+/// The problems of the document whose tree is `root`, in the order of the document.
+pub(crate) fn validate(grammar: &Grammar, root: &SyntaxNode) -> Vec<Problem> {
+    let mut walker = walker(grammar, root, None);
     walker.walk(root);
     let mut problems = walker.problems;
     problems.sort_by_key(|p| (p.span.start, p.span.end));
