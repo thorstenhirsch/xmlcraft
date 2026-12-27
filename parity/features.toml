@@ -2558,7 +2558,19 @@ status = "partial"
 commands = ["xml.einvoice"]
 tools = ["einvoice_check_pdf"]
 evidence = ["crates/engine/src/invoice_check/tests.rs::a_pdf_made_from_the_xml_agrees_with_it", "crates/engine/src/invoice_check/tests.rs::what_was_changed_in_the_xml_is_shown_as_different", "crates/engine/src/invoice_check/tests.rs::values_are_recognised_however_the_page_writes_them", "crates/pdf-render/tests/render.rs::the_text_of_a_page_is_read_as_it_is_seen", "crates/pdf-render/tests/render.rs::text_that_is_not_painted_is_counted_and_left_out", "crates/automation/tests/einvoice.rs::einvoice_check_pdf_finds_what_the_xml_says_on_the_pages_and_what_it_does_not", "crates/ui-egui/tests/einvoice.rs::the_pdf_check_tab_holds_the_xml_against_the_pages_and_a_click_selects_the_value", "crates/ui-egui/tests/einvoice.rs::an_invoice_without_a_pdf_is_compared_with_one_that_is_chosen"]
-notes = "The PDF check tab of the E-Rechnung window: number, dates, seller and buyer (names, addresses, VAT ids), references, IBAN, lines and totals of the XML are looked for in the text the pages paint, as German and English invoices write them; a value that is not there is compared with what stands after its label; a bank account on a page that the XML lacks is reported. A click marks the place on the page and selects the value in the XML. Offline, no model. Compared only against PDFs XmlCraft makes and synthetic text, not against invoices of other software. Missing: scanned pages (they are said to be unreadable; an AI check of images is not built), values written in ways not listed, any judgement of whether a value found stands in the right place, and FatturaPA."
+notes = "The PDF check tab of the E-Rechnung window: number, dates, seller and buyer (names, addresses, VAT ids), references, IBAN, lines and totals of the XML are looked for in the text the pages paint, as German and English invoices write them; a value that is not there is compared with what stands after its label; a bank account on a page that the XML lacks is reported. A click marks the place on the page and selects the value in the XML. Offline, no model. Compared only against PDFs XmlCraft makes and synthetic text, not against invoices of other software. Missing: scanned pages (this check says they are unreadable; the AI second opinion sends them to a model that reads pictures), values written in ways not listed, any judgement of whether a value found stands in the right place, and FatturaPA."
+
+[[feature]]
+id = "einvoice.ai-second-opinion"
+title = "A second opinion on an invoice PDF by AI"
+area = "E"
+tier = "P2"
+milestone = "M22"
+status = "partial"
+commands = ["xml.einvoice"]
+tools = ["ai_check_invoice"]
+evidence = ["crates/engine/src/ai/opinion.rs::each_quote_is_looked_for_on_the_pages_and_the_serious_come_first", "crates/automation/tests/ai.rs::a_second_opinion_on_an_invoice_pdf_quotes_the_page_and_the_quote_is_looked_for", "crates/ui-egui/tests/ai.rs::a_second_opinion_on_an_invoice_pdf_is_shown_beside_the_comparison_and_marks_the_quote"]
+notes = "On the PDF check tab: a model is sent the values of the XML, the text of the pages (and pictures of pages without text) and names what disagrees or is only on the page, such as a discount or other payment terms. Each quoted phrase is looked for on the pages and one that is not there is said to be so; a click marks a found one. Observations are a model's opinion and are not checked beyond the quote; scanned pages need a model that reads pictures."
 
 [[feature]]
 id = "einvoice.folder-check"

@@ -414,3 +414,42 @@ fn a_transformation_can_be_described_from_the_xslt_and_xquery_tabs() {
     }
     assert!(w.provider.requests().is_empty());
 }
+
+#[test]
+fn a_second_opinion_on_an_invoice_pdf_is_shown_beside_the_comparison_and_marks_the_quote() {
+    let dir = tempfile::tempdir().expect("dir");
+    let invoice = include_str!("../../einvoice/tests/fixtures/xrechnung-cii.xml");
+    let options = xmlcraft_invoice_pdf::Options { template: xmlcraft_invoice_pdf::TemplateSource::De, time: 1_794_441_600, icc_profile: None };
+    let made = xmlcraft_invoice_pdf::render(invoice, invoice.as_bytes(), &options).expect("renders");
+    let pdf = dir.path().join("rechnung.pdf");
+    std::fs::write(&pdf, made.bytes).expect("writes");
+    let says = r#"{"summary":"A discount is only on the page.","observations":[{"topic":"Seller","note":"Named on the page.","page":1,"quote":"Beispiel Lieferant GmbH","serious":false},{"topic":"Skonto","note":"Not in the XML.","page":1,"quote":"5 % Skonto bis Freitag","serious":true}]}"#;
+    let mut w = shell_with(None, says);
+    assert!(w.h.state_mut().open_path(&pdf));
+    assert!(w.h.state_mut().execute("xml.einvoice"));
+    w.h.run_steps(3);
+    w.h.get_by_label("PDF check").click();
+    wait_for_part(&mut w.h, "values of the XML are on the pages");
+    click(&mut w.h, "Second opinion with AI…");
+    assert!(w.h.query_by_label_contains("free gateway").is_some() && w.provider.requests().is_empty(), "nothing is sent unasked");
+    click(&mut w.h, "Send");
+    wait_for(&mut w.h, "AI second opinion");
+    assert!(w.h.query_by_label("A discount is only on the page.").is_some());
+    assert!(w.h.query_by_label("These words are not on the pages: take it with care").is_some(), "the invented quote is said to be so");
+    assert!(w.h.query_by_label("Ask again…").is_some() && w.h.query_by_label("Second opinion on the invoice").is_none(), "no dialog stays");
+    click(&mut w.h, "Seller: On page 1");
+    wait_for(&mut w.h, "Page 1 of 1, picture");
+    let body = String::from_utf8(w.provider.requests()[0].body.clone()).expect("UTF-8");
+    assert!(body.contains("RE-2026-0001") && body.contains("on the pages"), "{body}");
+}
+
+/// Step until something whose label holds `part` is shown.
+fn wait_for_part(h: &mut Harness<'static, XmlCraftApp>, part: &str) {
+    let started = Instant::now();
+    while h.query_by_label_contains(part).is_none() {
+        assert!(started.elapsed() < Duration::from_secs(60), "waiting for {part:?}");
+        h.run_steps(1);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    h.run_steps(2);
+}
