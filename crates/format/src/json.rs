@@ -20,19 +20,8 @@ const MAX_INDENT_DEPTH: usize = 64;
 /// *result* use (as for XML), so that formatting the result again changes nothing, however the text mixes endings; a text with no line
 /// break gets the option's.
 pub fn pretty_print(text: &str, dialect: Dialect, options: &FormatOptions) -> Result<Vec<Edit>, FormatError> {
-    use xmlcraft_text::eol::LineEndings;
     let (tokens, first) = checked_tokens(text, dialect)?;
-    let own = LineEndings::count(text);
-    let mut eol = if own.total() > 0 { own.dominant() } else { options.eol };
-    let edits = layout(text, &tokens, first, options, eol.as_str())?;
-    if own.is_mixed() {
-        let result = crate::endings_after(text, &edits, own);
-        if result.total() > 0 && result.dominant() != eol {
-            eol = result.dominant();
-            return layout(text, &tokens, first, options, eol.as_str());
-        }
-    }
-    Ok(edits)
+    crate::settle_eol(text, options.eol, |eol| layout(text, &tokens, first, options, eol.as_str()))
 }
 
 /// The edits that put the white space between `tokens` in its pretty-printed shape, with `eol` for line breaks.
