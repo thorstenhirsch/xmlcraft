@@ -18,4 +18,5 @@ kurbo = "0.13"
 png = "0.18"
 
 [dev-dependencies]
+proptest = { workspace = true }
 xmlcraft-invoice-pdf = { workspace = true }

@@ -111,6 +111,12 @@ fn edits_show_in_both_panes_and_each_keeps_its_caret_and_folds() {
     run(&mut h, &c, "edit.fold");
     let folds =
         |h: &Harness<'_, XmlCraftApp>, view| h.state().session.active_document().expect("doc").editor().view_folds(view).map_or(0, <[_]>::len);
+    // (Folding waits for the analysis of the text as it is now, which a thread makes.)
+    let started = std::time::Instant::now();
+    while folds(&h, 0) == 0 && started.elapsed() < std::time::Duration::from_secs(20) {
+        h.run_steps(1);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     assert_eq!((folds(&h, 0), folds(&h, 1)), (1, 0));
     key(&mut h, Modifiers::COMMAND, Key::Num2);
     assert_eq!((folds(&h, 0), folds(&h, 1)), (1, 0));
